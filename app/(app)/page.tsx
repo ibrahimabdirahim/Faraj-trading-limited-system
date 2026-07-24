@@ -25,33 +25,26 @@ export const dynamic = "force-dynamic";
 // from three different sections but is cache()'d (see lib/metrics.ts), so the underlying
 // per-branch computation still only runs once per request.
 
-async function CashRankSection({ from, to, showTotalCashCollected, showAvailableCash, showSensitiveFinancials }: {
-  from: Date; to: Date; showTotalCashCollected: boolean; showAvailableCash: boolean; showSensitiveFinancials: boolean;
-}) {
+async function CashRankSection({ from, to }: { from: Date; to: Date }) {
   const [{ totals }, overall, comparisonRows] = await Promise.all([
     getDashboard(),
     getOverallCashCollected(),
     getBranchComparison(from, to),
   ]);
   const availableCash = await getAvailableCash(overall);
-  const showCashStack = showTotalCashCollected || showAvailableCash;
 
   return (
     <>
-      {showCashStack && (
-        <div className="cash-hero-stack">
-          {showTotalCashCollected && <TotalCashHeroCard todayCdf={totals.cashCdf} todayUsd={totals.cashUsd} overallCdf={overall.cashCdf} overallUsd={overall.cashUsd} />}
-          {showAvailableCash && <AvailableCashCard cdf={availableCash.cdf} usd={availableCash.usd} />}
-        </div>
-      )}
-      {showSensitiveFinancials && <BranchRankingPanel rows={comparisonRows} />}
+      <div className="cash-hero-stack">
+        <TotalCashHeroCard todayCdf={totals.cashCdf} todayUsd={totals.cashUsd} overallCdf={overall.cashCdf} overallUsd={overall.cashUsd} />
+        <AvailableCashCard cdf={availableCash.cdf} usd={availableCash.usd} />
+      </div>
+      <BranchRankingPanel rows={comparisonRows} />
     </>
   );
 }
 
-async function TodaySummarySection({ submitted, totalBranches, showSensitiveFinancials }: {
-  submitted: number; totalBranches: number; showSensitiveFinancials: boolean;
-}) {
+async function TodaySummarySection({ submitted, totalBranches }: { submitted: number; totalBranches: number }) {
   const [{ totals }, expenseCount, productsReceived, supplierPayments] = await Promise.all([
     getDashboard(),
     getTodayExpenseCount(),
@@ -63,7 +56,6 @@ async function TodaySummarySection({ submitted, totalBranches, showSensitiveFina
     <TodaySummaryGrid
       submitted={submitted} totalBranches={totalBranches} totals={totals}
       expenseCount={expenseCount} productsReceived={productsReceived} supplierPayments={supplierPayments}
-      showSensitiveFinancials={showSensitiveFinancials}
     />
   );
 }
@@ -90,14 +82,6 @@ export default async function DashboardPage() {
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const dateLabel = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
-  // Super Administrator always sees every financial card, regardless of what's stored on
-  // their own user record (see lib/permissionTypes.ts and the Edit User visibility toggles).
-  const isSuperAdmin = user.roleRef.key === "super_admin";
-  const showTotalCashCollected = isSuperAdmin || user.showTotalCashCollected;
-  const showAvailableCash = isSuperAdmin || user.showAvailableCash;
-  const showSensitiveFinancials = isSuperAdmin || user.showSensitiveFinancials;
-  const showCashStack = showTotalCashCollected || showAvailableCash;
-
   return (
     <>
       <DashboardHero
@@ -106,30 +90,18 @@ export default async function DashboardPage() {
         submitted={submitted} totalBranches={totalBranches}
       />
 
-      {(showCashStack || showSensitiveFinancials) && (
-        <div className="cash-rank-row" style={{ marginTop: 16 }}>
-          <Suspense
-            fallback={
-              <>
-                <CashStackSkeleton showTotalCashCollected={showTotalCashCollected} showAvailableCash={showAvailableCash} />
-                {showSensitiveFinancials && <BranchRankingSkeleton />}
-              </>
-            }
-          >
-            <CashRankSection
-              from={todayRange.from} to={todayRange.to}
-              showTotalCashCollected={showTotalCashCollected} showAvailableCash={showAvailableCash} showSensitiveFinancials={showSensitiveFinancials}
-            />
-          </Suspense>
-        </div>
-      )}
+      <div className="cash-rank-row" style={{ marginTop: 16 }}>
+        <Suspense fallback={<><CashStackSkeleton /><BranchRankingSkeleton /></>}>
+          <CashRankSection from={todayRange.from} to={todayRange.to} />
+        </Suspense>
+      </div>
 
       <div style={{ fontSize: 13.5, fontWeight: 630, margin: "2px 0 8px" }}>Quick Actions</div>
       <QuickActionsGrid />
 
       <div style={{ fontSize: 13.5, fontWeight: 630, margin: "2px 0 8px" }}>Today&apos;s Summary</div>
-      <Suspense fallback={<TodaySummarySkeleton cardCount={showSensitiveFinancials ? 4 : 2} />}>
-        <TodaySummarySection submitted={submitted} totalBranches={totalBranches} showSensitiveFinancials={showSensitiveFinancials} />
+      <Suspense fallback={<TodaySummarySkeleton />}>
+        <TodaySummarySection submitted={submitted} totalBranches={totalBranches} />
       </Suspense>
 
       <div className="card">

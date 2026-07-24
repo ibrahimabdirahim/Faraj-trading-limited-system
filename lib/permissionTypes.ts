@@ -29,17 +29,6 @@ export function canExportReports(roleKey: string | null | undefined): boolean {
   return !!roleKey && (REPORT_EXPORT_ROLE_KEYS as string[]).includes(roleKey);
 }
 
-// Same two roles as REPORT_EXPORT_ROLE_KEYS today, kept as its own export since it gates a
-// different capability — who may toggle another user's dashboard financial-visibility flags
-// (showTotalCashCollected / showAvailableCash / showSensitiveFinancials on the User model).
-// Super Administrator's own dashboard always renders as fully visible regardless of these
-// flags (enforced where the dashboard reads them, not here).
-export const DASHBOARD_VISIBILITY_ADMIN_ROLE_KEYS: RoleKey[] = ["super_admin", "general_admin"];
-
-export function canManageDashboardVisibility(roleKey: string | null | undefined): boolean {
-  return !!roleKey && (DASHBOARD_VISIBILITY_ADMIN_ROLE_KEYS as string[]).includes(roleKey);
-}
-
 const ALL_MODULES = [...MODULES];
 const ALL_ACTIONS = [...ACTIONS];
 

@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { checkPageAccess, getEffectivePermissions, roleDefaultMap, canManageDashboardVisibility, type RoleKey } from "@/lib/permissions";
+import { checkPageAccess, getEffectivePermissions, roleDefaultMap, type RoleKey } from "@/lib/permissions";
 import UsersTable, { type UserRow } from "@/components/users/UsersTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -25,16 +25,7 @@ export default async function UsersPage() {
     createdAt: u.createdAt, lastLoginAt: u.lastLoginAt,
     effective: await getEffectivePermissions(u.id),
     roleDefaults: roleDefaultMap(u.roleRef.key as RoleKey),
-    showTotalCashCollected: u.showTotalCashCollected, showAvailableCash: u.showAvailableCash, showSensitiveFinancials: u.showSensitiveFinancials,
   })));
 
-  return (
-    <UsersTable
-      users={rows}
-      roles={roles.map((r) => ({ id: r.id, key: r.key, name: r.name }))}
-      branches={branches}
-      currentUserId={currentUser.id}
-      canManageVisibility={canManageDashboardVisibility(currentUser.roleRef?.key)}
-    />
-  );
+  return <UsersTable users={rows} roles={roles.map((r) => ({ id: r.id, key: r.key, name: r.name }))} branches={branches} currentUserId={currentUser.id} />;
 }
