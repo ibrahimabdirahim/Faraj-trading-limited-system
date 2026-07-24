@@ -25,12 +25,13 @@ export type DailyReportRow = {
 };
 
 export default function DailyReportsTable({
-  rows, branches, canEdit, canDelete, missing, pendingToday, trashedCount,
+  rows, branches, canEdit, canDelete, canExport, missing, pendingToday, trashedCount,
 }: {
   rows: DailyReportRow[];
   branches: { id: string; name: string; manager: string }[];
   canEdit: boolean;
   canDelete: boolean;
+  canExport: boolean;
   missing: number;
   pendingToday: number;
   trashedCount: number;
@@ -61,7 +62,7 @@ export default function DailyReportsTable({
           <Link href="/reports-daily/trash" className="btn">
             <Icon name="trash" className="ico" size={15} />Trash{trashedCount > 0 ? ` (${trashedCount})` : ""}
           </Link>
-          <Link href="/reports" className="btn"><Icon name="download" className="ico" size={15} />Export</Link>
+          {canExport && <Link href="/reports" className="btn"><Icon name="download" className="ico" size={15} />Export</Link>}
           <NewReportButton />
         </div>
       </div>
@@ -136,7 +137,7 @@ export default function DailyReportsTable({
                     <td>
                       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end", alignItems: "center" }}>
                         {r.status === "pending" && <ApproveButton id={r.id} name={r.branchName} />}
-                        <ReportRowActions row={r} canEdit={canEdit} canDelete={canDelete} />
+                        <ReportRowActions row={r} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
                       </div>
                     </td>
                   </tr>

@@ -11,10 +11,12 @@ export default function ReportsPageClient({
   reports,
   branches,
   suppliers,
+  canExport,
 }: {
   reports: { slug: string; title: string; subtitle: string; color: string }[];
   branches: { id: string; name: string }[];
   suppliers: { id: string; name: string }[];
+  canExport: boolean;
 }) {
   const [filters, setFilters] = useState<ReportFilterState>(EMPTY);
   const active = Object.values(filters).some(Boolean);
@@ -74,7 +76,7 @@ export default function ReportsPageClient({
       </div>
 
       <div className="grid" style={{ gridTemplateColumns: "repeat(3,1fr)", gap: 14 }}>
-        {reports.map((r) => <ReportCard key={r.slug} slug={r.slug} title={r.title} sub={r.subtitle} color={r.color} filters={filters} />)}
+        {reports.map((r) => <ReportCard key={r.slug} slug={r.slug} title={r.title} sub={r.subtitle} color={r.color} filters={filters} canExport={canExport} />)}
       </div>
     </>
   );

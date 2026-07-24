@@ -15,7 +15,7 @@ function singleDayQuery(row: DailyReportRow): string {
   return p.toString();
 }
 
-export default function ReportRowActions({ row, canEdit, canDelete }: { row: DailyReportRow; canEdit: boolean; canDelete: boolean }) {
+export default function ReportRowActions({ row, canEdit, canDelete, canExport }: { row: DailyReportRow; canEdit: boolean; canDelete: boolean; canExport: boolean }) {
   const router = useRouter();
   const [view, setView] = useState(false);
   const [edit, setEdit] = useState(false);
@@ -80,9 +80,13 @@ export default function ReportRowActions({ row, canEdit, canDelete }: { row: Dai
             {canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => { setError(null); setConfirmDelete(true); }}><Icon name="trash" size={15} /></button>}
           </>
         )}
-        <button className="icon-btn" title="Print" aria-label="Print" onClick={() => window.open(`/print/custom?${qs}`, "_blank")}><Icon name="printer" size={15} /></button>
-        <button className="icon-btn" title="Export Excel" aria-label="Export Excel" onClick={() => download("excel")}><Icon name="download" size={15} /></button>
-        <button className="icon-btn" title="Export PDF" aria-label="Export PDF" onClick={() => download("pdf")}><Icon name="file" size={15} /></button>
+        {canExport && (
+          <>
+            <button className="icon-btn" title="Print" aria-label="Print" onClick={() => window.open(`/print/custom?${qs}`, "_blank")}><Icon name="printer" size={15} /></button>
+            <button className="icon-btn" title="Export Excel" aria-label="Export Excel" onClick={() => download("excel")}><Icon name="download" size={15} /></button>
+            <button className="icon-btn" title="Export PDF" aria-label="Export PDF" onClick={() => download("pdf")}><Icon name="file" size={15} /></button>
+          </>
+        )}
       </div>
 
       {view && (

@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule } from "@/lib/reports";
 import { hasPermission } from "@/lib/permissions";
+import { canExportReports } from "@/lib/permissionTypes";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
 import AutoPrint from "@/components/reports/AutoPrint";
@@ -28,6 +29,11 @@ export default async function PrintReportPage({ params, searchParams }: { params
   const { type } = await params;
   if (!(await hasPermission(user.id, reportRequiredModule(type), "view"))) {
     return <div style={{ padding: 40 }}><AccessDenied module="this report" /></div>;
+  }
+  // Hard rule, independent of the permission matrix: only Super Administrator and General
+  // Administrator may print/export reports. See lib/permissionTypes.ts.
+  if (!canExportReports(user.roleRef?.key)) {
+    return <div style={{ padding: 40 }}><AccessDenied module="this report" reason="Downloading, exporting, and printing reports is restricted to Super Administrator and General Administrator. Ask an administrator to generate this file for you." /></div>;
   }
   const sp = await searchParams;
   const usp = new URLSearchParams(Object.entries(sp).flatMap(([k, v]) => (v === undefined ? [] : [[k, Array.isArray(v) ? v[0] : v] as [string, string]])));

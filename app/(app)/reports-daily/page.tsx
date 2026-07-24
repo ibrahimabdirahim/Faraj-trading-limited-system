@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { startOfToday } from "@/lib/metrics";
 import { getEffectivePermissions, checkPageAccess } from "@/lib/permissions";
+import { canExportReports } from "@/lib/permissionTypes";
 import DailyReportsTable, { type DailyReportRow } from "@/components/daily-reports/DailyReportsTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -54,6 +55,7 @@ export default async function DailyReportsPage() {
       branches={branches}
       canEdit={permissions["daily-reports"].edit}
       canDelete={permissions["daily-reports"].delete}
+      canExport={canExportReports(user.roleRef?.key)}
       missing={missing}
       pendingToday={pendingToday}
       trashedCount={trashedCount}

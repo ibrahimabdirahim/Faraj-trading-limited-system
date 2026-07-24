@@ -5,6 +5,7 @@ import { getCurrentUser } from "@/lib/session";
 import { getSettings, type AppSettings } from "@/lib/settings";
 import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, type ReportTable } from "@/lib/reports";
 import { hasPermission } from "@/lib/permissions";
+import { canExportReports } from "@/lib/permissionTypes";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
 
@@ -123,6 +124,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const { type } = await params;
   if (!(await hasPermission(user.id, reportRequiredModule(type), "view"))) {
     return NextResponse.json({ error: "You do not have permission to view this report." }, { status: 403 });
+  }
+  // Hard rule, independent of the permission matrix: only Super Administrator and General
+  // Administrator may download/export reports. See lib/permissionTypes.ts.
+  if (!canExportReports(user.roleRef?.key)) {
+    return NextResponse.json({ error: "Only Super Administrator and General Administrator can export reports." }, { status: 403 });
   }
   const filters = parseReportFilters(new URL(req.url).searchParams);
   const [table, settings, meta] = await Promise.all([getReportTable(type, filters), getSettings(), Promise.resolve(reportMeta(type))]);

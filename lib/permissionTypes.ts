@@ -16,9 +16,21 @@ export type RoleKey = "super_admin" | "general_admin" | "it_admin" | "branch_man
 // Roles allowed to manage other users, delete the last one of their own tier, etc.
 export const ADMIN_TIER_ROLE_KEYS: RoleKey[] = ["super_admin", "general_admin", "it_admin"];
 
+// Roles allowed to download/export/print reports (Excel, PDF, print) in any report module
+// (Daily, Weekly, Monthly, Branch, Inventory, Finance, Expense, Profit, Supplier, etc.). This
+// is a hard business rule, not a per-user permission — it is checked directly wherever a
+// report file is generated (the excel/pdf API routes, the print page) and is NOT overridable
+// via the per-user permission matrix, unlike every other action in this file. Every other role
+// keeps whatever "view" access its role/overrides grant, so reports remain visible on-screen —
+// they simply can't be downloaded, exported, or printed.
+export const REPORT_EXPORT_ROLE_KEYS: RoleKey[] = ["super_admin", "general_admin"];
+
+export function canExportReports(roleKey: string | null | undefined): boolean {
+  return !!roleKey && (REPORT_EXPORT_ROLE_KEYS as string[]).includes(roleKey);
+}
+
 const ALL_MODULES = [...MODULES];
 const ALL_ACTIONS = [...ACTIONS];
-const READ_EXPORT = ["view", "export", "print"] as const;
 
 // Hardcoded role defaults — nothing in this phase edits a role's defaults at runtime,
 // so a DB-seeded mirror of this constant would just be dead weight.
@@ -28,32 +40,32 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
   it_admin: Object.fromEntries(ALL_MODULES.map((m) => [m, ALL_ACTIONS])),
   branch_manager: {
     "dashboard": ["view"],
-    "daily-reports": ["view", "create", "edit", "approve", "export", "print"],
+    "daily-reports": ["view", "create", "edit", "approve"],
     "products": ["view"],
     "inventory": ["view", "edit"],
     "branches": ["view"],
-    "finance": ["view", "export"],
-    "reports": ["view", "export", "print"],
+    "finance": ["view"],
+    "reports": ["view"],
   },
   accountant: {
     "dashboard": ["view"],
-    "daily-reports": ["view", "export", "print"],
-    "finance": ["view", "create", "edit", "export", "print"],
-    "reports": ["view", "export", "print"],
+    "daily-reports": ["view"],
+    "finance": ["view", "create", "edit"],
+    "reports": ["view"],
     "products": ["view"],
     "inventory": ["view"],
-    "suppliers": ["view", "create", "edit", "approve", "export", "print"],
+    "suppliers": ["view", "create", "edit", "approve"],
   },
   inventory_officer: {
     "dashboard": ["view"],
     "products": ["view", "create", "edit"],
-    "inventory": ["view", "create", "edit", "export"],
+    "inventory": ["view", "create", "edit"],
     "branches": ["view"],
     "daily-reports": ["view"],
     "reports": ["view"],
     "suppliers": ["view", "create"],
   },
-  auditor: Object.fromEntries(ALL_MODULES.map((m) => [m, READ_EXPORT])),
+  auditor: Object.fromEntries(ALL_MODULES.map((m) => [m, ["view"] as const])),
   viewer: {
     "dashboard": ["view"],
     "daily-reports": ["view"],
