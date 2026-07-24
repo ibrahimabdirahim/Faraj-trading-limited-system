@@ -8,6 +8,8 @@ import { requirePermission, ADMIN_TIER_ROLE_KEYS, MODULES, ACTIONS, roleDefaultM
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData } from "@/lib/metrics";
 import { revalidatePath } from "next/cache";
 
+// getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
+// so a lock takes effect immediately here too, without needing a separate check.
 async function requireUser() {
   const user = await getCurrentUser();
   if (!user) throw new Error("Not authenticated");
@@ -47,7 +49,7 @@ export type ReportInput = {
 };
 
 export async function createDailyReport(input: ReportInput) {
-  const user = await requireUser();
+  const user = await requirePermission("daily-reports", "create");
   const date = new Date(input.date + "T00:00:00");
 
   const existing = await prisma.dailyReport.findUnique({ where: { branchId_date: { branchId: input.branchId, date } } });
@@ -83,7 +85,7 @@ export async function createDailyReport(input: ReportInput) {
 }
 
 export async function approveReport(id: string) {
-  const user = await requireUser();
+  const user = await requirePermission("daily-reports", "approve");
   const r = await prisma.dailyReport.update({ where: { id }, data: { status: "approved", locked: true, approvedAt: new Date() }, include: { branch: true } });
   await audit(user.id, "approve", "DailyReport", `${r.branch.name}`, undefined, r.branch.name);
   revalidatePath("/");
@@ -170,7 +172,7 @@ export async function permanentlyDeleteReport(id: string, password: string) {
 export type ProductInput = { name: string; categoryId?: string; categoryName?: string; baseCost: number; currency: string; unit: string; barcode?: string; status: string };
 
 export async function createProduct(input: ProductInput) {
-  const user = await requireUser();
+  const user = await requirePermission("products", "create");
   let categoryId = input.categoryId || null;
   if (!categoryId && input.categoryName) {
     const cat = await prisma.category.upsert({ where: { name: input.categoryName }, update: {}, create: { name: input.categoryName } });
@@ -183,7 +185,7 @@ export async function createProduct(input: ProductInput) {
 }
 
 export async function updateSettings(input: Record<string, string>) {
-  const user = await requireUser();
+  const user = await requirePermission("settings", "edit");
   for (const [k, v] of Object.entries(input)) await setSetting(k, v);
   await audit(user.id, "update", "Settings", Object.keys(input).join(", "));
   revalidatePath("/");
@@ -194,7 +196,7 @@ export async function updateSettings(input: Record<string, string>) {
 export type BranchInput = { name: string; manager: string; color: string; type: string };
 
 export async function createBranch(input: BranchInput) {
-  const user = await requireUser();
+  const user = await requirePermission("branches", "create");
   if (!input.name.trim()) return { ok: false, error: "Branch name is required." };
   const max = await prisma.branch.aggregate({ _max: { sortOrder: true } });
   const b = await prisma.branch.create({
@@ -210,7 +212,7 @@ export async function createBranch(input: BranchInput) {
 export type BranchUpdateInput = { id: string; name: string; manager: string; color: string; type: string };
 
 export async function updateBranch(input: BranchUpdateInput) {
-  const user = await requireUser();
+  const user = await requirePermission("branches", "edit");
   if (!input.name.trim()) return { ok: false, error: "Branch name is required." };
   const b = await prisma.branch.update({
     where: { id: input.id },
@@ -224,7 +226,7 @@ export async function updateBranch(input: BranchUpdateInput) {
 }
 
 export async function updateCompanyLogo(logo: string) {
-  const user = await requireUser();
+  const user = await requirePermission("settings", "edit");
   await setSetting("companyLogo", logo);
   await audit(user.id, "update", "Settings", "Company logo");
   revalidatePath("/", "layout");
@@ -417,7 +419,7 @@ export async function updateBranchNotes(branchId: string, notes: string) {
 export type ValuationInput = { branchId: string | null; periodType: string; periodEnding: string; valueCdf: number; valueUsd: number; remarks: string; cashCdf?: number; cashUsd?: number; warehouseValue?: number; branchValue?: number };
 
 export async function saveValuation(input: ValuationInput) {
-  const user = await requireUser();
+  const user = await requirePermission("inventory", "create");
   const branch = input.branchId ? await prisma.branch.findUnique({ where: { id: input.branchId } }) : null;
   await prisma.inventoryValuation.create({ data: { branchId: input.branchId, periodType: input.periodType, periodEnding: new Date(input.periodEnding + "T00:00:00"), valueCdf: input.valueCdf || 0, valueUsd: input.valueUsd || 0, remarks: input.remarks || "", cashCdf: input.cashCdf ?? null, cashUsd: input.cashUsd ?? null, warehouseValue: input.warehouseValue ?? null, branchValue: input.branchValue ?? null } });
   await audit(user.id, "create", "InventoryValuation", input.periodType, undefined, branch?.name);

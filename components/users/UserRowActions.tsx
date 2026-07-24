@@ -6,7 +6,9 @@ import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { setUserLocked, setUserActive, resetUserPassword, setUserPassword, deleteUser } from "@/app/actions";
 
-export default function UserRowActions({ userId, userName, locked, active, isSelf }: { userId: string; userName: string; locked: boolean; active: boolean; isSelf: boolean }) {
+export default function UserRowActions({ userId, userName, locked, active, isSelf, canEdit, canDelete }: {
+  userId: string; userName: string; locked: boolean; active: boolean; isSelf: boolean; canEdit: boolean; canDelete: boolean;
+}) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -54,18 +56,26 @@ export default function UserRowActions({ userId, userName, locked, active, isSel
   return (
     <>
       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-        <button className="icon-btn" title={locked ? "Unlock account" : "Lock account"} aria-label="Lock/unlock" disabled={busy} onClick={toggleLock}>
-          <Icon name={locked ? "unlock" : "lock"} size={15} />
-        </button>
-        <button className="icon-btn" title={active ? "Deactivate account" : "Activate account"} aria-label="Activate/deactivate" disabled={busy || isSelf} onClick={toggleActive}>
-          <Icon name={active ? "checkCircle" : "alert"} size={15} />
-        </button>
-        <button className="icon-btn" title="Reset password" aria-label="Reset password" disabled={busy} onClick={() => { setError(null); setPasswordStep("choose"); }}>
-          <Icon name="key" size={15} />
-        </button>
-        <button className="icon-btn" title="Delete user" aria-label="Delete user" disabled={busy || isSelf} onClick={() => setConfirmDelete(true)}>
-          <Icon name="trash" size={15} />
-        </button>
+        {canEdit && (
+          <button className="icon-btn" title={locked ? "Unlock account" : "Lock account"} aria-label="Lock/unlock" disabled={busy} onClick={toggleLock}>
+            <Icon name={locked ? "unlock" : "lock"} size={15} />
+          </button>
+        )}
+        {canEdit && (
+          <button className="icon-btn" title={active ? "Deactivate account" : "Activate account"} aria-label="Activate/deactivate" disabled={busy || isSelf} onClick={toggleActive}>
+            <Icon name={active ? "checkCircle" : "alert"} size={15} />
+          </button>
+        )}
+        {canEdit && (
+          <button className="icon-btn" title="Reset password" aria-label="Reset password" disabled={busy} onClick={() => { setError(null); setPasswordStep("choose"); }}>
+            <Icon name="key" size={15} />
+          </button>
+        )}
+        {canDelete && (
+          <button className="icon-btn" title="Delete user" aria-label="Delete user" disabled={busy || isSelf} onClick={() => setConfirmDelete(true)}>
+            <Icon name="trash" size={15} />
+          </button>
+        )}
       </div>
 
       {passwordStep && (

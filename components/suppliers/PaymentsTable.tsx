@@ -13,7 +13,10 @@ export type PaymentRow = {
   method: string; referenceNumber: string; notes: string; createdByName: string; status: string; locked: boolean;
 };
 
-function RowActions({ row, suppliers }: { row: PaymentRow; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[] }) {
+function RowActions({ row, suppliers, canApprove, canEdit, canDelete }: {
+  row: PaymentRow; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[];
+  canApprove: boolean; canEdit: boolean; canDelete: boolean;
+}) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -34,13 +37,13 @@ function RowActions({ row, suppliers }: { row: PaymentRow; suppliers: { id: stri
 
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-      {row.status === "pending" && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
+      {row.status === "pending" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
       {row.locked ? (
-        <button className="icon-btn" title="Unapprove to edit/delete" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>
+        canEdit && <button className="icon-btn" title="Unapprove to edit/delete" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>
       ) : (
         <>
-          <PaySupplierForm suppliers={suppliers} payment={{ id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), amount: row.amount, currency: row.currency, method: row.method, referenceNumber: row.referenceNumber, notes: row.notes }} />
-          <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>
+          {canEdit && <PaySupplierForm suppliers={suppliers} payment={{ id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), amount: row.amount, currency: row.currency, method: row.method, referenceNumber: row.referenceNumber, notes: row.notes }} />}
+          {canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
         </>
       )}
       {confirmDelete && (
@@ -56,7 +59,10 @@ function RowActions({ row, suppliers }: { row: PaymentRow; suppliers: { id: stri
   );
 }
 
-export default function PaymentsTable({ rows, suppliers }: { rows: PaymentRow[]; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[] }) {
+export default function PaymentsTable({ rows, suppliers, canApprove, canEdit, canDelete }: {
+  rows: PaymentRow[]; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[];
+  canApprove: boolean; canEdit: boolean; canDelete: boolean;
+}) {
   if (rows.length === 0) {
     return (
       <div className="card"><div className="empty">
@@ -81,7 +87,7 @@ export default function PaymentsTable({ rows, suppliers }: { rows: PaymentRow[];
               <td className="t-sub">{r.referenceNumber || "—"}</td>
               <td><span className={`status ${r.status === "approved" ? "locked" : "pending"}`}><i />{r.status === "approved" ? "Approved" : "Pending"}</span></td>
               <td className="t-sub">{r.createdByName}</td>
-              <td><RowActions row={r} suppliers={suppliers} /></td>
+              <td><RowActions row={r} suppliers={suppliers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
             </tr>
           ))}
         </tbody>

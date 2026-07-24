@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { getCurrentUser, destroySession } from "@/lib/session";
+import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { getEffectivePermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/db";
@@ -11,12 +11,9 @@ import ReportWizard from "@/components/daily-reports/ReportWizard";
 import IdleTimeoutMonitor from "@/components/shared/IdleTimeoutMonitor";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
+  // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts).
   const user = await getCurrentUser();
   if (!user) redirect("/login");
-  if (!user.active || user.locked) {
-    await destroySession();
-    redirect("/login");
-  }
 
   const settings = await getSettings();
   const permissions = await getEffectivePermissions(user.id);
@@ -30,7 +27,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     <div className="app">
       <Sidebar userName={user.name} role={user.roleRef.name} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} />
       <div className="main">
-        <Topbar userName={user.name} role={user.roleRef.name} pending={pending} />
+        <Topbar userName={user.name} role={user.roleRef.name} pending={pending} canCreateReport={permissions["daily-reports"].create} />
         <div className="content">{children}</div>
       </div>
       <ToastHost />

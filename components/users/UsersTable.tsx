@@ -15,8 +15,9 @@ export type UserRow = {
   effective: PermissionMap; roleDefaults: PermissionMap;
 };
 
-export default function UsersTable({ users, roles, branches, currentUserId }: {
+export default function UsersTable({ users, roles, branches, currentUserId, canCreate, canEdit, canDelete }: {
   users: UserRow[]; roles: { id: string; key: string; name: string }[]; branches: { id: string; name: string }[]; currentUserId: string;
+  canCreate: boolean; canEdit: boolean; canDelete: boolean;
 }) {
   const [q, setQ] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
@@ -37,7 +38,7 @@ export default function UsersTable({ users, roles, branches, currentUserId }: {
     <>
       <div className="page-head">
         <div><div className="page-title">User Management</div><div className="page-sub">{users.length} user{users.length === 1 ? "" : "s"} · roles, permissions and branch access</div></div>
-        <div className="head-actions"><AddUserForm branches={branches} roles={roles} /></div>
+        <div className="head-actions">{canCreate && <AddUserForm branches={branches} roles={roles} />}</div>
       </div>
 
       <div className="card" style={{ display: "flex", gap: 10, flexWrap: "wrap", padding: 14, marginBottom: 14 }}>
@@ -82,9 +83,9 @@ export default function UsersTable({ users, roles, branches, currentUserId }: {
                   <td>
                     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
                       <UserDetailModal user={detail} />
-                      <EditUserForm user={editable} branches={branches} roles={roles} />
-                      <PermissionMatrixForm userId={u.id} userName={u.name} roleDefaults={u.roleDefaults} effective={u.effective} />
-                      <UserRowActions userId={u.id} userName={u.name} locked={u.locked} active={u.active} isSelf={u.id === currentUserId} />
+                      {canEdit && <EditUserForm user={editable} branches={branches} roles={roles} />}
+                      {canEdit && <PermissionMatrixForm userId={u.id} userName={u.name} roleDefaults={u.roleDefaults} effective={u.effective} />}
+                      <UserRowActions userId={u.id} userName={u.name} locked={u.locked} active={u.active} isSelf={u.id === currentUserId} canEdit={canEdit} canDelete={canDelete} />
                     </div>
                   </td>
                 </tr>

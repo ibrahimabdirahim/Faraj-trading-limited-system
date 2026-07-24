@@ -121,7 +121,7 @@ function GlobalSearch() {
   );
 }
 
-export default function Topbar({ userName, role, pending }: { userName: string; role: string; pending: number }) {
+export default function Topbar({ userName, role, pending, canCreateReport }: { userName: string; role: string; pending: number; canCreateReport: boolean }) {
   const path = usePathname();
   const inSuppliers = path.startsWith("/suppliers");
   const initials = userName.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
@@ -135,7 +135,7 @@ export default function Topbar({ userName, role, pending }: { userName: string; 
           <Icon name="bell" size={18} />
         </button>
         <ThemeToggle />
-        {!inSuppliers && <NewReportButton />}
+        {canCreateReport && !inSuppliers && <NewReportButton />}
         <div className="top-profile">
           <div className="avatar sm">{initials}</div>
           <div className="top-profile-text">

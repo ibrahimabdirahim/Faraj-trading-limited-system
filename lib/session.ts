@@ -55,6 +55,18 @@ export const getCurrentUser = cache(async () => {
     return null;
   }
 
+  // A lock or deactivation must take effect immediately, even against a session that was
+  // already open when it happened — checked here, once, so every caller of getCurrentUser()
+  // (every page, every server action, every API route) gets this for free, instead of each
+  // one having to remember to re-check active/locked itself. Several call sites previously
+  // didn't (e.g. /api/products, /api/search, touchSession), which meant a locked-out user
+  // could keep using those until their session separately expired.
+  if (!session.user.active || session.user.locked) {
+    await prisma.session.delete({ where: { token } });
+    jar.delete(COOKIE);
+    return null;
+  }
+
   if (idleFor > ACTIVITY_WRITE_THROTTLE_MS) {
     await prisma.session.update({ where: { token }, data: { lastActivityAt: new Date() } });
   }

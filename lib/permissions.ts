@@ -2,7 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { redirect } from "next/navigation";
 import { prisma } from "./db";
-import { getCurrentUser, destroySession } from "./session";
+import { getCurrentUser } from "./session";
 import { MODULES, ACTIONS, roleDefaultMap, emptyPermissionMap, type Module, type Action, type RoleKey, type PermissionMap } from "./permissionTypes";
 
 export * from "./permissionTypes";
@@ -30,32 +30,24 @@ export async function hasPermission(userId: string, module: Module, action: Acti
   return map[module][action];
 }
 
-// Drop-in replacement for the old requireUser(): throws if not logged in, if the account
-// is inactive/locked (re-checked here, not just in the layout, so a lock takes effect
-// immediately even against a server action fired from an already-open stale tab), or if
-// the effective permission is missing. Returns the User on success.
+// Drop-in replacement for the old requireUser(): throws if not logged in (getCurrentUser()
+// already returns null for a locked/inactive account — see lib/session.ts — so that's covered
+// without re-checking here), or if the effective permission is missing. Returns the User on success.
 export async function requirePermission(module: Module, action: Action) {
   const user = await getCurrentUser();
   if (!user) throw new Error("Not authenticated");
-  if (!user.active || user.locked) {
-    await destroySession();
-    throw new Error("This account is no longer active.");
-  }
   const allowed = await hasPermission(user.id, module, action);
   if (!allowed) throw new Error("You do not have permission to do this.");
   return user;
 }
 
-// For server component pages (not server actions) — redirects to /login if not authenticated,
-// otherwise returns the effective permission for the given module/action so the page can
-// render its own Access Denied state instead of throwing into Next's generic error boundary.
+// For server component pages (not server actions) — redirects to /login if not authenticated
+// (including a locked/deactivated account, per getCurrentUser()), otherwise returns the
+// effective permission for the given module/action so the page can render its own Access
+// Denied state instead of throwing into Next's generic error boundary.
 export async function checkPageAccess(module: Module, action: Action = "view") {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
-  if (!user.active || user.locked) {
-    await destroySession();
-    redirect("/login");
-  }
   const allowed = await hasPermission(user.id, module, action);
   return { user, allowed };
 }

@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { checkPageAccess, getEffectivePermissions, roleDefaultMap, type RoleKey } from "@/lib/permissions";
+import { checkPageAccess, getEffectivePermissions, roleDefaultMap, hasPermission, type RoleKey } from "@/lib/permissions";
 import UsersTable, { type UserRow } from "@/components/users/UsersTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -8,6 +8,11 @@ export const dynamic = "force-dynamic";
 export default async function UsersPage() {
   const { user: currentUser, allowed } = await checkPageAccess("user-management", "view");
   if (!allowed) return <AccessDenied module="User Management" />;
+  const [canCreate, canEdit, canDelete] = await Promise.all([
+    hasPermission(currentUser.id, "user-management", "create"),
+    hasPermission(currentUser.id, "user-management", "edit"),
+    hasPermission(currentUser.id, "user-management", "delete"),
+  ]);
 
   const [users, roles, branches] = await Promise.all([
     prisma.user.findMany({
@@ -27,5 +32,15 @@ export default async function UsersPage() {
     roleDefaults: roleDefaultMap(u.roleRef.key as RoleKey),
   })));
 
-  return <UsersTable users={rows} roles={roles.map((r) => ({ id: r.id, key: r.key, name: r.name }))} branches={branches} currentUserId={currentUser.id} />;
+  return (
+    <UsersTable
+      users={rows}
+      roles={roles.map((r) => ({ id: r.id, key: r.key, name: r.name }))}
+      branches={branches}
+      currentUserId={currentUser.id}
+      canCreate={canCreate}
+      canEdit={canEdit}
+      canDelete={canDelete}
+    />
+  );
 }

@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { checkPageAccess } from "@/lib/permissions";
+import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import RecordGoodsReceivedForm from "@/components/suppliers/RecordGoodsReceivedForm";
 import GoodsReceivedTable, { type GoodsReceiptRow } from "@/components/suppliers/GoodsReceivedTable";
@@ -8,8 +8,12 @@ import AccessDenied from "@/components/shared/AccessDenied";
 export const dynamic = "force-dynamic";
 
 export default async function GoodsReceivedPage() {
-  const { allowed } = await checkPageAccess("suppliers", "view");
+  const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Goods Received" />;
+  const [canCreate, canDelete] = await Promise.all([
+    hasPermission(user.id, "suppliers", "create"),
+    hasPermission(user.id, "suppliers", "delete"),
+  ]);
 
   const [receipts, suppliers, branches, products] = await Promise.all([
     prisma.goodsReceipt.findMany({
@@ -32,10 +36,10 @@ export default async function GoodsReceivedPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Goods Received</div><div className="page-sub">Stock delivered from suppliers into branches</div></div>
-        <div className="head-actions"><RecordGoodsReceivedForm suppliers={suppliers} branches={branches} products={products} /></div>
+        <div className="head-actions">{canCreate && <RecordGoodsReceivedForm suppliers={suppliers} branches={branches} products={products} />}</div>
       </div>
       <SupplierTabs />
-      <GoodsReceivedTable rows={rows} />
+      <GoodsReceivedTable rows={rows} canDelete={canDelete} />
     </>
   );
 }

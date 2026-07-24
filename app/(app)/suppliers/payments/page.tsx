@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { checkPageAccess } from "@/lib/permissions";
+import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getSuppliersWithBalances } from "@/lib/metrics";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import PaySupplierForm from "@/components/suppliers/PaySupplierForm";
@@ -9,8 +9,14 @@ import AccessDenied from "@/components/shared/AccessDenied";
 export const dynamic = "force-dynamic";
 
 export default async function PaymentsPage() {
-  const { allowed } = await checkPageAccess("suppliers", "view");
+  const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Supplier Payments" />;
+  const [canCreate, canEdit, canDelete, canApprove] = await Promise.all([
+    hasPermission(user.id, "suppliers", "create"),
+    hasPermission(user.id, "suppliers", "edit"),
+    hasPermission(user.id, "suppliers", "delete"),
+    hasPermission(user.id, "suppliers", "approve"),
+  ]);
 
   const [payments, suppliers] = await Promise.all([
     prisma.supplierPayment.findMany({ orderBy: { date: "desc" }, include: { supplier: true, createdBy: true }, take: 300 }),
@@ -28,10 +34,10 @@ export default async function PaymentsPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Payments</div><div className="page-sub">Payment history &amp; remaining balance</div></div>
-        <div className="head-actions"><PaySupplierForm suppliers={activeSuppliers} /></div>
+        <div className="head-actions">{canCreate && <PaySupplierForm suppliers={activeSuppliers} />}</div>
       </div>
       <SupplierTabs />
-      <PaymentsTable rows={rows} suppliers={activeSuppliers} />
+      <PaymentsTable rows={rows} suppliers={activeSuppliers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} />
     </>
   );
 }

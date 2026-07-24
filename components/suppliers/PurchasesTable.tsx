@@ -13,14 +13,14 @@ export type PurchaseRow = {
   totalAmount: number; currency: string; notes: string; createdByName: string;
 };
 
-function RowActions({ row, suppliers }: { row: PurchaseRow; suppliers: { id: string; name: string }[] }) {
+function RowActions({ row, suppliers, canEdit, canDelete }: { row: PurchaseRow; suppliers: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-      <RecordPurchaseForm suppliers={suppliers} purchase={{ id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), invoiceNumber: row.invoiceNumber, totalAmount: row.totalAmount, currency: row.currency, notes: row.notes }} />
-      <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>
+      {canEdit && <RecordPurchaseForm suppliers={suppliers} purchase={{ id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), invoiceNumber: row.invoiceNumber, totalAmount: row.totalAmount, currency: row.currency, notes: row.notes }} />}
+      {canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
       {confirmDelete && (
         <ConfirmDeleteModal
           title="Delete this purchase?"
@@ -34,7 +34,7 @@ function RowActions({ row, suppliers }: { row: PurchaseRow; suppliers: { id: str
   );
 }
 
-export default function PurchasesTable({ rows, suppliers }: { rows: PurchaseRow[]; suppliers: { id: string; name: string }[] }) {
+export default function PurchasesTable({ rows, suppliers, canEdit, canDelete }: { rows: PurchaseRow[]; suppliers: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean }) {
   if (rows.length === 0) {
     return (
       <div className="card"><div className="empty">
@@ -57,7 +57,7 @@ export default function PurchasesTable({ rows, suppliers }: { rows: PurchaseRow[
               <td className="num">{fmt(r.totalAmount)}</td>
               <td className="t-sub">{r.currency}</td>
               <td className="t-sub">{r.createdByName}</td>
-              <td><RowActions row={r} suppliers={suppliers} /></td>
+              <td><RowActions row={r} suppliers={suppliers} canEdit={canEdit} canDelete={canDelete} /></td>
             </tr>
           ))}
         </tbody>

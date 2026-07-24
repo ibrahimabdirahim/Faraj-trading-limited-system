@@ -12,13 +12,13 @@ export type GoodsReceiptRow = {
   lines: { productName: string; quantity: number }[];
 };
 
-function RowActions({ row }: { row: GoodsReceiptRow }) {
+function RowActions({ row, canDelete }: { row: GoodsReceiptRow; canDelete: boolean }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   return (
     <>
-      <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>
+      {canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
       {confirmDelete && (
         <ConfirmDeleteModal
           title="Delete this goods receipt?"
@@ -32,7 +32,7 @@ function RowActions({ row }: { row: GoodsReceiptRow }) {
   );
 }
 
-export default function GoodsReceivedTable({ rows }: { rows: GoodsReceiptRow[] }) {
+export default function GoodsReceivedTable({ rows, canDelete }: { rows: GoodsReceiptRow[]; canDelete: boolean }) {
   if (rows.length === 0) {
     return (
       <div className="card"><div className="empty">
@@ -54,7 +54,7 @@ export default function GoodsReceivedTable({ rows }: { rows: GoodsReceiptRow[] }
               <td className="t-sub">{r.branchName}</td>
               <td className="t-sub">{r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</td>
               <td className="t-sub">{r.createdByName}</td>
-              <td><div style={{ display: "flex", justifyContent: "flex-end" }}><RowActions row={r} /></div></td>
+              <td><div style={{ display: "flex", justifyContent: "flex-end" }}><RowActions row={r} canDelete={canDelete} /></div></td>
             </tr>
           ))}
         </tbody>

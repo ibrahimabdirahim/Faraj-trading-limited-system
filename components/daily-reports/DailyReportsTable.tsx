@@ -25,13 +25,15 @@ export type DailyReportRow = {
 };
 
 export default function DailyReportsTable({
-  rows, branches, canEdit, canDelete, canExport, missing, pendingToday, trashedCount,
+  rows, branches, canCreate, canEdit, canDelete, canExport, canApprove, missing, pendingToday, trashedCount,
 }: {
   rows: DailyReportRow[];
   branches: { id: string; name: string; manager: string }[];
+  canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
   canExport: boolean;
+  canApprove: boolean;
   missing: number;
   pendingToday: number;
   trashedCount: number;
@@ -63,7 +65,7 @@ export default function DailyReportsTable({
             <Icon name="trash" className="ico" size={15} />Trash{trashedCount > 0 ? ` (${trashedCount})` : ""}
           </Link>
           {canExport && <Link href="/reports" className="btn"><Icon name="download" className="ico" size={15} />Export</Link>}
-          <NewReportButton />
+          {canCreate && <NewReportButton />}
         </div>
       </div>
 
@@ -112,7 +114,7 @@ export default function DailyReportsTable({
           <div style={{ margin: "4px auto 16px", maxWidth: 360 }}>
             {rows.length === 0 ? "As branches send their evening WhatsApp reports, enter them here. Each one updates the dashboard, inventory and branch scores automatically." : "Try widening the date range or clearing a filter."}
           </div>
-          {rows.length === 0 ? <NewReportButton label="Enter first report" /> : <button className="btn" onClick={reset}>Reset filters</button>}
+          {rows.length === 0 ? (canCreate && <NewReportButton label="Enter first report" />) : <button className="btn" onClick={reset}>Reset filters</button>}
         </div></div>
       ) : (
         <div className="card table-wrap">
@@ -136,7 +138,7 @@ export default function DailyReportsTable({
                     <td className="t-sub">{r.createdByName}</td>
                     <td>
                       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end", alignItems: "center" }}>
-                        {r.status === "pending" && <ApproveButton id={r.id} name={r.branchName} />}
+                        {r.status === "pending" && canApprove && <ApproveButton id={r.id} name={r.branchName} />}
                         <ReportRowActions row={r} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
                       </div>
                     </td>

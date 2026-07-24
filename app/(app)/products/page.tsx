@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { checkPageAccess } from "@/lib/permissions";
+import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import ToastButton from "@/components/shared/ToastButton";
 import AddProductForm from "@/components/products/AddProductForm";
 import ProductsTable from "@/components/products/ProductsTable";
@@ -17,8 +17,9 @@ function MiniStat({ label, value, color, delta }: { label: string; value: string
 }
 
 export default async function ProductsPage() {
-  const { allowed } = await checkPageAccess("products", "view");
+  const { user, allowed } = await checkPageAccess("products", "view");
   if (!allowed) return <AccessDenied module="Products" />;
+  const canCreateProduct = await hasPermission(user.id, "products", "create");
 
   const products = await prisma.product.findMany({ orderBy: { createdAt: "desc" }, include: { category: true } });
   const categories = await prisma.category.findMany({ orderBy: { name: "asc" } });
@@ -31,7 +32,7 @@ export default async function ProductsPage() {
         <div className="head-actions">
           <ToastButton title="Import Excel" message="Upload your product spreadsheet" label="Import Excel" icon="download" />
           <ToastButton title="Export" message="Download catalogue as Excel" label="Export" icon="upload" />
-          <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />
+          {canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}
         </div>
       </div>
 

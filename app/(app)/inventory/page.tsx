@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { getBranchMetrics } from "@/lib/metrics";
-import { checkPageAccess } from "@/lib/permissions";
+import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { compact, fmt, timeAgo } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import ToastButton from "@/components/shared/ToastButton";
@@ -14,8 +14,9 @@ function MiniStat({ label, value, color, delta }: { label: string; value: string
 }
 
 export default async function InventoryPage() {
-  const { allowed } = await checkPageAccess("inventory", "view");
+  const { user, allowed } = await checkPageAccess("inventory", "view");
   if (!allowed) return <AccessDenied module="Inventory" />;
+  const canCreateReport = await hasPermission(user.id, "daily-reports", "create");
 
   const metrics = await getBranchMetrics();
   const valuations = await prisma.inventoryValuation.findMany({ orderBy: { periodEnding: "desc" } });
@@ -32,7 +33,7 @@ export default async function InventoryPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Inventory</div><div className="page-sub">Warehouse &amp; branch stock · valuations · movement history</div></div>
-        <div className="head-actions"><ToastButton title="Transfer Stock" message="Move stock between locations" label="Transfer Stock" icon="transfer" /><NewReportButton label="Receive Products" /></div>
+        <div className="head-actions"><ToastButton title="Transfer Stock" message="Move stock between locations" label="Transfer Stock" icon="transfer" />{canCreateReport && <NewReportButton label="Receive Products" />}</div>
       </div>
 
       <div className="grid mini-stats">

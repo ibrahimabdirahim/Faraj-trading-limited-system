@@ -8,7 +8,7 @@ import { updateSupplier, deleteSupplier } from "@/app/actions";
 import SupplierDetailModal from "./SupplierDetailModal";
 import type { SupplierBalance } from "@/lib/metrics";
 
-export default function SupplierRowActions({ supplier }: { supplier: SupplierBalance }) {
+export default function SupplierRowActions({ supplier, canEdit, canDelete }: { supplier: SupplierBalance; canEdit: boolean; canDelete: boolean }) {
   const router = useRouter();
   const [view, setView] = useState(false);
   const [edit, setEdit] = useState(false);
@@ -30,8 +30,8 @@ export default function SupplierRowActions({ supplier }: { supplier: SupplierBal
     <>
       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
         <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setView(true)}><Icon name="eye" size={15} /></button>
-        <button className="icon-btn" title="Edit supplier" aria-label="Edit supplier" onClick={() => { setError(null); setEdit(true); }}><Icon name="edit" size={15} /></button>
-        <button className="icon-btn" title="Delete supplier" aria-label="Delete supplier" onClick={() => { setError(null); setConfirmDelete(true); }}><Icon name="trash" size={15} /></button>
+        {canEdit && <button className="icon-btn" title="Edit supplier" aria-label="Edit supplier" onClick={() => { setError(null); setEdit(true); }}><Icon name="edit" size={15} /></button>}
+        {canDelete && <button className="icon-btn" title="Delete supplier" aria-label="Delete supplier" onClick={() => { setError(null); setConfirmDelete(true); }}><Icon name="trash" size={15} /></button>}
       </div>
 
       {view && <SupplierDetailModal supplierId={supplier.id} onClose={() => setView(false)} />}

@@ -1,6 +1,6 @@
 import { getBranchMetrics } from "@/lib/metrics";
 import { prisma } from "@/lib/db";
-import { checkPageAccess } from "@/lib/permissions";
+import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { fmt, compact, fmtDate } from "@/lib/format";
 import { Spark } from "@/components/shared/ChartPrimitives";
 import Icon from "@/components/shared/Icon";
@@ -11,8 +11,12 @@ import AccessDenied from "@/components/shared/AccessDenied";
 export const dynamic = "force-dynamic";
 
 export default async function BranchesPage() {
-  const { allowed } = await checkPageAccess("branches", "view");
+  const { user, allowed } = await checkPageAccess("branches", "view");
   if (!allowed) return <AccessDenied module="Branches" />;
+  const [canEditBranch, canCreateValuation] = await Promise.all([
+    hasPermission(user.id, "branches", "edit"),
+    hasPermission(user.id, "inventory", "create"),
+  ]);
 
   const metrics = await getBranchMetrics();
   const branches = await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } });
@@ -33,7 +37,7 @@ export default async function BranchesPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Branches</div><div className="page-sub">{metrics.length} active locations · ranked by today&apos;s performance score</div></div>
-        <div className="head-actions"><ValuationForm branches={branches} /></div>
+        <div className="head-actions">{canCreateValuation && <ValuationForm branches={branches} />}</div>
       </div>
 
       <div className="grid branch-grid">
@@ -44,7 +48,7 @@ export default async function BranchesPage() {
               <div className="bc-top">
                 <div className="bc-logo" style={{ background: `linear-gradient(140deg,${b.color},color-mix(in srgb,${b.color} 55%,#000))` }}>{initials}</div>
                 <div style={{ flex: 1, minWidth: 0 }}><div className="bc-name">{b.name}</div><div className="bc-mgr">{b.manager}</div></div>
-                <EditBranchForm branch={{ id: b.id, name: b.name, manager: b.manager, color: b.color, type: "branch" }} />
+                {canEditBranch && <EditBranchForm branch={{ id: b.id, name: b.name, manager: b.manager, color: b.color, type: "branch" }} />}
                 <div className="bc-rank">#{b.rank}</div>
               </div>
               <div className="bc-stats">
@@ -73,7 +77,7 @@ export default async function BranchesPage() {
             <Icon name="inventory" className="ico" size={40} stroke={1.5} />
             <div style={{ fontWeight: 620, color: "var(--text)" }}>No valuations entered yet</div>
             <div style={{ margin: "4px auto 14px", maxWidth: 340 }}>Every Friday, record each branch&apos;s stock value in CDF and USD. Month-end adds cash-on-hand and warehouse value.</div>
-            <ValuationForm branches={branches} />
+            {canCreateValuation && <ValuationForm branches={branches} />}
           </div>
         ) : (
           <div className="table-wrap"><table>

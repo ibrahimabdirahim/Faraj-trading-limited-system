@@ -53,9 +53,11 @@ export default async function DailyReportsPage() {
     <DailyReportsTable
       rows={rows}
       branches={branches}
+      canCreate={permissions["daily-reports"].create}
       canEdit={permissions["daily-reports"].edit}
       canDelete={permissions["daily-reports"].delete}
       canExport={canExportReports(user.roleRef?.key)}
+      canApprove={permissions["daily-reports"].approve}
       missing={missing}
       pendingToday={pendingToday}
       trashedCount={trashedCount}

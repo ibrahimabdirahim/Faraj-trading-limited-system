@@ -1,4 +1,4 @@
-import { checkPageAccess } from "@/lib/permissions";
+import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getSuppliersWithBalances } from "@/lib/metrics";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import SuppliersTable from "@/components/suppliers/SuppliersTable";
@@ -8,8 +8,13 @@ import AccessDenied from "@/components/shared/AccessDenied";
 export const dynamic = "force-dynamic";
 
 export default async function SuppliersPage() {
-  const { allowed } = await checkPageAccess("suppliers", "view");
+  const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Suppliers" />;
+  const [canCreate, canEdit, canDelete] = await Promise.all([
+    hasPermission(user.id, "suppliers", "create"),
+    hasPermission(user.id, "suppliers", "edit"),
+    hasPermission(user.id, "suppliers", "delete"),
+  ]);
 
   const suppliers = await getSuppliersWithBalances();
 
@@ -17,10 +22,10 @@ export default async function SuppliersPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Suppliers</div><div className="page-sub">{suppliers.length} supplier{suppliers.length === 1 ? "" : "s"} · purchases, payments &amp; outstanding balances</div></div>
-        <div className="head-actions"><AddSupplierForm /></div>
+        <div className="head-actions">{canCreate && <AddSupplierForm />}</div>
       </div>
       <SupplierTabs />
-      <SuppliersTable suppliers={suppliers} />
+      <SuppliersTable suppliers={suppliers} canCreate={canCreate} canEdit={canEdit} canDelete={canDelete} />
     </>
   );
 }
