@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { prisma } from "./db";
 
 export function startOfToday(): Date {
@@ -30,28 +31,55 @@ function sumExpenses(expenses: { amount: number; currency: string }[]) {
   return { cdf, usd };
 }
 
+// Fetches the most recent InventoryValuation row (just its valueUsd) per branch for a given
+// periodType, in exactly 2 queries total regardless of how many branches there are: one
+// groupBy to find each branch's latest periodEnding, one findMany to fetch the matching rows.
+// Replaces what used to be 1 findFirst call per branch (per period type).
+async function latestValuationUsdByBranch(branchIds: string[], periodType: "weekly" | "monthly"): Promise<Map<string, number | null>> {
+  const latest = await prisma.inventoryValuation.groupBy({
+    by: ["branchId"],
+    where: { branchId: { in: branchIds }, periodType },
+    _max: { periodEnding: true },
+  });
+  const pairs = latest.filter((g): g is typeof g & { branchId: string; _max: { periodEnding: Date } } => !!g.branchId && !!g._max.periodEnding);
+  if (!pairs.length) return new Map();
+  const rows = await prisma.inventoryValuation.findMany({
+    where: { periodType, OR: pairs.map((g) => ({ branchId: g.branchId, periodEnding: g._max.periodEnding })) },
+    select: { branchId: true, valueUsd: true },
+  });
+  return new Map(rows.map((r) => [r.branchId as string, r.valueUsd]));
+}
+
 export async function getBranchMetrics(): Promise<BranchMetric[]> {
   const today = startOfToday();
   const branches = await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" } });
+  const branchIds = branches.map((b) => b.id);
 
-  const metrics: Omit<BranchMetric, "rank" | "score" | "health">[] = [];
-  for (const b of branches) {
-    const report = await prisma.dailyReport.findUnique({ where: { branchId_date: { branchId: b.id, date: today }, deletedAt: null }, include: { expenses: true } });
-    const last = await prisma.dailyReport.findFirst({ where: { branchId: b.id, deletedAt: null }, orderBy: { date: "desc" } });
-    const weekly = await prisma.inventoryValuation.findFirst({ where: { branchId: b.id, periodType: "weekly" }, orderBy: { periodEnding: "desc" } });
-    const monthly = await prisma.inventoryValuation.findFirst({ where: { branchId: b.id, periodType: "monthly" }, orderBy: { periodEnding: "desc" } });
+  // Everything the per-branch loop below needs, fetched in bulk up front (a handful of
+  // queries total) instead of 4 separate round-trips per branch.
+  const [todayReports, lastReportDates, weeklyValByBranch, monthlyValByBranch] = await Promise.all([
+    prisma.dailyReport.findMany({ where: { branchId: { in: branchIds }, date: today, deletedAt: null }, include: { expenses: true } }),
+    prisma.dailyReport.groupBy({ by: ["branchId"], where: { branchId: { in: branchIds }, deletedAt: null }, _max: { date: true } }),
+    latestValuationUsdByBranch(branchIds, "weekly"),
+    latestValuationUsdByBranch(branchIds, "monthly"),
+  ]);
+  const todayReportByBranch = new Map(todayReports.map((r) => [r.branchId, r]));
+  const lastReportDateByBranch = new Map(lastReportDates.map((g) => [g.branchId, g._max.date]));
+
+  const metrics: Omit<BranchMetric, "rank" | "score" | "health">[] = branches.map((b) => {
+    const report = todayReportByBranch.get(b.id);
     const exp = report ? sumExpenses(report.expenses) : { cdf: 0, usd: 0 };
-    metrics.push({
+    return {
       id: b.id, name: b.name, manager: b.manager, color: b.color,
       reportedToday: !!report,
       status: report ? (report.status === "approved" ? "approved" : "pending") : "missing",
       cashCdf: report?.cashCdf ?? 0, cashUsd: report?.cashUsd ?? 0,
       expCdf: exp.cdf, expUsd: exp.usd,
       profitCdf: report ? Math.max(0, (report.cashCdf) - exp.cdf) : 0,
-      lastReport: last?.date ?? null,
-      weeklyValUsd: weekly?.valueUsd ?? null, monthlyValUsd: monthly?.valueUsd ?? null,
-    });
-  }
+      lastReport: lastReportDateByBranch.get(b.id) ?? null,
+      weeklyValUsd: weeklyValByBranch.get(b.id) ?? null, monthlyValUsd: monthlyValByBranch.get(b.id) ?? null,
+    };
+  });
 
   const maxCash = Math.max(1, ...metrics.map((m) => m.cashCdf));
   const scored: BranchMetric[] = metrics.map((m) => {
@@ -76,7 +104,11 @@ export async function getBranchMetrics(): Promise<BranchMetric[]> {
 // the dashboard is a same-day operations view; historical analytics belong in the Reports
 // module (see getBranchComparison below, which stays range-parameterized for that future
 // use, and is called with today's range only from the dashboard).
-export async function getDashboard() {
+//
+// Cached per-request: the dashboard page's Suspense-streamed widgets (cash cards, today's
+// summary, recent activity) each need a different slice of this same bundle and call this
+// independently — cache() means the underlying getBranchMetrics() work still only runs once.
+export const getDashboard = cache(async () => {
   const today = startOfToday();
   const branchMetrics = await getBranchMetrics();
   const submitted = branchMetrics.filter((b) => b.reportedToday).length;
@@ -89,7 +121,19 @@ export async function getDashboard() {
   const activity = await prisma.auditLog.findMany({ where: { createdAt: { gte: today } }, orderBy: { createdAt: "desc" }, take: 30, include: { user: true } });
 
   return { branchMetrics, submitted, totalBranches: branchMetrics.length, totals, activity };
-}
+});
+
+// Cheap, direct counts for the dashboard hero's "Reports Submitted Today" progress bar —
+// deliberately NOT derived from getBranchMetrics()/getDashboard() (which compute a lot more
+// than these two numbers) so the hero can render before the heavier widgets below it resolve.
+export const getSubmittedTodayCount = cache(async (): Promise<number> => {
+  const today = startOfToday();
+  return prisma.dailyReport.count({ where: { date: today, deletedAt: null } });
+});
+
+export const getActiveBranchCount = cache(async (): Promise<number> => {
+  return prisma.branch.count({ where: { type: "branch", active: true } });
+});
 
 export type DateRangePreset = "today" | "week" | "month" | "custom";
 
@@ -124,6 +168,10 @@ export type BranchComparisonRow = {
 
 async function branchRevenueBetween(branchId: string, from: Date, to: Date) {
   const reports = await prisma.dailyReport.findMany({ where: { branchId, date: { gte: from, lt: to }, deletedAt: null }, include: { expenses: true } });
+  return sumRevenueAndExpenses(reports);
+}
+
+function sumRevenueAndExpenses(reports: { cashCdf: number; cashUsd: number; expenses: { amount: number; currency: string }[] }[]) {
   const revenueCdf = reports.reduce((a, r) => a + r.cashCdf, 0);
   const revenueUsd = reports.reduce((a, r) => a + r.cashUsd, 0);
   let expenseCdf = 0, expenseUsd = 0;
@@ -134,32 +182,54 @@ async function branchRevenueBetween(branchId: string, from: Date, to: Date) {
 // Ranked branch performance for a date range — the dashboard always calls this with
 // today's range only (trend is automatically "vs the same-length period immediately
 // before", i.e. vs yesterday when the range is one day).
-export async function getBranchComparison(from: Date, to: Date): Promise<BranchComparisonRow[]> {
+export const getBranchComparison = cache(async (from: Date, to: Date): Promise<BranchComparisonRow[]> => {
   const branches = await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" } });
+  const branchIds = branches.map((b) => b.id);
   const periodLenMs = to.getTime() - from.getTime();
   const prevFrom = new Date(from.getTime() - periodLenMs);
 
-  const rows: BranchComparisonRow[] = [];
-  for (const b of branches) {
-    const cur = await branchRevenueBetween(b.id, from, to);
-    const prev = await branchRevenueBetween(b.id, prevFrom, from);
-    const receipts = await prisma.stockReceipt.findMany({ where: { branchId: b.id, date: { gte: from, lt: to } } });
-    const report = await prisma.dailyReport.findFirst({ where: { branchId: b.id, date: { gte: from, lt: to }, deletedAt: null }, orderBy: { date: "desc" } });
+  // The current and previous comparison windows are adjacent, so one query spanning
+  // [prevFrom, to) covers both — replacing what used to be 2 report queries + 1 receipt
+  // query + 1 "latest report" query PER BRANCH with 2 queries total, regardless of branch count.
+  const [allReports, allReceipts] = await Promise.all([
+    prisma.dailyReport.findMany({ where: { branchId: { in: branchIds }, date: { gte: prevFrom, lt: to }, deletedAt: null }, include: { expenses: true } }),
+    prisma.stockReceipt.findMany({ where: { branchId: { in: branchIds }, date: { gte: from, lt: to } }, select: { branchId: true, productId: true, quantity: true } }),
+  ]);
+
+  const reportsByBranch = new Map<string, typeof allReports>();
+  for (const r of allReports) {
+    const list = reportsByBranch.get(r.branchId);
+    if (list) list.push(r); else reportsByBranch.set(r.branchId, [r]);
+  }
+  const receiptsByBranch = new Map<string, typeof allReceipts>();
+  for (const rc of allReceipts) {
+    const list = receiptsByBranch.get(rc.branchId);
+    if (list) list.push(rc); else receiptsByBranch.set(rc.branchId, [rc]);
+  }
+
+  const rows: BranchComparisonRow[] = branches.map((b) => {
+    const branchReports = reportsByBranch.get(b.id) ?? [];
+    const curReports = branchReports.filter((r) => r.date >= from && r.date < to);
+    const prevReports = branchReports.filter((r) => r.date >= prevFrom && r.date < from);
+    const cur = sumRevenueAndExpenses(curReports);
+    const prev = sumRevenueAndExpenses(prevReports);
+    const branchReceipts = receiptsByBranch.get(b.id) ?? [];
+    const report = curReports.length ? curReports.reduce((latest, r) => (r.date > latest.date ? r : latest)) : null;
 
     const trendPct = prev.revenueCdf ? ((cur.revenueCdf - prev.revenueCdf) / prev.revenueCdf) * 100 : (cur.revenueCdf > 0 ? 100 : 0);
 
-    rows.push({
+    return {
       id: b.id, name: b.name, manager: b.manager, color: b.color, rank: 0,
       revenueCdf: cur.revenueCdf, revenueUsd: cur.revenueUsd,
       expenseCdf: cur.expenseCdf, expenseUsd: cur.expenseUsd,
       profitCdf: Math.max(0, cur.revenueCdf - cur.expenseCdf),
-      productsReceivedQty: receipts.reduce((a, r) => a + r.quantity, 0),
-      productsReceivedCount: new Set(receipts.map((r) => r.productId)).size,
+      productsReceivedQty: branchReceipts.reduce((a, r) => a + r.quantity, 0),
+      productsReceivedCount: new Set(branchReceipts.map((r) => r.productId)).size,
       lastReportStatus: report ? (report.status === "approved" ? "approved" : "pending") : "missing",
       reportCreatedAt: report?.createdAt ?? null,
       trendPct, progressPct: 0, performanceScore: 0, badges: [],
-    });
-  }
+    };
+  });
 
   rows.sort((a, b) => b.revenueCdf - a.revenueCdf);
   rows.forEach((r, i) => (r.rank = i + 1));
@@ -180,26 +250,27 @@ export async function getBranchComparison(from: Date, to: Date): Promise<BranchC
   }
 
   return rows;
-}
+});
 
 export type ProductsReceivedToday = { totalQty: number; productCount: number; deliveries: number };
 
-export async function getProductsReceivedToday(): Promise<ProductsReceivedToday> {
+export const getProductsReceivedToday = cache(async (): Promise<ProductsReceivedToday> => {
   const today = startOfToday();
   const receipts = await prisma.stockReceipt.findMany({
     where: { date: { gte: today, lt: addDays(today, 1) }, OR: [{ reportId: null }, { report: { deletedAt: null } }] },
+    select: { id: true, quantity: true, productId: true, reportId: true },
   });
   return {
     totalQty: receipts.reduce((a, r) => a + r.quantity, 0),
     productCount: new Set(receipts.map((r) => r.productId)).size,
     deliveries: new Set(receipts.map((r) => r.reportId ?? r.id)).size,
   };
-}
+});
 
-export async function getTodayExpenseCount(): Promise<number> {
+export const getTodayExpenseCount = cache(async (): Promise<number> => {
   const today = startOfToday();
   return prisma.expense.count({ where: { report: { date: today, deletedAt: null } } });
-}
+});
 
 // ============================================================================
 // CASH CALCULATION SERVICE — the single, canonical source for every cash figure
@@ -221,13 +292,13 @@ export async function getTodayExpenseCount(): Promise<number> {
 // All-time cash collected across every approved (locked) report on record — the "Overall"
 // half of the dashboard's cash card. Pending/missing reports don't count as collected yet,
 // and soft-deleted reports are excluded like everywhere else.
-export async function getOverallCashCollected(): Promise<{ cashCdf: number; cashUsd: number }> {
+export const getOverallCashCollected = cache(async (): Promise<{ cashCdf: number; cashUsd: number }> => {
   const agg = await prisma.dailyReport.aggregate({
     where: { status: "approved", deletedAt: null },
     _sum: { cashCdf: true, cashUsd: true },
   });
   return { cashCdf: agg._sum.cashCdf ?? 0, cashUsd: agg._sum.cashUsd ?? 0 };
-}
+});
 
 export type BranchDetail = {
   id: string; name: string; manager: string; color: string; notes: string;
@@ -361,11 +432,11 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 // Total supplier payments in a scope — "today" for the dashboard's Today figure, "all" for
 // Overall. Used to deduct from Total Cash Collected when computing Available Cash. Only
 // *approved* payments count — a pending payment hasn't actually left the till yet.
-export async function getSupplierPaymentsTotal(scope: "today" | "all"): Promise<{ cdf: number; usd: number }> {
+export const getSupplierPaymentsTotal = cache(async (scope: "today" | "all"): Promise<{ cdf: number; usd: number }> => {
   const where = { status: "approved", ...(scope === "today" ? { date: startOfToday() } : {}) };
   const rows = await prisma.supplierPayment.findMany({ where, select: { amount: true, currency: true } });
   return sumByCurrency(rows);
-}
+});
 
 // All-time expenses on *approved* reports only — mirrors getOverallCashCollected's
 // approved-only boundary, so Overall Available Cash and Overall Total Cash Collected are

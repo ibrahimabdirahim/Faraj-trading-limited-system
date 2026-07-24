@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { prisma } from "./db";
 
 export type AppSettings = {
@@ -22,7 +23,10 @@ const DEFAULTS: AppSettings = {
   rounding: "100",
 };
 
-export async function getSettings(): Promise<AppSettings> {
+// Memoized per request — the app layout and the page it wraps both need these on almost
+// every request, and the underlying table never changes mid-request, so re-querying it a
+// second time in the same request is pure waste.
+export const getSettings = cache(async (): Promise<AppSettings> => {
   const rows = await prisma.setting.findMany();
   const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
   return {
@@ -35,7 +39,7 @@ export async function getSettings(): Promise<AppSettings> {
     primaryCurrency: (map.primaryCurrency as "CDF" | "USD") ?? DEFAULTS.primaryCurrency,
     rounding: map.rounding ?? DEFAULTS.rounding,
   };
-}
+});
 
 export async function setSetting(key: string, value: string) {
   await prisma.setting.upsert({

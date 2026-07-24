@@ -20,7 +20,12 @@ export async function login(identifier: string, password: string, remember: bool
   identifier = identifier.trim().toLowerCase();
   if (!identifier || !password) return { ok: false, error: "Enter your username or email and password." };
 
-  const user = await prisma.user.findFirst({ where: { OR: [{ email: identifier }, { username: identifier }] } });
+  // Only the columns actually needed to authenticate — the full row (branch/permission
+  // relations, etc.) is fetched later, once, by getCurrentUser() after redirect.
+  const user = await prisma.user.findFirst({
+    where: { OR: [{ email: identifier }, { username: identifier }] },
+    select: { id: true, passwordHash: true, locked: true, active: true, failedLoginAttempts: true },
+  });
   if (!user) {
     await recordAttempt(identifier, null, false, "no_such_user");
     return { ok: false, error: "Incorrect username/email or password." };
@@ -38,18 +43,28 @@ export async function login(identifier: string, password: string, remember: bool
   if (!ok) {
     const attempts = user.failedLoginAttempts + 1;
     const willLock = attempts >= MAX_FAILED_ATTEMPTS;
-    await prisma.user.update({
-      where: { id: user.id },
-      data: willLock
-        ? { failedLoginAttempts: attempts, locked: true, lockedAt: new Date(), lockReason: "Too many failed login attempts" }
-        : { failedLoginAttempts: attempts },
-    });
-    await recordAttempt(identifier, user.id, false, willLock ? "bad_password_locked" : "bad_password");
+    // Independent writes (the failed-attempt counter and the attempt log entry don't depend
+    // on each other) — run them together instead of one after another.
+    await Promise.all([
+      prisma.user.update({
+        where: { id: user.id },
+        data: willLock
+          ? { failedLoginAttempts: attempts, locked: true, lockedAt: new Date(), lockReason: "Too many failed login attempts" }
+          : { failedLoginAttempts: attempts },
+      }),
+      recordAttempt(identifier, user.id, false, willLock ? "bad_password_locked" : "bad_password"),
+    ]);
     return { ok: false, error: willLock ? "Too many failed attempts — this account is now locked. Contact your administrator." : "Incorrect username/email or password." };
   }
 
-  await prisma.user.update({ where: { id: user.id }, data: { failedLoginAttempts: 0, lastLoginAt: new Date() } });
-  await recordAttempt(identifier, user.id, true, "password_ok");
-  await createSession(user.id, remember);
+  // Authenticated. The success-bookkeeping writes (resetting the failed-attempt counter,
+  // logging the attempt, creating the session) are all independent of one another — run them
+  // concurrently so the redirect fires as soon as the slowest one finishes, not after all three
+  // in sequence.
+  await Promise.all([
+    prisma.user.update({ where: { id: user.id }, data: { failedLoginAttempts: 0, lastLoginAt: new Date() } }),
+    recordAttempt(identifier, user.id, true, "password_ok"),
+    createSession(user.id, remember),
+  ]);
   redirect("/");
 }

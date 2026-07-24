@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { randomBytes } from "crypto";
 import { prisma } from "./db";
@@ -9,6 +10,11 @@ const REMEMBER_MAX_AGE = 60 * 60 * 24 * 30; // 30 days, when "remember me" is ch
 // The DB record's hard cap is 30 days regardless of "remember me" — the cookie itself is what
 // differs (see createSession); idle-timeout and explicit logout are the real day-to-day controls.
 const HARD_EXPIRY = 60 * 60 * 24 * 30;
+// getCurrentUser() bumps lastActivityAt on every call to track idle time — but a single page
+// load can call it many times (layout, page, every server action's requirePermission). Only
+// actually writing when it's gone stale by more than this keeps idle-timeout accuracy well
+// within the 4-minute warning / 5-minute logout granularity while skipping most of the writes.
+const ACTIVITY_WRITE_THROTTLE_MS = 60 * 1000;
 
 export async function createSession(userId: string, remember = true) {
   const token = randomBytes(32).toString("hex");
@@ -29,7 +35,10 @@ export async function createSession(userId: string, remember = true) {
   });
 }
 
-export async function getCurrentUser() {
+// Memoized per request (React's cache()) — the layout, the page, and every server action on
+// the same request each call this, and without memoization every one of them would re-run the
+// session+user+role query (and the activity-timestamp write below) from scratch.
+export const getCurrentUser = cache(async () => {
   const jar = await cookies();
   const token = jar.get(COOKIE)?.value;
   if (!token) return null;
@@ -39,15 +48,18 @@ export async function getCurrentUser() {
   });
   if (!session || session.expiresAt < new Date()) return null;
 
-  if (Date.now() - session.lastActivityAt.getTime() > IDLE_LOGOUT_MS) {
+  const idleFor = Date.now() - session.lastActivityAt.getTime();
+  if (idleFor > IDLE_LOGOUT_MS) {
     await prisma.session.delete({ where: { token } });
     jar.delete(COOKIE);
     return null;
   }
 
-  await prisma.session.update({ where: { token }, data: { lastActivityAt: new Date() } });
+  if (idleFor > ACTIVITY_WRITE_THROTTLE_MS) {
+    await prisma.session.update({ where: { token }, data: { lastActivityAt: new Date() } });
+  }
   return session.user;
-}
+});
 
 export async function destroySession() {
   const jar = await cookies();

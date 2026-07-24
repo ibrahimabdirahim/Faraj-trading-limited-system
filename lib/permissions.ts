@@ -8,8 +8,14 @@ import { MODULES, ACTIONS, roleDefaultMap, emptyPermissionMap, type Module, type
 export * from "./permissionTypes";
 
 // Merges the role default with sparse per-user overrides (override always wins). Cached per-request.
+// Only the 3 columns this actually reads are selected — not the full User/Role rows (which
+// includes passwordHash and every other unrelated column) — since the result here is just a
+// derived boolean map, never the raw records.
 export const getEffectivePermissions = cache(async (userId: string): Promise<PermissionMap> => {
-  const user = await prisma.user.findUnique({ where: { id: userId }, include: { roleRef: true, permissions: true } });
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { roleRef: { select: { key: true } }, permissions: { select: { module: true, action: true, allowed: true } } },
+  });
   const map = user?.roleRef ? roleDefaultMap(user.roleRef.key as RoleKey) : emptyPermissionMap();
   for (const p of user?.permissions ?? []) {
     if (MODULES.includes(p.module as Module) && ACTIONS.includes(p.action as Action)) {
