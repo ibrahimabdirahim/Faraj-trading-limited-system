@@ -13,13 +13,24 @@ also on Render — it's faster and doesn't leave Render's network).
 | Setting | Value |
 |---|---|
 | Build command | `npm run build` |
-| Start command | `npm run start` |
+| Start command | `npx prisma migrate deploy --schema=database/prisma/schema.prisma && npm run start` |
 | Pre-deploy / release command | `npx prisma migrate deploy --schema=database/prisma/schema.prisma` |
 | Health check path | `/api/health` |
 | Instance type | Whatever fits your traffic — this app has no special CPU/memory requirements |
 
-If your Render plan doesn't support a separate pre-deploy command, run
-`npm run setup` once manually after the first deploy instead (see step 4).
+Migrations run in **both** places on purpose: `preDeployCommand` is a paid-plan-only Render
+feature, and if it silently isn't active on your plan, the app would otherwise boot against a
+schema the code no longer matches (e.g. a `P2022` "column does not exist" error). Running
+`prisma migrate deploy` again in the start command is a no-op when it already ran in
+`preDeployCommand` — it only ever applies pending migrations, never redoes finished ones.
+
+If a deploy is already failing with `P2022`, the schema is behind right now — don't wait for
+the next deploy to self-heal. Run this once, immediately, from your local machine against
+Render's Postgres **External Database URL** (Render dashboard → your database → Connections):
+
+```bash
+DATABASE_URL="<render-postgres-external-url>" npx prisma migrate deploy --schema=database/prisma/schema.prisma
+```
 
 ## 3. Required environment variables
 

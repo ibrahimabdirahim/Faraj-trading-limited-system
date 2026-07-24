@@ -9,7 +9,11 @@ services:
     runtime: node
     plan: starter
     buildCommand: npm run build
-    startCommand: npm run start
+    # Migrations also run here, not just in preDeployCommand below — some Render plans don't
+    # execute preDeployCommand, which silently leaves the schema behind the code (see
+    # RENDER_DEPLOYMENT.md). prisma migrate deploy is idempotent, so running it again here on
+    # every boot when it already ran in preDeployCommand is a no-op, not a problem.
+    startCommand: npx prisma migrate deploy --schema=database/prisma/schema.prisma && npm run start
     preDeployCommand: npx prisma migrate deploy --schema=database/prisma/schema.prisma
     healthCheckPath: /api/health
     envVars:
