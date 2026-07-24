@@ -4,7 +4,7 @@ import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { setSetting } from "@/lib/settings";
-import { requirePermission, ADMIN_TIER_ROLE_KEYS, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
+import { requirePermission, ADMIN_TIER_ROLE_KEYS, MODULES, ACTIONS, roleDefaultMap, canManageDashboardVisibility, type Module, type Action, type RoleKey } from "@/lib/permissions";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData } from "@/lib/metrics";
 import { revalidatePath } from "next/cache";
 
@@ -260,7 +260,15 @@ export async function createUser(input: UserInput) {
   return { ok: true, id: u.id };
 }
 
-export type UserUpdateInput = { id: string; name: string; email: string; username: string; roleId: string; branchIds: string[]; allBranches: boolean; active: boolean };
+export type UserUpdateInput = {
+  id: string; name: string; email: string; username: string; roleId: string; branchIds: string[]; allBranches: boolean; active: boolean;
+  // Dashboard financial-visibility flags — only ever applied when the caller is Super
+  // Administrator or General Administrator (see canManageDashboardVisibility below); silently
+  // ignored otherwise, so a tampered request from an unauthorized role can't change them.
+  showTotalCashCollected?: boolean;
+  showAvailableCash?: boolean;
+  showSensitiveFinancials?: boolean;
+};
 
 export async function updateUser(input: UserUpdateInput) {
   const admin = await requirePermission("user-management", "edit");
@@ -278,17 +286,31 @@ export async function updateUser(input: UserUpdateInput) {
 
   const allBranches = ADMIN_TIER_ROLE_KEYS.includes(role.key as RoleKey) || input.allBranches;
   await prisma.userBranch.deleteMany({ where: { userId: input.id } });
+
+  // Hard rule, independent of the "user-management" edit permission: only Super Administrator
+  // and General Administrator may change another user's dashboard visibility flags. A Super
+  // Administrator target always keeps full visibility, regardless of what was submitted.
+  const canSetVisibility = canManageDashboardVisibility(admin.roleRef?.key);
+  const isTargetSuperAdmin = role.key === "super_admin";
+  const visibilityData = canSetVisibility ? {
+    showTotalCashCollected: isTargetSuperAdmin ? true : (input.showTotalCashCollected ?? true),
+    showAvailableCash: isTargetSuperAdmin ? true : (input.showAvailableCash ?? true),
+    showSensitiveFinancials: isTargetSuperAdmin ? true : (input.showSensitiveFinancials ?? true),
+  } : {};
+
   const u = await prisma.user.update({
     where: { id: input.id },
     data: {
       name: input.name.trim(), email, username, roleId: role.id, active: input.active, allBranches,
       branches: allBranches ? undefined : { create: input.branchIds.map((branchId) => ({ branchId })) },
+      ...visibilityData,
     },
   });
   if (!input.active) await prisma.session.deleteMany({ where: { userId: input.id } });
   await audit(admin.id, "update", "User", `${u.name} (${role.name})`, u.id);
   revalidatePath("/users");
   revalidatePath("/settings");
+  revalidatePath("/");
   return { ok: true, id: u.id };
 }
 

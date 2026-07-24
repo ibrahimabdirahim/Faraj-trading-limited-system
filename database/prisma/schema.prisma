@@ -36,6 +36,14 @@ model User {
   failedLoginAttempts Int             @default(0)
   lastLoginAt         DateTime?
   loginAttempts       LoginAttempt[]
+
+  // Per-user dashboard visibility controls (set only by Super Administrator / General
+  // Administrator, see requirePermission checks around updateUser) — hides sensitive cash
+  // figures from this user's own dashboard. Super Administrator always renders as if all
+  // three were true, regardless of what's stored here (see app/(app)/page.tsx).
+  showTotalCashCollected  Boolean @default(true)
+  showAvailableCash       Boolean @default(true)
+  showSensitiveFinancials Boolean @default(true)
   reportsCreated      DailyReport[] @relation("ReportCreatedBy")
   reportsDeleted      DailyReport[] @relation("ReportDeletedBy")
   goodsReceiptsCreated GoodsReceipt[]

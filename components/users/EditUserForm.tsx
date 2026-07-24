@@ -10,9 +10,10 @@ import BranchAssignmentField, { type BranchAssignmentValue } from "@/components/
 export type EditableUser = {
   id: string; name: string; email: string; username: string; active: boolean; roleId: string | null;
   allBranches: boolean; branchIds: string[];
+  showTotalCashCollected: boolean; showAvailableCash: boolean; showSensitiveFinancials: boolean;
 };
 
-export default function EditUserForm({ user, branches, roles }: { user: EditableUser; branches: { id: string; name: string }[]; roles: { id: string; key: string; name: string }[] }) {
+export default function EditUserForm({ user, branches, roles, canManageVisibility }: { user: EditableUser; branches: { id: string; name: string }[]; roles: { id: string; key: string; name: string }[]; canManageVisibility: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -22,14 +23,23 @@ export default function EditUserForm({ user, branches, roles }: { user: Editable
     mode: user.allBranches ? "all" : user.branchIds.length > 1 ? "multiple" : "one",
     branchIds: user.branchIds,
   });
+  const [visibility, setVisibility] = useState({
+    showTotalCashCollected: user.showTotalCashCollected,
+    showAvailableCash: user.showAvailableCash,
+    showSensitiveFinancials: user.showSensitiveFinancials,
+  });
   const set = (k: string, v: string) => setF((p) => ({ ...p, [k]: v }));
   const selectedRole = roles.find((r) => r.id === f.roleId);
   const isAdminTier = (ADMIN_TIER_ROLE_KEYS as string[]).includes(selectedRole?.key ?? "");
+  const isTargetSuperAdmin = selectedRole?.key === "super_admin";
 
   async function save() {
     setSaving(true);
     setError(null);
-    const res = await updateUser({ id: user.id, name: f.name, email: f.email, username: f.username, roleId: f.roleId, branchIds: assignment.branchIds, allBranches: assignment.mode === "all", active: f.active });
+    const res = await updateUser({
+      id: user.id, name: f.name, email: f.email, username: f.username, roleId: f.roleId, branchIds: assignment.branchIds, allBranches: assignment.mode === "all", active: f.active,
+      ...(canManageVisibility ? visibility : {}),
+    });
     setSaving(false);
     if (res.ok) { setOpen(false); toast("User updated", f.name); router.refresh(); }
     else setError(res.error ?? "Could not update user.");
@@ -59,6 +69,34 @@ export default function EditUserForm({ user, branches, roles }: { user: Editable
                 <input type="checkbox" checked={f.active} onChange={(e) => setF((p) => ({ ...p, active: e.target.checked }))} />
                 Account active
               </label>
+
+              {canManageVisibility && (
+                <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
+                  <label className="field-label">Dashboard visibility</label>
+                  <p style={{ fontSize: 12, color: "var(--muted)", margin: "2px 0 10px" }}>
+                    Controls which financial cards this user sees on their own dashboard. Only Super Administrator and General Administrator can change this.
+                  </p>
+                  {isTargetSuperAdmin ? (
+                    <p style={{ fontSize: 12.5, color: "var(--muted)" }}>Super Administrators always have full dashboard visibility.</p>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                        <input type="checkbox" checked={visibility.showTotalCashCollected} onChange={(e) => setVisibility((p) => ({ ...p, showTotalCashCollected: e.target.checked }))} />
+                        Show Total Cash Collected
+                      </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                        <input type="checkbox" checked={visibility.showAvailableCash} onChange={(e) => setVisibility((p) => ({ ...p, showAvailableCash: e.target.checked }))} />
+                        Show Available Cash
+                      </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                        <input type="checkbox" checked={visibility.showSensitiveFinancials} onChange={(e) => setVisibility((p) => ({ ...p, showSensitiveFinancials: e.target.checked }))} />
+                        Show sensitive financial information (branch ranking, profits, expense &amp; supplier payment totals)
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
             <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || !f.name.trim() || !f.email.trim() || !f.username.trim()} onClick={save}>{saving ? "Saving…" : "Save changes"}</button></div>

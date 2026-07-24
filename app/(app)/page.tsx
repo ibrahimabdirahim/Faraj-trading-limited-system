@@ -32,6 +32,14 @@ export default async function DashboardPage() {
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const dateLabel = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
+  // Super Administrator always sees every financial card, regardless of what's stored on
+  // their own user record (see lib/permissionTypes.ts and the Edit User visibility toggles).
+  const isSuperAdmin = user.roleRef.key === "super_admin";
+  const showTotalCashCollected = isSuperAdmin || user.showTotalCashCollected;
+  const showAvailableCash = isSuperAdmin || user.showAvailableCash;
+  const showSensitiveFinancials = isSuperAdmin || user.showSensitiveFinancials;
+  const showCashStack = showTotalCashCollected || showAvailableCash;
+
   return (
     <>
       <DashboardHero
@@ -40,19 +48,23 @@ export default async function DashboardPage() {
         submitted={submitted} totalBranches={totalBranches}
       />
 
-      <div className="cash-rank-row" style={{ marginTop: 16 }}>
-        <div className="cash-hero-stack">
-          <TotalCashHeroCard todayCdf={totals.cashCdf} todayUsd={totals.cashUsd} overallCdf={overall.cashCdf} overallUsd={overall.cashUsd} />
-          <AvailableCashCard cdf={availableCash.cdf} usd={availableCash.usd} />
+      {(showCashStack || showSensitiveFinancials) && (
+        <div className="cash-rank-row" style={{ marginTop: 16 }}>
+          {showCashStack && (
+            <div className="cash-hero-stack">
+              {showTotalCashCollected && <TotalCashHeroCard todayCdf={totals.cashCdf} todayUsd={totals.cashUsd} overallCdf={overall.cashCdf} overallUsd={overall.cashUsd} />}
+              {showAvailableCash && <AvailableCashCard cdf={availableCash.cdf} usd={availableCash.usd} />}
+            </div>
+          )}
+          {showSensitiveFinancials && <BranchRankingPanel rows={comparisonRows} />}
         </div>
-        <BranchRankingPanel rows={comparisonRows} />
-      </div>
+      )}
 
       <div style={{ fontSize: 13.5, fontWeight: 630, margin: "2px 0 8px" }}>Quick Actions</div>
       <QuickActionsGrid />
 
       <div style={{ fontSize: 13.5, fontWeight: 630, margin: "2px 0 8px" }}>Today&apos;s Summary</div>
-      <TodaySummaryGrid submitted={submitted} totalBranches={totalBranches} totals={totals} expenseCount={expenseCount} productsReceived={productsReceived} supplierPayments={todaySupplierPayments} />
+      <TodaySummaryGrid submitted={submitted} totalBranches={totalBranches} totals={totals} expenseCount={expenseCount} productsReceived={productsReceived} supplierPayments={todaySupplierPayments} showSensitiveFinancials={showSensitiveFinancials} />
 
       <div className="card">
         <div className="card-head"><div><h3>Recent Activity</h3><div className="sub">Today only</div></div></div>

@@ -13,10 +13,11 @@ export type UserRow = {
   roleId: string; roleKey: string; roleName: string; allBranches: boolean; branchIds: string[]; branchNames: string[];
   createdAt: Date; lastLoginAt: Date | null;
   effective: PermissionMap; roleDefaults: PermissionMap;
+  showTotalCashCollected: boolean; showAvailableCash: boolean; showSensitiveFinancials: boolean;
 };
 
-export default function UsersTable({ users, roles, branches, currentUserId }: {
-  users: UserRow[]; roles: { id: string; key: string; name: string }[]; branches: { id: string; name: string }[]; currentUserId: string;
+export default function UsersTable({ users, roles, branches, currentUserId, canManageVisibility }: {
+  users: UserRow[]; roles: { id: string; key: string; name: string }[]; branches: { id: string; name: string }[]; currentUserId: string; canManageVisibility: boolean;
 }) {
   const [q, setQ] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
@@ -70,7 +71,10 @@ export default function UsersTable({ users, roles, branches, currentUserId }: {
                 id: u.id, name: u.name, email: u.email, roleName: u.roleName, status: statusClass as UserDetail["status"],
                 statusLabel, branchLabel, createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, lockReason: u.lockReason,
               };
-              const editable: EditableUser = { id: u.id, name: u.name, email: u.email, username: u.username, active: u.active, roleId: u.roleId, allBranches: u.allBranches, branchIds: u.branchIds };
+              const editable: EditableUser = {
+                id: u.id, name: u.name, email: u.email, username: u.username, active: u.active, roleId: u.roleId, allBranches: u.allBranches, branchIds: u.branchIds,
+                showTotalCashCollected: u.showTotalCashCollected, showAvailableCash: u.showAvailableCash, showSensitiveFinancials: u.showSensitiveFinancials,
+              };
               return (
                 <tr key={u.id}>
                   <td className="t-name">{u.name}</td>
@@ -82,7 +86,7 @@ export default function UsersTable({ users, roles, branches, currentUserId }: {
                   <td>
                     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
                       <UserDetailModal user={detail} />
-                      <EditUserForm user={editable} branches={branches} roles={roles} />
+                      <EditUserForm user={editable} branches={branches} roles={roles} canManageVisibility={canManageVisibility} />
                       <PermissionMatrixForm userId={u.id} userName={u.name} roleDefaults={u.roleDefaults} effective={u.effective} />
                       <UserRowActions userId={u.id} userName={u.name} locked={u.locked} active={u.active} isSelf={u.id === currentUserId} />
                     </div>
