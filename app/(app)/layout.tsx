@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { getCurrentUser } from "@/lib/session";
+import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { getEffectivePermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/db";
@@ -11,17 +11,29 @@ import ReportWizard from "@/components/daily-reports/ReportWizard";
 import IdleTimeoutMonitor from "@/components/shared/IdleTimeoutMonitor";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
-  // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts).
-  const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  // This layout wraps every authenticated page, so it's the first thing to run on every
+  // request — if the database is unreachable, this is where that surfaces, before any
+  // individual page's own checkPageAccess ever gets a chance to. Recovering here (rather than
+  // letting a raw Prisma error propagate into Next's default error page) sends users to
+  // /login instead of a crash.
+  let user, settings, permissions, branches, pending;
+  try {
+    // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts).
+    user = await getCurrentUser();
+    if (!user) redirect("/login");
 
-  const settings = await getSettings();
-  const permissions = await getEffectivePermissions(user.id);
-  const branches = await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } });
+    settings = await getSettings();
+    permissions = await getEffectivePermissions(user.id);
+    branches = await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } });
 
-  const today = startOfToday();
-  const reportsToday = await prisma.dailyReport.count({ where: { date: today, deletedAt: null } });
-  const pending = Math.max(0, branches.length - reportsToday);
+    const today = startOfToday();
+    const reportsToday = await prisma.dailyReport.count({ where: { date: today, deletedAt: null } });
+    pending = Math.max(0, branches.length - reportsToday);
+  } catch (err) {
+    if (!isDatabaseConnectionError(err)) throw err;
+    await destroySession();
+    redirect("/login");
+  }
 
   return (
     <div className="app">

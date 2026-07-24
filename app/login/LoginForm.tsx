@@ -3,7 +3,7 @@ import { useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { login } from "./actions";
 
-export default function LoginForm() {
+export default function LoginForm({ notice }: { notice?: string }) {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -23,6 +23,7 @@ export default function LoginForm() {
 
   return (
     <form onSubmit={handleSubmit} className="login2-form" noValidate>
+      {!error && notice && <div className="login2-notice" role="status">{notice}</div>}
       {error && <div className="login2-err" role="alert">{error}</div>}
       <div className="login2-field">
         <label htmlFor="identifier">Username or Email</label>

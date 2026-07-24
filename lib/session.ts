@@ -2,6 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { randomBytes } from "crypto";
+import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { IDLE_LOGOUT_MS } from "./idleTimeout";
 
@@ -15,6 +16,22 @@ const HARD_EXPIRY = 60 * 60 * 24 * 30;
 // actually writing when it's gone stale by more than this keeps idle-timeout accuracy well
 // within the 4-minute warning / 5-minute logout granularity while skipping most of the writes.
 const ACTIVITY_WRITE_THROTTLE_MS = 60 * 1000;
+
+// Next.js only allows cookies() to be mutated from a Server Action, Route Handler, or
+// Middleware — not from a plain page's Server Component render. getCurrentUser() is called
+// from all of those contexts (every layout, every page, every action), so its cookie-clearing
+// (on idle-expiry/lock/deactivate) can't unconditionally call jar.delete() — that throws
+// "Cookies can only be modified in a Server Action or Route Handler" when called from a plain
+// page render. The database-side invalidation (the session row is deleted first, separately)
+// is what actually matters for security; a stale cookie left behind in that context is
+// harmless — the very next request finds no matching row and is rejected anyway.
+async function clearSessionCookie(jar: Awaited<ReturnType<typeof cookies>>) {
+  try {
+    jar.delete(COOKIE);
+  } catch {
+    // See above — not fatal, just means we're in a page-render context that can't do this.
+  }
+}
 
 export async function createSession(userId: string, remember = true) {
   const token = randomBytes(32).toString("hex");
@@ -46,12 +63,25 @@ export const getCurrentUser = cache(async () => {
     where: { token },
     include: { user: { include: { roleRef: true } } },
   });
-  if (!session || session.expiresAt < new Date()) return null;
+  // No matching row (already deleted/never existed) or hard-expired — either way, this token
+  // is dead. Clearing the cookie here (not just in the idle-timeout/lock branches below)
+  // matters a lot once proxy.ts is in the picture: it fast-paths on cookie *presence* alone,
+  // so a stale cookie left behind here would otherwise make every request look
+  // "authenticated" to the proxy while every page keeps redirecting to /login — a loop.
+  if (!session) {
+    await clearSessionCookie(jar);
+    return null;
+  }
+  if (session.expiresAt < new Date()) {
+    await prisma.session.delete({ where: { token } });
+    await clearSessionCookie(jar);
+    return null;
+  }
 
   const idleFor = Date.now() - session.lastActivityAt.getTime();
   if (idleFor > IDLE_LOGOUT_MS) {
     await prisma.session.delete({ where: { token } });
-    jar.delete(COOKIE);
+    await clearSessionCookie(jar);
     return null;
   }
 
@@ -63,7 +93,7 @@ export const getCurrentUser = cache(async () => {
   // could keep using those until their session separately expired.
   if (!session.user.active || session.user.locked) {
     await prisma.session.delete({ where: { token } });
-    jar.delete(COOKIE);
+    await clearSessionCookie(jar);
     return null;
   }
 
@@ -76,8 +106,34 @@ export const getCurrentUser = cache(async () => {
 export async function destroySession() {
   const jar = await cookies();
   const token = jar.get(COOKIE)?.value;
+  // Clear the cookie first — that's what actually logs the browser out, and doesn't depend on
+  // the database being reachable. The DB delete below is best-effort cleanup: if the database
+  // is unreachable, the user is still signed out locally, which is what matters; the orphaned
+  // row (if any) expires on its own.
+  await clearSessionCookie(jar);
   if (token) {
-    await prisma.session.deleteMany({ where: { token } });
-    jar.delete(COOKIE);
+    try {
+      await prisma.session.deleteMany({ where: { token } });
+    } catch {
+      // See above — swallow, the cookie is already gone.
+    }
   }
+}
+
+// Prisma's connection-family errors — the database is unreachable, refused the connection, or
+// timed out, as opposed to a normal query failing for an application reason. Distinguished from
+// other errors because these are the ones where "sign the user out and send them to a safe,
+// reachable page" makes sense — the alternative is a raw, unrecoverable crash.
+export function isDatabaseConnectionError(err: unknown): boolean {
+  if (err instanceof Prisma.PrismaClientInitializationError) return true;
+  if (err instanceof Prisma.PrismaClientRustPanicError) return true;
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    // P1001 can't reach server, P1002 timed out, P1008 operation timed out, P1009 database
+    // exists but unreachable state, P1010 access denied, P1017 server closed the connection,
+    // P2024 timed out fetching a connection from the pool (this is the one that actually fires
+    // when Postgres stops responding but the TCP socket is still open — the pool can't get a
+    // working connection, not a P1xxx "can't connect at all" error).
+    return ["P1001", "P1002", "P1008", "P1009", "P1010", "P1017", "P2024"].includes(err.code);
+  }
+  return false;
 }

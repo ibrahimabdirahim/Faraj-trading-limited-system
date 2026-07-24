@@ -2,7 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { redirect } from "next/navigation";
 import { prisma } from "./db";
-import { getCurrentUser } from "./session";
+import { getCurrentUser, destroySession, isDatabaseConnectionError } from "./session";
 import { MODULES, ACTIONS, roleDefaultMap, emptyPermissionMap, type Module, type Action, type RoleKey, type PermissionMap } from "./permissionTypes";
 
 export * from "./permissionTypes";
@@ -30,15 +30,34 @@ export async function hasPermission(userId: string, module: Module, action: Acti
   return map[module][action];
 }
 
-// Drop-in replacement for the old requireUser(): throws if not logged in (getCurrentUser()
-// already returns null for a locked/inactive account — see lib/session.ts — so that's covered
-// without re-checking here), or if the effective permission is missing. Returns the User on success.
+// If the database itself is unreachable, there's nothing left to check — sign the user out
+// (best-effort; see destroySession) and send them to the one page that's always safe to land
+// on, instead of letting a raw Prisma error surface all the way to the caller as a crash.
+// Anything else (including Next's own redirect()/notFound() signals, which work by throwing)
+// is rethrown unchanged.
+async function recoverOrRethrow(err: unknown): Promise<never> {
+  if (isDatabaseConnectionError(err)) {
+    await destroySession();
+    redirect("/login");
+  }
+  throw err;
+}
+
+// Drop-in replacement for the old requireUser(): redirects to /login if not authenticated
+// (getCurrentUser() already returns null for a locked/inactive account — see lib/session.ts —
+// so that's covered without re-checking here), or throws if the effective permission is
+// missing (a normal, expected rejection — not a reason to sign the user out). Returns the User
+// on success.
 export async function requirePermission(module: Module, action: Action) {
-  const user = await getCurrentUser();
-  if (!user) throw new Error("Not authenticated");
-  const allowed = await hasPermission(user.id, module, action);
-  if (!allowed) throw new Error("You do not have permission to do this.");
-  return user;
+  try {
+    const user = await getCurrentUser();
+    if (!user) redirect("/login");
+    const allowed = await hasPermission(user.id, module, action);
+    if (!allowed) throw new Error("You do not have permission to do this.");
+    return user;
+  } catch (err) {
+    return recoverOrRethrow(err);
+  }
 }
 
 // For server component pages (not server actions) — redirects to /login if not authenticated
@@ -46,8 +65,12 @@ export async function requirePermission(module: Module, action: Action) {
 // effective permission for the given module/action so the page can render its own Access
 // Denied state instead of throwing into Next's generic error boundary.
 export async function checkPageAccess(module: Module, action: Action = "view") {
-  const user = await getCurrentUser();
-  if (!user) redirect("/login");
-  const allowed = await hasPermission(user.id, module, action);
-  return { user, allowed };
+  try {
+    const user = await getCurrentUser();
+    if (!user) redirect("/login");
+    const allowed = await hasPermission(user.id, module, action);
+    return { user, allowed };
+  } catch (err) {
+    return recoverOrRethrow(err);
+  }
 }

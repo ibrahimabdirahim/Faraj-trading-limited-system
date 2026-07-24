@@ -1,6 +1,6 @@
 import { Inter } from "next/font/google";
 import { redirect } from "next/navigation";
-import { getCurrentUser } from "@/lib/session";
+import { getCurrentUser, isDatabaseConnectionError } from "@/lib/session";
 import Icon from "@/components/shared/Icon";
 import LoginForm from "./LoginForm";
 import pkg from "../../package.json";
@@ -13,10 +13,26 @@ const FEATURES = [
   { icon: "chart", label: "Reports & Analytics" },
 ] as const;
 
-export default async function LoginPage() {
-  const user = await getCurrentUser();
-  if (user) redirect("/");
+const REASON_NOTICES: Record<string, string> = {
+  expired: "Your session has expired. Please log in again.",
+  idle: "You were signed out due to inactivity. Please log in again.",
+};
+
+export default async function LoginPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  try {
+    const user = await getCurrentUser();
+    if (user) redirect("/");
+  } catch (err) {
+    // If the database is unreachable, there's no way to know if there's a valid session —
+    // fall through and show the login form anyway. It's the one page that must always be
+    // reachable; the login attempt itself fails gracefully (see ./actions.ts) if the
+    // database is still down.
+    if (!isDatabaseConnectionError(err)) throw err;
+  }
   const year = new Date().getFullYear();
+  const sp = await searchParams;
+  const reason = typeof sp.reason === "string" ? sp.reason : undefined;
+  const notice = reason ? REASON_NOTICES[reason] : undefined;
 
   return (
     <div className={`login2-shell ${inter.variable}`}>
@@ -25,7 +41,7 @@ export default async function LoginPage() {
           <div className="login2-card">
             <h1 className="login2-welcome">Welcome Back</h1>
             <p className="login2-welcome-sub">Sign in to continue to Faraj OS</p>
-            <LoginForm />
+            <LoginForm notice={notice} />
           </div>
 
           <footer className="login2-footer">

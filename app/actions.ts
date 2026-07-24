@@ -2,17 +2,28 @@
 import { randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
-import { getCurrentUser } from "@/lib/session";
+import { redirect } from "next/navigation";
+import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
 import { setSetting } from "@/lib/settings";
 import { requirePermission, ADMIN_TIER_ROLE_KEYS, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData } from "@/lib/metrics";
 import { revalidatePath } from "next/cache";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
-// so a lock takes effect immediately here too, without needing a separate check.
+// so a lock takes effect immediately here too, without needing a separate check. Redirects
+// (rather than throws) when not authenticated, and also recovers gracefully if the database
+// itself is unreachable — both cases sign the user out and send them to /login instead of
+// leaving a server action's rejected promise unhandled on the client.
 async function requireUser() {
-  const user = await getCurrentUser();
-  if (!user) throw new Error("Not authenticated");
+  let user;
+  try {
+    user = await getCurrentUser();
+  } catch (err) {
+    if (!isDatabaseConnectionError(err)) throw err;
+    await destroySession();
+    redirect("/login");
+  }
+  if (!user) redirect("/login");
   return user;
 }
 
