@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Icon from "@/components/shared/Icon";
+import { logout } from "@/app/actions";
 import type { PermissionMap, Module } from "@/lib/permissionTypes";
 
 const NAV: { group: string; items: { href: string; label: string; icon: string; module: Module; badgeKey?: string }[] }[] = [
@@ -65,7 +66,7 @@ export default function Sidebar({ userName, role, pending, companyName, companyL
             <div className="admin-role">{role}</div>
           </div>
         </div>
-        <form action="/api/logout" method="post">
+        <form action={logout}>
           <button className="icon-btn" title="Sign out" aria-label="Sign out" type="submit"><Icon name="logout" size={17} /></button>
         </form>
       </div>

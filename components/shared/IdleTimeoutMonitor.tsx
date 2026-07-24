@@ -1,15 +1,17 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/shared/Icon";
-import { touchSession } from "@/app/actions";
+import { touchSession, logoutWithReason } from "@/app/actions";
 import { IDLE_WARNING_MS, IDLE_LOGOUT_MS } from "@/lib/idleTimeout";
 
 const ACTIVITY_EVENTS = ["mousemove", "keydown", "click", "scroll", "touchstart"] as const;
 const SERVER_TOUCH_MIN_INTERVAL_MS = 60 * 1000;
 
+// logoutWithReason() ends in redirect(), which navigates the browser itself — no separate
+// window.location.href needed (and no fetch()-then-navigate gap where the fetch could fail
+// independently of the actual sign-out).
 async function signOut(reason: string) {
-  await fetch("/api/logout", { method: "POST" });
-  window.location.href = `/login?reason=${reason}`;
+  await logoutWithReason(reason);
 }
 
 export default function IdleTimeoutMonitor() {

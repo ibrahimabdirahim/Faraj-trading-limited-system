@@ -49,6 +49,24 @@ export async function touchSession() {
   return { ok: !!user };
 }
 
+// Used directly as the Sidebar's logout form action. Deliberately a Server Action (redirect()
+// from next/navigation) rather than a Route Handler building its own absolute URL — behind a
+// reverse proxy (e.g. Render), reconstructing a redirect target from the request's own URL can
+// resolve to the proxy's internal host/port instead of the public one, sending the browser to
+// an unreachable address. redirect() has no such problem: it's a framework-level navigation
+// signal, never an absolute URL the server has to guess at.
+export async function logout() {
+  await destroySession();
+  redirect("/login");
+}
+
+// Same as logout(), but for the idle-timeout flow, which needs to tell the login page why the
+// user landed there (see app/login/page.tsx's reason= handling).
+export async function logoutWithReason(reason: string) {
+  await destroySession();
+  redirect(`/login?reason=${encodeURIComponent(reason)}`);
+}
+
 export type ReportInput = {
   branchId: string;
   date: string; // yyyy-mm-dd

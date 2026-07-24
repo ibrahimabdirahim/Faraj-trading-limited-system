@@ -27,9 +27,20 @@ export function proxy(request: NextRequest) {
   const hasSessionCookie = !!request.cookies.get(SESSION_COOKIE)?.value;
   const isPublicPath = PUBLIC_PATHS.has(pathname);
 
-  const response = (!isPublicPath && !hasSessionCookie)
-    ? NextResponse.redirect(new URL("/login", request.url))
-    : NextResponse.next();
+  let response: NextResponse;
+  if (!isPublicPath && !hasSessionCookie) {
+    // Built from x-forwarded-host/x-forwarded-proto explicitly, not request.url/request.nextUrl
+    // — verified those do NOT pick up forwarded headers on their own here, so behind a reverse
+    // proxy (e.g. Render) they resolve to the proxy's internal host/port instead of the public
+    // one, sending the browser to an unreachable "localhost:<internal-port>/login" (this was a
+    // real, confirmed bug — see app/api/logout/route.ts's comment for the same issue found via
+    // the logout flow).
+    const proto = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", "");
+    const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? request.nextUrl.host;
+    response = NextResponse.redirect(`${proto}://${host}/login`);
+  } else {
+    response = NextResponse.next();
+  }
 
   // Every response that reaches here is either the login page or an authenticated page —
   // neither should ever be served from the browser's back/forward cache, so logging out (or a
