@@ -9,6 +9,7 @@
   --crit:#DC2626; --crit-soft:#FBE7E7;
   --cdf:#7C5CE0; --cdf-soft:#EEE9FB;
   --usd:#0E7C6B; --usd-soft:#E2F1ED;
+  --info:#1478B4; --info-soft:#E4F1F8;
   /* Faraj Trading Ltd. logo palette — green-to-blue wordmark ring, silver accent band.
      Fixed brand constants (not theme-dependent) used by the dashboard hero/branding. */
   --faraj-green:#12A454; --faraj-green-deep:#0A6B3C;
@@ -29,6 +30,7 @@
     --good:#22D3A0; --good-soft:#0F2A24; --warn:#FBBF24; --warn-soft:#2A2110;
     --crit:#F87171; --crit-soft:#2A1414; --cdf:#A78BFA; --cdf-soft:#1C1830;
     --usd:#22D3A0; --usd-soft:#0F2A24;
+    --info:#5EB3E8; --info-soft:#132A3D;
     --shadow:0 1px 2px rgba(0,0,0,.45), 0 8px 28px -10px rgba(0,0,0,.6);
     --shadow-lg:0 16px 60px -14px rgba(0,0,0,.75);
   }
@@ -41,6 +43,7 @@
   --good:#22D3A0; --good-soft:#0F2A24; --warn:#FBBF24; --warn-soft:#2A2110;
   --crit:#F87171; --crit-soft:#2A1414; --cdf:#A78BFA; --cdf-soft:#1C1830;
   --usd:#22D3A0; --usd-soft:#0F2A24;
+  --info:#5EB3E8; --info-soft:#132A3D;
   --shadow:0 1px 2px rgba(0,0,0,.45), 0 8px 28px -10px rgba(0,0,0,.6);
   --shadow-lg:0 16px 60px -14px rgba(0,0,0,.75);
 }
@@ -52,6 +55,7 @@
   --good:#16A34A; --good-soft:#E6F5EC; --warn:#C77300; --warn-soft:#FBF0DE;
   --crit:#DC2626; --crit-soft:#FBE7E7; --cdf:#7C5CE0; --cdf-soft:#EEE9FB;
   --usd:#0E7C6B; --usd-soft:#E2F1ED;
+  --info:#1478B4; --info-soft:#E4F1F8;
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0}
@@ -526,7 +530,7 @@ tbody tr:hover{background:var(--surface-2)}
 .dash-greet-sub{font-size:13.5px;color:var(--muted);margin-top:4px}
 .dash-greet-reports{margin-left:auto;display:flex;gap:12px;align-items:center;
   background:var(--surface);border:1px solid var(--border);
-  border-radius:var(--r);padding:13px 18px;min-width:210px;box-shadow:var(--shadow)}
+  border-radius:var(--r);padding:14px 16px;min-width:210px;box-shadow:var(--shadow)}
 .dash-greet-reports-ico{width:32px;height:32px;border-radius:9px;flex:none;display:grid;place-items:center;
   background:var(--brand-soft);color:var(--brand)}
 .dash-greet-reports-label{font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
@@ -537,43 +541,16 @@ tbody tr:hover{background:var(--surface-2)}
 .dash-greet-reports-sub{font-size:10.5px;color:var(--muted);margin-top:4px}
 @media (max-width:640px){ .dash-greet-title{font-size:20px} .dash-greet-reports{margin-left:0;width:100%} }
 
-/* ---- Total Cash / Available Cash hero cards — compact, stacked beside Branch Ranking ---- */
-.cash-hero{position:relative;overflow:hidden;border-radius:var(--r-lg);padding:20px 22px;
-  background:linear-gradient(115deg,var(--faraj-blue-deep) 0%,var(--faraj-blue) 48%,var(--faraj-green) 100%);
-  color:#fff;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;justify-content:center;
-  transition:transform .2s ease,box-shadow .2s ease}
-.cash-hero:hover{transform:translateY(-3px)}
-.cash-hero-available{background:linear-gradient(115deg,var(--faraj-green-deep) 0%,var(--faraj-green) 48%,var(--faraj-blue) 100%)}
-.cash-hero-head{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;letter-spacing:.02em;
-  opacity:.95;position:relative;z-index:1;margin-bottom:14px}
-.cash-hero-section{position:relative;z-index:1}
-.cash-hero-section+.cash-hero-section{margin-top:14px;padding-top:14px;border-top:1px solid rgba(255,255,255,.22)}
-.cash-hero-label{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;opacity:.85}
-.cash-hero-grid{display:flex;gap:24px;margin-top:10px;flex-wrap:wrap}
-.cash-hero-col{display:flex;align-items:center;gap:11px}
-.cash-hero-ico{width:38px;height:38px;border-radius:11px;background:rgba(255,255,255,.16);display:grid;place-items:center;flex:none}
-.cash-hero-amt{font-size:26px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.05}
-.cash-hero-amt.negative{color:#FFD1CC}
-.cash-hero-cur{font-size:11.5px;font-weight:650;opacity:.85;margin-top:2px}
-.cash-hero-divider{width:1px;align-self:stretch;background:rgba(255,255,255,.25)}
-.cash-hero-section.overall .cash-hero-ico{width:30px;height:30px;border-radius:9px}
-.cash-hero-section.overall .cash-hero-amt{font-size:18px}
-@media (max-width:720px){ .cash-hero-grid{gap:16px} .cash-hero-divider{display:none} }
-
-/* ---- Total Cash + Branch Ranking, side by side; Available Cash stacks below Total Cash ---- */
-.cash-rank-row{display:grid;grid-template-columns:1fr 1.2fr;gap:16px;align-items:stretch;margin-bottom:20px}
-.cash-hero-stack{display:flex;flex-direction:column;gap:16px;height:100%}
-.cash-hero-stack .cash-hero{flex:1}
-@media (max-width:1080px){ .cash-rank-row{grid-template-columns:1fr} }
-
-/* ---- KPI v2 (compact — fits Quick Actions + Today's Summary above the fold) ---- */
-.kpi-grid-v2{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px;margin-bottom:14px}
-.kpi-v2{padding:13px 15px;position:relative;overflow:hidden}
+/* ---- KPI v2 (small, unified stat cards — cash figures + today's operational counters,
+   all in one consistent responsive grid) ---- */
+.kpi-grid-v2{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;align-items:start}
+.kpi-v2{padding:14px 16px;position:relative;overflow:hidden}
 .kpi-v2 .kpi-top{gap:8px;margin-bottom:7px}
-.kpi-v2 .kpi-ico{width:28px;height:28px;border-radius:9px}
+.kpi-v2 .kpi-ico{width:32px;height:32px;border-radius:9px}
 .kpi-v2 .kpi-label{font-size:11px}
 .kpi-v2 .kpi-val{font-size:17px}
 .kpi-v2 .kpi-val .unit{font-size:11px}
+.kpi-v2 .kpi-val.negative{color:var(--crit)}
 .kpi-v2 .kpi-second{margin-top:3px;font-size:11px}
 .kpi-v2 .kpi-second .sm{font-size:10px}
 .kpi-v2-trend{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;font-weight:650;padding:2px 7px;border-radius:20px;margin-top:8px}
@@ -581,13 +558,30 @@ tbody tr:hover{background:var(--surface-2)}
 .kpi-v2-trend.down{background:var(--crit-soft);color:var(--crit)}
 .kpi-v2-trend.flat{background:var(--surface-2);color:var(--muted)}
 
+/* ---- Dual-currency KPI cards (Cash Collected Today / All Time / Available Cash) — CDF and
+   USD each get their own colored chip instead of one primary value + a small secondary line,
+   so neither currency reads as "more important" than the other. Only used by these three
+   cards; every other KPI card keeps the plain single-value layout above. */
+.kpi-dual{padding:16px 16px 15px}
+.dual-currency{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.currency-chip{border-radius:11px;padding:9px 10px}
+.currency-chip.cdf{background:var(--good-soft)}
+.currency-chip.usd{background:var(--info-soft)}
+.currency-chip-label{font-size:9.5px;font-weight:750;letter-spacing:.07em;text-transform:uppercase}
+.currency-chip.cdf .currency-chip-label{color:var(--good)}
+.currency-chip.usd .currency-chip-label{color:var(--info)}
+.currency-chip-val{display:block;margin-top:3px;font-size:15px;font-weight:800;letter-spacing:-.01em;
+  font-variant-numeric:tabular-nums;line-height:1.15;color:var(--text)}
+.currency-chip-val.negative{color:var(--crit)}
+@media (max-width:480px){ .dual-currency{grid-template-columns:1fr} }
+
 /* ---- Quick actions (compact, horizontal tiles) ---- */
-.qa-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:14px}
+.qa-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
 .qa-tile{display:flex;flex-direction:row;align-items:center;gap:12px;padding:14px 16px;text-align:left;
   border:1px solid var(--border);border-radius:var(--r);background:var(--surface);cursor:pointer;
   transition:border-color .16s ease}
 .qa-tile:hover{border-color:var(--border-strong)}
-.qa-tile-ico{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none}
+.qa-tile-ico{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;flex:none}
 .qa-tile-text{min-width:0}
 .qa-tile-label{font-size:12.5px;font-weight:640;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .qa-tile-sub{font-size:10.5px;color:var(--muted);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -599,7 +593,7 @@ tbody tr:hover{background:var(--surface-2)}
 .bc-trend.up{color:var(--good)} .bc-trend.down{color:var(--crit)}
 
 /* ---- Branch ranking (minimal, clickable cards) ---- */
-.rank-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px}
+.rank-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:12px}
 .rank-card{display:flex;flex-direction:column;gap:7px;padding:12px 13px;text-align:left;
   border:1px solid var(--border);border-radius:var(--r);background:var(--surface);cursor:pointer;
   transition:transform .14s ease,box-shadow .14s ease,border-color .14s ease}
@@ -634,7 +628,7 @@ tbody tr:hover{background:var(--surface-2)}
 .drawer-spark-col span{font-size:10px;color:var(--muted)}
 
 /* ---- Timeline ---- */
-.timeline{position:relative;padding:4px 4px 4px 2px}
+.timeline{position:relative;padding:6px 18px 16px}
 .timeline-item{position:relative;display:flex;gap:14px;padding:0 0 14px 0}
 .timeline-item:last-child{padding-bottom:0}
 .timeline-item::before{content:"";position:absolute;left:15px;top:32px;bottom:0;width:1.5px;background:var(--border)}
@@ -653,7 +647,7 @@ tbody tr:hover{background:var(--surface-2)}
 .supplier-tab.active{color:var(--brand-2);border-bottom-color:var(--brand)}
 
 @media (max-width:1080px){
-  .kpi-grid-v2{grid-template-columns:repeat(2,1fr)}
+  .kpi-grid-v2{grid-template-columns:repeat(3,1fr)}
 }
 @media (max-width:640px){
   .kpi-grid-v2{grid-template-columns:1fr 1fr}

@@ -14,50 +14,45 @@ import TodaySummaryGrid from "@/components/dashboard/TodaySummaryGrid";
 import BranchRankingPanel from "@/components/dashboard/BranchRankingPanel";
 import ActivityTimeline from "@/components/dashboard/ActivityTimeline";
 import AccessDenied from "@/components/shared/AccessDenied";
-import { CashStackSkeleton, BranchRankingSkeleton, TodaySummarySkeleton, ActivitySkeleton } from "@/components/dashboard/DashboardSkeletons";
+import { KpiGridSkeleton, BranchRankingSkeleton, ActivitySkeleton } from "@/components/dashboard/DashboardSkeletons";
 
 export const dynamic = "force-dynamic";
 
 // Each section below independently fetches only the data it needs and is wrapped in its own
 // <Suspense> on the page — so the hero and quick actions render immediately, and the heavier
-// widgets (cash figures, branch ranking, today's summary, activity feed) stream in afterward,
-// in parallel, each showing a skeleton until its own data is ready. getDashboard() is called
-// from three different sections but is cache()'d (see lib/metrics.ts), so the underlying
-// per-branch computation still only runs once per request.
+// widgets (the metrics grid, branch ranking, activity feed) stream in afterward, in parallel,
+// each showing a skeleton until its own data is ready. getDashboard() is called from two
+// different sections but is cache()'d (see lib/metrics.ts), so the underlying per-branch
+// computation still only runs once per request.
 
-async function CashRankSection({ from, to }: { from: Date; to: Date }) {
-  const [{ totals }, overall, comparisonRows] = await Promise.all([
+// One unified grid of small stat cards: cash figures + today's operational counters side by
+// side, all the same size/shape — replaces the old split of oversized "hero" cash cards next
+// to a separate KPI row.
+async function KeyMetricsSection({ submitted, totalBranches }: { submitted: number; totalBranches: number }) {
+  const [{ totals }, overall, expenseCount, productsReceived, supplierPayments] = await Promise.all([
     getDashboard(),
     getOverallCashCollected(),
-    getBranchComparison(from, to),
-  ]);
-  const availableCash = await getAvailableCash(overall);
-
-  return (
-    <>
-      <div className="cash-hero-stack">
-        <TotalCashHeroCard todayCdf={totals.cashCdf} todayUsd={totals.cashUsd} overallCdf={overall.cashCdf} overallUsd={overall.cashUsd} />
-        <AvailableCashCard cdf={availableCash.cdf} usd={availableCash.usd} />
-      </div>
-      <BranchRankingPanel rows={comparisonRows} />
-    </>
-  );
-}
-
-async function TodaySummarySection({ submitted, totalBranches }: { submitted: number; totalBranches: number }) {
-  const [{ totals }, expenseCount, productsReceived, supplierPayments] = await Promise.all([
-    getDashboard(),
     getTodayExpenseCount(),
     getProductsReceivedToday(),
     getSupplierPaymentsTotal("today"),
   ]);
+  const availableCash = await getAvailableCash(overall);
 
   return (
-    <TodaySummaryGrid
-      submitted={submitted} totalBranches={totalBranches} totals={totals}
-      expenseCount={expenseCount} productsReceived={productsReceived} supplierPayments={supplierPayments}
-    />
+    <div className="kpi-grid-v2">
+      <TotalCashHeroCard todayCdf={totals.cashCdf} todayUsd={totals.cashUsd} overallCdf={overall.cashCdf} overallUsd={overall.cashUsd} />
+      <AvailableCashCard cdf={availableCash.cdf} usd={availableCash.usd} />
+      <TodaySummaryGrid
+        submitted={submitted} totalBranches={totalBranches} totals={totals}
+        expenseCount={expenseCount} productsReceived={productsReceived} supplierPayments={supplierPayments}
+      />
+    </div>
   );
+}
+
+async function BranchRankingSection({ from, to }: { from: Date; to: Date }) {
+  const comparisonRows = await getBranchComparison(from, to);
+  return <BranchRankingPanel rows={comparisonRows} />;
 }
 
 async function ActivitySection() {
@@ -90,21 +85,21 @@ export default async function DashboardPage() {
         submitted={submitted} totalBranches={totalBranches}
       />
 
-      <div className="cash-rank-row" style={{ marginTop: 16 }}>
-        <Suspense fallback={<><CashStackSkeleton /><BranchRankingSkeleton /></>}>
-          <CashRankSection from={todayRange.from} to={todayRange.to} />
+      <div style={{ fontSize: 13.5, fontWeight: 630, margin: "0 0 8px" }}>Key Metrics</div>
+      <Suspense fallback={<KpiGridSkeleton />}>
+        <KeyMetricsSection submitted={submitted} totalBranches={totalBranches} />
+      </Suspense>
+
+      <div style={{ fontSize: 13.5, fontWeight: 630, margin: "20px 0 8px" }}>Quick Actions</div>
+      <QuickActionsGrid />
+
+      <div style={{ marginTop: 20 }}>
+        <Suspense fallback={<BranchRankingSkeleton />}>
+          <BranchRankingSection from={todayRange.from} to={todayRange.to} />
         </Suspense>
       </div>
 
-      <div style={{ fontSize: 13.5, fontWeight: 630, margin: "2px 0 8px" }}>Quick Actions</div>
-      <QuickActionsGrid />
-
-      <div style={{ fontSize: 13.5, fontWeight: 630, margin: "2px 0 8px" }}>Today&apos;s Summary</div>
-      <Suspense fallback={<TodaySummarySkeleton />}>
-        <TodaySummarySection submitted={submitted} totalBranches={totalBranches} />
-      </Suspense>
-
-      <div className="card">
+      <div className="card" style={{ marginTop: 20 }}>
         <div className="card-head"><div><h3>Recent Activity</h3><div className="sub">Today only</div></div></div>
         <Suspense fallback={<ActivitySkeleton />}>
           <ActivitySection />
