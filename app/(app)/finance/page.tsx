@@ -13,6 +13,13 @@ function MiniStat({ label, value, color, delta }: { label: string; value: string
   return <div className="card mini"><div className="l"><span style={{ width: 8, height: 8, borderRadius: 3, background: color, display: "inline-block" }} />{label}</div><div className="v num">{value}</div><div className="d" style={{ color: "var(--muted)" }}>{delta}</div></div>;
 }
 
+// The opening balance (and anything it feeds into) can legitimately be negative — an
+// outstanding liability rather than cash on hand — so every figure derived from it is colored
+// by its own sign: green when the company is cash-positive, red when it's in the red.
+function signColor(n: number): string {
+  return n < 0 ? "var(--crit)" : "var(--good)";
+}
+
 export default async function FinancePage() {
   const { user, allowed } = await checkPageAccess("finance", "view");
   if (!allowed) return <AccessDenied module="Finance" />;
@@ -68,16 +75,16 @@ export default async function FinancePage() {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 14 }}>
           <div>
             <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Opening Balance</div>
-            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{opening ? `${fmt(opening.amountCdf)} CDF` : "—"}</div>
-            <div className="num" style={{ fontSize: 13, color: "var(--muted)" }}>{opening ? `$${fmt(opening.amountUsd, 2)}` : "Not set"}</div>
+            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4, color: opening ? signColor(opening.amountCdf) : undefined }}>{opening ? `${fmt(opening.amountCdf)} CDF` : "—"}</div>
+            <div className="num" style={{ fontSize: 13, fontWeight: 600, color: opening ? signColor(opening.amountUsd) : "var(--muted)" }}>{opening ? `$${fmt(opening.amountUsd, 2)}` : "Not set"}</div>
           </div>
           <div>
             <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Available Cash (CDF)</div>
-            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{fmt(availableCash.cdf)} CDF</div>
+            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4, color: signColor(availableCash.cdf) }}>{fmt(availableCash.cdf)} CDF</div>
           </div>
           <div>
             <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Available Cash (USD)</div>
-            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>${fmt(availableCash.usd, 2)}</div>
+            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4, color: signColor(availableCash.usd) }}>${fmt(availableCash.usd, 2)}</div>
           </div>
           {opening && (
             <div>

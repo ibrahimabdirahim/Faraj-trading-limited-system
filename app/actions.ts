@@ -727,9 +727,12 @@ export async function getSupplierDetailAction(supplierId: string) {
 
 export type OpeningCashBalanceInput = { amountUsd: number; amountCdf: number; effectiveDate: string; notes: string };
 
+// Unlike a supplier payment, the opening balance may legitimately be negative — it represents
+// the company's actual starting position, which can be an outstanding liability/debt rather
+// than cash on hand (e.g. -164,890,000 CDF). Only rejects non-finite input (never silently
+// clamped to zero), so a real negative value always reaches the database as-is.
 function validateOpeningBalanceAmounts(amountUsd: number, amountCdf: number): string | null {
   if (!Number.isFinite(amountUsd) || !Number.isFinite(amountCdf)) return "Enter valid amounts.";
-  if (amountUsd < 0 || amountCdf < 0) return "Amounts cannot be negative.";
   return null;
 }
 

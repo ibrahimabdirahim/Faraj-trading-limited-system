@@ -9,9 +9,17 @@ import { fmtDateInput } from "@/lib/format";
 type Existing = { id: string; amountUsd: number; amountCdf: number; effectiveDate: Date; notes: string } | null;
 
 const today = () => new Date().toISOString().slice(0, 10);
-// Strips anything that isn't a digit or a decimal point — a "-" typed by the user is silently
-// dropped, so a negative amount can never actually reach the server in the first place.
-const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
+// Unlike every other money input in the app, the opening balance may legitimately be negative
+// (the company started with an outstanding liability rather than cash on hand) — so a leading
+// "-" is preserved rather than stripped. Anything else non-numeric is still dropped, and only
+// a leading minus counts (e.g. "12-3" is not treated as negative).
+const parseNum = (s: string) => {
+  const str = String(s).trim();
+  const negative = str.startsWith("-");
+  const digits = str.replace(/[^0-9.]/g, "");
+  const n = Number(digits) || 0;
+  return negative ? -n : n;
+};
 
 export default function OpeningBalanceForm({ existing }: { existing: Existing }) {
   const router = useRouter();
@@ -55,7 +63,7 @@ export default function OpeningBalanceForm({ existing }: { existing: Existing })
                 <div>The company&apos;s one-time starting cash position. It feeds into Available Cash only — it never counts as Cash Collected Today, Total Cash Collected, or a Daily Report.</div>
               </div>
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
-                OPENING CASH — enter USD, CDF, or both
+                OPENING CASH — enter USD, CDF, or both. Type a minus sign (e.g. -164890000) if the company started with an outstanding liability instead of cash on hand.
               </div>
               <div className="field-row" style={{ marginBottom: 16 }}>
                 <div className="fg"><label className="field-label">Opening Cash (USD)</label>
