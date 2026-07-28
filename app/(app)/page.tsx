@@ -1,8 +1,8 @@
 import { Suspense } from "react";
 import {
-  getDashboard, getBranchComparison, getProductsReceivedToday, getTodayExpenseCount,
+  getDashboard, getOverallBranchComparison, getProductsReceivedToday, getTodayExpenseCount,
   getOverallCashCollected, getAvailableCash, getSupplierPaymentsTotal,
-  getSubmittedTodayCount, getActiveBranchCount, resolveDateRange,
+  getSubmittedTodayCount, getActiveBranchCount,
 } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
 import { checkPageAccess } from "@/lib/permissions";
@@ -50,8 +50,8 @@ async function KeyMetricsSection({ submitted, totalBranches }: { submitted: numb
   );
 }
 
-async function BranchRankingSection({ from, to }: { from: Date; to: Date }) {
-  const comparisonRows = await getBranchComparison(from, to);
+async function BranchRankingSection() {
+  const comparisonRows = await getOverallBranchComparison();
   return <BranchRankingPanel rows={comparisonRows} />;
 }
 
@@ -63,7 +63,6 @@ async function ActivitySection() {
 export default async function DashboardPage() {
   const { user, allowed } = await checkPageAccess("dashboard", "view");
   if (!allowed) return <AccessDenied module="the Dashboard" />;
-  const todayRange = resolveDateRange("today");
 
   // Only what the immediately-visible hero needs — cheap counts, not the full per-branch
   // metrics computation — so the page shell paints before the heavier sections below resolve.
@@ -95,7 +94,7 @@ export default async function DashboardPage() {
 
       <div style={{ marginTop: 20 }}>
         <Suspense fallback={<BranchRankingSkeleton />}>
-          <BranchRankingSection from={todayRange.from} to={todayRange.to} />
+          <BranchRankingSection />
         </Suspense>
       </div>
 

@@ -252,6 +252,82 @@ export const getBranchComparison = cache(async (from: Date, to: Date): Promise<B
   return rows;
 });
 
+export type OverallBranchRow = {
+  id: string; name: string; manager: string; color: string;
+  rank: number;
+  totalCashCdf: number; totalCashUsd: number; // all-time, approved reports only — same
+  // "only confirmed money counts" convention as getOverallCashCollected
+  totalProfitCdf: number;
+  reportsSubmitted: number; // all-time count, any status, not deleted
+  inventoryValueUsd: number | null; // most recent valuation on record, if any
+  todayCdf: number; todayUsd: number; // secondary "at a glance" indicator, any status —
+  // same convention getBranchComparison/getBranchDetail already use for "today" figures
+  overallScore: number; // 0-100 composite: 65% relative all-time cash, 35% relative all-time profit
+  badges: ComparisonBadge[];
+};
+
+// All-time branch leaderboard for the dashboard's Branch Comparison panel — unlike
+// getBranchComparison (today vs yesterday, for the trend arrows), every totals field here is a
+// pure cumulative sum since the branch's first report, so ranking reflects overall business
+// performance rather than who happened to have a good day today.
+export const getOverallBranchComparison = cache(async (): Promise<OverallBranchRow[]> => {
+  const branches = await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" } });
+  const branchIds = branches.map((b) => b.id);
+  const today = startOfToday();
+
+  const [allReports, todayReports, valuations] = await Promise.all([
+    prisma.dailyReport.findMany({ where: { branchId: { in: branchIds }, deletedAt: null }, include: { expenses: true } }),
+    prisma.dailyReport.findMany({ where: { branchId: { in: branchIds }, date: today, deletedAt: null } }),
+    prisma.inventoryValuation.findMany({ where: { branchId: { in: branchIds } }, orderBy: { periodEnding: "desc" } }),
+  ]);
+
+  const reportsByBranch = new Map<string, typeof allReports>();
+  for (const r of allReports) {
+    const list = reportsByBranch.get(r.branchId);
+    if (list) list.push(r); else reportsByBranch.set(r.branchId, [r]);
+  }
+  const todayByBranch = new Map<string, { cdf: number; usd: number }>();
+  for (const r of todayReports) {
+    const cur = todayByBranch.get(r.branchId) ?? { cdf: 0, usd: 0 };
+    cur.cdf += r.cashCdf; cur.usd += r.cashUsd;
+    todayByBranch.set(r.branchId, cur);
+  }
+  const latestValuationByBranch = new Map<string, number>();
+  for (const v of valuations) {
+    if (v.branchId && !latestValuationByBranch.has(v.branchId)) latestValuationByBranch.set(v.branchId, v.valueUsd);
+  }
+
+  const rows: OverallBranchRow[] = branches.map((b) => {
+    const branchReports = reportsByBranch.get(b.id) ?? [];
+    const approved = branchReports.filter((r) => r.status === "approved");
+    const { revenueCdf, revenueUsd, expenseCdf } = sumRevenueAndExpenses(approved);
+    const today_ = todayByBranch.get(b.id) ?? { cdf: 0, usd: 0 };
+
+    return {
+      id: b.id, name: b.name, manager: b.manager, color: b.color, rank: 0,
+      totalCashCdf: revenueCdf, totalCashUsd: revenueUsd,
+      totalProfitCdf: Math.max(0, revenueCdf - expenseCdf),
+      reportsSubmitted: branchReports.length,
+      inventoryValueUsd: latestValuationByBranch.get(b.id) ?? null,
+      todayCdf: today_.cdf, todayUsd: today_.usd,
+      overallScore: 0, badges: [],
+    };
+  });
+
+  const maxCash = Math.max(1, ...rows.map((r) => r.totalCashCdf));
+  const maxProfit = Math.max(1, ...rows.map((r) => r.totalProfitCdf));
+  rows.forEach((r) => {
+    const score = 0.65 * (r.totalCashCdf / maxCash) * 100 + 0.35 * (r.totalProfitCdf / maxProfit) * 100;
+    r.overallScore = Math.max(0, Math.min(100, Math.round(score)));
+  });
+
+  rows.sort((a, b) => b.overallScore - a.overallScore);
+  rows.forEach((r, i) => (r.rank = i + 1));
+  if (rows.length && rows[0].totalCashCdf > 0) rows[0].badges.push("best");
+
+  return rows;
+});
+
 export type ProductsReceivedToday = { totalQty: number; productCount: number; deliveries: number };
 
 export const getProductsReceivedToday = cache(async (): Promise<ProductsReceivedToday> => {
