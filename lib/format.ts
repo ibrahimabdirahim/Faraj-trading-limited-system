@@ -48,6 +48,12 @@ export function reportNumber(branchName: string, date: Date): string {
   return `RPT-${code}-${d}`;
 }
 
+// Human-facing supplier payment number ("Payment #1025") — built from the real, stable `seq`
+// autoincrement column (see SupplierPayment.seq), offset by 1000 for a consistent 4+ digit look.
+export function paymentNumber(seq: number): string {
+  return `#${1000 + seq}`;
+}
+
 export function timeAgo(d: Date | string): string {
   const date = typeof d === "string" ? new Date(d) : d;
   const s = Math.floor((Date.now() - date.getTime()) / 1000);

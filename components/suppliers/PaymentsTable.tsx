@@ -5,16 +5,17 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment } from "@/app/actions";
-import { fmt, fmtDate } from "@/lib/format";
+import { fmt, fmtDate, paymentNumber } from "@/lib/format";
 import PaySupplierForm from "./PaySupplierForm";
 
 export type PaymentRow = {
-  id: string; supplierId: string; supplierName: string; date: Date; amount: number; currency: string;
+  id: string; seq: number; supplierId: string; supplierName: string; date: Date; amountUsd: number; amountCdf: number;
   method: string; referenceNumber: string; notes: string; createdByName: string; status: string; locked: boolean;
+  branchId: string | null; branchName: string | null;
 };
 
-function RowActions({ row, suppliers, canApprove, canEdit, canDelete }: {
-  row: PaymentRow; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[];
+function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }: {
+  row: PaymentRow; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[]; branches: { id: string; name: string }[];
   canApprove: boolean; canEdit: boolean; canDelete: boolean;
 }) {
   const router = useRouter();
@@ -42,7 +43,16 @@ function RowActions({ row, suppliers, canApprove, canEdit, canDelete }: {
         canEdit && <button className="icon-btn" title="Unapprove to edit/delete" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>
       ) : (
         <>
-          {canEdit && <PaySupplierForm suppliers={suppliers} payment={{ id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), amount: row.amount, currency: row.currency, method: row.method, referenceNumber: row.referenceNumber, notes: row.notes }} />}
+          {canEdit && (
+            <PaySupplierForm
+              suppliers={suppliers} branches={branches}
+              payment={{
+                id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10),
+                amountUsd: row.amountUsd, amountCdf: row.amountCdf, method: row.method,
+                referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId,
+              }}
+            />
+          )}
           {canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
         </>
       )}
@@ -59,8 +69,8 @@ function RowActions({ row, suppliers, canApprove, canEdit, canDelete }: {
   );
 }
 
-export default function PaymentsTable({ rows, suppliers, canApprove, canEdit, canDelete }: {
-  rows: PaymentRow[]; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[];
+export default function PaymentsTable({ rows, suppliers, branches, canApprove, canEdit, canDelete }: {
+  rows: PaymentRow[]; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[]; branches: { id: string; name: string }[];
   canApprove: boolean; canEdit: boolean; canDelete: boolean;
 }) {
   if (rows.length === 0) {
@@ -75,19 +85,21 @@ export default function PaymentsTable({ rows, suppliers, canApprove, canEdit, ca
   return (
     <div className="card table-wrap">
       <table>
-        <thead><tr><th>Date</th><th>Supplier</th><th>Amount</th><th>Currency</th><th>Method</th><th>Reference</th><th>Status</th><th>Recorded By</th><th></th></tr></thead>
+        <thead><tr><th>Payment #</th><th>Date</th><th>Supplier</th><th>USD Paid</th><th>CDF Paid</th><th>Method</th><th>Reference</th><th>Branch</th><th>Status</th><th>User</th><th></th></tr></thead>
         <tbody>
           {rows.map((r) => (
             <tr key={r.id}>
+              <td className="t-sub">{paymentNumber(r.seq)}</td>
               <td className="num">{fmtDate(r.date)}</td>
               <td className="t-name">{r.supplierName}</td>
-              <td className="num">{fmt(r.amount)}</td>
-              <td className="t-sub">{r.currency}</td>
+              <td className="num">{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>
+              <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
               <td className="t-sub">{r.method}</td>
               <td className="t-sub">{r.referenceNumber || "—"}</td>
+              <td className="t-sub">{r.branchName || "—"}</td>
               <td><span className={`status ${r.status === "approved" ? "locked" : "pending"}`}><i />{r.status === "approved" ? "Approved" : "Pending"}</span></td>
               <td className="t-sub">{r.createdByName}</td>
-              <td><RowActions row={r} suppliers={suppliers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
+              <td><RowActions row={r} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
             </tr>
           ))}
         </tbody>

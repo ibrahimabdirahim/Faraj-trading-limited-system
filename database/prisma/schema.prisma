@@ -129,6 +129,7 @@ model Branch {
   valuations   InventoryValuation[]
   movements    StockMovement[]
   goodsReceipts GoodsReceipt[]
+  supplierPayments SupplierPayment[]
 }
 
 model Category {
@@ -326,11 +327,19 @@ model SupplierPurchase {
 
 model SupplierPayment {
   id              String   @id @default(cuid())
+  // A real, stable, sequential display number ("Payment #1025") — separate from the cuid `id`
+  // used everywhere internally, since a position-in-a-sorted-list number would silently shift
+  // as payments are added or removed over time, which is wrong for something meant to identify
+  // one specific payment permanently.
+  seq             Int      @default(autoincrement())
   supplierId      String
   supplier        Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
   date            DateTime
-  amount          Float
-  currency        String   @default("CDF")
+  // A single payment can settle both currencies at once (e.g. $250 + 650,000 CDF in one
+  // transaction) — each is independent and never converted/merged into the other; either can
+  // be zero but not both (enforced in createSupplierPayment/updateSupplierPayment).
+  amountUsd       Float    @default(0)
+  amountCdf       Float    @default(0)
   method          String   @default("Cash") // Cash | Bank Transfer | Mobile Money | Cheque | Other
   referenceNumber String   @default("")
   notes           String   @default("")
@@ -339,11 +348,17 @@ model SupplierPayment {
   approvedAt      DateTime?
   createdById     String?
   createdBy       User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  // Which branch this payment is associated with, if any — supplier payments are a company-wide
+  // financial transaction by default (unlike goods receipts, which always belong to a branch),
+  // so this is optional.
+  branchId        String?
+  branch          Branch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
   createdAt       DateTime @default(now())
 
   // getSupplierPaymentsTotal filters on exactly this pair (status always, date for "today").
   @@index([supplierId])
   @@index([status, date])
+  @@index([branchId])
 }
 
 // ---- System ----

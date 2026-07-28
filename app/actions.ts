@@ -604,20 +604,47 @@ export async function deleteSupplierPurchase(id: string, password: string) {
   return { ok: true };
 }
 
-export type SupplierPaymentInput = { supplierId: string; date: string; amount: number; currency: string; method: string; referenceNumber: string; notes: string };
+export type SupplierPaymentInput = {
+  supplierId: string; date: string; amountUsd: number; amountCdf: number;
+  method: string; referenceNumber: string; notes: string; branchId?: string;
+};
+
+// Shared audit-log phrasing — shows only the currencies actually present on the payment
+// (never a "0" for the one that wasn't used), and never combines/converts the two.
+function describePaymentAmounts(amountUsd: number, amountCdf: number): string {
+  const parts: string[] = [];
+  if (amountUsd > 0) parts.push(`$${amountUsd}`);
+  if (amountCdf > 0) parts.push(`${amountCdf} CDF`);
+  return parts.join(" · ") || "0";
+}
+
+// A payment must have at least one currency amount greater than zero, and neither may be
+// negative — enforced here rather than relying on the form, since these are also the rules
+// for any future API/import path into the same table.
+function validatePaymentAmounts(amountUsd: number, amountCdf: number): string | null {
+  if (!Number.isFinite(amountUsd) || !Number.isFinite(amountCdf)) return "Enter valid amounts.";
+  if (amountUsd < 0 || amountCdf < 0) return "Amounts cannot be negative.";
+  if (amountUsd <= 0 && amountCdf <= 0) return "Enter a USD amount, a CDF amount, or both — at least one must be greater than zero.";
+  return null;
+}
 
 export async function createSupplierPayment(input: SupplierPaymentInput) {
   const user = await requirePermission("suppliers", "create");
-  if (!input.supplierId || !input.amount) return { ok: false, error: "Supplier and amount are required." };
+  const amountUsd = Number(input.amountUsd) || 0;
+  const amountCdf = Number(input.amountCdf) || 0;
+  if (!input.supplierId) return { ok: false, error: "Supplier is required." };
+  const amountError = validatePaymentAmounts(amountUsd, amountCdf);
+  if (amountError) return { ok: false, error: amountError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
   const p = await prisma.supplierPayment.create({
     data: {
-      supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amount: input.amount, currency: input.currency || "CDF",
-      method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
+      supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf,
+      method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "",
+      branchId: input.branchId || null, createdById: user.id,
     },
   });
-  await audit(user.id, "create", "SupplierPayment", `${supplier.name} · ${input.currency} ${input.amount}`);
+  await audit(user.id, "create", "SupplierPayment", `${supplier.name} · ${describePaymentAmounts(amountUsd, amountCdf)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true, id: p.id };
@@ -627,15 +654,18 @@ export type SupplierPaymentUpdateInput = SupplierPaymentInput & { id: string };
 
 export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
-  if (!input.amount) return { ok: false, error: "Amount is required." };
+  const amountUsd = Number(input.amountUsd) || 0;
+  const amountCdf = Number(input.amountCdf) || 0;
+  const amountError = validatePaymentAmounts(amountUsd, amountCdf);
+  if (amountError) return { ok: false, error: amountError };
   const existing = await prisma.supplierPayment.findUnique({ where: { id: input.id } });
   if (existing?.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
   const p = await prisma.supplierPayment.update({
     where: { id: input.id },
-    data: { date: new Date(input.date + "T00:00:00"), amount: input.amount, currency: input.currency || "CDF", method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "" },
+    data: { date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null },
     include: { supplier: true },
   });
-  await audit(user.id, "update", "SupplierPayment", `${p.supplier.name} · ${p.currency} ${p.amount}`);
+  await audit(user.id, "update", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true, id: p.id };
@@ -648,7 +678,7 @@ export async function deleteSupplierPayment(id: string, password: string) {
   if (!p) return { ok: false, error: "Payment not found." };
   if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
   await prisma.supplierPayment.delete({ where: { id } });
-  await audit(user.id, "delete", "SupplierPayment", `${p.supplier.name} · ${p.currency} ${p.amount}`);
+  await audit(user.id, "delete", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };
@@ -664,7 +694,7 @@ export async function approveSupplierPayment(id: string) {
     data: { status: "approved", locked: true, approvedAt: new Date() },
     include: { supplier: true },
   });
-  await audit(user.id, "approve", "SupplierPayment", `${p.supplier.name} · ${p.currency} ${p.amount}`);
+  await audit(user.id, "approve", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };
@@ -677,7 +707,7 @@ export async function unapproveSupplierPayment(id: string) {
     data: { status: "pending", locked: false, approvedAt: null },
     include: { supplier: true },
   });
-  await audit(user.id, "unapprove", "SupplierPayment", `${p.supplier.name} · ${p.currency} ${p.amount}`);
+  await audit(user.id, "unapprove", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };

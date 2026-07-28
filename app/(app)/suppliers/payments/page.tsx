@@ -18,15 +18,17 @@ export default async function PaymentsPage() {
     hasPermission(user.id, "suppliers", "approve"),
   ]);
 
-  const [payments, suppliers] = await Promise.all([
-    prisma.supplierPayment.findMany({ orderBy: { date: "desc" }, include: { supplier: true, createdBy: true }, take: 300 }),
+  const [payments, suppliers, branches] = await Promise.all([
+    prisma.supplierPayment.findMany({ orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, branch: true }, take: 300 }),
     getSuppliersWithBalances(),
+    prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
 
   const rows: PaymentRow[] = payments.map((p) => ({
-    id: p.id, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date, amount: p.amount, currency: p.currency,
+    id: p.id, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date,
+    amountUsd: p.amountUsd, amountCdf: p.amountCdf,
     method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
-    status: p.status, locked: p.locked,
+    status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,
   }));
   const activeSuppliers = suppliers.filter((s) => s.status === "Active");
 
@@ -34,10 +36,10 @@ export default async function PaymentsPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Payments</div><div className="page-sub">Payment history &amp; remaining balance</div></div>
-        <div className="head-actions">{canCreate && <PaySupplierForm suppliers={activeSuppliers} />}</div>
+        <div className="head-actions">{canCreate && <PaySupplierForm suppliers={activeSuppliers} branches={branches} />}</div>
       </div>
       <SupplierTabs />
-      <PaymentsTable rows={rows} suppliers={activeSuppliers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} />
+      <PaymentsTable rows={rows} suppliers={activeSuppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} />
     </>
   );
 }

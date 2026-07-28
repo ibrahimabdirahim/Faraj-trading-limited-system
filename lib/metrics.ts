@@ -452,6 +452,15 @@ function sumByCurrency(rows: { amount?: number; totalAmount?: number; currency: 
   return { cdf, usd };
 }
 
+// SupplierPayment rows carry both currencies at once (see schema comment) rather than a single
+// amount+currency pair, so they sum differently from purchases/expenses above — each payment's
+// two fields are independent and simply added into their own running total, never converted.
+function sumPayments(rows: { amountCdf: number; amountUsd: number }[]): { cdf: number; usd: number } {
+  let cdf = 0, usd = 0;
+  for (const r of rows) { cdf += r.amountCdf; usd += r.amountUsd; }
+  return { cdf, usd };
+}
+
 export type SupplierBalance = {
   id: string; name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
   balanceCdf: number; balanceUsd: number; lastPurchaseAt: Date | null;
@@ -465,7 +474,9 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
   return suppliers.map((s) => {
     const purchased = sumByCurrency(s.purchases);
     // Only approved payments reduce the balance — a pending payment doesn't count until approved.
-    const paid = sumByCurrency(s.payments.filter((p) => p.status === "approved"));
+    // Each currency is reduced independently — a payment's CDF portion never offsets the USD
+    // balance or vice versa.
+    const paid = sumPayments(s.payments.filter((p) => p.status === "approved"));
     const lastPurchase = s.purchases.reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null);
     return {
       id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
@@ -479,7 +490,7 @@ export type SupplierDetail = {
   id: string; name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
   balanceCdf: number; balanceUsd: number;
   purchases: { id: string; date: Date; invoiceNumber: string; totalAmount: number; currency: string; notes: string }[];
-  payments: { id: string; date: Date; amount: number; currency: string; method: string; referenceNumber: string; notes: string; status: string; locked: boolean }[];
+  payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
   goodsReceipts: { id: string; date: Date; branchName: string; note: string; lines: { productName: string; quantity: number }[] }[];
 };
 
@@ -488,19 +499,19 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
     where: { id: supplierId },
     include: {
       purchases: { orderBy: { date: "desc" } },
-      payments: { orderBy: { date: "desc" } },
+      payments: { orderBy: { date: "desc" }, include: { branch: true, createdBy: true } },
       goodsReceipts: { orderBy: { date: "desc" }, include: { branch: true, receipts: { include: { product: true } } } },
     },
   });
   if (!s) return null;
   const purchased = sumByCurrency(s.purchases);
   // Only approved payments reduce the balance — pending ones still show in history below.
-  const paid = sumByCurrency(s.payments.filter((p) => p.status === "approved"));
+  const paid = sumPayments(s.payments.filter((p) => p.status === "approved"));
   return {
     id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
     balanceCdf: purchased.cdf - paid.cdf, balanceUsd: purchased.usd - paid.usd,
     purchases: s.purchases.map((p) => ({ id: p.id, date: p.date, invoiceNumber: p.invoiceNumber, totalAmount: p.totalAmount, currency: p.currency, notes: p.notes })),
-    payments: s.payments.map((p) => ({ id: p.id, date: p.date, amount: p.amount, currency: p.currency, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked })),
+    payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
     goodsReceipts: s.goodsReceipts.map((g) => ({ id: g.id, date: g.date, branchName: g.branch.name, note: g.note, lines: g.receipts.map((r) => ({ productName: r.product.name, quantity: r.quantity })) })),
   };
 }
@@ -510,8 +521,8 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 // *approved* payments count — a pending payment hasn't actually left the till yet.
 export const getSupplierPaymentsTotal = cache(async (scope: "today" | "all"): Promise<{ cdf: number; usd: number }> => {
   const where = { status: "approved", ...(scope === "today" ? { date: startOfToday() } : {}) };
-  const rows = await prisma.supplierPayment.findMany({ where, select: { amount: true, currency: true } });
-  return sumByCurrency(rows);
+  const rows = await prisma.supplierPayment.findMany({ where, select: { amountCdf: true, amountUsd: true } });
+  return sumPayments(rows);
 });
 
 // All-time expenses on *approved* reports only — mirrors getOverallCashCollected's
@@ -598,9 +609,11 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     }
   }
   for (const p of payments) {
+    // One payment can move both currencies at once — a single ledger row with both outCdf
+    // and outUsd set (rather than splitting into two rows) mirrors it being one transaction.
     entries.push({
       date: p.date, type: "Supplier Payment", description: `${p.supplier.name} — ${p.method}`,
-      inCdf: 0, outCdf: p.currency === "CDF" ? p.amount : 0, inUsd: 0, outUsd: p.currency === "USD" ? p.amount : 0,
+      inCdf: 0, outCdf: p.amountCdf, inUsd: 0, outUsd: p.amountUsd,
     });
   }
 

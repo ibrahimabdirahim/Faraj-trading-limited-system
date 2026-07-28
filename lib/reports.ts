@@ -146,7 +146,7 @@ async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSu
   }
   let paymentsCdf = 0, paymentsUsd = 0;
   for (const p of payments) {
-    if (p.currency === "USD") paymentsUsd += p.amount; else paymentsCdf += p.amount;
+    paymentsCdf += p.amountCdf; paymentsUsd += p.amountUsd;
     transactionCount += 1;
   }
 
@@ -382,22 +382,27 @@ async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
 }
 
 async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const payments = await prisma.supplierPayment.findMany({
+  let payments = await prisma.supplierPayment.findMany({
     where: {
       ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
       ...(filters.supplierId ? { supplierId: filters.supplierId } : {}),
-      ...(filters.currency ? { currency: filters.currency } : {}),
       ...(filters.status ? { status: filters.status } : {}),
     },
-    include: { supplier: true, createdBy: true },
+    include: { supplier: true, createdBy: true, branch: true },
     orderBy: { date: "desc" },
   });
-  const columns = ["Date", "Supplier", "Amount", "Currency", "Method", "Reference", "Status", "Recorded By"];
-  const rows = payments.map((p) => [fmtDate(p.date), p.supplier.name, p.amount, p.currency, p.method, p.referenceNumber || "—", p.status, p.createdBy?.name ?? "—"]);
-  const totalsByCurrency: Record<string, number> = {};
-  for (const p of payments.filter((p) => p.status === "approved")) totalsByCurrency[p.currency] = (totalsByCurrency[p.currency] ?? 0) + p.amount;
-  const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
-  return { slug: "payment", title: "Payment Report", subtitle: `Supplier payments — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`, generatedAt: new Date(), columns, rows, totals: ["Total (approved)", "", totalsLabel, "", "", "", "", ""], numericCols: [2] };
+  // A payment can carry both currencies at once, so "only USD"/"only CDF" narrows to payments
+  // that have a nonzero amount in that currency rather than filtering on a single column —
+  // the row still shows both amounts, never just the one that matched.
+  if (filters.currency === "USD") payments = payments.filter((p) => p.amountUsd > 0);
+  if (filters.currency === "CDF") payments = payments.filter((p) => p.amountCdf > 0);
+
+  const columns = ["Date", "Supplier", "Branch", "Paid USD", "Paid CDF", "Method", "Reference", "Status", "Recorded By"];
+  const rows = payments.map((p) => [fmtDate(p.date), p.supplier.name, p.branch?.name ?? "—", p.amountUsd, p.amountCdf, p.method, p.referenceNumber || "—", p.status, p.createdBy?.name ?? "—"]);
+  const approved = payments.filter((p) => p.status === "approved");
+  const totalUsd = approved.reduce((a, p) => a + p.amountUsd, 0);
+  const totalCdf = approved.reduce((a, p) => a + p.amountCdf, 0);
+  return { slug: "payment", title: "Payment Report", subtitle: `Supplier payments — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`, generatedAt: new Date(), columns, rows, totals: ["Total (approved)", "", "", totalUsd, totalCdf, "", "", "", ""], numericCols: [3, 4] };
 }
 
 async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBase> {
@@ -444,7 +449,7 @@ async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTa
   const rows = suppliers.map((s) => {
     let pCdf = 0, pUsd = 0, payCdf = 0, payUsd = 0;
     for (const p of s.purchases) { if (p.currency === "USD") pUsd += p.totalAmount; else pCdf += p.totalAmount; }
-    for (const p of s.payments.filter((p) => p.status === "approved")) { if (p.currency === "USD") payUsd += p.amount; else payCdf += p.amount; }
+    for (const p of s.payments.filter((p) => p.status === "approved")) { payUsd += p.amountUsd; payCdf += p.amountCdf; }
     return [s.name, s.company || "—", pCdf, payCdf, pCdf - payCdf, pUsd, payUsd, pUsd - payUsd];
   });
   const totals: (string | number)[] = ["Total", ""];

@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { getSupplierDetailAction } from "@/app/actions";
-import { fmt, fmtDate } from "@/lib/format";
+import { fmt, fmtDate, paymentNumber } from "@/lib/format";
 import type { SupplierDetail } from "@/lib/metrics";
 
 export default function SupplierDetailModal({ supplierId, onClose }: { supplierId: string; onClose: () => void }) {
@@ -50,8 +50,14 @@ export default function SupplierDetailModal({ supplierId, onClose }: { supplierI
                 <div className="review-block">
                   {detail.payments.map((p) => (
                     <div className="review-line" key={p.id}>
-                      <span className="rl">{fmtDate(p.date)} · {p.method} <span className={`status ${p.status === "approved" ? "locked" : "pending"}`} style={{ marginLeft: 6 }}><i />{p.status === "approved" ? "Approved" : "Pending"}</span></span>
-                      <span className="rv num">{p.currency === "USD" ? "$" : ""}{fmt(p.amount)}{p.currency === "CDF" ? " FC" : ""}</span>
+                      <span className="rl">
+                        <b>{paymentNumber(p.seq)}</b> · {fmtDate(p.date)} · {p.method}{p.branchName ? ` · ${p.branchName}` : ""} · {p.createdByName}
+                        {" "}<span className={`status ${p.status === "approved" ? "locked" : "pending"}`} style={{ marginLeft: 6 }}><i />{p.status === "approved" ? "Approved" : "Pending"}</span>
+                      </span>
+                      <span className="rv num" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+                        {p.amountUsd > 0 && <span>${fmt(p.amountUsd, 2)}</span>}
+                        {p.amountCdf > 0 && <span>{fmt(p.amountCdf)} FC</span>}
+                      </span>
                     </div>
                   ))}
                 </div>

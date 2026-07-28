@@ -7,13 +7,19 @@ import { createSupplierPayment, updateSupplierPayment } from "@/app/actions";
 import { fmt } from "@/lib/format";
 
 type SupplierOption = { id: string; name: string; balanceCdf: number; balanceUsd: number };
-type Payment = { id: string; supplierId: string; date: string; amount: number; currency: string; method: string; referenceNumber: string; notes: string };
+type BranchOption = { id: string; name: string };
+type Payment = {
+  id: string; supplierId: string; date: string; amountUsd: number; amountCdf: number;
+  method: string; referenceNumber: string; notes: string; branchId: string | null;
+};
 
 const today = () => new Date().toISOString().slice(0, 10);
+// Strips anything that isn't a digit or a decimal point — a "-" typed by the user is silently
+// dropped here, so a negative amount can never actually reach the server in the first place.
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 
-export default function PaySupplierForm({ suppliers, payment }: { suppliers: SupplierOption[]; payment?: Payment }) {
+export default function PaySupplierForm({ suppliers, branches, payment }: { suppliers: SupplierOption[]; branches: BranchOption[]; payment?: Payment }) {
   const router = useRouter();
   const editing = !!payment;
   const [open, setOpen] = useState(false);
@@ -21,8 +27,9 @@ export default function PaySupplierForm({ suppliers, payment }: { suppliers: Sup
   const [error, setError] = useState<string | null>(null);
   const [supplierId, setSupplierId] = useState(payment?.supplierId ?? suppliers[0]?.id ?? "");
   const [date, setDate] = useState(payment?.date ?? today());
-  const [amount, setAmount] = useState(payment ? String(payment.amount) : "");
-  const [currency, setCurrency] = useState(payment?.currency ?? "CDF");
+  const [amountUsd, setAmountUsd] = useState(payment?.amountUsd ? String(payment.amountUsd) : "");
+  const [amountCdf, setAmountCdf] = useState(payment?.amountCdf ? String(payment.amountCdf) : "");
+  const [branchId, setBranchId] = useState(payment?.branchId ?? "");
   const [method, setMethod] = useState(payment?.method ?? "Cash");
   const [referenceNumber, setReferenceNumber] = useState(payment?.referenceNumber ?? "");
   const [notes, setNotes] = useState(payment?.notes ?? "");
@@ -30,15 +37,18 @@ export default function PaySupplierForm({ suppliers, payment }: { suppliers: Sup
   const selectedSupplier = useMemo(() => suppliers.find((s) => s.id === supplierId), [suppliers, supplierId]);
 
   function reset() {
-    setSupplierId(suppliers[0]?.id ?? ""); setDate(today()); setAmount(""); setCurrency("CDF"); setMethod("Cash"); setReferenceNumber(""); setNotes("");
+    setSupplierId(suppliers[0]?.id ?? ""); setDate(today()); setAmountUsd(""); setAmountCdf(""); setBranchId("");
+    setMethod("Cash"); setReferenceNumber(""); setNotes("");
   }
 
   async function save() {
     setError(null);
-    const amt = parseNum(amount);
-    if (!supplierId || !amt) { setError("Supplier and amount are required."); return; }
+    const usd = parseNum(amountUsd);
+    const cdf = parseNum(amountCdf);
+    if (!supplierId) { setError("Supplier is required."); return; }
+    if (usd <= 0 && cdf <= 0) { setError("Enter a USD amount, a CDF amount, or both — at least one must be greater than zero."); return; }
     setSaving(true);
-    const input = { supplierId, date, amount: amt, currency, method, referenceNumber, notes };
+    const input = { supplierId, date, amountUsd: usd, amountCdf: cdf, method, referenceNumber, notes, branchId: branchId || undefined };
     const res = editing ? await updateSupplierPayment({ id: payment.id, ...input }) : await createSupplierPayment(input);
     setSaving(false);
     if (res.ok) {
@@ -78,16 +88,25 @@ export default function PaySupplierForm({ suppliers, payment }: { suppliers: Sup
                   <div>Outstanding balance: <b>{fmt(selectedSupplier.balanceCdf)} FC</b>{selectedSupplier.balanceUsd ? <> · <b>${fmt(selectedSupplier.balanceUsd)}</b></> : ""}</div>
                 </div>
               )}
-              <div className="field-row">
-                <div className="fg"><div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>AMOUNT</div>
-                  <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>
-                <div className="fg" style={{ maxWidth: 130 }}><label className="field-label">Currency</label>
-                  <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value)}><option>CDF</option><option>USD</option></select></div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
+                AMOUNT PAID — enter USD, CDF, or both in the same payment
+              </div>
+              <div className="field-row" style={{ marginBottom: 16 }}>
+                <div className="fg"><label className="field-label">Amount Paid (USD)</label>
+                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
+                <div className="fg"><label className="field-label">Amount Paid (CDF)</label>
+                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
               </div>
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment method</label>
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
                 <div className="fg"><label className="field-label">Reference number</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} /></div>
+              </div>
+              <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Branch (optional)</label>
+                <select className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+                  <option value="">No specific branch</option>
+                  {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                </select>
               </div>
               <label className="field-label">Notes</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
