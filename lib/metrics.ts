@@ -536,33 +536,61 @@ export async function getAllTimeApprovedExpenses(): Promise<{ cdf: number; usd: 
   return sumByCurrency(rows);
 }
 
+export type OpeningBalance = {
+  id: string; amountUsd: number; amountCdf: number; effectiveDate: Date; notes: string;
+  createdByName: string; updatedByName: string | null; updatedAt: Date;
+};
+
+// The company's one-time starting cash position (see schema comment on OpeningCashBalance) —
+// null until an admin sets one. Deliberately NOT included in getOverallCashCollected or any
+// "today" figure; it only ever feeds into getAvailableCash below.
+export const getOpeningCashBalance = cache(async (): Promise<OpeningBalance | null> => {
+  const row = await prisma.openingCashBalance.findFirst({
+    orderBy: { createdAt: "asc" },
+    include: { createdBy: true, updatedBy: true },
+  });
+  if (!row) return null;
+  return {
+    id: row.id, amountUsd: row.amountUsd, amountCdf: row.amountCdf, effectiveDate: row.effectiveDate, notes: row.notes,
+    createdByName: row.createdBy?.name ?? "—", updatedByName: row.updatedBy?.name ?? null, updatedAt: row.updatedAt,
+  };
+});
+
 export type AvailableCash = { cdf: number; usd: number };
 
 // Available Cash — the company's current spendable cash. There is exactly ONE such figure;
 // it is NOT split into a "today" and an "overall" version the way Total Cash Collected is.
 //
-// Available Cash = Overall Cash Collected − every approved Supplier Payment ever − every
-// approved Expense ever. This is the closed-form equivalent of the day-by-day recursive
-// definition (previous Available Cash + today's collected − today's payments − today's
-// expenses) unrolled all the way back to day one: the running total telescopes down to
-// exactly "all cash collected minus all cash paid out," so computing it this way instead of
-// maintaining a running balance is deliberate, not a shortcut — same result, no stored state
-// that could drift out of sync with the underlying reports/payments/expenses.
+// Available Cash = Opening Cash Balance + Overall Cash Collected − every approved Supplier
+// Payment ever − every approved Expense ever. Without an opening balance set, this is the
+// closed-form equivalent of the day-by-day recursive definition (previous Available Cash +
+// today's collected − today's payments − today's expenses) unrolled all the way back to day
+// one: the running total telescopes down to exactly "all cash collected minus all cash paid
+// out," so computing it this way instead of maintaining a running balance is deliberate, not a
+// shortcut — same result, no stored state that could drift out of sync with the underlying
+// reports/payments/expenses. The opening balance is the one true exception — a real starting
+// point that isn't derived from any report/expense/payment — added in as its own term.
 //
-// "Other Company Expenses" has no input mechanism yet (no page requested for it), so it's a
-// reserved, hardcoded 0 here — deliberately named so it's easy to wire up later.
+// "Other Company Expenses"/"Cash Adjustments" have no input mechanism yet (no page requested
+// for them), so they're a reserved, hardcoded 0 here — deliberately named so it's easy to wire
+// up later.
 export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: number }): Promise<AvailableCash> {
   const OTHER_COMPANY_EXPENSES_CDF = 0;
   const OTHER_COMPANY_EXPENSES_USD = 0;
+  const CASH_ADJUSTMENTS_CDF = 0;
+  const CASH_ADJUSTMENTS_USD = 0;
 
-  const [allTimeExpenses, allTimePayments] = await Promise.all([
+  const [allTimeExpenses, allTimePayments, opening] = await Promise.all([
     getAllTimeApprovedExpenses(),
     getSupplierPaymentsTotal("all"),
+    getOpeningCashBalance(),
   ]);
+  const openingCdf = opening?.amountCdf ?? 0;
+  const openingUsd = opening?.amountUsd ?? 0;
 
   return {
-    cdf: overallCash.cashCdf - allTimeExpenses.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF,
-    usd: overallCash.cashUsd - allTimeExpenses.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD,
+    cdf: openingCdf + overallCash.cashCdf - allTimeExpenses.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF,
+    usd: openingUsd + overallCash.cashUsd - allTimeExpenses.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD,
   };
 }
 // ============================================================================
@@ -572,7 +600,7 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
 // ---- Cash Ledger ----
 
 export type CashLedgerRow = {
-  date: Date; type: "Revenue" | "Expense" | "Supplier Payment"; description: string;
+  date: Date; type: "Opening Balance" | "Revenue" | "Expense" | "Supplier Payment"; description: string;
   inCdf: number; outCdf: number; inUsd: number; outUsd: number;
   balanceCdf: number; balanceUsd: number;
 };
@@ -598,6 +626,20 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
 
   type RawEntry = Omit<CashLedgerRow, "balanceCdf" | "balanceUsd">;
   const entries: RawEntry[] = [];
+
+  // The opening balance is a company-wide fact, not attributable to one branch or supplier —
+  // only surface it in the unfiltered, whole-company view, and only if its date actually falls
+  // inside the requested window (so a ledger scoped to "this week" doesn't show a balance dated
+  // last year, same as any other entry would be excluded).
+  if (!filters.branchId && !filters.supplierId) {
+    const opening = await getOpeningCashBalance();
+    if (opening && (!filters.from || !filters.to || (opening.effectiveDate >= filters.from && opening.effectiveDate < filters.to))) {
+      entries.push({
+        date: opening.effectiveDate, type: "Opening Balance", description: "Company opening cash balance",
+        inCdf: opening.amountCdf, outCdf: 0, inUsd: opening.amountUsd, outUsd: 0,
+      });
+    }
+  }
 
   for (const r of reports) {
     entries.push({ date: r.date, type: "Revenue", description: `${r.branch.name} — Daily Report`, inCdf: r.cashCdf, outCdf: 0, inUsd: r.cashUsd, outUsd: 0 });

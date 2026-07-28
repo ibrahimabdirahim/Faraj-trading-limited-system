@@ -5,8 +5,8 @@ import { prisma } from "@/lib/db";
 import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
 import { setSetting } from "@/lib/settings";
-import { requirePermission, ADMIN_TIER_ROLE_KEYS, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
-import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData } from "@/lib/metrics";
+import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
+import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getOpeningCashBalance } from "@/lib/metrics";
 import { revalidatePath } from "next/cache";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
@@ -716,6 +716,65 @@ export async function unapproveSupplierPayment(id: string) {
 export async function getSupplierDetailAction(supplierId: string) {
   await requirePermission("suppliers", "view");
   return getSupplierDetailData(supplierId);
+}
+
+// ============================================================================
+// OPENING CASH BALANCE — one company-wide starting cash position, restricted to admin-tier
+// roles regardless of a user's own "finance" permission grant (see canManageOpeningBalance).
+// Never counted in Cash Collected Today / Total Cash Collected / Daily Reports — only fed
+// into Available Cash (see lib/metrics.ts getAvailableCash/getCashLedger).
+// ============================================================================
+
+export type OpeningCashBalanceInput = { amountUsd: number; amountCdf: number; effectiveDate: string; notes: string };
+
+function validateOpeningBalanceAmounts(amountUsd: number, amountCdf: number): string | null {
+  if (!Number.isFinite(amountUsd) || !Number.isFinite(amountCdf)) return "Enter valid amounts.";
+  if (amountUsd < 0 || amountCdf < 0) return "Amounts cannot be negative.";
+  return null;
+}
+
+export async function getOpeningCashBalanceAction() {
+  await requirePermission("finance", "view");
+  return getOpeningCashBalance();
+}
+
+export async function createOpeningCashBalance(input: OpeningCashBalanceInput) {
+  const user = await requirePermission("finance", "edit");
+  if (!canManageOpeningBalance(user.roleRef?.key)) return { ok: false, error: "Only Administrators can set the opening cash balance." };
+  const existing = await prisma.openingCashBalance.findFirst();
+  if (existing) return { ok: false, error: "An opening cash balance already exists — edit it instead of creating a new one." };
+  const amountUsd = Number(input.amountUsd) || 0;
+  const amountCdf = Number(input.amountCdf) || 0;
+  const amountError = validateOpeningBalanceAmounts(amountUsd, amountCdf);
+  if (amountError) return { ok: false, error: amountError };
+  if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
+  const row = await prisma.openingCashBalance.create({
+    data: { amountUsd, amountCdf, effectiveDate: new Date(input.effectiveDate + "T00:00:00"), notes: input.notes || "", createdById: user.id },
+  });
+  await audit(user.id, "create", "OpeningCashBalance", `$${amountUsd} · ${amountCdf} CDF · effective ${input.effectiveDate}`);
+  revalidatePath("/finance");
+  revalidatePath("/");
+  return { ok: true, id: row.id };
+}
+
+export async function updateOpeningCashBalance(input: OpeningCashBalanceInput & { id: string }) {
+  const user = await requirePermission("finance", "edit");
+  if (!canManageOpeningBalance(user.roleRef?.key)) return { ok: false, error: "Only Administrators can edit the opening cash balance." };
+  const amountUsd = Number(input.amountUsd) || 0;
+  const amountCdf = Number(input.amountCdf) || 0;
+  const amountError = validateOpeningBalanceAmounts(amountUsd, amountCdf);
+  if (amountError) return { ok: false, error: amountError };
+  if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
+  const existing = await prisma.openingCashBalance.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Opening balance record not found." };
+  await prisma.openingCashBalance.update({
+    where: { id: input.id },
+    data: { amountUsd, amountCdf, effectiveDate: new Date(input.effectiveDate + "T00:00:00"), notes: input.notes || "", updatedById: user.id },
+  });
+  await audit(user.id, "update", "OpeningCashBalance", `$${amountUsd} · ${amountCdf} CDF · effective ${input.effectiveDate}`);
+  revalidatePath("/finance");
+  revalidatePath("/");
+  return { ok: true };
 }
 
 // ============================================================================

@@ -1,10 +1,11 @@
 import { prisma } from "@/lib/db";
-import { startOfToday, addDays } from "@/lib/metrics";
-import { checkPageAccess } from "@/lib/permissions";
-import { compact } from "@/lib/format";
+import { startOfToday, addDays, getOpeningCashBalance, getOverallCashCollected, getAvailableCash } from "@/lib/metrics";
+import { checkPageAccess, canManageOpeningBalance } from "@/lib/permissions";
+import { compact, fmt, fmtDate } from "@/lib/format";
 import { AreaChart } from "@/components/shared/ChartPrimitives";
 import ToastButton from "@/components/shared/ToastButton";
 import AccessDenied from "@/components/shared/AccessDenied";
+import OpeningBalanceForm from "@/components/finance/OpeningBalanceForm";
 
 export const dynamic = "force-dynamic";
 
@@ -13,8 +14,9 @@ function MiniStat({ label, value, color, delta }: { label: string; value: string
 }
 
 export default async function FinancePage() {
-  const { allowed } = await checkPageAccess("finance", "view");
+  const { user, allowed } = await checkPageAccess("finance", "view");
   if (!allowed) return <AccessDenied module="Finance" />;
+  const canManageOpening = canManageOpeningBalance(user.roleRef?.key);
 
   const today = startOfToday();
 
@@ -44,11 +46,50 @@ export default async function FinancePage() {
     ["Net profit", compact(tm.rev - tm.exp), growth(tm.rev - tm.exp, pm.rev - pm.exp)],
   ];
 
+  // Opening Cash Balance + the Available Cash figures it feeds into (see lib/metrics.ts —
+  // never counted toward Cash Collected Today / Total Cash Collected / Daily Reports above).
+  const [opening, overallCash] = await Promise.all([getOpeningCashBalance(), getOverallCashCollected()]);
+  const availableCash = await getAvailableCash(overallCash);
+
   return (
     <>
       <div className="page-head">
         <div><div className="page-title">Finance</div><div className="page-sub">Cash collection · profit &amp; loss · daily, weekly and monthly summaries</div></div>
         <div className="head-actions"><ToastButton title="Export financials" message="Excel or PDF" label="Export" icon="download" /></div>
+      </div>
+
+      <div className="card" style={{ padding: 18, marginBottom: 16 }}>
+        <div className="card-head" style={{ padding: 0, marginBottom: 14 }}>
+          <div><h3>Opening Cash Balance</h3><div className="sub">One company-wide starting cash position — feeds Available Cash only</div></div>
+          {canManageOpening && (
+            <OpeningBalanceForm existing={opening ? { id: opening.id, amountUsd: opening.amountUsd, amountCdf: opening.amountCdf, effectiveDate: opening.effectiveDate, notes: opening.notes } : null} />
+          )}
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 14 }}>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Opening Balance</div>
+            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{opening ? `${fmt(opening.amountCdf)} CDF` : "—"}</div>
+            <div className="num" style={{ fontSize: 13, color: "var(--muted)" }}>{opening ? `$${fmt(opening.amountUsd, 2)}` : "Not set"}</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Available Cash (CDF)</div>
+            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{fmt(availableCash.cdf)} CDF</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Available Cash (USD)</div>
+            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>${fmt(availableCash.usd, 2)}</div>
+          </div>
+          {opening && (
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Effective Date</div>
+              <div style={{ fontSize: 14, marginTop: 4 }}>{fmtDate(opening.effectiveDate)}</div>
+              {opening.notes && <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>{opening.notes}</div>}
+            </div>
+          )}
+        </div>
+        {!opening && !canManageOpening && (
+          <div style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 10 }}>No opening balance has been set yet. Ask an Administrator to set one.</div>
+        )}
       </div>
 
       <div className="grid mini-stats">

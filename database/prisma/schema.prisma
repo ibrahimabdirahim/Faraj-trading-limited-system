@@ -41,6 +41,8 @@ model User {
   goodsReceiptsCreated GoodsReceipt[]
   purchasesCreated     SupplierPurchase[]
   paymentsCreated      SupplierPayment[]
+  openingBalancesCreated OpeningCashBalance[] @relation("OpeningBalanceCreatedBy")
+  openingBalancesUpdated OpeningCashBalance[] @relation("OpeningBalanceUpdatedBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -365,6 +367,28 @@ model SupplierPayment {
 model Setting {
   key   String @id
   value String
+}
+
+// The company's single starting cash position (one company-wide account, not per-branch) —
+// a one-time historical fact ("we started with this much cash on this date"), never touched
+// by the day-to-day Daily Report / Expense / Supplier Payment flow. Only ever fed INTO
+// Available Cash (see getAvailableCash in lib/metrics.ts) — never into Cash Collected Today,
+// Total Cash Collected, or Daily Reports. Enforced as a single row at the application layer
+// (see createOpeningCashBalance in app/actions.ts) rather than a DB constraint, since "only one
+// may ever exist" is a business rule, not a structural one — mirrors how report/branch
+// uniqueness is enforced elsewhere in this codebase.
+model OpeningCashBalance {
+  id            String    @id @default(cuid())
+  amountUsd     Float     @default(0)
+  amountCdf     Float     @default(0)
+  effectiveDate DateTime
+  notes         String    @default("")
+  createdById   String?
+  createdBy     User?     @relation("OpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById   String?
+  updatedBy     User?     @relation("OpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 }
 
 model AuditLog {

@@ -29,6 +29,14 @@ export function canExportReports(roleKey: string | null | undefined): boolean {
   return !!roleKey && (REPORT_EXPORT_ROLE_KEYS as string[]).includes(roleKey);
 }
 
+// The company's Opening Cash Balance is a foundational figure feeding every Available Cash
+// calculation — restricted to admin-tier roles specifically (a hard rule, independent of the
+// per-user finance permission matrix), since an Accountant can have "finance: edit" for normal
+// day-to-day entries without being able to redefine the company's starting cash position.
+export function canManageOpeningBalance(roleKey: string | null | undefined): boolean {
+  return !!roleKey && (ADMIN_TIER_ROLE_KEYS as string[]).includes(roleKey);
+}
+
 const ALL_MODULES = [...MODULES];
 const ALL_ACTIONS = [...ACTIONS];
 
