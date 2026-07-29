@@ -152,6 +152,41 @@ export default async function PrintReportPage({ params, searchParams }: { params
         </div>
       </div>
 
+      {table.supplierSection && (
+        <div style={{ marginTop: 24, pageBreakBefore: "always" }}>
+          <div style={{ fontSize: 14, fontWeight: 700, margin: "18px 0 10px", color: DOC_THEME.brandDark }}>{table.supplierSection.title}</div>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11.5 }}>
+            <thead>
+              <tr>
+                {table.supplierSection.columns.map((c, i) => (
+                  <th key={c} style={{ background: brand, color: "#fff", textAlign: table.supplierSection!.numericCols.includes(i) ? "right" : "left", padding: "8px 10px", fontWeight: 600, fontSize: 10.5 }}>{c}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {table.supplierSection.rows.map((row, ri) => (
+                <tr key={ri} style={{ background: ri % 2 === 1 ? DOC_THEME.bandFill : "transparent" }}>
+                  {row.map((val, ci) => (
+                    <td key={ci} style={{ padding: "7px 10px", textAlign: table.supplierSection!.numericCols.includes(ci) ? "right" : "left", borderBottom: `1px solid ${DOC_THEME.border}`, color: DOC_THEME.text }}>
+                      {cellText(val, table.supplierSection!.numericCols.includes(ci))}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                {table.supplierSection.totals.map((val, ci) => (
+                  <td key={ci} style={{ padding: "9px 10px", textAlign: table.supplierSection!.numericCols.includes(ci) ? "right" : "left", background: "#E2F1ED", color: DOC_THEME.brandDark, fontWeight: 700, borderTop: `2px solid ${brand}` }}>
+                    {cellText(val, table.supplierSection!.numericCols.includes(ci))}
+                  </td>
+                ))}
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+
       <AutoPrint />
     </div>
   );

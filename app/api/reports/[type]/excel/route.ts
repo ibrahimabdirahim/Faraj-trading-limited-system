@@ -32,12 +32,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const filters = parseReportFilters(new URL(req.url).searchParams);
   const [table, settings, meta] = await Promise.all([getReportTable(type, filters), getSettings(), Promise.resolve(reportMeta(type))]);
   const brand = docColor(meta.color);
+  const sec = table.supplierSection;
 
   const wb = new ExcelJS.Workbook();
   wb.creator = settings.companyName;
   wb.created = new Date();
   const ws = wb.addWorksheet(table.title.slice(0, 31));
-  const colCount = Math.max(table.columns.length, 2);
+  const colCount = Math.max(table.columns.length, sec?.columns.length ?? 0, 2);
 
   // Logo is always saved as a PNG data URL (see components/settings/LogoUpload.tsx's
   // canvas.toDataURL("image/png")) — floats over the title band's top-left corner, same
@@ -152,11 +153,55 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     cursor += 1;
   }
 
-  ws.columns.forEach((col, i) => {
-    const header = table.columns[i] ?? "";
-    const widest = Math.max(header.length, ...table.rows.map((r) => String(r[i] ?? "").length));
-    col.width = Math.min(32, Math.max(12, widest + 4));
-  });
+  if (sec) {
+    cursor += 2;
+    ws.mergeCells(cursor, 1, cursor, colCount);
+    ws.getCell(cursor, 1).value = sec.title;
+    ws.getCell(cursor, 1).font = { bold: true, size: 12, color: { argb: argb(DOC_THEME.brandDark) } };
+    cursor += 2;
+
+    const secHeaderRow = ws.getRow(cursor);
+    sec.columns.forEach((col, i) => { secHeaderRow.getCell(i + 1).value = col; });
+    secHeaderRow.eachCell((cell) => {
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(brand) } };
+      cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
+      cell.alignment = { vertical: "middle" };
+      cell.border = { bottom: { style: "thin", color: { argb: "FFD6DCD9" } } };
+    });
+    secHeaderRow.height = 20;
+    cursor += 1;
+
+    sec.rows.forEach((row, ri) => {
+      const excelRow = ws.getRow(cursor);
+      row.forEach((val, ci) => {
+        const cell = excelRow.getCell(ci + 1);
+        cell.value = val;
+        if (sec.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
+        if (ri % 2 === 1) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(DOC_THEME.bandFill) } };
+        cell.border = { bottom: { style: "hair", color: { argb: "FFE6EAE8" } } };
+      });
+      cursor += 1;
+    });
+
+    const totalsRow = ws.getRow(cursor);
+    sec.totals.forEach((val, ci) => {
+      const cell = totalsRow.getCell(ci + 1);
+      cell.value = val;
+      cell.font = { bold: true };
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2F1ED" } };
+      if (sec.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
+      cell.border = { top: { style: "thin", color: { argb: argb(brand) } } };
+    });
+    cursor += 1;
+  }
+
+  for (let i = 0; i < colCount; i++) {
+    const header = table.columns[i] ?? sec?.columns[i] ?? "";
+    const widestMain = table.rows.map((r) => String(r[i] ?? "").length);
+    const widestSec = sec?.rows.map((r) => String(r[i] ?? "").length) ?? [];
+    const widest = Math.max(header.length, 0, ...widestMain, ...widestSec);
+    ws.getColumn(i + 1).width = Math.min(32, Math.max(12, widest + 4));
+  }
 
   const buffer = await wb.xlsx.writeBuffer();
   const filename = `${meta.slug}-report-${new Date().toISOString().slice(0, 10)}.xlsx`;

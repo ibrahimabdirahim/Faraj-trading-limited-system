@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, startOfToday, dayStart, addDays } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, startOfToday, dayStart, addDays } from "./metrics";
 import { fmtDate } from "./format";
 
 export type ReportMeta = { slug: string; title: string; subtitle: string; color: string };
@@ -75,6 +75,17 @@ export type ReportSummary = {
   transactionCount: number; branchCount: number;
 };
 
+// A self-contained mini-table, shaped exactly like ReportTable's own columns/rows/totals, so
+// every renderer (PDF/Excel/print) can draw it with the same table styling it already has for
+// the main table — just placed as a second section, after the Summary block.
+export type SupplierSection = {
+  title: string;
+  columns: string[];
+  rows: (string | number)[][];
+  totals: (string | number)[];
+  numericCols: number[];
+};
+
 export type ReportTable = {
   slug: string;
   title: string;
@@ -87,6 +98,7 @@ export type ReportTable = {
   documentNo: string;
   reportingPeriod: string;
   summary: ReportSummary;
+  supplierSection?: SupplierSection;
 };
 
 // What each individual builder returns — documentNo/reportingPeriod/summary are attached once,
@@ -457,6 +469,90 @@ async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTa
   return { slug: "outstanding-balance", title: "Outstanding Balance Report", subtitle: `As of ${fmtDate(new Date())}`, generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7] };
 }
 
+// Short, readable internal reference for records that don't carry a dedicated reference field
+// of their own (SupplierPurchase and GoodsReceipt) — derived from the record's own id, not a
+// new persisted number, matching this file's existing "compute, don't store" convention.
+function shortRef(prefix: string, id: string): string {
+  return `${prefix}-${id.slice(-8).toUpperCase()}`;
+}
+
+// Paid/Partially Paid/Unpaid reflects the supplier's overall (all-time, live) payment
+// standing — the same balanceCdf/balanceUsd/paidCdf/paidUsd figures the Suppliers module
+// itself shows — not a per-invoice allocation, since purchases and payments aren't linked
+// to one another anywhere in the schema.
+function supplierStatus(bal: { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number }): string {
+  if (bal.paidCdf <= 0 && bal.paidUsd <= 0) return "Unpaid";
+  if (bal.balanceCdf <= 0 && bal.balanceUsd <= 0) return "Paid";
+  return "Partially Paid";
+}
+
+// Daily Report's Supplier Report section — every supplier purchase (invoice) and approved
+// payment dated within the report's own period, each row carrying the supplier's live
+// outstanding balance (same formula as getSuppliersWithBalances / Outstanding Balance Report,
+// reused rather than re-derived, so the figures always agree with the Suppliers module).
+async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters): Promise<SupplierSection> {
+  const [purchases, payments, goodsReceipts, balances] = await Promise.all([
+    prisma.supplierPurchase.findMany({
+      where: { date: { gte: from, lt: to }, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
+      include: { supplier: true },
+      orderBy: { date: "asc" },
+    }),
+    prisma.supplierPayment.findMany({
+      where: { date: { gte: from, lt: to }, status: "approved", ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
+      include: { supplier: true },
+      orderBy: { date: "asc" },
+    }),
+    prisma.goodsReceipt.findMany({
+      where: { date: { gte: from, lt: to }, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
+    }),
+    getSuppliersWithBalances(),
+  ]);
+
+  const balanceBySupplier = new Map(balances.map((b) => [b.id, b]));
+  // No direct link from a purchase to a goods receipt (deliberately, per schema) — matched
+  // best-effort by same supplier + same calendar day instead.
+  const grnBySupplierDay = new Map<string, string>();
+  for (const g of goodsReceipts) {
+    const key = `${g.supplierId}-${g.date.toDateString()}`;
+    if (!grnBySupplierDay.has(key)) grnBySupplierDay.set(key, shortRef("GR", g.id));
+  }
+
+  const columns = ["Supplier Name", "Invoice Number", "Purchase Reference", "Goods Received Reference", "Amount Paid (USD)", "Amount Paid (CDF)", "Outstanding Balance (USD)", "Outstanding Balance (CDF)", "Payment Method", "Payment Date", "Status", "Notes"];
+  const rows: (string | number)[][] = [];
+  const suppliersIncluded = new Set<string>();
+  const zeroBal = { balanceCdf: 0, balanceUsd: 0, paidCdf: 0, paidUsd: 0 };
+
+  for (const p of purchases) {
+    suppliersIncluded.add(p.supplierId);
+    const bal = balanceBySupplier.get(p.supplierId) ?? zeroBal;
+    const grn = grnBySupplierDay.get(`${p.supplierId}-${p.date.toDateString()}`) ?? "—";
+    rows.push([p.supplier.name, p.invoiceNumber || "—", shortRef("PR", p.id), grn, 0, 0, bal.balanceUsd, bal.balanceCdf, "—", "—", supplierStatus(bal), p.notes || "—"]);
+  }
+  for (const pay of payments) {
+    suppliersIncluded.add(pay.supplierId);
+    const bal = balanceBySupplier.get(pay.supplierId) ?? zeroBal;
+    rows.push([pay.supplier.name, "—", "—", "—", pay.amountUsd, pay.amountCdf, bal.balanceUsd, bal.balanceCdf, pay.method, fmtDate(pay.date), supplierStatus(bal), pay.notes || "—"]);
+  }
+  // Purchases were pushed before payments — stable sort keeps that sub-order within each supplier.
+  rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+
+  const totalPaidUsd = payments.reduce((a, p) => a + p.amountUsd, 0);
+  const totalPaidCdf = payments.reduce((a, p) => a + p.amountCdf, 0);
+  let totalOutstandingUsd = 0, totalOutstandingCdf = 0;
+  for (const id of suppliersIncluded) {
+    const bal = balanceBySupplier.get(id);
+    if (bal) { totalOutstandingUsd += bal.balanceUsd; totalOutstandingCdf += bal.balanceCdf; }
+  }
+
+  return {
+    title: "Supplier Report",
+    columns,
+    rows,
+    totals: ["Total", "", "", "", totalPaidUsd, totalPaidCdf, totalOutstandingUsd, totalOutstandingCdf, "", "", "", ""],
+    numericCols: [4, 5, 6, 7],
+  };
+}
+
 export async function getReportTable(slug: string, filters: ReportFilters = {}): Promise<ReportTable> {
   let table: ReportTableBase;
   switch (slug) {
@@ -479,6 +575,12 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}):
   }
   const summaryFilters: ReportFilters = { ...filters, from: table.resolvedFrom ?? filters.from, to: table.resolvedTo ?? filters.to };
   const [documentNo, reportingPeriod, summary] = [documentNumber(slug), reportingPeriodFromSubtitle(table.subtitle), await getReportSummaryMetrics(summaryFilters)];
-  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary };
+  // Every Daily Report export must carry a Supplier Report section — not gated behind any
+  // filter, since it documents that same day's supplier activity regardless of what else the
+  // report is narrowed to.
+  const supplierSection = slug === "daily" && summaryFilters.from && summaryFilters.to
+    ? await buildSupplierSection(summaryFilters.from, summaryFilters.to, summaryFilters)
+    : undefined;
+  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary, supplierSection };
   return applyCurrencyFilter(full, filters.currency);
 }

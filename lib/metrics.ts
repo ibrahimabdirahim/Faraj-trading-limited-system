@@ -463,7 +463,7 @@ function sumPayments(rows: { amountCdf: number; amountUsd: number }[]): { cdf: n
 
 export type SupplierBalance = {
   id: string; name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
-  balanceCdf: number; balanceUsd: number; lastPurchaseAt: Date | null;
+  balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; lastPurchaseAt: Date | null;
 };
 
 export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
@@ -481,6 +481,7 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
     return {
       id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
       balanceCdf: purchased.cdf - paid.cdf, balanceUsd: purchased.usd - paid.usd,
+      paidCdf: paid.cdf, paidUsd: paid.usd,
       lastPurchaseAt: lastPurchase,
     };
   });

@@ -166,6 +166,29 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   y = drawNotes(doc, y);
   drawSummary(doc, y, brandDark, table);
 
+  if (table.supplierSection) {
+    const sec = table.supplierSection;
+    doc.addPage();
+    drawHeader(doc, { brand, settings, table, userName: user.name });
+    doc.setFontSize(12);
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(...brandDark);
+    doc.text(sec.title, 10, HEADER_H + 8);
+    autoTable(doc, {
+      startY: HEADER_H + 14,
+      head: [sec.columns],
+      body: sec.rows.map((r) => r.map(String)),
+      foot: [sec.totals.map(String)],
+      headStyles: { fillColor: brand, textColor: [255, 255, 255], fontStyle: "bold", fontSize: 7.5 },
+      footStyles: { fillColor: [226, 241, 237], textColor: brandDark, fontStyle: "bold", fontSize: 7.5 },
+      alternateRowStyles: { fillColor: band },
+      styles: { fontSize: 7.5, cellPadding: 2 },
+      columnStyles: Object.fromEntries(sec.numericCols.map((i) => [i, { halign: "right" }])),
+      margin: { left: 10, right: 10, top: HEADER_H + 6, bottom: FOOTER_RESERVE },
+      didDrawPage: () => drawHeader(doc, { brand, settings, table, userName: user.name }),
+    });
+  }
+
   const pageCount = doc.getNumberOfPages();
   for (let i = 1; i <= pageCount; i++) {
     doc.setPage(i);
