@@ -153,7 +153,7 @@ export default async function PrintReportPage({ params, searchParams }: { params
       </div>
 
       {table.supplierSection && (
-        <div style={{ marginTop: 24, pageBreakBefore: "always" }}>
+        <div style={{ marginTop: 24 }}>
           <div style={{ fontSize: 14, fontWeight: 700, margin: "18px 0 10px", color: DOC_THEME.brandDark }}>{table.supplierSection.title}</div>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11.5 }}>
             <thead>

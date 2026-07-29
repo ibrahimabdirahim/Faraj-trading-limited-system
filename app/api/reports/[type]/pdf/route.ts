@@ -164,18 +164,25 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     y = HEADER_H + 10;
   }
   y = drawNotes(doc, y);
-  drawSummary(doc, y, brandDark, table);
+  y = drawSummary(doc, y, brandDark, table);
 
   if (table.supplierSection) {
     const sec = table.supplierSection;
-    doc.addPage();
-    drawHeader(doc, { brand, settings, table, userName: user.name });
+    // Continues on the same page right below the Summary whenever there's room — only starts
+    // a fresh page (with the header redrawn) if there isn't even space for the section heading
+    // and its column header row, rather than always forcing a new page.
+    const sectionHeadHeight = 20;
+    if (y + sectionHeadHeight > pageHeight - FOOTER_RESERVE) {
+      doc.addPage();
+      drawHeader(doc, { brand, settings, table, userName: user.name });
+      y = HEADER_H + 10;
+    }
     doc.setFontSize(12);
     doc.setFont("helvetica", "bold");
     doc.setTextColor(...brandDark);
-    doc.text(sec.title, 10, HEADER_H + 8);
+    doc.text(sec.title, 10, y);
     autoTable(doc, {
-      startY: HEADER_H + 14,
+      startY: y + 6,
       head: [sec.columns],
       body: sec.rows.map((r) => r.map(String)),
       foot: [sec.totals.map(String)],
