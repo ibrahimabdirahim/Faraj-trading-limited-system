@@ -626,32 +626,58 @@ tbody tr:hover{background:var(--surface-2)}
 .bc-trend{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;font-weight:650}
 .bc-trend.up{color:var(--good)} .bc-trend.down{color:var(--crit)}
 
-/* ---- Branch ranking (minimal, clickable cards) ---- */
-.rank-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
-.rank-card{display:flex;flex-direction:column;gap:7px;padding:12px 13px;text-align:left;
-  border:1px solid var(--border);border-radius:var(--r);background:var(--surface);cursor:pointer;
-  transition:transform .14s ease,box-shadow .14s ease,border-color .14s ease}
-.rank-card:hover{transform:translateY(-2px);box-shadow:var(--shadow-lg);border-color:var(--border-strong)}
-.rank-card:active{transform:translateY(0) scale(.98)}
-.rank-card-top{display:flex;align-items:center;gap:8px}
-.rank-card-name{font-size:13.5px;font-weight:650;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rank-badge{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;font-size:11.5px;font-weight:750;
+/* ---- Branch comparison date filter bar ---- */
+.rank-filter-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:14px}
+.rank-filter-btn{padding:7px 13px;font-size:12.5px;font-weight:620;border-radius:20px;
+  border:1px solid var(--border);background:var(--surface);color:var(--text-2);transition:.14s}
+.rank-filter-btn:hover{border-color:var(--border-strong);color:var(--text)}
+.rank-filter-btn.active{background:linear-gradient(120deg,var(--brand),var(--brand-2));border-color:transparent;color:#fff}
+.rank-filter-dates{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* ---- Branch ranking — a vertical, row-per-branch list (rank badge, name, then metrics and
+   the score/progress bar laid out left-to-right) so branches can be compared top-to-bottom at
+   a glance. Top 3 rows get a soft gold/silver/bronze tint on top of the normal row background. ---- */
+.rank-list{display:flex;flex-direction:column;gap:8px;position:relative}
+.rank-list.loading{opacity:.5;pointer-events:none}
+.rank-row{display:grid;grid-template-columns:36px 1.3fr repeat(3,1fr) 130px;align-items:center;gap:16px;
+  padding:13px 16px;text-align:left;border:1px solid var(--border);border-radius:14px;background:var(--surface);
+  cursor:pointer;transition:transform .14s ease,box-shadow .14s ease,border-color .14s ease,background-color .14s ease;
+  width:100%}
+.rank-row:hover{transform:translateX(2px);box-shadow:var(--shadow-lg);border-color:var(--border-strong)}
+.rank-row:active{transform:translateX(0) scale(.995)}
+.rank-row.top1{background:linear-gradient(90deg,color-mix(in srgb,#F5A524 10%,var(--surface)),var(--surface))}
+.rank-row.top2{background:linear-gradient(90deg,color-mix(in srgb,#B9C2C8 14%,var(--surface)),var(--surface))}
+.rank-row.top3{background:linear-gradient(90deg,color-mix(in srgb,#C98A54 10%,var(--surface)),var(--surface))}
+.rank-badge{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-size:12.5px;font-weight:750;
   background:var(--surface-2);color:var(--muted);flex:none}
 .rank-badge.top1{background:linear-gradient(140deg,#FFD874,#F5A524);color:#5A3B00}
 .rank-badge.top2{background:linear-gradient(140deg,#E4E9EC,#B9C2C8);color:#33393D}
 .rank-badge.top3{background:linear-gradient(140deg,#E8C4A0,#C98A54);color:#4A2E0E}
-.rank-card-metric{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px}
-.rank-card-label{color:var(--muted);flex:none;white-space:nowrap}
-.rank-card-value{font-weight:640;font-variant-numeric:tabular-nums;flex:1;min-width:0;text-align:right;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rank-card-value.cash i{font-style:normal;color:var(--faint)}
-.rank-card-value.today{font-weight:560;font-size:11px;color:var(--muted)}
-.rank-card-value.today i{font-style:normal;color:var(--faint)}
-.rank-card-foot{display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--muted);
-  padding-top:9px;border-top:1px solid var(--border)}
-.rank-card-foot b{font-size:13px;font-variant-numeric:tabular-nums}
-.rank-card-progress{height:5px;border-radius:5px;background:var(--surface-2);overflow:hidden;margin-top:-1px}
-.rank-card-progress i{display:block;height:100%;border-radius:5px;transition:width .5s cubic-bezier(.16,1,.3,1)}
+.rank-row-name{min-width:0}
+.rank-row-name b{display:block;font-size:14px;font-weight:650;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rank-row-name span{display:block;font-size:11px;color:var(--muted);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rank-row-metric{min-width:0}
+.rank-row-metric-label{font-size:10px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;color:var(--faint)}
+.rank-row-metric-value{font-size:13.5px;font-weight:640;font-variant-numeric:tabular-nums;margin-top:2px;
+  color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rank-row-score{display:flex;flex-direction:column;gap:4px}
+.rank-row-score-top{display:flex;align-items:baseline;justify-content:space-between;font-size:10.5px;color:var(--muted)}
+.rank-row-score-top b{font-size:14px;font-variant-numeric:tabular-nums}
+.rank-row-progress{height:6px;border-radius:6px;background:var(--surface-2);overflow:hidden}
+.rank-row-progress i{display:block;height:100%;border-radius:6px;transition:width .5s cubic-bezier(.16,1,.3,1)}
+.rank-row-diff{font-size:10.5px;font-weight:650;font-variant-numeric:tabular-nums}
+.rank-row-diff.lead{color:var(--good)}
+.rank-row-diff.behind{color:var(--crit)}
+@media (max-width:900px){
+  .rank-row{grid-template-columns:1fr 1fr;grid-template-areas:"badge name" "m1 m1" "m2 m2" "m3 m3" "score score";row-gap:8px}
+  .rank-row .rank-badge{grid-area:badge}
+  .rank-row .rank-row-name{grid-area:name}
+  .rank-row .rank-row-metric.m1{grid-area:m1}
+  .rank-row .rank-row-metric.m2{grid-area:m2}
+  .rank-row .rank-row-metric.m3{grid-area:m3}
+  .rank-row .rank-row-score{grid-area:score}
+  .rank-row-metric{display:flex;align-items:baseline;justify-content:space-between}
+}
 
 /* ---- Branch detail side drawer ---- */
 .drawer-overlay{position:fixed;inset:0;z-index:100;background:rgba(10,15,13,.55);backdrop-filter:blur(4px)}

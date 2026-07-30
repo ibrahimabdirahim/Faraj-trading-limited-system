@@ -20,9 +20,9 @@ export function BranchRankingSkeleton() {
   return (
     <div className="card skel-card">
       <div className="skel skel-line" style={{ width: 140, height: 16 }} />
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 12, marginTop: 14 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 14 }}>
         {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="skel" style={{ height: 108, borderRadius: 14 }} />
+          <div key={i} className="skel" style={{ height: 66, borderRadius: 14 }} />
         ))}
       </div>
     </div>

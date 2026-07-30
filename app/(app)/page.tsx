@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import {
-  getDashboard, getOverallBranchComparison, getProductsReceivedToday, getTodayExpenseCount,
+  getDashboard, getBranchComparison, resolveDateRange, withPctDiffVsTop, getProductsReceivedToday, getTodayExpenseCount,
   getOverallCashCollected, getAvailableCash, getSupplierPaymentsTotal,
   getSubmittedTodayCount, getActiveBranchCount,
 } from "@/lib/metrics";
@@ -50,9 +50,13 @@ async function KeyMetricsSection({ submitted, totalBranches }: { submitted: numb
   );
 }
 
+// Server-renders the default period ("This Week" — never "Today") so the panel has real data
+// to show immediately; every subsequent date-filter change is handled client-side via
+// /api/branch-comparison (see BranchRankingPanel).
 async function BranchRankingSection() {
-  const comparisonRows = await getOverallBranchComparison();
-  return <BranchRankingPanel rows={comparisonRows} />;
+  const { from, to, label } = resolveDateRange("week");
+  const rows = await getBranchComparison(from, to);
+  return <BranchRankingPanel initialRows={withPctDiffVsTop(rows)} initialLabel={label} />;
 }
 
 async function ActivitySection() {
