@@ -37,6 +37,7 @@ model User {
   lastLoginAt         DateTime?
   loginAttempts       LoginAttempt[]
   reportsCreated      DailyReport[] @relation("ReportCreatedBy")
+  reportsApproved     DailyReport[] @relation("ReportApprovedBy")
   reportsDeleted      DailyReport[] @relation("ReportDeletedBy")
   goodsReceiptsCreated GoodsReceipt[]
   purchasesCreated     SupplierPurchase[]
@@ -191,6 +192,8 @@ model DailyReport {
 
   createdById String?
   createdBy   User?    @relation("ReportCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  approvedById String?
+  approvedBy   User?    @relation("ReportApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
   deletedAt   DateTime?
   deletedById String?
   deletedBy   User?     @relation("ReportDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)

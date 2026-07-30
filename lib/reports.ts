@@ -1,6 +1,6 @@
 import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, startOfToday, dayStart, addDays } from "./metrics";
-import { fmtDate } from "./format";
+import { fmt, fmtDate, reportNumber } from "./format";
 
 export type ReportMeta = { slug: string; title: string; subtitle: string; color: string };
 
@@ -86,6 +86,31 @@ export type SupplierSection = {
   numericCols: number[];
 };
 
+// Same shape as SupplierSection — an itemized table with its own totals row, reused for the
+// statement's Expenses / Supplier Payments / Goods Received sections.
+export type StatementSection = SupplierSection;
+
+// The single-branch, single-day "statement" view of a Daily Report — Branch Name, Report
+// Number, Submitted By, Approved By, Status up top, then Opening Balance → Cash Collected →
+// Expenses → Supplier Payments → Goods Received → Closing Balance → Summary Totals in order.
+// Only built when the report is narrowed to exactly one branch and exactly one calendar day
+// (see buildBranchStatement) — otherwise the report stays the plain multi-branch comparison table.
+export type BranchStatement = {
+  branchName: string;
+  reportNumber: string;
+  reportDate: Date;
+  submittedBy: string;
+  approvedBy: string | null;
+  status: "approved" | "pending" | "missing";
+  openingCdf: number; openingUsd: number;
+  cashCollectedCdf: number; cashCollectedUsd: number;
+  expenses: StatementSection; expensesCdf: number; expensesUsd: number;
+  payments: StatementSection; paymentsCdf: number; paymentsUsd: number;
+  goodsReceived: StatementSection;
+  netMovementCdf: number; netMovementUsd: number;
+  closingCdf: number; closingUsd: number;
+};
+
 export type ReportTable = {
   slug: string;
   title: string;
@@ -99,6 +124,7 @@ export type ReportTable = {
   reportingPeriod: string;
   summary: ReportSummary;
   supplierSection?: SupplierSection;
+  branchStatement?: BranchStatement;
 };
 
 // What each individual builder returns — documentNo/reportingPeriod/summary are attached once,
@@ -553,6 +579,90 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
   };
 }
 
+// A branch's running cash balance strictly BEFORE the given date — the "Opening Balance" a
+// single day's statement carries forward. This is a NEW, separate metric from
+// getAvailableCash (which is a single company-wide figure, never per-branch): it sums every
+// APPROVED day's cash collected for this one branch, minus that day's expenses, minus every
+// APPROVED supplier payment recorded against this branch, across all history before `asOf`.
+// Only approved money counts, matching the "confirmed money" convention used everywhere else
+// in this file (getReportSummaryMetrics, getAvailableCash, etc.).
+async function branchRunningBalanceBefore(branchId: string, asOf: Date): Promise<{ cdf: number; usd: number }> {
+  const [reports, payments] = await Promise.all([
+    prisma.dailyReport.findMany({ where: { branchId, status: "approved", deletedAt: null, date: { lt: asOf } }, include: { expenses: true } }),
+    prisma.supplierPayment.findMany({ where: { branchId, status: "approved", date: { lt: asOf } }, select: { amountCdf: true, amountUsd: true } }),
+  ]);
+  let cdf = 0, usd = 0;
+  for (const r of reports) {
+    cdf += r.cashCdf; usd += r.cashUsd;
+    for (const e of r.expenses) { if (e.currency === "USD") usd -= e.amount; else cdf -= e.amount; }
+  }
+  for (const p of payments) { cdf -= p.amountCdf; usd -= p.amountUsd; }
+  return { cdf, usd };
+}
+
+// Builds the single-branch statement (see BranchStatement) for exactly one calendar day.
+// Returns undefined when the range isn't exactly one day — the caller falls back to the
+// plain multi-branch table in that case.
+async function buildBranchStatement(branchId: string, from: Date, to: Date): Promise<BranchStatement | undefined> {
+  if (addDays(from, 1).getTime() !== to.getTime()) return undefined;
+
+  const [branch, report, opening, dayPayments, receipts] = await Promise.all([
+    prisma.branch.findUnique({ where: { id: branchId } }),
+    prisma.dailyReport.findFirst({ where: { branchId, date: from, deletedAt: null }, include: { expenses: true, createdBy: true, approvedBy: true } }),
+    branchRunningBalanceBefore(branchId, from),
+    prisma.supplierPayment.findMany({ where: { branchId, date: from, status: "approved" }, include: { supplier: true } }),
+    prisma.stockReceipt.findMany({ where: { branchId, date: { gte: from, lt: to } }, include: { product: true, goodsReceipt: { include: { supplier: true } } }, orderBy: { id: "asc" } }),
+  ]);
+  if (!branch) return undefined;
+
+  const expenseLines = report?.expenses ?? [];
+  let expCdf = 0, expUsd = 0;
+  for (const e of expenseLines) { if (e.currency === "USD") expUsd += e.amount; else expCdf += e.amount; }
+  const payCdf = dayPayments.reduce((a, p) => a + p.amountCdf, 0);
+  const payUsd = dayPayments.reduce((a, p) => a + p.amountUsd, 0);
+  const cashCdf = report?.cashCdf ?? 0, cashUsd = report?.cashUsd ?? 0;
+  const netCdf = cashCdf - expCdf - payCdf, netUsd = cashUsd - expUsd - payUsd;
+  const closingCdf = opening.cdf + netCdf, closingUsd = opening.usd + netUsd;
+
+  const expenses: StatementSection = {
+    title: "Expenses",
+    columns: ["Description", "Amount", "Currency"],
+    rows: expenseLines.map((e) => [e.description, e.amount, e.currency]),
+    totals: ["Total", `${fmt(expCdf)} CDF · $${fmt(expUsd)}`, ""],
+    numericCols: [1],
+  };
+  const payments: StatementSection = {
+    title: "Supplier Payments",
+    columns: ["Supplier", "Method", "Reference", "Paid (CDF)", "Paid (USD)"],
+    rows: dayPayments.map((p) => [p.supplier.name, p.method, p.referenceNumber || "—", p.amountCdf, p.amountUsd]),
+    totals: ["Total", "", "", payCdf, payUsd],
+    numericCols: [3, 4],
+  };
+  const goodsReceived: StatementSection = {
+    title: "Goods Received",
+    columns: ["Product", "Quantity", "Supplier", "Note"],
+    rows: receipts.map((r) => [r.product.name, r.quantity, r.goodsReceipt?.supplier.name ?? r.supplier, r.note || "—"]),
+    totals: ["Total", receipts.reduce((a, r) => a + r.quantity, 0), "", ""],
+    numericCols: [1],
+  };
+
+  return {
+    branchName: branch.name,
+    reportNumber: reportNumber(branch.name, from),
+    reportDate: from,
+    submittedBy: report?.createdBy?.name ?? "—",
+    approvedBy: report?.approvedBy?.name ?? null,
+    status: !report ? "missing" : report.status === "approved" ? "approved" : "pending",
+    openingCdf: opening.cdf, openingUsd: opening.usd,
+    cashCollectedCdf: cashCdf, cashCollectedUsd: cashUsd,
+    expenses, expensesCdf: expCdf, expensesUsd: expUsd,
+    payments, paymentsCdf: payCdf, paymentsUsd: payUsd,
+    goodsReceived,
+    netMovementCdf: netCdf, netMovementUsd: netUsd,
+    closingCdf, closingUsd,
+  };
+}
+
 export async function getReportTable(slug: string, filters: ReportFilters = {}): Promise<ReportTable> {
   let table: ReportTableBase;
   switch (slug) {
@@ -581,6 +691,12 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}):
   const supplierSection = slug === "daily" && summaryFilters.from && summaryFilters.to
     ? await buildSupplierSection(summaryFilters.from, summaryFilters.to, summaryFilters)
     : undefined;
-  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary, supplierSection };
+  // The single-branch statement layout only replaces the plain table when the Daily Report is
+  // narrowed to exactly one branch — with every branch shown at once there's no single "Branch
+  // Name" to head the document with, so it stays the multi-branch comparison table.
+  const branchStatement = slug === "daily" && filters.branchId && summaryFilters.from && summaryFilters.to
+    ? await buildBranchStatement(filters.branchId, summaryFilters.from, summaryFilters.to)
+    : undefined;
+  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary, supplierSection, branchStatement };
   return applyCurrencyFilter(full, filters.currency);
 }

@@ -115,7 +115,7 @@ export async function createDailyReport(input: ReportInput) {
 
 export async function approveReport(id: string) {
   const user = await requirePermission("daily-reports", "approve");
-  const r = await prisma.dailyReport.update({ where: { id }, data: { status: "approved", locked: true, approvedAt: new Date() }, include: { branch: true } });
+  const r = await prisma.dailyReport.update({ where: { id }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id }, include: { branch: true } });
   await audit(user.id, "approve", "DailyReport", `${r.branch.name}`, undefined, r.branch.name);
   revalidatePath("/");
   revalidatePath("/reports-daily");
@@ -126,7 +126,7 @@ export async function approveReport(id: string) {
 // audited way to make an already-finalized report editable/deletable again.
 export async function unlockReport(id: string) {
   const admin = await requirePermission("daily-reports", "edit");
-  const r = await prisma.dailyReport.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null }, include: { branch: true } });
+  const r = await prisma.dailyReport.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null }, include: { branch: true } });
   await audit(admin.id, "unlock", "DailyReport", r.branch.name, undefined, r.branch.name);
   revalidatePath("/");
   revalidatePath("/reports-daily");

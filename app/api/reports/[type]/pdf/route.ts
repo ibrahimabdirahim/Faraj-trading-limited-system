@@ -3,7 +3,7 @@ import autoTable from "jspdf-autotable";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings, type AppSettings } from "@/lib/settings";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, type ReportTable } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, type ReportTable, type StatementSection } from "@/lib/reports";
 import { hasPermission } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
@@ -14,14 +14,31 @@ function hexToRgb(hex: string): [number, number, number] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
+// Fixed light-theme tone palette for the statement's highlight cards — mirrors
+// components/reports/ReportDocument.tsx exactly, so PDF/Excel/print/preview all agree.
+const TONE: Record<string, { bg: [number, number, number]; fg: [number, number, number] }> = {
+  neutral: { bg: [241, 245, 249], fg: [71, 85, 105] },
+  good: { bg: [230, 245, 236], fg: [22, 163, 74] },
+  warn: { bg: [251, 240, 222], fg: [199, 115, 0] },
+  crit: { bg: [251, 231, 231], fg: [220, 38, 38] },
+  brand: { bg: [226, 241, 237], fg: [10, 93, 80] },
+};
+
 const HEADER_H = 34;
+const META_H = 26;
 const FOOTER_RESERVE = 22;
 
-// Redrawn on every page (both the pages autoTable creates and any we add manually afterwards
-// for Notes/Summary) so the logo and company block appear consistently throughout the document.
+function headerHeight(table: ReportTable): number {
+  return table.branchStatement ? HEADER_H + META_H : HEADER_H;
+}
+
+// Redrawn on every page (both the pages autoTable creates and any we add manually afterwards)
+// so the logo, company block, and — for a single-branch statement — the Branch/Date/Status/
+// Submitted-By/Approved-By metadata strip appear consistently throughout the document.
 function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; settings: AppSettings; table: ReportTable; userName: string }) {
   const { brand, settings, table, userName } = opts;
   const pageWidth = doc.internal.pageSize.getWidth();
+  const bs = table.branchStatement;
 
   doc.setFillColor(...brand);
   doc.rect(0, 0, pageWidth, HEADER_H, "F");
@@ -50,12 +67,40 @@ function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; setting
   const rightX = pageWidth - 12;
   doc.setFontSize(11);
   doc.setFont("helvetica", "bold");
-  doc.text(table.title, rightX, 11, { align: "right" });
+  doc.text(bs ? "Daily Branch Report" : table.title, rightX, 11, { align: "right" });
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7.5);
-  doc.text(`No: ${table.documentNo}`, rightX, 17, { align: "right" });
+  doc.text(`No: ${bs?.reportNumber ?? table.documentNo}`, rightX, 17, { align: "right" });
   doc.text(`Period: ${table.reportingPeriod}`, rightX, 22, { align: "right" });
   doc.text(`Generated ${fmtDate(table.generatedAt)} ${fmtTime(table.generatedAt)} by ${userName}`, rightX, 27, { align: "right" });
+
+  if (bs) {
+    const stripY = HEADER_H;
+    doc.setFillColor(...hexToRgb(DOC_THEME.bandFill));
+    doc.rect(0, stripY, pageWidth, META_H, "F");
+    const cells: [string, string][] = [
+      ["Branch", bs.branchName],
+      ["Report Date", fmtDate(bs.reportDate)],
+      ["Status", bs.status === "missing" ? "Not submitted" : bs.status[0].toUpperCase() + bs.status.slice(1)],
+      ["Submitted By", bs.submittedBy],
+      ["Approved By", bs.approvedBy ?? "—"],
+      ["Generated", `${fmtDate(table.generatedAt)} ${fmtTime(table.generatedAt)}`],
+    ];
+    const colW = (pageWidth - 20) / 3;
+    cells.forEach(([label, value], i) => {
+      const col = i % 3, row = Math.floor(i / 3);
+      const x = 10 + col * colW;
+      const y = stripY + 9 + row * 12;
+      doc.setFontSize(6.3);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(...hexToRgb(DOC_THEME.muted));
+      doc.text(label.toUpperCase(), x, y);
+      doc.setFontSize(9);
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(...hexToRgb(DOC_THEME.text));
+      doc.text(value, x, y + 4.5);
+    });
+  }
 }
 
 function drawNotes(doc: jsPDF, y: number): number {
@@ -117,6 +162,55 @@ function drawSummary(doc: jsPDF, y: number, brandDark: [number, number, number],
   return y + 7 + Math.ceil(rows.length / 2) * 6 + 6;
 }
 
+// One CDF/USD highlight card — Opening Balance, Cash Collected, Closing Balance, etc.
+function drawStatCard(doc: jsPDF, x: number, y: number, w: number, label: string, cdf: number, usd: number, tone: keyof typeof TONE): number {
+  const h = 22;
+  const t = TONE[tone];
+  doc.setFillColor(...t.bg);
+  doc.roundedRect(x, y, w, h, 2, 2, "F");
+  doc.setFontSize(6.5);
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(...t.fg);
+  doc.text(label.toUpperCase(), x + 4, y + 6);
+  doc.setFontSize(11);
+  doc.text(`${fmt(Math.round(cdf))} CDF`, x + 4, y + 13);
+  doc.setFontSize(8);
+  doc.setFont("helvetica", "normal");
+  doc.text(`$${fmt(usd, 2)} USD`, x + 4, y + 19);
+  return h;
+}
+
+function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: number; brand: [number, number, number]; brandDark: [number, number, number]; band: [number, number, number]; table: ReportTable; settings: AppSettings; userName: string }): number {
+  const { section, y, brand, brandDark, band, table, settings, userName } = opts;
+  doc.setFontSize(11);
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(...brandDark);
+  doc.text(section.title, 10, y);
+
+  if (section.rows.length === 0) {
+    doc.setFontSize(8.5);
+    doc.setFont("helvetica", "normal");
+    doc.setTextColor(...hexToRgb(DOC_THEME.muted));
+    doc.text("None recorded.", 10, y + 7);
+    return y + 14;
+  }
+
+  autoTable(doc, {
+    startY: y + 4,
+    head: [section.columns],
+    body: section.rows.map((r) => r.map(String)),
+    foot: [section.totals.map(String)],
+    headStyles: { fillColor: brand, textColor: [255, 255, 255], fontStyle: "bold", fontSize: 7.5 },
+    footStyles: { fillColor: [226, 241, 237], textColor: brandDark, fontStyle: "bold", fontSize: 7.5 },
+    alternateRowStyles: { fillColor: band },
+    styles: { fontSize: 7.5, cellPadding: 2 },
+    columnStyles: Object.fromEntries(section.numericCols.map((i) => [i, { halign: "right" }])),
+    margin: { left: 10, right: 10, top: headerHeight(table) + 6, bottom: FOOTER_RESERVE },
+    didDrawPage: () => drawHeader(doc, { brand, settings, table, userName }),
+  });
+  return (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
+}
+
 export async function GET(req: Request, { params }: { params: Promise<{ type: string }> }) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
@@ -136,64 +230,115 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const brandDark = hexToRgb(DOC_THEME.brandDark);
   const band = hexToRgb(DOC_THEME.bandFill);
   const muted = hexToRgb(DOC_THEME.muted);
+  const bs = table.branchStatement;
 
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const topMargin = headerHeight(table) + 6;
   drawHeader(doc, { brand, settings, table, userName: user.name });
 
-  autoTable(doc, {
-    startY: HEADER_H + 6,
-    head: [table.columns],
-    body: table.rows.map((r) => r.map(String)),
-    foot: table.totals ? [table.totals.map(String)] : undefined,
-    headStyles: { fillColor: brand, textColor: [255, 255, 255], fontStyle: "bold" },
-    footStyles: { fillColor: [226, 241, 237], textColor: brandDark, fontStyle: "bold" },
-    alternateRowStyles: { fillColor: band },
-    styles: { fontSize: 9, cellPadding: 2.5 },
-    columnStyles: Object.fromEntries(table.numericCols.map((i) => [i, { halign: "right" }])),
-    margin: { left: 10, right: 10, top: HEADER_H + 6, bottom: FOOTER_RESERVE },
-    didDrawPage: () => drawHeader(doc, { brand, settings, table, userName: user.name }),
-  });
+  if (bs) {
+    let y = topMargin + 4;
+    const cardW = (pageWidth - 20 - 12) / 2;
 
-  const pageHeight = doc.internal.pageSize.getHeight();
-  let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
-  const blockHeight = 24 + 10 + 7 + Math.ceil(7 / 2) * 6 + 6; // notes box + summary block
-  if (y + blockHeight > pageHeight - FOOTER_RESERVE) {
-    doc.addPage();
-    drawHeader(doc, { brand, settings, table, userName: user.name });
-    y = HEADER_H + 10;
-  }
-  y = drawNotes(doc, y);
-  y = drawSummary(doc, y, brandDark, table);
+    doc.setFontSize(11); doc.setFont("helvetica", "bold"); doc.setTextColor(...brandDark);
+    doc.text("Opening Balance", 10, y);
+    drawStatCard(doc, 10, y + 3, cardW, "Opening Balance", bs.openingCdf, bs.openingUsd, "neutral");
+    y += 3 + 22 + 12;
 
-  if (table.supplierSection) {
-    const sec = table.supplierSection;
-    // Continues on the same page right below the Summary whenever there's room — only starts
-    // a fresh page (with the header redrawn) if there isn't even space for the section heading
-    // and its column header row, rather than always forcing a new page.
-    const sectionHeadHeight = 20;
-    if (y + sectionHeadHeight > pageHeight - FOOTER_RESERVE) {
+    doc.setTextColor(...brandDark);
+    doc.text("Cash Collected", 10, y);
+    drawStatCard(doc, 10, y + 3, cardW, "Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good");
+    y += 3 + 22 + 12;
+
+    y = drawSectionTable(doc, { section: bs.expenses, y, brand, brandDark, band, table, settings, userName: user.name });
+    y = drawSectionTable(doc, { section: bs.payments, y, brand, brandDark, band, table, settings, userName: user.name });
+    y = drawSectionTable(doc, { section: bs.goodsReceived, y, brand, brandDark, band, table, settings, userName: user.name });
+
+    if (y + 34 > pageHeight - FOOTER_RESERVE) {
       doc.addPage();
       drawHeader(doc, { brand, settings, table, userName: user.name });
-      y = HEADER_H + 10;
+      y = topMargin + 4;
     }
-    doc.setFontSize(12);
-    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11); doc.setFont("helvetica", "bold"); doc.setTextColor(...brandDark);
+    doc.text("Closing Balance", 10, y);
+    drawStatCard(doc, 10, y + 3, cardW, "Closing Balance", bs.closingCdf, bs.closingUsd, "brand");
+    y += 3 + 22 + 12;
+
+    if (y + 30 > pageHeight - FOOTER_RESERVE) {
+      doc.addPage();
+      drawHeader(doc, { brand, settings, table, userName: user.name });
+      y = topMargin + 4;
+    }
     doc.setTextColor(...brandDark);
-    doc.text(sec.title, 10, y);
+    doc.text("Summary Totals", 10, y);
+    y += 3;
+    const cards: [string, number, number, keyof typeof TONE][] = [
+      ["Opening", bs.openingCdf, bs.openingUsd, "neutral"],
+      ["Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good"],
+      ["Expenses", bs.expensesCdf, bs.expensesUsd, "crit"],
+      ["Supplier Payments", bs.paymentsCdf, bs.paymentsUsd, "warn"],
+      ["Net Movement", bs.netMovementCdf, bs.netMovementUsd, bs.netMovementCdf >= 0 && bs.netMovementUsd >= 0 ? "good" : "crit"],
+      ["Closing", bs.closingCdf, bs.closingUsd, "brand"],
+    ];
+    const miniW = (pageWidth - 20 - 2 * 6) / 3;
+    cards.forEach(([label, cdf, usd, tone], i) => {
+      const col = i % 3, row = Math.floor(i / 3);
+      drawStatCard(doc, 10 + col * (miniW + 6), y + row * (22 + 6), miniW, label, cdf, usd, tone);
+    });
+    y += 2 * (22 + 6) + 14;
+
+    if (y + 40 > pageHeight - FOOTER_RESERVE) {
+      doc.addPage();
+      drawHeader(doc, { brand, settings, table, userName: user.name });
+      y = topMargin + 4;
+    }
+    const sigW = (pageWidth - 20 - 20) / 2;
+    [["Manager Signature", 10], ["Approval Signature", 10 + sigW + 20]].forEach(([label, x]) => {
+      const xn = Number(x);
+      doc.setDrawColor(...hexToRgb(DOC_THEME.text));
+      doc.line(xn, y + 12, xn + sigW, y + 12);
+      doc.setFontSize(8.5); doc.setFont("helvetica", "bold"); doc.setTextColor(...hexToRgb(DOC_THEME.text));
+      doc.text(String(label), xn, y + 17);
+      doc.setFontSize(7.5); doc.setFont("helvetica", "normal"); doc.setTextColor(...muted);
+      doc.text("Date: ______________________", xn, y + 23);
+    });
+  } else {
     autoTable(doc, {
-      startY: y + 6,
-      head: [sec.columns],
-      body: sec.rows.map((r) => r.map(String)),
-      foot: [sec.totals.map(String)],
-      headStyles: { fillColor: brand, textColor: [255, 255, 255], fontStyle: "bold", fontSize: 7.5 },
-      footStyles: { fillColor: [226, 241, 237], textColor: brandDark, fontStyle: "bold", fontSize: 7.5 },
+      startY: topMargin,
+      head: [table.columns],
+      body: table.rows.map((r) => r.map(String)),
+      foot: table.totals ? [table.totals.map(String)] : undefined,
+      headStyles: { fillColor: brand, textColor: [255, 255, 255], fontStyle: "bold" },
+      footStyles: { fillColor: [226, 241, 237], textColor: brandDark, fontStyle: "bold" },
       alternateRowStyles: { fillColor: band },
-      styles: { fontSize: 7.5, cellPadding: 2 },
-      columnStyles: Object.fromEntries(sec.numericCols.map((i) => [i, { halign: "right" }])),
-      margin: { left: 10, right: 10, top: HEADER_H + 6, bottom: FOOTER_RESERVE },
+      styles: { fontSize: 9, cellPadding: 2.5 },
+      columnStyles: Object.fromEntries(table.numericCols.map((i) => [i, { halign: "right" }])),
+      margin: { left: 10, right: 10, top: topMargin, bottom: FOOTER_RESERVE },
       didDrawPage: () => drawHeader(doc, { brand, settings, table, userName: user.name }),
     });
+
+    let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
+    const blockHeight = 24 + 10 + 7 + Math.ceil(7 / 2) * 6 + 6; // notes box + summary block
+    if (y + blockHeight > pageHeight - FOOTER_RESERVE) {
+      doc.addPage();
+      drawHeader(doc, { brand, settings, table, userName: user.name });
+      y = topMargin;
+    }
+    y = drawNotes(doc, y);
+    y = drawSummary(doc, y, brandDark, table);
+
+    if (table.supplierSection) {
+      const sec = table.supplierSection;
+      const sectionHeadHeight = 20;
+      if (y + sectionHeadHeight > pageHeight - FOOTER_RESERVE) {
+        doc.addPage();
+        drawHeader(doc, { brand, settings, table, userName: user.name });
+        y = topMargin;
+      }
+      drawSectionTable(doc, { section: sec, y, brand, brandDark, band, table, settings, userName: user.name });
+    }
   }
 
   const pageCount = doc.getNumberOfPages();
@@ -205,7 +350,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     doc.setFontSize(7);
     doc.setFont("helvetica", "normal");
     doc.setTextColor(...muted);
-    doc.text(`${settings.companyName} · Faraj OS · Confidential — for internal business use only`, 10, h - 11);
+    doc.text(`Generated by Faraj OS · ${settings.companyName} · Confidential — for internal business use only`, 10, h - 11);
     doc.text(`Generated ${fmtDate(new Date())} ${fmtTime(new Date())}`, 10, h - 6.5);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 10, h - 8.5, { align: "right" });
   }

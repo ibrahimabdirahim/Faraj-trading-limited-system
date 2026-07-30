@@ -2,7 +2,7 @@ import ExcelJS from "exceljs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, type StatementSection } from "@/lib/reports";
 import { hasPermission } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
@@ -14,6 +14,76 @@ function argb(hex: string): string {
 
 function summaryPair(cdf: number, usd: number): string {
   return `${fmt(Math.round(cdf))} CDF${usd ? ` · $${fmt(usd, 2)}` : ""}`;
+}
+
+// Fixed light-theme tone palette for the statement's highlight rows — mirrors
+// components/reports/ReportDocument.tsx and the PDF route exactly.
+const TONE: Record<string, { bg: string; fg: string }> = {
+  neutral: { bg: "#F1F5F9", fg: "#475569" },
+  good: { bg: "#E6F5EC", fg: "#16A34A" },
+  warn: { bg: "#FBF0DE", fg: "#C77300" },
+  crit: { bg: "#FBE7E7", fg: "#DC2626" },
+  brand: { bg: "#E2F1ED", fg: "#0A5D50" },
+};
+
+function writeStatRow(ws: ExcelJS.Worksheet, cursor: number, label: string, cdf: number, usd: number, tone: keyof typeof TONE, colCount: number): number {
+  const t = TONE[tone];
+  ws.getCell(cursor, 1).value = label;
+  ws.getCell(cursor, 1).font = { bold: true, color: { argb: argb(t.fg) } };
+  ws.getCell(cursor, 2).value = `${fmt(Math.round(cdf))} CDF`;
+  ws.getCell(cursor, 2).font = { bold: true, color: { argb: argb(t.fg) } };
+  ws.getCell(cursor, 3).value = `$${fmt(usd, 2)} USD`;
+  ws.getCell(cursor, 3).font = { bold: true, color: { argb: argb(t.fg) } };
+  for (let c = 1; c <= colCount; c++) ws.getCell(cursor, c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(t.bg) } };
+  ws.getRow(cursor).height = 20;
+  return cursor + 1;
+}
+
+function writeSection(ws: ExcelJS.Worksheet, cursor: number, section: StatementSection, brand: string, colCount: number): number {
+  ws.mergeCells(cursor, 1, cursor, colCount);
+  ws.getCell(cursor, 1).value = section.title;
+  ws.getCell(cursor, 1).font = { bold: true, size: 12, color: { argb: argb(DOC_THEME.brandDark) } };
+  cursor += 2;
+
+  if (section.rows.length === 0) {
+    ws.getCell(cursor, 1).value = "None recorded.";
+    ws.getCell(cursor, 1).font = { italic: true, color: { argb: "FF69766F" } };
+    return cursor + 2;
+  }
+
+  const headerRow = ws.getRow(cursor);
+  section.columns.forEach((col, i) => { headerRow.getCell(i + 1).value = col; });
+  headerRow.eachCell((cell) => {
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(brand) } };
+    cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
+    cell.alignment = { vertical: "middle" };
+    cell.border = { bottom: { style: "thin", color: { argb: "FFD6DCD9" } } };
+  });
+  headerRow.height = 20;
+  cursor += 1;
+
+  section.rows.forEach((row, ri) => {
+    const excelRow = ws.getRow(cursor);
+    row.forEach((val, ci) => {
+      const cell = excelRow.getCell(ci + 1);
+      cell.value = val;
+      if (section.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
+      if (ri % 2 === 1) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(DOC_THEME.bandFill) } };
+      cell.border = { bottom: { style: "hair", color: { argb: "FFE6EAE8" } } };
+    });
+    cursor += 1;
+  });
+
+  const totalsRow = ws.getRow(cursor);
+  section.totals.forEach((val, ci) => {
+    const cell = totalsRow.getCell(ci + 1);
+    cell.value = val;
+    cell.font = { bold: true };
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2F1ED" } };
+    if (section.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
+    cell.border = { top: { style: "thin", color: { argb: argb(brand) } } };
+  });
+  return cursor + 2;
 }
 
 export async function GET(req: Request, { params }: { params: Promise<{ type: string }> }) {
@@ -33,12 +103,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const [table, settings, meta] = await Promise.all([getReportTable(type, filters), getSettings(), Promise.resolve(reportMeta(type))]);
   const brand = docColor(meta.color);
   const sec = table.supplierSection;
+  const bs = table.branchStatement;
 
   const wb = new ExcelJS.Workbook();
   wb.creator = settings.companyName;
   wb.created = new Date();
   const ws = wb.addWorksheet(table.title.slice(0, 31));
-  const colCount = Math.max(table.columns.length, sec?.columns.length ?? 0, 2);
+  const colCount = Math.max(table.columns.length, sec?.columns.length ?? 0, bs?.expenses.columns.length ?? 0, bs?.payments.columns.length ?? 0, 3);
 
   // Logo is always saved as a PNG data URL (see components/settings/LogoUpload.tsx's
   // canvas.toDataURL("image/png")) — floats over the title band's top-left corner, same
@@ -58,7 +129,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 },
     printTitlesRow: "1:6",
   };
-  ws.headerFooter.oddFooter = `&L${settings.companyName} · Faraj OS · Confidential&C&D &T&RPage &P of &N`;
+  ws.headerFooter.oddFooter = `&LGenerated by Faraj OS · ${settings.companyName} · Confidential&C&D &T&RPage &P of &N`;
   ws.headerFooter.evenFooter = ws.headerFooter.oddFooter;
 
   ws.mergeCells(1, 1, 1, colCount);
@@ -71,7 +142,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
 
   ws.mergeCells(2, 1, 2, colCount);
   const subCell = ws.getCell(2, 1);
-  subCell.value = `${table.title} — ${table.subtitle}`;
+  subCell.value = bs ? `Daily Branch Report — ${bs.branchName}` : `${table.title} — ${table.subtitle}`;
   subCell.font = { size: 11, color: { argb: "FFFFFFFF" } };
   for (let c = 1; c <= colCount; c++) ws.getCell(2, c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(DOC_THEME.brandDark) } };
 
@@ -81,8 +152,75 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   ws.getCell(3, 1).font = { size: 9, color: { argb: "FF69766F" } };
 
   ws.mergeCells(4, 1, 4, colCount);
-  ws.getCell(4, 1).value = `No: ${table.documentNo}   ·   Period: ${table.reportingPeriod}   ·   Generated ${fmtDate(table.generatedAt)} ${fmtTime(table.generatedAt)} by ${user.name}`;
+  ws.getCell(4, 1).value = `No: ${bs?.reportNumber ?? table.documentNo}   ·   Period: ${table.reportingPeriod}   ·   Generated ${fmtDate(table.generatedAt)} ${fmtTime(table.generatedAt)} by ${user.name}`;
   ws.getCell(4, 1).font = { size: 9, italic: true, color: { argb: "FF69766F" } };
+
+  if (bs) {
+    // Report metadata — Branch/Date/Status/Submitted By/Approved By/Generated, one row each.
+    let metaCursor = 6;
+    const metaPairs: [string, string][] = [
+      ["Branch", bs.branchName],
+      ["Report Date", fmtDate(bs.reportDate)],
+      ["Report Status", bs.status === "missing" ? "Not submitted" : bs.status[0].toUpperCase() + bs.status.slice(1)],
+      ["Submitted By", bs.submittedBy],
+      ["Approved By", bs.approvedBy ?? "—"],
+    ];
+    for (const [label, value] of metaPairs) {
+      ws.getCell(metaCursor, 1).value = label;
+      ws.getCell(metaCursor, 1).font = { bold: true, color: { argb: "FF69766F" } };
+      ws.getCell(metaCursor, 2).value = value;
+      ws.getCell(metaCursor, 2).font = { bold: true };
+      metaCursor += 1;
+    }
+    metaCursor += 1;
+
+    metaCursor = writeStatRow(ws, metaCursor, "Opening Balance", bs.openingCdf, bs.openingUsd, "neutral", colCount);
+    metaCursor += 1;
+    metaCursor = writeStatRow(ws, metaCursor, "Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good", colCount);
+    metaCursor += 2;
+
+    metaCursor = writeSection(ws, metaCursor, bs.expenses, brand, colCount);
+    metaCursor = writeSection(ws, metaCursor, bs.payments, brand, colCount);
+    metaCursor = writeSection(ws, metaCursor, bs.goodsReceived, brand, colCount);
+
+    metaCursor = writeStatRow(ws, metaCursor, "Closing Balance", bs.closingCdf, bs.closingUsd, "brand", colCount);
+    metaCursor += 2;
+
+    ws.getCell(metaCursor, 1).value = "Summary Totals";
+    ws.getCell(metaCursor, 1).font = { bold: true, size: 12, color: { argb: argb(DOC_THEME.brandDark) } };
+    metaCursor += 1;
+    metaCursor = writeStatRow(ws, metaCursor, "Opening", bs.openingCdf, bs.openingUsd, "neutral", colCount);
+    metaCursor = writeStatRow(ws, metaCursor, "Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good", colCount);
+    metaCursor = writeStatRow(ws, metaCursor, "Expenses", bs.expensesCdf, bs.expensesUsd, "crit", colCount);
+    metaCursor = writeStatRow(ws, metaCursor, "Supplier Payments", bs.paymentsCdf, bs.paymentsUsd, "warn", colCount);
+    metaCursor = writeStatRow(ws, metaCursor, "Net Movement", bs.netMovementCdf, bs.netMovementUsd, bs.netMovementCdf >= 0 && bs.netMovementUsd >= 0 ? "good" : "crit", colCount);
+    metaCursor = writeStatRow(ws, metaCursor, "Closing", bs.closingCdf, bs.closingUsd, "brand", colCount);
+    metaCursor += 2;
+
+    ws.getCell(metaCursor, 1).value = "Manager Signature: ______________________";
+    ws.getCell(metaCursor, 1).font = { bold: true };
+    metaCursor += 1;
+    ws.getCell(metaCursor, 1).value = "Date: ______________________";
+    metaCursor += 2;
+    ws.getCell(metaCursor, 1).value = "Approval Signature: ______________________";
+    ws.getCell(metaCursor, 1).font = { bold: true };
+    metaCursor += 1;
+    ws.getCell(metaCursor, 1).value = "Date: ______________________";
+
+    for (let i = 0; i < colCount; i++) {
+      const header = bs.expenses.columns[i] ?? bs.payments.columns[i] ?? bs.goodsReceived.columns[i] ?? "";
+      ws.getColumn(i + 1).width = Math.min(32, Math.max(16, header.length + 6));
+    }
+
+    const buffer = await wb.xlsx.writeBuffer();
+    const filename = `${meta.slug}-report-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    return new NextResponse(new Uint8Array(buffer), {
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+      },
+    });
+  }
 
   const headerRowIdx = 6;
   const headerRow = ws.getRow(headerRowIdx);
@@ -155,44 +293,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
 
   if (sec) {
     cursor += 2;
-    ws.mergeCells(cursor, 1, cursor, colCount);
-    ws.getCell(cursor, 1).value = sec.title;
-    ws.getCell(cursor, 1).font = { bold: true, size: 12, color: { argb: argb(DOC_THEME.brandDark) } };
-    cursor += 2;
-
-    const secHeaderRow = ws.getRow(cursor);
-    sec.columns.forEach((col, i) => { secHeaderRow.getCell(i + 1).value = col; });
-    secHeaderRow.eachCell((cell) => {
-      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(brand) } };
-      cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
-      cell.alignment = { vertical: "middle" };
-      cell.border = { bottom: { style: "thin", color: { argb: "FFD6DCD9" } } };
-    });
-    secHeaderRow.height = 20;
-    cursor += 1;
-
-    sec.rows.forEach((row, ri) => {
-      const excelRow = ws.getRow(cursor);
-      row.forEach((val, ci) => {
-        const cell = excelRow.getCell(ci + 1);
-        cell.value = val;
-        if (sec.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
-        if (ri % 2 === 1) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(DOC_THEME.bandFill) } };
-        cell.border = { bottom: { style: "hair", color: { argb: "FFE6EAE8" } } };
-      });
-      cursor += 1;
-    });
-
-    const totalsRow = ws.getRow(cursor);
-    sec.totals.forEach((val, ci) => {
-      const cell = totalsRow.getCell(ci + 1);
-      cell.value = val;
-      cell.font = { bold: true };
-      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2F1ED" } };
-      if (sec.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
-      cell.border = { top: { style: "thin", color: { argb: argb(brand) } } };
-    });
-    cursor += 1;
+    cursor = writeSection(ws, cursor, sec, brand, colCount);
   }
 
   for (let i = 0; i < colCount; i++) {
