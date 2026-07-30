@@ -325,6 +325,15 @@ tbody tr:hover{background:var(--surface-2)}
   color:var(--text-2);font-size:13px;margin-bottom:16px}
 .notice .ico{color:var(--warn);flex:none}
 
+/* ---- Branch badge — pinned under a modal/wizard's header so the selected branch stays
+   visible through every step of the Daily Report workflow (Pending → Review → Approval →
+   Submitted → Approved), preventing a report from being submitted/approved against the wrong
+   branch. ---- */
+.branch-badge{display:flex;align-items:center;gap:8px;padding:10px 22px;
+  background:var(--brand-soft);border-bottom:1px solid var(--border);
+  color:var(--brand-2);font-size:13px;font-weight:650}
+.branch-badge b{font-weight:750;color:var(--text)}
+
 /* ============ MODAL / WIZARD ============ */
 .overlay{position:fixed;inset:0;z-index:100;background:rgba(10,15,13,.55);backdrop-filter:blur(4px);
   display:flex;align-items:flex-start;justify-content:center;padding:40px 20px;overflow-y:auto}

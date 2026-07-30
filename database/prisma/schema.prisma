@@ -43,6 +43,7 @@ model User {
   paymentsCreated      SupplierPayment[]
   openingBalancesCreated OpeningCashBalance[] @relation("OpeningBalanceCreatedBy")
   openingBalancesUpdated OpeningCashBalance[] @relation("OpeningBalanceUpdatedBy")
+  productsUpdated        Product[]            @relation("ProductUpdatedBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -151,6 +152,9 @@ model Product {
   barcode    String?
   status     String    @default("Active") // Active | Inactive | Low
   createdAt  DateTime  @default(now())
+  updatedAt   DateTime?
+  updatedById String?
+  updatedBy   User?     @relation("ProductUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
 
   prices    BranchPrice[]
   receipts  StockReceipt[]

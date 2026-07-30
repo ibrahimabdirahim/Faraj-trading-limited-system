@@ -20,8 +20,9 @@ export default async function ProductsPage() {
   const { user, allowed } = await checkPageAccess("products", "view");
   if (!allowed) return <AccessDenied module="Products" />;
   const canCreateProduct = await hasPermission(user.id, "products", "create");
+  const canEditProduct = await hasPermission(user.id, "products", "edit");
 
-  const products = await prisma.product.findMany({ orderBy: { createdAt: "desc" }, include: { category: true } });
+  const products = await prisma.product.findMany({ orderBy: { createdAt: "desc" }, include: { category: true, updatedBy: true } });
   const categories = await prisma.category.findMany({ orderBy: { name: "asc" } });
   const lowCount = products.filter((p) => p.status === "Low").length;
 
@@ -45,10 +46,12 @@ export default async function ProductsPage() {
 
       <ProductsTable
         products={products.map((p) => ({
-          id: p.id, name: p.name, categoryName: p.category?.name ?? null,
+          id: p.id, name: p.name, categoryId: p.categoryId, categoryName: p.category?.name ?? null,
           baseCost: p.baseCost, currency: p.currency as "CDF" | "USD", unit: p.unit, barcode: p.barcode, status: p.status,
+          updatedAt: p.updatedAt, updatedByName: p.updatedBy?.name ?? null,
         }))}
         categories={categories.map((c) => ({ id: c.id, name: c.name }))}
+        canEdit={canEditProduct}
       />
     </>
   );

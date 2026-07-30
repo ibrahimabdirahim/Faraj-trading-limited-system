@@ -94,6 +94,7 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
           <div className="modal" style={{ maxWidth: 460 }}>
             <div className="modal-head"><Icon name="report" size={20} stroke={2} /><h3>{number}</h3>
               <button className="close" onClick={() => setView(false)}><Icon name="x" size={18} /></button></div>
+            <div className="branch-badge">📍 Branch: <b>{row.branchName}</b></div>
             <div className="modal-body">
               <div className="review-block">
                 <div className="review-line"><span className="rl">Branch</span><span className="rv">{row.branchName} — {row.branchManager}</span></div>
@@ -124,6 +125,7 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
           <div className="modal" style={{ maxWidth: 480 }}>
             <div className="modal-head"><Icon name="edit" size={20} stroke={2} /><h3>Edit {number}</h3>
               <button className="close" onClick={() => setEdit(false)}><Icon name="x" size={18} /></button></div>
+            <div className="branch-badge">📍 Branch: <b>{row.branchName}</b></div>
             <div className="modal-body">
               <div className="field-row">
                 <div className="fg"><label className="field-label">Cash CDF</label><input className="field num" value={cashCdf} onChange={(e) => setCashCdf(e.target.value)} /></div>
@@ -153,6 +155,7 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
           <div className="modal" style={{ maxWidth: 420 }}>
             <div className="modal-head"><Icon name="trash" size={20} stroke={2} /><h3>Delete {number}?</h3>
               <button className="close" onClick={() => setConfirmDelete(false)}><Icon name="x" size={18} /></button></div>
+            <div className="branch-badge">📍 Branch: <b>{row.branchName}</b></div>
             <div className="modal-body">
               <p style={{ fontSize: 13 }}>This moves the report to Trash. It can be restored later, or permanently deleted from there.</p>
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}

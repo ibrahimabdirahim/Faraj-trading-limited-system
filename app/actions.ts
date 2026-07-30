@@ -213,6 +213,32 @@ export async function createProduct(input: ProductInput) {
   return { ok: true, id: p.id };
 }
 
+export type ProductUpdateInput = ProductInput & { id: string };
+
+// Edits an existing product in place — never creates a new catalogue entry. Tracks who made
+// the change and when (updatedById/updatedAt), separately from createdAt, so the products
+// list can show "last edited by X on Y" without conflating it with creation history.
+export async function updateProduct(input: ProductUpdateInput) {
+  const user = await requirePermission("products", "edit");
+  if (!input.name.trim()) return { ok: false, error: "Product name is required." };
+  let categoryId = input.categoryId || null;
+  if (!categoryId && input.categoryName) {
+    const cat = await prisma.category.upsert({ where: { name: input.categoryName }, update: {}, create: { name: input.categoryName } });
+    categoryId = cat.id;
+  }
+  await prisma.product.update({
+    where: { id: input.id },
+    data: {
+      name: input.name, categoryId, baseCost: input.baseCost || 0, currency: input.currency || "CDF",
+      unit: input.unit || "Unit", barcode: input.barcode || null, status: input.status || "Active",
+      updatedAt: new Date(), updatedById: user.id,
+    },
+  });
+  await audit(user.id, "update", "Product", input.name);
+  revalidatePath("/products");
+  return { ok: true };
+}
+
 export async function updateSettings(input: Record<string, string>) {
   const user = await requirePermission("settings", "edit");
   for (const [k, v] of Object.entries(input)) await setSetting(k, v);

@@ -114,6 +114,9 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
           <h3>New Daily Report</h3>
           <button className="close" onClick={() => setOpen(false)} aria-label="Close"><Icon name="x" size={18} /></button>
         </div>
+        {/* Pinned across every step (Setup → Stock In → Cash → Expenses → Review) so it's
+            never ambiguous which branch this report belongs to. */}
+        <div className="branch-badge">📍 Branch: <b>{branch?.name ?? "—"}</b></div>
         <div className="steps">
           {STEP_LABELS.map((l, i) => (
             <div key={l} className={`step ${i === step ? "on" : ""} ${i < step ? "done" : ""}`}>
@@ -239,7 +242,7 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
 
           {step === 4 && (
             <>
-              <div style={{ fontWeight: 640, fontSize: 15, marginBottom: 14 }}>Review — {branch?.name} · {date}</div>
+              <div style={{ fontWeight: 640, fontSize: 15, marginBottom: 14 }}>Review — {date}</div>
               <div className="review-block">
                 <div className="review-line"><span className="rl">Products received</span><span className="rv">{hasStock ? `${receipts.filter((r) => r.productId && r.quantity).length} item(s)` : "None"}</span></div>
                 <div className="review-line"><span className="rl">Cash — CDF</span><span className="rv num">{fmt(parseNum(cashCdf))} FC</span></div>

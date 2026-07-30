@@ -1,19 +1,22 @@
 "use client";
 import { useMemo, useState } from "react";
-import { money } from "@/lib/format";
+import { money, timeAgo } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import AddProductForm from "@/components/products/AddProductForm";
+import EditProductForm from "@/components/products/EditProductForm";
 
 export type ProductRow = {
-  id: string; name: string; categoryName: string | null;
+  id: string; name: string; categoryId: string | null; categoryName: string | null;
   baseCost: number; currency: "CDF" | "USD"; unit: string; barcode: string | null; status: string;
+  updatedAt: Date | null; updatedByName: string | null;
 };
 
 export default function ProductsTable({
-  products, categories,
+  products, categories, canEdit,
 }: {
   products: ProductRow[];
   categories: { id: string; name: string }[];
+  canEdit: boolean;
 }) {
   const [q, setQ] = useState("");
   const [category, setCategory] = useState("all");
@@ -78,16 +81,20 @@ export default function ProductsTable({
       ) : (
         <div className="card table-wrap">
           <table>
-            <thead><tr><th>Product</th><th>Category</th><th>Base cost</th><th>Unit</th><th>Barcode</th><th>Status</th></tr></thead>
+            <thead><tr><th>Product</th><th>Category</th><th>Base cost</th><th>Unit</th><th>Barcode</th><th>Status</th>{canEdit && <th></th>}</tr></thead>
             <tbody>
               {filtered.map((p) => (
                 <tr key={p.id}>
-                  <td className="t-name">{p.name}</td>
+                  <td>
+                    <div className="t-name">{p.name}</div>
+                    {p.updatedAt && <div className="t-sub">Edited by {p.updatedByName} · {timeAgo(p.updatedAt)}</div>}
+                  </td>
                   <td><span className="prod-cat">{p.categoryName ?? "—"}</span></td>
                   <td className="num" style={{ fontWeight: 600 }}>{money(p.baseCost, p.currency)}</td>
                   <td className="dot-unit">{p.unit}</td>
                   <td className="dot-unit num">{p.barcode || "—"}</td>
                   <td><span className={`status ${p.status === "Active" ? "approved" : p.status === "Low" ? "pending" : "missing"}`}><i />{p.status}</span></td>
+                  {canEdit && <td style={{ textAlign: "right" }}><EditProductForm product={p} categories={categories} /></td>}
                 </tr>
               ))}
             </tbody>
