@@ -1,11 +1,13 @@
 import { prisma } from "@/lib/db";
-import { startOfToday, addDays, getOpeningCashBalance, getOverallCashCollected, getAvailableCash } from "@/lib/metrics";
-import { checkPageAccess, canManageOpeningBalance } from "@/lib/permissions";
+import { startOfToday, addDays, getOpeningCashBalance, getOverallCashCollected, getAvailableCash, getCurrencyConversionHistory } from "@/lib/metrics";
+import { checkPageAccess, canManageOpeningBalance, hasPermission } from "@/lib/permissions";
 import { compact, fmt, fmtDate } from "@/lib/format";
 import { AreaChart } from "@/components/shared/ChartPrimitives";
 import ToastButton from "@/components/shared/ToastButton";
 import AccessDenied from "@/components/shared/AccessDenied";
 import OpeningBalanceForm from "@/components/finance/OpeningBalanceForm";
+import AddConvertedUsdForm from "@/components/finance/AddConvertedUsdForm";
+import CurrencyConversionHistory from "@/components/finance/CurrencyConversionHistory";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +26,8 @@ export default async function FinancePage() {
   const { user, allowed } = await checkPageAccess("finance", "view");
   if (!allowed) return <AccessDenied module="Finance" />;
   const canManageOpening = canManageOpeningBalance(user.roleRef?.key);
+  const canAddConversion = await hasPermission(user.id, "finance", "create");
+  const canEditConversion = await hasPermission(user.id, "finance", "edit");
 
   const today = startOfToday();
 
@@ -55,7 +59,7 @@ export default async function FinancePage() {
 
   // Opening Cash Balance + the Available Cash figures it feeds into (see lib/metrics.ts —
   // never counted toward Cash Collected Today / Total Cash Collected / Daily Reports above).
-  const [opening, overallCash] = await Promise.all([getOpeningCashBalance(), getOverallCashCollected()]);
+  const [opening, overallCash, conversions] = await Promise.all([getOpeningCashBalance(), getOverallCashCollected(), getCurrencyConversionHistory()]);
   const availableCash = await getAvailableCash(overallCash);
 
   return (
@@ -68,9 +72,12 @@ export default async function FinancePage() {
       <div className="card" style={{ padding: 18, marginBottom: 16 }}>
         <div className="card-head" style={{ padding: 0, marginBottom: 14 }}>
           <div><h3>Opening Cash Balance</h3><div className="sub">One company-wide starting cash position — feeds Available Cash only</div></div>
-          {canManageOpening && (
-            <OpeningBalanceForm existing={opening ? { id: opening.id, amountUsd: opening.amountUsd, amountCdf: opening.amountCdf, effectiveDate: opening.effectiveDate, notes: opening.notes } : null} />
-          )}
+          <div style={{ display: "flex", gap: 8 }}>
+            {canAddConversion && <AddConvertedUsdForm />}
+            {canManageOpening && (
+              <OpeningBalanceForm existing={opening ? { id: opening.id, amountUsd: opening.amountUsd, amountCdf: opening.amountCdf, effectiveDate: opening.effectiveDate, notes: opening.notes } : null} />
+            )}
+          </div>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 14 }}>
           <div>
@@ -124,6 +131,10 @@ export default async function FinancePage() {
             <div style={{ fontSize: 12, color: "var(--muted)", paddingTop: 12 }}>USD figures are tracked separately per report and never auto-converted.</div>
           </div>
         </div>
+      </div>
+
+      <div style={{ marginTop: 16 }}>
+        <CurrencyConversionHistory rows={conversions} canEdit={canEditConversion} />
       </div>
     </>
   );

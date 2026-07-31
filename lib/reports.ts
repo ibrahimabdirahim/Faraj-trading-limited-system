@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, startOfToday, dayStart, addDays } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, startOfToday, dayStart, addDays } from "./metrics";
 import { fmt, fmtDate, reportNumber } from "./format";
 
 export type ReportMeta = { slug: string; title: string; subtitle: string; color: string };
@@ -71,6 +71,7 @@ export type ReportSummary = {
   totalAvailableCashCdf: number; totalAvailableCashUsd: number;
   totalExpensesCdf: number; totalExpensesUsd: number;
   totalSupplierPaymentsCdf: number; totalSupplierPaymentsUsd: number;
+  totalCdfExchanged: number; totalUsdReceived: number; // manual currency conversions (see CurrencyConversion)
   netCashPositionCdf: number; netCashPositionUsd: number;
   transactionCount: number; branchCount: number;
 };
@@ -191,13 +192,17 @@ async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSu
   // Delegates to getAvailableCash (lib/metrics.ts) rather than re-deriving the formula here —
   // that function is the single canonical source for this figure everywhere in the app.
   const overallCash = await getOverallCashCollected();
-  const availableCash = await getAvailableCash(overallCash);
+  const [availableCash, conversions] = await Promise.all([
+    getAvailableCash(overallCash),
+    getCurrencyConversionsTotal(filters.from, filters.to),
+  ]);
 
   return {
     totalRevenueCdf: revenueCdf, totalRevenueUsd: revenueUsd,
     totalAvailableCashCdf: availableCash.cdf, totalAvailableCashUsd: availableCash.usd,
     totalExpensesCdf: expCdf, totalExpensesUsd: expUsd,
     totalSupplierPaymentsCdf: paymentsCdf, totalSupplierPaymentsUsd: paymentsUsd,
+    totalCdfExchanged: conversions.cdf, totalUsdReceived: conversions.usd,
     netCashPositionCdf: revenueCdf - expCdf - paymentsCdf, netCashPositionUsd: revenueUsd - expUsd - paymentsUsd,
     transactionCount, branchCount: branchIds.size,
   };

@@ -7,6 +7,7 @@ import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib
 import { setSetting } from "@/lib/settings";
 import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getOpeningCashBalance } from "@/lib/metrics";
+import { fmt } from "@/lib/format";
 import { revalidatePath } from "next/cache";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
@@ -29,6 +30,20 @@ async function requireUser() {
 
 async function audit(userId: string, action: string, entity: string, detail: string, targetUserId?: string, branchName?: string) {
   await prisma.auditLog.create({ data: { userId, action, entity, detail, targetUserId, branchName } });
+}
+
+// Same as audit(), but also records a structured before/after snapshot (JSON field:value
+// maps) rather than only the free-text summary — for actions where "what exactly changed" is
+// the whole point (e.g. editing a Currency Conversion). `previous: null` reads as a creation
+// (nothing existed before); both null means there's nothing meaningful to diff.
+async function auditChange(userId: string, action: string, entity: string, detail: string, previous: Record<string, unknown> | null, next: Record<string, unknown> | null) {
+  await prisma.auditLog.create({
+    data: {
+      userId, action, entity, detail,
+      previousValues: previous ? JSON.stringify(previous) : null,
+      newValues: next ? JSON.stringify(next) : null,
+    },
+  });
 }
 
 // Every hard-delete action re-verifies the ACTING user's own password before proceeding —
@@ -762,6 +777,10 @@ function validateOpeningBalanceAmounts(amountUsd: number, amountCdf: number): st
   return null;
 }
 
+function openingBalanceSnapshot(row: { amountUsd: number; amountCdf: number; effectiveDate: Date; notes: string }) {
+  return { amountUsd: row.amountUsd, amountCdf: row.amountCdf, effectiveDate: row.effectiveDate.toISOString().slice(0, 10), notes: row.notes };
+}
+
 export async function getOpeningCashBalanceAction() {
   await requirePermission("finance", "view");
   return getOpeningCashBalance();
@@ -777,10 +796,12 @@ export async function createOpeningCashBalance(input: OpeningCashBalanceInput) {
   const amountError = validateOpeningBalanceAmounts(amountUsd, amountCdf);
   if (amountError) return { ok: false, error: amountError };
   if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
+  const effectiveDate = new Date(input.effectiveDate + "T00:00:00");
+  const notes = input.notes || "";
   const row = await prisma.openingCashBalance.create({
-    data: { amountUsd, amountCdf, effectiveDate: new Date(input.effectiveDate + "T00:00:00"), notes: input.notes || "", createdById: user.id },
+    data: { amountUsd, amountCdf, effectiveDate, notes, createdById: user.id },
   });
-  await audit(user.id, "create", "OpeningCashBalance", `$${amountUsd} · ${amountCdf} CDF · effective ${input.effectiveDate}`);
+  await auditChange(user.id, "create", "OpeningCashBalance", `$${amountUsd} · ${amountCdf} CDF · effective ${input.effectiveDate}`, null, openingBalanceSnapshot({ amountUsd, amountCdf, effectiveDate, notes }));
   revalidatePath("/finance");
   revalidatePath("/");
   return { ok: true, id: row.id };
@@ -796,11 +817,111 @@ export async function updateOpeningCashBalance(input: OpeningCashBalanceInput & 
   if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
   const existing = await prisma.openingCashBalance.findUnique({ where: { id: input.id } });
   if (!existing) return { ok: false, error: "Opening balance record not found." };
+  const effectiveDate = new Date(input.effectiveDate + "T00:00:00");
+  const notes = input.notes || "";
   await prisma.openingCashBalance.update({
     where: { id: input.id },
-    data: { amountUsd, amountCdf, effectiveDate: new Date(input.effectiveDate + "T00:00:00"), notes: input.notes || "", updatedById: user.id },
+    data: { amountUsd, amountCdf, effectiveDate, notes, updatedById: user.id },
   });
-  await audit(user.id, "update", "OpeningCashBalance", `$${amountUsd} · ${amountCdf} CDF · effective ${input.effectiveDate}`);
+  await auditChange(
+    user.id, "update", "OpeningCashBalance",
+    `$${amountUsd} · ${amountCdf} CDF · effective ${input.effectiveDate}`,
+    openingBalanceSnapshot(existing),
+    openingBalanceSnapshot({ amountUsd, amountCdf, effectiveDate, notes }),
+  );
+  revalidatePath("/finance");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+// ============================================================================
+// CURRENCY CONVERSION — a manual record of a physical CDF-to-USD exchange done outside the
+// system. Never automatic, never a percentage of "remaining" CDF — the user decides the exact
+// CDF amount exchanged, and only that amount (plus the USD actually received) ever touches
+// Available Cash (see getAvailableCash in lib/metrics.ts). Editing is allowed (to correct a
+// typo after the fact) but every edit is fully audited — see updateCurrencyConversion — with
+// the complete before/after snapshot, not just a summary line.
+// ============================================================================
+
+export type CurrencyConversionInput = { date: string; cdfAmount: number; exchangeRate: number; usdAmount: number; notes: string };
+
+const CONVERSION_RATE_TOLERANCE = 0.10; // 10% — generous enough for real bureau-de-change fees/rounding
+
+// Rejects two distinct kinds of bad data: amounts that aren't positive numbers, and a
+// USD/CDF/rate combination that's mathematically inconsistent (e.g. a stray digit on one
+// field) — checked by comparing the entered USD against CDF ÷ rate within a tolerance that
+// still allows for real exchange fees.
+function validateConversionAmounts(cdfAmount: number, exchangeRate: number, usdAmount: number): string | null {
+  if (!Number.isFinite(cdfAmount) || cdfAmount <= 0) return "Enter the CDF amount exchanged.";
+  if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) return "Enter the exchange rate used.";
+  if (!Number.isFinite(usdAmount) || usdAmount <= 0) return "Enter the USD amount received.";
+  const expectedUsd = cdfAmount / exchangeRate;
+  if (Math.abs(usdAmount - expectedUsd) / expectedUsd > CONVERSION_RATE_TOLERANCE) {
+    return `This doesn't add up — ${fmt(cdfAmount)} CDF at that rate should be about $${fmt(expectedUsd, 2)}, not $${fmt(usdAmount, 2)}. Double-check the figures.`;
+  }
+  return null;
+}
+
+function conversionSnapshot(row: { date: Date; cdfAmount: number; exchangeRate: number; usdAmount: number; notes: string }) {
+  return { date: row.date.toISOString().slice(0, 10), cdfAmount: row.cdfAmount, exchangeRate: row.exchangeRate, usdAmount: row.usdAmount, notes: row.notes };
+}
+
+export async function createCurrencyConversion(input: CurrencyConversionInput) {
+  const user = await requirePermission("finance", "create");
+
+  const cdfAmount = Number(input.cdfAmount);
+  const exchangeRate = Number(input.exchangeRate);
+  const usdAmount = Number(input.usdAmount);
+  const amountError = validateConversionAmounts(cdfAmount, exchangeRate, usdAmount);
+  if (amountError) return { ok: false, error: amountError };
+  if (!input.date) return { ok: false, error: "Conversion date is required." };
+  const date = new Date(input.date + "T00:00:00");
+
+  // Duplicate guard — the same date + CDF exchanged + USD received + rate almost certainly
+  // means the same physical exchange was submitted twice (e.g. a double-click), not two
+  // genuinely separate conversions.
+  const existing = await prisma.currencyConversion.findFirst({ where: { date, cdfAmount, usdAmount, exchangeRate } });
+  if (existing) return { ok: false, error: "An identical conversion for this date already exists — this looks like a duplicate entry." };
+
+  const notes = input.notes || "";
+  const row = await prisma.currencyConversion.create({
+    data: { date, cdfAmount, exchangeRate, usdAmount, notes, createdById: user.id },
+  });
+  await auditChange(user.id, "create", "CurrencyConversion", `${fmt(cdfAmount)} CDF → $${fmt(usdAmount, 2)} @ ${exchangeRate}`, null, conversionSnapshot({ date, cdfAmount, exchangeRate, usdAmount, notes }));
+  revalidatePath("/finance");
+  revalidatePath("/");
+  return { ok: true, id: row.id };
+}
+
+export async function updateCurrencyConversion(input: CurrencyConversionInput & { id: string }) {
+  const user = await requirePermission("finance", "edit");
+  const existing = await prisma.currencyConversion.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Conversion record not found." };
+
+  const cdfAmount = Number(input.cdfAmount);
+  const exchangeRate = Number(input.exchangeRate);
+  const usdAmount = Number(input.usdAmount);
+  const amountError = validateConversionAmounts(cdfAmount, exchangeRate, usdAmount);
+  if (amountError) return { ok: false, error: amountError };
+  if (!input.date) return { ok: false, error: "Conversion date is required." };
+  const date = new Date(input.date + "T00:00:00");
+
+  // Same duplicate guard as create, excluding this record itself — editing one conversion to
+  // exactly match another existing one would otherwise silently create an indistinguishable pair.
+  const duplicate = await prisma.currencyConversion.findFirst({ where: { date, cdfAmount, usdAmount, exchangeRate, NOT: { id: input.id } } });
+  if (duplicate) return { ok: false, error: "Another conversion already has these exact date/amounts — this would be a duplicate." };
+
+  const notes = input.notes || "";
+  await prisma.currencyConversion.update({
+    where: { id: input.id },
+    data: { date, cdfAmount, exchangeRate, usdAmount, notes, updatedById: user.id, updatedAt: new Date() },
+  });
+  await auditChange(
+    user.id, "update", "CurrencyConversion",
+    `${fmt(cdfAmount)} CDF → $${fmt(usdAmount, 2)} @ ${exchangeRate}`,
+    conversionSnapshot(existing),
+    conversionSnapshot({ date, cdfAmount, exchangeRate, usdAmount, notes }),
+  );
   revalidatePath("/finance");
   revalidatePath("/");
   return { ok: true };

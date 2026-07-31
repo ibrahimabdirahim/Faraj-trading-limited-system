@@ -45,6 +45,8 @@ model User {
   openingBalancesCreated OpeningCashBalance[] @relation("OpeningBalanceCreatedBy")
   openingBalancesUpdated OpeningCashBalance[] @relation("OpeningBalanceUpdatedBy")
   productsUpdated        Product[]            @relation("ProductUpdatedBy")
+  currencyConversionsCreated CurrencyConversion[] @relation("ConversionCreatedBy")
+  currencyConversionsUpdated CurrencyConversion[] @relation("ConversionUpdatedBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -398,6 +400,29 @@ model OpeningCashBalance {
   updatedAt     DateTime  @updatedAt
 }
 
+// Manual record of a physical CDF-to-USD exchange done outside the system — the user decides
+// how much CDF to convert; this is never automatic and never touches the remaining CDF beyond
+// the entered amount. See getAvailableCash in lib/metrics.ts for how this feeds Available Cash.
+model CurrencyConversion {
+  id           String   @id @default(cuid())
+  date         DateTime
+  cdfAmount    Float
+  exchangeRate Float
+  usdAmount    Float
+  notes        String   @default("")
+  createdById  String?
+  createdBy    User?    @relation("ConversionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt    DateTime @default(now())
+  updatedById  String?
+  updatedBy    User?    @relation("ConversionUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedAt    DateTime?
+
+  // Duplicate-entry guard (see createCurrencyConversion/updateCurrencyConversion) checks for an
+  // existing row with the same date/cdfAmount/usdAmount/exchangeRate — indexed since that
+  // lookup runs on every save.
+  @@index([date, cdfAmount, usdAmount, exchangeRate])
+}
+
 model AuditLog {
   id           String   @id @default(cuid())
   userId       String?
@@ -408,6 +433,11 @@ model AuditLog {
   entity       String   @default("")
   detail       String   @default("")
   branchName   String?
+  // Structured before/after snapshots for edit-type actions — JSON-encoded field:value maps,
+  // not just the free-text "detail" summary. Null for actions with nothing meaningful to diff
+  // (logins, deletes-with-no-remaining-state, etc.) — see auditChange() in app/actions.ts.
+  previousValues String?
+  newValues      String?
   createdAt    DateTime @default(now())
 
   @@index([createdAt])

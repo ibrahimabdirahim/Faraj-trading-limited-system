@@ -11,6 +11,7 @@ import EditBranchForm from "@/components/branches/EditBranchForm";
 import LogoUpload from "@/components/settings/LogoUpload";
 import ChangePasswordForm from "@/components/settings/ChangePasswordForm";
 import CashResetPanel from "@/components/settings/CashResetPanel";
+import AuditChangeViewer from "@/components/settings/AuditChangeViewer";
 
 export const dynamic = "force-dynamic";
 
@@ -89,10 +90,11 @@ export default async function SettingsPage() {
                 <h3 style={{ fontSize: 16, marginBottom: 8 }}>Audit Logs</h3>
                 {logs.length ? (
                   <div className="table-wrap" style={{ border: "1px solid var(--border)", borderRadius: 12 }}><table>
-                    <thead><tr><th>Action</th><th>Entity</th><th>Detail</th><th>By</th><th>When</th></tr></thead>
+                    <thead><tr><th>Action</th><th>Entity</th><th>Detail</th><th>By</th><th>When</th><th></th></tr></thead>
                     <tbody>{logs.map((l) => (
                       <tr key={l.id}><td className="t-name" style={{ textTransform: "capitalize" }}>{l.action}</td><td>{l.entity}</td>
-                        <td className="dot-unit">{l.detail || "—"}</td><td>{l.user?.name ?? "—"}</td><td className="dot-unit">{timeAgo(l.createdAt)}</td></tr>
+                        <td className="dot-unit">{l.detail || "—"}</td><td>{l.user?.name ?? "—"}</td><td className="dot-unit">{timeAgo(l.createdAt)}</td>
+                        <td><AuditChangeViewer action={l.action} entity={l.entity} previousValues={l.previousValues} newValues={l.newValues} /></td></tr>
                     ))}</tbody>
                   </table></div>
                 ) : <p style={{ fontSize: 13, color: "var(--muted)" }}>No activity logged yet.</p>}

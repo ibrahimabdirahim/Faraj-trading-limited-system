@@ -503,20 +503,56 @@ export const getOpeningCashBalance = cache(async (): Promise<OpeningBalance | nu
   };
 });
 
+// Total CDF exchanged / USD received across every recorded conversion — optionally scoped to
+// a date range (used by report summaries); with no range, this is the all-time total that
+// feeds getAvailableCash below. Every conversion counts the moment it's recorded — there is no
+// pending/approval step for this transaction type (see createCurrencyConversion).
+export async function getCurrencyConversionsTotal(from?: Date, to?: Date): Promise<{ cdf: number; usd: number }> {
+  const agg = await prisma.currencyConversion.aggregate({
+    where: from && to ? { date: { gte: from, lt: to } } : {},
+    _sum: { cdfAmount: true, usdAmount: true },
+  });
+  return { cdf: agg._sum.cdfAmount ?? 0, usd: agg._sum.usdAmount ?? 0 };
+}
+
+export type CurrencyConversionRow = {
+  id: string; date: Date; cdfAmount: number; exchangeRate: number; usdAmount: number; notes: string;
+  createdByName: string; createdAt: Date;
+  updatedByName: string | null; updatedAt: Date | null;
+};
+
+// Full audit trail for the Currency Conversion History table — newest first. Editing is
+// allowed (see updateCurrencyConversion), so updatedByName/updatedAt surface who last changed
+// a record and when, alongside the original createdByName/createdAt.
+export const getCurrencyConversionHistory = cache(async (): Promise<CurrencyConversionRow[]> => {
+  const rows = await prisma.currencyConversion.findMany({ orderBy: { date: "desc" }, include: { createdBy: true, updatedBy: true } });
+  return rows.map((r) => ({
+    id: r.id, date: r.date, cdfAmount: r.cdfAmount, exchangeRate: r.exchangeRate, usdAmount: r.usdAmount, notes: r.notes,
+    createdByName: r.createdBy?.name ?? "—", createdAt: r.createdAt,
+    updatedByName: r.updatedBy?.name ?? null, updatedAt: r.updatedAt,
+  }));
+});
+
 export type AvailableCash = { cdf: number; usd: number };
 
 // Available Cash — the company's current spendable cash. There is exactly ONE such figure;
 // it is NOT split into a "today" and an "overall" version the way Total Cash Collected is.
 //
 // Available Cash = Opening Cash Balance + Overall Cash Collected − every approved Supplier
-// Payment ever − every approved Expense ever. Without an opening balance set, this is the
-// closed-form equivalent of the day-by-day recursive definition (previous Available Cash +
-// today's collected − today's payments − today's expenses) unrolled all the way back to day
-// one: the running total telescopes down to exactly "all cash collected minus all cash paid
-// out," so computing it this way instead of maintaining a running balance is deliberate, not a
-// shortcut — same result, no stored state that could drift out of sync with the underlying
-// reports/payments/expenses. The opening balance is the one true exception — a real starting
-// point that isn't derived from any report/expense/payment — added in as its own term.
+// Payment ever − every approved Expense ever − every CDF amount ever manually exchanged to USD
+// + every USD amount ever received from those exchanges. Without an opening balance set, this
+// is the closed-form equivalent of the day-by-day recursive definition (previous Available
+// Cash + today's collected − today's payments − today's expenses ± today's conversions)
+// unrolled all the way back to day one: the running total telescopes down to exactly "all cash
+// collected minus all cash paid out," so computing it this way instead of maintaining a
+// running balance is deliberate, not a shortcut — same result, no stored state that could
+// drift out of sync with the underlying reports/payments/expenses/conversions. The opening
+// balance is the one true exception — a real starting point that isn't derived from any
+// report/expense/payment — added in as its own term.
+//
+// Currency conversion never touches "remaining" CDF beyond what was entered — it isn't a
+// percentage or an automatic sweep, just two more terms in this same formula, exactly like
+// every other cash-affecting record here.
 //
 // "Other Company Expenses"/"Cash Adjustments" have no input mechanism yet (no page requested
 // for them), so they're a reserved, hardcoded 0 here — deliberately named so it's easy to wire
@@ -527,17 +563,18 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
   const CASH_ADJUSTMENTS_CDF = 0;
   const CASH_ADJUSTMENTS_USD = 0;
 
-  const [allTimeExpenses, allTimePayments, opening] = await Promise.all([
+  const [allTimeExpenses, allTimePayments, opening, conversions] = await Promise.all([
     getAllTimeApprovedExpenses(),
     getSupplierPaymentsTotal("all"),
     getOpeningCashBalance(),
+    getCurrencyConversionsTotal(),
   ]);
   const openingCdf = opening?.amountCdf ?? 0;
   const openingUsd = opening?.amountUsd ?? 0;
 
   return {
-    cdf: openingCdf + overallCash.cashCdf - allTimeExpenses.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF,
-    usd: openingUsd + overallCash.cashUsd - allTimeExpenses.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD,
+    cdf: openingCdf + overallCash.cashCdf - allTimeExpenses.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF - conversions.cdf,
+    usd: openingUsd + overallCash.cashUsd - allTimeExpenses.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd,
   };
 }
 // ============================================================================
