@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCurrencyConversion } from "@/app/actions";
+import type { ConversionType } from "@/lib/metrics";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const today = () => new Date().toISOString().slice(0, 10);
@@ -15,67 +16,88 @@ export default function AddConvertedUsdForm() {
   const [error, setError] = useState<string | null>(null);
 
   const [date, setDate] = useState(today());
-  const [cdfAmount, setCdfAmount] = useState("");
+  const [type, setType] = useState<ConversionType>("CDF_TO_USD");
+  const [amount, setAmount] = useState("");
   const [exchangeRate, setExchangeRate] = useState("");
-  const [usdAmount, setUsdAmount] = useState("");
-  const [usdTouched, setUsdTouched] = useState(false);
+  const [convertedAmount, setConvertedAmount] = useState("");
+  const [convertedTouched, setConvertedTouched] = useState(false);
   const [notes, setNotes] = useState("");
 
-  // Suggests the USD received from CDF ÷ rate, purely as a convenience default — the user can
-  // always override it, and once they type into the USD field directly this stops re-syncing
-  // (see setUsdTouched), so their entered value is never silently replaced.
-  function recompute(cdfStr: string, rateStr: string) {
-    if (usdTouched) return;
-    const cdf = parseNum(cdfStr), rate = parseNum(rateStr);
-    setUsdAmount(cdf && rate ? (cdf / rate).toFixed(2) : "");
+  const sourceCurrency = type === "CDF_TO_USD" ? "CDF" : "USD";
+  const destCurrency = type === "CDF_TO_USD" ? "USD" : "CDF";
+  const sourcePrefix = type === "CDF_TO_USD" ? "FC" : "$";
+  const destPrefix = type === "CDF_TO_USD" ? "$" : "FC";
+
+  // Suggests the converted amount from amount × or ÷ rate (depending on direction), purely as
+  // a convenience default — the user can always override it, and once they type into the
+  // Converted Amount field directly this stops re-syncing (see convertedTouched), so their
+  // entered value is never silently replaced.
+  function recompute(amountStr: string, rateStr: string, t: ConversionType) {
+    if (convertedTouched) return;
+    const a = parseNum(amountStr), rate = parseNum(rateStr);
+    if (!a || !rate) { setConvertedAmount(""); return; }
+    const result = t === "CDF_TO_USD" ? a / rate : a * rate;
+    setConvertedAmount(result.toFixed(2));
+  }
+
+  function selectType(t: ConversionType) {
+    setType(t);
+    setConvertedTouched(false);
+    recompute(amount, exchangeRate, t);
   }
 
   function reset() {
-    setDate(today()); setCdfAmount(""); setExchangeRate(""); setUsdAmount(""); setUsdTouched(false); setNotes(""); setError(null);
+    setDate(today()); setType("CDF_TO_USD"); setAmount(""); setExchangeRate(""); setConvertedAmount(""); setConvertedTouched(false); setNotes(""); setError(null);
   }
 
   async function save() {
     setError(null);
     setSaving(true);
     const res = await createCurrencyConversion({
-      date, cdfAmount: parseNum(cdfAmount), exchangeRate: parseNum(exchangeRate), usdAmount: parseNum(usdAmount), notes,
+      date, type, amount: parseNum(amount), exchangeRate: parseNum(exchangeRate), convertedAmount: parseNum(convertedAmount), notes,
     });
     setSaving(false);
     if (res.ok) {
       setOpen(false);
       reset();
-      toast("USD conversion recorded", "Available Cash has been updated");
+      toast("Currency conversion recorded", "Available Cash has been updated");
       router.refresh();
     } else setError(res.error ?? "Could not save this conversion.");
   }
 
   return (
     <>
-      <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="transfer" className="ico" size={16} />Add Converted USD</button>
+      <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="transfer" className="ico" size={16} />Add Currency Conversion</button>
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 460 }}>
-            <div className="modal-head"><Icon name="transfer" size={20} stroke={2} /><h3>Add Converted USD</h3>
+          <div className="modal" style={{ maxWidth: 480 }}>
+            <div className="modal-head"><Icon name="transfer" size={20} stroke={2} /><h3>Add Currency Conversion</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div className="notice" style={{ margin: "0 0 16px" }}>
                 <Icon name="info" className="ico" size={18} />
-                <div>Record a physical CDF → USD exchange completed outside the system. Only the exact amounts entered here move — the rest of your CDF cash is left untouched.</div>
+                <div>Record a physical currency exchange completed outside the system. Only the converted amount is added to Available Cash — the source currency is left untouched.</div>
+              </div>
+
+              <label className="field-label">Conversion type</label>
+              <div className="choice-row" style={{ marginBottom: 16 }}>
+                <div className={`choice ${type === "CDF_TO_USD" ? "sel" : ""}`} onClick={() => selectType("CDF_TO_USD")}>CDF → USD</div>
+                <div className={`choice ${type === "USD_TO_CDF" ? "sel" : ""}`} onClick={() => selectType("USD_TO_CDF")}>USD → CDF</div>
               </div>
 
               <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Conversion date</label>
                 <input type="date" className="field num" value={date} max={today()} onChange={(e) => setDate(e.target.value)} /></div>
 
               <div className="field-row" style={{ marginBottom: 16 }}>
-                <div className="fg"><label className="field-label">CDF Amount Exchanged</label>
-                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={cdfAmount} onChange={(e) => { setCdfAmount(e.target.value); recompute(e.target.value, exchangeRate); }} placeholder="0" /></div></div>
-                <div className="fg"><label className="field-label">Exchange Rate</label>
-                  <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => { setExchangeRate(e.target.value); recompute(cdfAmount, e.target.value); }} placeholder="e.g. 2700" /></div></div>
+                <div className="fg"><label className="field-label">Amount to Convert ({sourceCurrency})</label>
+                  <div className="cur-input"><span className="pre">{sourcePrefix}</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => { setAmount(e.target.value); recompute(e.target.value, exchangeRate, type); }} placeholder="0" /></div></div>
+                <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
+                  <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => { setExchangeRate(e.target.value); recompute(amount, e.target.value, type); }} placeholder="e.g. 2700" /></div></div>
               </div>
 
-              <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">USD Amount Received</label>
-                <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={usdAmount} onChange={(e) => { setUsdAmount(e.target.value); setUsdTouched(true); }} placeholder="0" /></div>
-                {!usdTouched && cdfAmount && exchangeRate && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>Suggested from CDF ÷ rate — edit if the actual amount received differs.</div>}
+              <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Converted Amount ({destCurrency})</label>
+                <div className="cur-input"><span className="pre">{destPrefix}</span><input className="num" inputMode="numeric" value={convertedAmount} onChange={(e) => { setConvertedAmount(e.target.value); setConvertedTouched(true); }} placeholder="0" /></div>
+                {!convertedTouched && amount && exchangeRate && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>Suggested from the amount and rate — edit if the actual amount received differs.</div>}
               </div>
 
               <label className="field-label">Notes (optional)</label>

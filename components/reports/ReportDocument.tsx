@@ -32,9 +32,6 @@ function summaryPair(cdf: number, usd: number): string {
   return `${fmt(Math.round(cdf))} CDF${usd ? ` · $${fmt(usd, 2)}` : ""}`;
 }
 
-function conversionPair(cdf: number, usd: number): string {
-  return cdf ? `${fmt(Math.round(cdf))} CDF → $${fmt(usd, 2)}` : "—";
-}
 
 // One CDF/USD highlight card — Opening Balance, Cash Collected, Closing Balance, etc.
 function StatCard({ label, cdf, usd, tone }: { label: string; cdf: number; usd: number; tone: keyof typeof TONE }) {
@@ -112,7 +109,8 @@ export default function ReportDocument({ table, settings, meta, userName }: { ta
     ["Total Available Cash", summaryPair(s.totalAvailableCashCdf, s.totalAvailableCashUsd)],
     ["Total Expenses", summaryPair(s.totalExpensesCdf, s.totalExpensesUsd)],
     ["Total Supplier Payments", summaryPair(s.totalSupplierPaymentsCdf, s.totalSupplierPaymentsUsd)],
-    ["Currency Converted", conversionPair(s.totalCdfExchanged, s.totalUsdReceived)],
+    ["Converted CDF → USD", s.totalConvertedToUsd ? `$${fmt(s.totalConvertedToUsd, 2)}` : "—"],
+    ["Converted USD → CDF", s.totalConvertedToCdf ? `${fmt(Math.round(s.totalConvertedToCdf))} CDF` : "—"],
     ["Net Cash Position", summaryPair(s.netCashPositionCdf, s.netCashPositionUsd)],
     ["Transactions", String(s.transactionCount)],
     ["Branches Included", String(s.branchCount)],

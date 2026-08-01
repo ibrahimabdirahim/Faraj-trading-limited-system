@@ -71,7 +71,7 @@ export type ReportSummary = {
   totalAvailableCashCdf: number; totalAvailableCashUsd: number;
   totalExpensesCdf: number; totalExpensesUsd: number;
   totalSupplierPaymentsCdf: number; totalSupplierPaymentsUsd: number;
-  totalCdfExchanged: number; totalUsdReceived: number; // manual currency conversions (see CurrencyConversion)
+  totalConvertedToCdf: number; totalConvertedToUsd: number; // manual currency conversions (see CurrencyConversion)
   netCashPositionCdf: number; netCashPositionUsd: number;
   transactionCount: number; branchCount: number;
 };
@@ -202,7 +202,7 @@ async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSu
     totalAvailableCashCdf: availableCash.cdf, totalAvailableCashUsd: availableCash.usd,
     totalExpensesCdf: expCdf, totalExpensesUsd: expUsd,
     totalSupplierPaymentsCdf: paymentsCdf, totalSupplierPaymentsUsd: paymentsUsd,
-    totalCdfExchanged: conversions.cdf, totalUsdReceived: conversions.usd,
+    totalConvertedToCdf: conversions.cdf, totalConvertedToUsd: conversions.usd,
     netCashPositionCdf: revenueCdf - expCdf - paymentsCdf, netCashPositionUsd: revenueUsd - expUsd - paymentsUsd,
     transactionCount, branchCount: branchIds.size,
   };

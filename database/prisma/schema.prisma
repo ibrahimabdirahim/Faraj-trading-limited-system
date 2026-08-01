@@ -405,33 +405,35 @@ model OpeningCashBalance {
 // how much CDF to convert; this is never automatic and never touches the remaining CDF beyond
 // the entered amount. See getAvailableCash in lib/metrics.ts for how this feeds Available Cash.
 model CurrencyConversion {
-  id           String   @id @default(cuid())
-  date         DateTime
-  cdfAmount    Float
-  exchangeRate Float
-  usdAmount    Float
-  notes        String   @default("")
-  createdById  String?
-  createdBy    User?    @relation("ConversionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt    DateTime @default(now())
-  updatedById  String?
-  updatedBy    User?    @relation("ConversionUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
-  updatedAt    DateTime?
+  id              String   @id @default(cuid())
+  date            DateTime
+  type            String // "CDF_TO_USD" | "USD_TO_CDF" — which currency is the source, which is the destination
+  amount          Float // source amount, in the source currency implied by type
+  exchangeRate    Float // always CDF per 1 USD, regardless of direction
+  convertedAmount Float // destination amount, in the destination currency implied by type
+  notes           String   @default("")
+  createdById     String?
+  createdBy       User?    @relation("ConversionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime @default(now())
+  updatedById     String?
+  updatedBy       User?    @relation("ConversionUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedAt       DateTime?
 
-  // Soft-delete only — deleting a conversion deliberately does NOT restore the CDF it deducted
-  // (the physical CDF was already exchanged in the real world regardless of the system record),
-  // it only reverses the USD it added. See getCurrencyConversionsTotal in lib/metrics.ts: CDF
-  // sums every row ever recorded, USD sums only rows where deletedAt is still null. The row
-  // itself is kept (not hard-deleted) so the full audit trail always has something to point to.
+  // Soft-delete only. Every conversion only ever increases its destination currency — it never
+  // touches the source currency at all (see getAvailableCash in lib/metrics.ts) — so deleting
+  // one is a clean, symmetric reversal of that single increase, regardless of direction. The
+  // row itself is kept (not hard-deleted) so the full audit trail always has something to
+  // point to. See getCurrencyConversionsTotal: each currency's total only counts rows of the
+  // matching type where deletedAt is still null.
   deletedAt      DateTime?
   deletedById    String?
   deletedBy      User?     @relation("ConversionDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
   deletionReason String    @default("")
 
   // Duplicate-entry guard (see createCurrencyConversion/updateCurrencyConversion) checks for an
-  // existing row with the same date/cdfAmount/usdAmount/exchangeRate — indexed since that
+  // existing row with the same date/type/amount/convertedAmount/exchangeRate — indexed since that
   // lookup runs on every save.
-  @@index([date, cdfAmount, usdAmount, exchangeRate])
+  @@index([date, type, amount, convertedAmount, exchangeRate])
 }
 
 model AuditLog {

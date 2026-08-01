@@ -4,8 +4,9 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { deleteCurrencyConversion } from "@/app/actions";
+import { money } from "@/lib/format";
 
-export default function DeleteConversionButton({ id, usdAmount }: { id: string; usdAmount: number }) {
+export default function DeleteConversionButton({ id, amount, currency }: { id: string; amount: number; currency: "CDF" | "USD" }) {
   const router = useRouter();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -19,7 +20,7 @@ export default function DeleteConversionButton({ id, usdAmount }: { id: string; 
     setBusy(false);
     if (res.ok) {
       setConfirmOpen(false);
-      toast("Conversion deleted", `$${usdAmount.toFixed(2)} USD removed from Available Cash`);
+      toast("Conversion deleted", `${money(amount, currency)} removed from Available Cash`);
       router.refresh();
     } else setError(res.error ?? "Could not delete this conversion.");
   }
@@ -36,7 +37,7 @@ export default function DeleteConversionButton({ id, usdAmount }: { id: string; 
               <p style={{ fontSize: 13 }}>Are you sure you want to delete this conversion record? This action cannot be undone.</p>
               <div className="notice" style={{ background: "var(--warn-soft)", borderColor: "color-mix(in srgb,var(--warn) 30%,transparent)" }}>
                 <Icon name="alert" className="ico" size={18} />
-                <div>${usdAmount.toFixed(2)} USD will be removed from Available Cash. The CDF already exchanged is not restored, since it was already spent outside the system.</div>
+                <div>{money(amount, currency)} will be removed from Available Cash. The source currency side of this conversion was never touched, so there is nothing to restore there.</div>
               </div>
               <label className="field-label">Reason (optional)</label>
               <textarea className="field" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. entered by mistake, duplicate of another record…" />

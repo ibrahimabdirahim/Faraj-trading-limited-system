@@ -125,10 +125,6 @@ function summaryPair(cdf: number, usd: number): string {
   return `${fmt(Math.round(cdf))} CDF${usd ? ` · $${fmt(usd, 2)}` : ""}`;
 }
 
-function conversionPair(cdf: number, usd: number): string {
-  return cdf ? `${fmt(Math.round(cdf))} CDF → $${fmt(usd, 2)}` : "—";
-}
-
 function drawSummary(doc: jsPDF, y: number, brandDark: [number, number, number], table: ReportTable): number {
   const pageWidth = doc.internal.pageSize.getWidth();
   const s = table.summary;
@@ -143,7 +139,8 @@ function drawSummary(doc: jsPDF, y: number, brandDark: [number, number, number],
     ["Total Available Cash", summaryPair(s.totalAvailableCashCdf, s.totalAvailableCashUsd)],
     ["Total Expenses", summaryPair(s.totalExpensesCdf, s.totalExpensesUsd)],
     ["Total Supplier Payments", summaryPair(s.totalSupplierPaymentsCdf, s.totalSupplierPaymentsUsd)],
-    ["Currency Converted", conversionPair(s.totalCdfExchanged, s.totalUsdReceived)],
+    ["Converted CDF → USD", s.totalConvertedToUsd ? `$${fmt(s.totalConvertedToUsd, 2)}` : "—"],
+    ["Converted USD → CDF", s.totalConvertedToCdf ? `${fmt(Math.round(s.totalConvertedToCdf))} CDF` : "—"],
     ["Net Cash Position", summaryPair(s.netCashPositionCdf, s.netCashPositionUsd)],
     ["Transactions", String(s.transactionCount)],
     ["Branches Included", String(s.branchCount)],
@@ -325,7 +322,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     });
 
     let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
-    const blockHeight = 24 + 10 + 7 + Math.ceil(8 / 2) * 6 + 6; // notes box + summary block (8 summary rows)
+    const blockHeight = 24 + 10 + 7 + Math.ceil(9 / 2) * 6 + 6; // notes box + summary block (9 summary rows)
     if (y + blockHeight > pageHeight - FOOTER_RESERVE) {
       doc.addPage();
       drawHeader(doc, { brand, settings, table, userName: user.name });
