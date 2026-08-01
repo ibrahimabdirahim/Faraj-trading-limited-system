@@ -992,7 +992,7 @@ export async function resetFinancialData(input: {
   password: string;
   reason?: string;
 }): Promise<
-  | { ok: true; deletedReports: number; deletedExpenses: number; deletedPayments: number; deletedOpeningBalance: number; deletedConversions: number; totalDeleted: number }
+  | { ok: true; deletedReports: number; deletedExpenses: number; deletedPayments: number; zeroedOpeningBalance: number; deletedConversions: number; totalDeleted: number }
   | { ok: false; error: string }
 > {
   const user = await requireSuperAdmin();
@@ -1011,19 +1011,28 @@ export async function resetFinancialData(input: {
   const resettingOpeningBalance = scopes.has("openingBalance");
   const resettingConversions = scopes.has("conversions");
 
-  const [reportsCount, expensesCount, paymentsCount, openingBalanceCount, conversionsCount] = await Promise.all([
+  const [reportsCount, expensesCount, paymentsCount, existingOpeningBalance, conversionsCount] = await Promise.all([
     resettingReports ? prisma.dailyReport.count() : Promise.resolve(0),
     resettingExpenses ? prisma.expense.count() : Promise.resolve(0),
     resettingPayments ? prisma.supplierPayment.count() : Promise.resolve(0),
-    resettingOpeningBalance ? prisma.openingCashBalance.count() : Promise.resolve(0),
+    resettingOpeningBalance ? prisma.openingCashBalance.findFirst() : Promise.resolve(null),
     resettingConversions ? prisma.currencyConversion.count() : Promise.resolve(0),
   ]);
+  // Only counts as "affected" if there was actually a nonzero amount to clear — zeroing an
+  // already-zero (or nonexistent) balance isn't a real change worth reporting as one.
+  const openingBalanceCount = existingOpeningBalance && (existingOpeningBalance.amountCdf !== 0 || existingOpeningBalance.amountUsd !== 0) ? 1 : 0;
 
   await prisma.$transaction(async (tx) => {
     if (resettingExpenses && !resettingReports) await tx.expense.deleteMany({});
     if (resettingReports) await tx.dailyReport.deleteMany({}); // cascades Expense rows
     if (resettingPayments) await tx.supplierPayment.deleteMany({});
-    if (resettingOpeningBalance) await tx.openingCashBalance.deleteMany({});
+    // Zeroes the amount rather than deleting the row — the record (effective date, notes, who
+    // set it) stays intact and auditable; it just no longer contributes anything to Available
+    // Cash. Contrast with reports/payments/conversions below, which are real transaction
+    // history and get fully removed.
+    if (resettingOpeningBalance && existingOpeningBalance) {
+      await tx.openingCashBalance.update({ where: { id: existingOpeningBalance.id }, data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
+    }
     // A full, permanent wipe (unlike deleteCurrencyConversion's soft-delete) — this is the
     // one path that genuinely erases a conversion's CDF impact too, since resetting is meant
     // to zero everything out, not just reverse the USD side.
@@ -1035,11 +1044,19 @@ export async function resetFinancialData(input: {
   if (resettingReports) parts.push(`${reportsCount} daily report(s)`);
   if (resettingExpenses) parts.push(`${expensesCount} expense(s)`);
   if (resettingPayments) parts.push(`${paymentsCount} supplier payment(s)`);
-  if (resettingOpeningBalance) parts.push(`${openingBalanceCount} opening balance record(s)`);
+  if (resettingOpeningBalance) parts.push(openingBalanceCount ? "opening cash balance zeroed" : "opening cash balance already zero");
   if (resettingConversions) parts.push(`${conversionsCount} currency conversion(s)`);
   const detail = `Deleted ${parts.join(", ")} — ${totalDeleted} record(s) total.${input.reason ? ` Reason: ${input.reason}` : ""}`;
 
   await audit(user.id, "financial-reset", "FinancialData", detail);
+  if (resettingOpeningBalance && existingOpeningBalance && openingBalanceCount) {
+    await auditChange(
+      user.id, "reset", "OpeningCashBalance",
+      `Zeroed via Financial Data Reset (was ${existingOpeningBalance.amountCdf} CDF / $${existingOpeningBalance.amountUsd})${input.reason ? ` · Reason: ${input.reason}` : ""}`,
+      openingBalanceSnapshot(existingOpeningBalance),
+      openingBalanceSnapshot({ ...existingOpeningBalance, amountCdf: 0, amountUsd: 0 }),
+    );
+  }
 
   revalidatePath("/");
   revalidatePath("/reports-daily");
@@ -1052,6 +1069,6 @@ export async function resetFinancialData(input: {
 
   return {
     ok: true, deletedReports: reportsCount, deletedExpenses: expensesCount, deletedPayments: paymentsCount,
-    deletedOpeningBalance: openingBalanceCount, deletedConversions: conversionsCount, totalDeleted,
+    zeroedOpeningBalance: openingBalanceCount, deletedConversions: conversionsCount, totalDeleted,
   };
 }
