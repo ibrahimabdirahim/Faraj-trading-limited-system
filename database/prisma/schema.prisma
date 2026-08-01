@@ -404,9 +404,11 @@ model OpeningCashBalance {
   updatedAt     DateTime  @updatedAt
 }
 
-// Manual record of a physical CDF-to-USD exchange done outside the system — the user decides
-// how much CDF to convert; this is never automatic and never touches the remaining CDF beyond
-// the entered amount. See getAvailableCash in lib/metrics.ts for how this feeds Available Cash.
+// Manual record of a physical currency exchange done outside the system, in either direction
+// (CDF->USD or USD->CDF) — the user decides the exact amount converted; this is never
+// automatic. Once approved, it deducts the entered amount from the source currency and adds
+// the converted amount to the destination currency in Available Cash, exactly like a real
+// currency exchange. See getCurrencyConversionCashImpact/getAvailableCash in lib/metrics.ts.
 model CurrencyConversion {
   id              String   @id @default(cuid())
   date            DateTime
@@ -423,21 +425,21 @@ model CurrencyConversion {
   updatedAt       DateTime?
 
   // Pending -> approved lifecycle, same convention as DailyReport/SupplierPayment — a
-  // conversion's destination-currency amount only counts toward Available Cash once approved
-  // (see getCurrencyConversionsTotal in lib/metrics.ts). "locked" mirrors DailyReport: an
-  // approved conversion can't be edited/deleted until explicitly unapproved first.
+  // conversion only affects Available Cash (both currencies — see
+  // getCurrencyConversionCashImpact in lib/metrics.ts) once approved. "locked" mirrors
+  // DailyReport: an approved conversion can't be edited/deleted until explicitly unapproved first.
   status       String     @default("pending") // pending | approved
   locked       Boolean    @default(false)
   approvedAt   DateTime?
   approvedById String?
   approvedBy   User?      @relation("ConversionApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
 
-  // Soft-delete only. Every conversion only ever increases its destination currency — it never
-  // touches the source currency at all (see getAvailableCash in lib/metrics.ts) — so deleting
-  // one is a clean, symmetric reversal of that single increase, regardless of direction. The
+  // Soft-delete only. Available Cash is always recomputed live from whichever rows are
+  // currently approved and not deleted (see getCurrencyConversionCashImpact in
+  // lib/metrics.ts), so deleting one is a clean, automatic reversal of both its source-currency
+  // deduction and destination-currency addition — no separate reversal bookkeeping needed. The
   // row itself is kept (not hard-deleted) so the full audit trail always has something to
-  // point to. See getCurrencyConversionsTotal: each currency's total only counts approved rows
-  // of the matching type where deletedAt is still null.
+  // point to.
   deletedAt      DateTime?
   deletedById    String?
   deletedBy      User?     @relation("ConversionDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)

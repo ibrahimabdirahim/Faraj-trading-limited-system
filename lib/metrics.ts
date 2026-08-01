@@ -511,17 +511,12 @@ export const getOpeningCashBalance = cache(async (): Promise<OpeningBalance | nu
 
 export type ConversionType = "CDF_TO_USD" | "USD_TO_CDF";
 
-// Total CDF and USD added to Available Cash by recorded conversions — optionally scoped to a
-// date range (used by report summaries); with no range, this is the all-time total that feeds
-// getAvailableCash below. A conversion only counts once it's been approved (see
-// approveCurrencyConversion in app/actions.ts) — a pending conversion sits in the History table
-// but does not yet affect Available Cash, same convention as DailyReport/SupplierPayment.
-//
-// Each conversion only ever increases ONE currency — its destination, per `type` — and never
-// touches the other. So the CDF total is the sum of convertedAmount for USD_TO_CDF rows, and
-// the USD total is the sum of convertedAmount for CDF_TO_USD rows; both exclude soft-deleted
-// rows, since deleting a conversion is a clean, symmetric reversal of that one increase (see
-// deleteCurrencyConversion in app/actions.ts).
+// Gross amount RECEIVED via recorded conversions, per destination currency — optionally scoped
+// to a date range. This is purely informational (used by report summaries to show "how much
+// was converted this period") and is deliberately NOT the figure that feeds Available Cash —
+// see getCurrencyConversionCashImpact below for that. A conversion only counts once it's been
+// approved (see approveCurrencyConversion in app/actions.ts) — a pending conversion sits in the
+// History table but does not yet affect anything, same convention as DailyReport/SupplierPayment.
 export async function getCurrencyConversionsTotal(from?: Date, to?: Date): Promise<{ cdf: number; usd: number }> {
   const dateWhere = from && to ? { date: { gte: from, lt: to } } : {};
   const [cdfAgg, usdAgg] = await Promise.all([
@@ -529,6 +524,28 @@ export async function getCurrencyConversionsTotal(from?: Date, to?: Date): Promi
     prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "CDF_TO_USD", status: "approved", deletedAt: null }, _sum: { convertedAmount: true } }),
   ]);
   return { cdf: cdfAgg._sum.convertedAmount ?? 0, usd: usdAgg._sum.convertedAmount ?? 0 };
+}
+
+// The NET effect every approved conversion has on Available Cash — a real currency exchange:
+// the entered amount leaves the source currency and the converted amount arrives in the
+// destination currency, exactly like handing CDF to a bureau de change and walking out with
+// USD. All-time only (Available Cash is never scoped to a date range). A pending conversion
+// contributes nothing to either side until approved; deleting/unapproving an approved one
+// reverses cleanly since this is recomputed live from whatever rows are currently approved and
+// not soft-deleted — no separate "reversal" bookkeeping needed.
+export async function getCurrencyConversionCashImpact(): Promise<{ cdf: number; usd: number }> {
+  const [cdfToUsd, usdToCdf] = await Promise.all([
+    prisma.currencyConversion.aggregate({ where: { type: "CDF_TO_USD", status: "approved", deletedAt: null }, _sum: { amount: true, convertedAmount: true } }),
+    prisma.currencyConversion.aggregate({ where: { type: "USD_TO_CDF", status: "approved", deletedAt: null }, _sum: { amount: true, convertedAmount: true } }),
+  ]);
+  const cdfSpentOnUsd = cdfToUsd._sum.amount ?? 0;
+  const usdReceivedFromCdf = cdfToUsd._sum.convertedAmount ?? 0;
+  const usdSpentOnCdf = usdToCdf._sum.amount ?? 0;
+  const cdfReceivedFromUsd = usdToCdf._sum.convertedAmount ?? 0;
+  return {
+    cdf: cdfReceivedFromUsd - cdfSpentOnUsd,
+    usd: usdReceivedFromCdf - usdSpentOnCdf,
+  };
 }
 
 export type CurrencyConversionRow = {
@@ -560,22 +577,18 @@ export type AvailableCash = { cdf: number; usd: number };
 // it is NOT split into a "today" and an "overall" version the way Total Cash Collected is.
 //
 // Available Cash = Opening Cash Balance + Overall Cash Collected − every approved Supplier
-// Payment ever − every approved Expense ever + every CDF ever received from a USD→CDF
-// conversion + every USD ever received from a CDF→USD conversion. Without an opening balance
-// set, this is the closed-form equivalent of the day-by-day recursive definition (previous
-// Available Cash + today's collected − today's payments − today's expenses + today's
-// conversions) unrolled all the way back to day one: the running total telescopes down to
-// exactly "all cash collected minus all cash paid out," so computing it this way instead of
-// maintaining a running balance is deliberate, not a shortcut — same result, no stored state
-// that could drift out of sync with the underlying reports/payments/expenses/conversions. The
-// opening balance is the one true exception — a real starting point that isn't derived from
-// any report/expense/payment — added in as its own term.
-//
-// Currency conversion is purely additive: a conversion only ever increases its destination
-// currency (see ConversionType/getCurrencyConversionsTotal) and never decreases the source
-// currency at all — the source-side cash movement is assumed to already be accounted for
-// elsewhere (e.g. as an Expense or Supplier Payment), so subtracting it here too would
-// double-count it.
+// Payment ever − every approved Expense ever + the net effect of every approved currency
+// conversion ever (see getCurrencyConversionCashImpact — each conversion deducts its entered
+// amount from the source currency and adds the converted amount to the destination currency,
+// exactly like a real currency exchange). Without an opening balance set, this is the
+// closed-form equivalent of the day-by-day recursive definition (previous Available Cash +
+// today's collected − today's payments − today's expenses +/− today's conversions) unrolled
+// all the way back to day one: the running total telescopes down to exactly "all cash
+// collected minus all cash paid out," so computing it this way instead of maintaining a
+// running balance is deliberate, not a shortcut — same result, no stored state that could
+// drift out of sync with the underlying reports/payments/expenses/conversions. The opening
+// balance is the one true exception — a real starting point that isn't derived from any
+// report/expense/payment — added in as its own term.
 //
 // "Other Company Expenses"/"Cash Adjustments" have no input mechanism yet (no page requested
 // for them), so they're a reserved, hardcoded 0 here — deliberately named so it's easy to wire
@@ -590,7 +603,7 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
     getAllTimeApprovedExpenses(),
     getSupplierPaymentsTotal("all"),
     getOpeningCashBalance(),
-    getCurrencyConversionsTotal(),
+    getCurrencyConversionCashImpact(),
   ]);
   const openingCdf = opening?.amountCdf ?? 0;
   const openingUsd = opening?.amountUsd ?? 0;

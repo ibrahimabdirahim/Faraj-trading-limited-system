@@ -76,7 +76,7 @@ export default function AddConvertedUsdForm() {
             <div className="modal-body">
               <div className="notice" style={{ margin: "0 0 16px" }}>
                 <Icon name="info" className="ico" size={18} />
-                <div>Record a physical currency exchange completed outside the system. This is saved as <b>pending</b> — only the converted amount will be added to Available Cash once it&apos;s approved, and the source currency is never touched.</div>
+                <div>Record a physical currency exchange completed outside the system. This is saved as <b>pending</b> — once approved, the entered amount will be deducted from the source currency and the converted amount added to the destination currency in Available Cash.</div>
               </div>
 
               <label className="field-label">Conversion type</label>

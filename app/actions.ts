@@ -840,12 +840,13 @@ export async function updateOpeningCashBalance(input: OpeningCashBalanceInput & 
 // ============================================================================
 // CURRENCY CONVERSION — a manual record of a physical currency exchange done outside the
 // system, in either direction (CDF→USD or USD→CDF). Never automatic, never a percentage of
-// "remaining" balance — the user decides the exact amount converted. A conversion only ever
-// increases its destination currency in Available Cash (see getAvailableCash in
-// lib/metrics.ts); it never decreases the source currency, since that side of the movement is
-// assumed to already be recorded elsewhere. Editing is allowed (to correct a typo after the
-// fact) but every edit is fully audited — see updateCurrencyConversion — with the complete
-// before/after snapshot, not just a summary line.
+// "remaining" balance — the user decides the exact amount converted. Once approved, a
+// conversion deducts the entered amount from the source currency and adds the converted amount
+// to the destination currency in Available Cash — exactly like a real currency exchange (see
+// getCurrencyConversionCashImpact/getAvailableCash in lib/metrics.ts). Pending (not yet
+// approved) conversions affect neither currency. Editing is allowed while pending (to correct a
+// typo after the fact) but every edit is fully audited — see updateCurrencyConversion — with
+// the complete before/after snapshot, not just a summary line.
 // ============================================================================
 
 export type CurrencyConversionInput = { date: string; type: ConversionType; amount: number; exchangeRate: number; convertedAmount: number; notes: string };
@@ -941,9 +942,11 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
   return { ok: true };
 }
 
-// Soft-delete only — a clean, symmetric reversal, since creating a conversion only ever
-// increased its destination currency in the first place (see getCurrencyConversionsTotal).
-// Restricted to "finance:delete", which only admin-tier roles get by default (see
+// Soft-delete only — a clean, symmetric reversal: Available Cash is always recomputed live
+// from whichever rows are still approved and not soft-deleted (see
+// getCurrencyConversionCashImpact), so excluding this row here automatically restores the
+// source-currency amount it had deducted and removes the destination-currency amount it had
+// added. Restricted to "finance:delete", which only admin-tier roles get by default (see
 // ROLE_DEFAULTS in lib/permissionTypes.ts) — the same effect as "Administrators only" without
 // a hardcoded role check.
 export async function deleteCurrencyConversion(id: string, reason?: string) {
@@ -957,17 +960,18 @@ export async function deleteCurrencyConversion(id: string, reason?: string) {
     where: { id },
     data: { deletedAt: new Date(), deletedById: user.id, deletionReason },
   });
+  const sourceCurrency = existing.type === "CDF_TO_USD" ? "CDF" : "USD";
   const destinationCurrency = existing.type === "CDF_TO_USD" ? "USD" : "CDF";
-  // A pending (never-approved) conversion never counted toward Available Cash in the first
-  // place — the detail message should say so rather than implying money that was never added
-  // is being "removed."
+  // A pending (never-approved) conversion never touched Available Cash in the first place —
+  // the detail message should say so rather than implying money that was never moved is being
+  // "restored."
   const impactNote = existing.status === "approved"
-    ? `${fmt(existing.convertedAmount, 2)} ${destinationCurrency} removed from Available Cash`
+    ? `${fmt(existing.amount, 2)} ${sourceCurrency} restored, ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} removed from Available Cash`
     : `was still pending approval — no impact on Available Cash`;
   await auditChange(
     user.id, "delete", "CurrencyConversion",
     `Deleted conversion ${id} — ${impactNote}${deletionReason ? ` · Reason: ${deletionReason}` : ""}`,
-    { ...conversionSnapshot(existing), recordId: id, amountRemoved: existing.status === "approved" ? existing.convertedAmount : 0, currencyRemoved: destinationCurrency, deletionReason },
+    { ...conversionSnapshot(existing), recordId: id, amountRestored: existing.status === "approved" ? existing.amount : 0, currencyRestored: sourceCurrency, amountRemoved: existing.status === "approved" ? existing.convertedAmount : 0, currencyRemoved: destinationCurrency, deletionReason },
     null,
   );
   revalidatePath("/finance");
@@ -978,8 +982,9 @@ export async function deleteCurrencyConversion(id: string, reason?: string) {
 // Gated by "finance:approve" — a hard business rule ROLE_DEFAULTS only grants to admin-tier
 // roles by default (see lib/permissionTypes.ts), same slot Daily Reports/Supplier Payments use
 // on their own modules. Approving locks the record (edits/deletes require unapproving first)
-// and is the moment its destination-currency amount starts counting toward Available Cash —
-// see getCurrencyConversionsTotal in lib/metrics.ts.
+// and is the moment it starts affecting Available Cash — deducting its entered amount from the
+// source currency and adding the converted amount to the destination currency, exactly like a
+// real currency exchange. See getCurrencyConversionCashImpact in lib/metrics.ts.
 export async function approveCurrencyConversion(id: string) {
   const user = await requirePermission("finance", "approve");
   const existing = await prisma.currencyConversion.findFirst({ where: { id, deletedAt: null } });
@@ -990,8 +995,9 @@ export async function approveCurrencyConversion(id: string) {
     where: { id },
     data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id },
   });
+  const sourceCurrency = existing.type === "CDF_TO_USD" ? "CDF" : "USD";
   const destinationCurrency = existing.type === "CDF_TO_USD" ? "USD" : "CDF";
-  await audit(user.id, "approve", "CurrencyConversion", `${directionLabel(existing.type as ConversionType)}: ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} now counted in Available Cash`);
+  await audit(user.id, "approve", "CurrencyConversion", `${directionLabel(existing.type as ConversionType)}: ${fmt(existing.amount, 2)} ${sourceCurrency} deducted, ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} added to Available Cash`);
   revalidatePath("/finance");
   revalidatePath("/");
   return { ok: true };
@@ -999,7 +1005,9 @@ export async function approveCurrencyConversion(id: string) {
 
 // Reverses approveCurrencyConversion — gated by "finance:edit" (not "finance:approve"), same
 // asymmetry as Supplier Payments' unapprove: reopening a record for correction is a lower bar
-// than approving one in the first place. Immediately stops counting toward Available Cash.
+// than approving one in the first place. Immediately reverses both sides of the conversion's
+// effect on Available Cash (source-currency deduction and destination-currency addition) until
+// it's re-approved.
 export async function unapproveCurrencyConversion(id: string) {
   const user = await requirePermission("finance", "edit");
   const existing = await prisma.currencyConversion.findFirst({ where: { id, deletedAt: null } });
@@ -1010,8 +1018,9 @@ export async function unapproveCurrencyConversion(id: string) {
     where: { id },
     data: { status: "pending", locked: false, approvedAt: null, approvedById: null },
   });
+  const sourceCurrency = existing.type === "CDF_TO_USD" ? "CDF" : "USD";
   const destinationCurrency = existing.type === "CDF_TO_USD" ? "USD" : "CDF";
-  await audit(user.id, "unapprove", "CurrencyConversion", `${directionLabel(existing.type as ConversionType)}: ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} no longer counted in Available Cash pending re-approval`);
+  await audit(user.id, "unapprove", "CurrencyConversion", `${directionLabel(existing.type as ConversionType)}: ${fmt(existing.amount, 2)} ${sourceCurrency} restored, ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} removed pending re-approval`);
   revalidatePath("/finance");
   revalidatePath("/");
   return { ok: true };

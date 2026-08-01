@@ -6,7 +6,11 @@ import { toast } from "@/lib/toast";
 import { approveCurrencyConversion } from "@/app/actions";
 import { money } from "@/lib/format";
 
-export default function ApproveConversionButton({ id, amount, currency }: { id: string; amount: number; currency: "CDF" | "USD" }) {
+export default function ApproveConversionButton({
+  id, sourceAmount, sourceCurrency, destAmount, destCurrency,
+}: {
+  id: string; sourceAmount: number; sourceCurrency: "CDF" | "USD"; destAmount: number; destCurrency: "CDF" | "USD";
+}) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
 
@@ -15,7 +19,7 @@ export default function ApproveConversionButton({ id, amount, currency }: { id: 
     const res = await approveCurrencyConversion(id);
     setBusy(false);
     if (res.ok) {
-      toast("Conversion approved", `${money(amount, currency)} now counted in Available Cash`);
+      toast("Conversion approved", `${money(sourceAmount, sourceCurrency)} deducted, ${money(destAmount, destCurrency)} added to Available Cash`);
       router.refresh();
     } else toast("Could not approve", res.error ?? "Please try again.", "err");
   }

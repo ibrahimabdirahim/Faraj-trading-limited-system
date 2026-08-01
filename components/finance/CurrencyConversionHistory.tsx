@@ -39,7 +39,7 @@ export default function CurrencyConversionHistory({ rows, canEdit, canDelete, ca
   const showActions = canEdit || canDelete || canApprove;
   return (
     <div className="card">
-      <div className="card-head"><div><h3>Currency Conversion History</h3><div className="sub">Every manual currency exchange, both directions — full audit trail, newest first. Only approved conversions count toward Available Cash.</div></div></div>
+      <div className="card-head"><div><h3>Currency Conversion History</h3><div className="sub">Every manual currency exchange, both directions — full audit trail, newest first. Once approved, a conversion deducts the source amount and adds the converted amount to Available Cash.</div></div></div>
       {rows.length === 0 ? (
         <div className="empty">
           <Icon name="transfer" className="ico" size={40} stroke={1.5} />
@@ -70,7 +70,7 @@ export default function CurrencyConversionHistory({ rows, canEdit, canDelete, ca
                   {showActions && (
                     <td>
                       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-                        {r.status === "pending" && canApprove && <ApproveConversionButton id={r.id} amount={r.convertedAmount} currency={destCurrency} />}
+                        {r.status === "pending" && canApprove && <ApproveConversionButton id={r.id} sourceAmount={r.amount} sourceCurrency={sourceCurrency} destAmount={r.convertedAmount} destCurrency={destCurrency} />}
                         {r.locked ? (
                           canEdit && <UnapproveConversionButton id={r.id} />
                         ) : (
