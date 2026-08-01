@@ -964,7 +964,7 @@ export async function deleteCurrencyConversion(id: string, reason?: string) {
 // Expenses too, regardless of whether "expenses" is separately selected.
 // ============================================================================
 
-export type CashResetScope = "reports" | "expenses" | "payments";
+export type CashResetScope = "reports" | "expenses" | "payments" | "openingBalance" | "conversions";
 
 async function requireSuperAdmin() {
   const user = await requireUser();
@@ -972,14 +972,16 @@ async function requireSuperAdmin() {
   return user;
 }
 
-export async function getCashResetPreview(): Promise<{ reports: number; expenses: number; payments: number }> {
+export async function getCashResetPreview(): Promise<{ reports: number; expenses: number; payments: number; openingBalance: number; conversions: number }> {
   await requireSuperAdmin();
-  const [reports, expenses, payments] = await Promise.all([
+  const [reports, expenses, payments, openingBalance, conversions] = await Promise.all([
     prisma.dailyReport.count(),
     prisma.expense.count(),
     prisma.supplierPayment.count(),
+    prisma.openingCashBalance.count(),
+    prisma.currencyConversion.count(),
   ]);
-  return { reports, expenses, payments };
+  return { reports, expenses, payments, openingBalance, conversions };
 }
 
 const RESET_CONFIRM_PHRASE = "RESET FINANCIAL DATA";
@@ -989,7 +991,10 @@ export async function resetFinancialData(input: {
   confirmPhrase: string;
   password: string;
   reason?: string;
-}): Promise<{ ok: true; deletedReports: number; deletedExpenses: number; deletedPayments: number; totalDeleted: number } | { ok: false; error: string }> {
+}): Promise<
+  | { ok: true; deletedReports: number; deletedExpenses: number; deletedPayments: number; deletedOpeningBalance: number; deletedConversions: number; totalDeleted: number }
+  | { ok: false; error: string }
+> {
   const user = await requireSuperAdmin();
 
   const scopes = new Set(input.scopes);
@@ -1003,24 +1008,35 @@ export async function resetFinancialData(input: {
   const resettingReports = scopes.has("reports");
   const resettingExpenses = scopes.has("expenses") || resettingReports; // cascade makes these inseparable
   const resettingPayments = scopes.has("payments");
+  const resettingOpeningBalance = scopes.has("openingBalance");
+  const resettingConversions = scopes.has("conversions");
 
-  const [reportsCount, expensesCount, paymentsCount] = await Promise.all([
+  const [reportsCount, expensesCount, paymentsCount, openingBalanceCount, conversionsCount] = await Promise.all([
     resettingReports ? prisma.dailyReport.count() : Promise.resolve(0),
     resettingExpenses ? prisma.expense.count() : Promise.resolve(0),
     resettingPayments ? prisma.supplierPayment.count() : Promise.resolve(0),
+    resettingOpeningBalance ? prisma.openingCashBalance.count() : Promise.resolve(0),
+    resettingConversions ? prisma.currencyConversion.count() : Promise.resolve(0),
   ]);
 
   await prisma.$transaction(async (tx) => {
     if (resettingExpenses && !resettingReports) await tx.expense.deleteMany({});
     if (resettingReports) await tx.dailyReport.deleteMany({}); // cascades Expense rows
     if (resettingPayments) await tx.supplierPayment.deleteMany({});
+    if (resettingOpeningBalance) await tx.openingCashBalance.deleteMany({});
+    // A full, permanent wipe (unlike deleteCurrencyConversion's soft-delete) — this is the
+    // one path that genuinely erases a conversion's CDF impact too, since resetting is meant
+    // to zero everything out, not just reverse the USD side.
+    if (resettingConversions) await tx.currencyConversion.deleteMany({});
   });
 
-  const totalDeleted = reportsCount + expensesCount + paymentsCount;
+  const totalDeleted = reportsCount + expensesCount + paymentsCount + openingBalanceCount + conversionsCount;
   const parts: string[] = [];
   if (resettingReports) parts.push(`${reportsCount} daily report(s)`);
   if (resettingExpenses) parts.push(`${expensesCount} expense(s)`);
   if (resettingPayments) parts.push(`${paymentsCount} supplier payment(s)`);
+  if (resettingOpeningBalance) parts.push(`${openingBalanceCount} opening balance record(s)`);
+  if (resettingConversions) parts.push(`${conversionsCount} currency conversion(s)`);
   const detail = `Deleted ${parts.join(", ")} — ${totalDeleted} record(s) total.${input.reason ? ` Reason: ${input.reason}` : ""}`;
 
   await audit(user.id, "financial-reset", "FinancialData", detail);
@@ -1034,5 +1050,8 @@ export async function resetFinancialData(input: {
   revalidatePath("/suppliers/reports");
   revalidatePath("/settings");
 
-  return { ok: true, deletedReports: reportsCount, deletedExpenses: expensesCount, deletedPayments: paymentsCount, totalDeleted };
+  return {
+    ok: true, deletedReports: reportsCount, deletedExpenses: expensesCount, deletedPayments: paymentsCount,
+    deletedOpeningBalance: openingBalanceCount, deletedConversions: conversionsCount, totalDeleted,
+  };
 }
