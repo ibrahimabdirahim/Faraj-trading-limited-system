@@ -20,7 +20,7 @@ export default function DeleteConversionButton({ id, amount, currency }: { id: s
     setBusy(false);
     if (res.ok) {
       setConfirmOpen(false);
-      toast("Conversion deleted", `${money(amount, currency)} removed from Available Cash`);
+      toast("Conversion deleted", "This pending conversion never affected Available Cash");
       router.refresh();
     } else setError(res.error ?? "Could not delete this conversion.");
   }
@@ -37,7 +37,7 @@ export default function DeleteConversionButton({ id, amount, currency }: { id: s
               <p style={{ fontSize: 13 }}>Are you sure you want to delete this conversion record? This action cannot be undone.</p>
               <div className="notice" style={{ background: "var(--warn-soft)", borderColor: "color-mix(in srgb,var(--warn) 30%,transparent)" }}>
                 <Icon name="alert" className="ico" size={18} />
-                <div>{money(amount, currency)} will be removed from Available Cash. The source currency side of this conversion was never touched, so there is nothing to restore there.</div>
+                <div>This conversion is still pending approval, so its {money(amount, currency)} was never added to Available Cash — nothing to reverse.</div>
               </div>
               <label className="field-label">Reason (optional)</label>
               <textarea className="field" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. entered by mistake, duplicate of another record…" />

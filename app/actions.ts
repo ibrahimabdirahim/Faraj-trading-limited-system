@@ -894,11 +894,11 @@ export async function createCurrencyConversion(input: CurrencyConversionInput) {
 
   const notes = input.notes || "";
   const row = await prisma.currencyConversion.create({
-    data: { date, type: input.type, amount, exchangeRate, convertedAmount, notes, createdById: user.id },
+    data: { date, type: input.type, amount, exchangeRate, convertedAmount, notes, createdById: user.id, status: "pending" },
   });
   await auditChange(
     user.id, "create", "CurrencyConversion",
-    `${directionLabel(input.type)}: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate}`,
+    `${directionLabel(input.type)}: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate} (pending approval)`,
     null, conversionSnapshot({ date, type: input.type, amount, exchangeRate, convertedAmount, notes }),
   );
   revalidatePath("/finance");
@@ -910,6 +910,7 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
   const user = await requirePermission("finance", "edit");
   const existing = await prisma.currencyConversion.findUnique({ where: { id: input.id } });
   if (!existing) return { ok: false, error: "Conversion record not found." };
+  if (existing.locked) return { ok: false, error: "This conversion is approved and locked — unapprove it first to make changes." };
 
   const amount = Number(input.amount);
   const exchangeRate = Number(input.exchangeRate);
@@ -949,6 +950,7 @@ export async function deleteCurrencyConversion(id: string, reason?: string) {
   const user = await requirePermission("finance", "delete");
   const existing = await prisma.currencyConversion.findFirst({ where: { id, deletedAt: null } });
   if (!existing) return { ok: false, error: "Conversion record not found." };
+  if (existing.locked) return { ok: false, error: "This conversion is approved and locked — unapprove it first to delete it." };
 
   const deletionReason = reason || "";
   await prisma.currencyConversion.update({
@@ -956,12 +958,60 @@ export async function deleteCurrencyConversion(id: string, reason?: string) {
     data: { deletedAt: new Date(), deletedById: user.id, deletionReason },
   });
   const destinationCurrency = existing.type === "CDF_TO_USD" ? "USD" : "CDF";
+  // A pending (never-approved) conversion never counted toward Available Cash in the first
+  // place — the detail message should say so rather than implying money that was never added
+  // is being "removed."
+  const impactNote = existing.status === "approved"
+    ? `${fmt(existing.convertedAmount, 2)} ${destinationCurrency} removed from Available Cash`
+    : `was still pending approval — no impact on Available Cash`;
   await auditChange(
     user.id, "delete", "CurrencyConversion",
-    `Deleted conversion ${id} — ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} removed from Available Cash${deletionReason ? ` · Reason: ${deletionReason}` : ""}`,
-    { ...conversionSnapshot(existing), recordId: id, amountRemoved: existing.convertedAmount, currencyRemoved: destinationCurrency, deletionReason },
+    `Deleted conversion ${id} — ${impactNote}${deletionReason ? ` · Reason: ${deletionReason}` : ""}`,
+    { ...conversionSnapshot(existing), recordId: id, amountRemoved: existing.status === "approved" ? existing.convertedAmount : 0, currencyRemoved: destinationCurrency, deletionReason },
     null,
   );
+  revalidatePath("/finance");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+// Gated by "finance:approve" — a hard business rule ROLE_DEFAULTS only grants to admin-tier
+// roles by default (see lib/permissionTypes.ts), same slot Daily Reports/Supplier Payments use
+// on their own modules. Approving locks the record (edits/deletes require unapproving first)
+// and is the moment its destination-currency amount starts counting toward Available Cash —
+// see getCurrencyConversionsTotal in lib/metrics.ts.
+export async function approveCurrencyConversion(id: string) {
+  const user = await requirePermission("finance", "approve");
+  const existing = await prisma.currencyConversion.findFirst({ where: { id, deletedAt: null } });
+  if (!existing) return { ok: false, error: "Conversion record not found." };
+  if (existing.status === "approved") return { ok: false, error: "This conversion is already approved." };
+
+  await prisma.currencyConversion.update({
+    where: { id },
+    data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id },
+  });
+  const destinationCurrency = existing.type === "CDF_TO_USD" ? "USD" : "CDF";
+  await audit(user.id, "approve", "CurrencyConversion", `${directionLabel(existing.type as ConversionType)}: ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} now counted in Available Cash`);
+  revalidatePath("/finance");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+// Reverses approveCurrencyConversion — gated by "finance:edit" (not "finance:approve"), same
+// asymmetry as Supplier Payments' unapprove: reopening a record for correction is a lower bar
+// than approving one in the first place. Immediately stops counting toward Available Cash.
+export async function unapproveCurrencyConversion(id: string) {
+  const user = await requirePermission("finance", "edit");
+  const existing = await prisma.currencyConversion.findFirst({ where: { id, deletedAt: null } });
+  if (!existing) return { ok: false, error: "Conversion record not found." };
+  if (existing.status === "pending") return { ok: false, error: "This conversion is already pending." };
+
+  await prisma.currencyConversion.update({
+    where: { id },
+    data: { status: "pending", locked: false, approvedAt: null, approvedById: null },
+  });
+  const destinationCurrency = existing.type === "CDF_TO_USD" ? "USD" : "CDF";
+  await audit(user.id, "unapprove", "CurrencyConversion", `${directionLabel(existing.type as ConversionType)}: ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} no longer counted in Available Cash pending re-approval`);
   revalidatePath("/finance");
   revalidatePath("/");
   return { ok: true };

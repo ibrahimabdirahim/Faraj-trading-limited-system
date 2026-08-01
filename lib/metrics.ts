@@ -513,8 +513,9 @@ export type ConversionType = "CDF_TO_USD" | "USD_TO_CDF";
 
 // Total CDF and USD added to Available Cash by recorded conversions — optionally scoped to a
 // date range (used by report summaries); with no range, this is the all-time total that feeds
-// getAvailableCash below. Every conversion counts the moment it's recorded — there is no
-// pending/approval step for this transaction type (see createCurrencyConversion).
+// getAvailableCash below. A conversion only counts once it's been approved (see
+// approveCurrencyConversion in app/actions.ts) — a pending conversion sits in the History table
+// but does not yet affect Available Cash, same convention as DailyReport/SupplierPayment.
 //
 // Each conversion only ever increases ONE currency — its destination, per `type` — and never
 // touches the other. So the CDF total is the sum of convertedAmount for USD_TO_CDF rows, and
@@ -524,27 +525,32 @@ export type ConversionType = "CDF_TO_USD" | "USD_TO_CDF";
 export async function getCurrencyConversionsTotal(from?: Date, to?: Date): Promise<{ cdf: number; usd: number }> {
   const dateWhere = from && to ? { date: { gte: from, lt: to } } : {};
   const [cdfAgg, usdAgg] = await Promise.all([
-    prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "USD_TO_CDF", deletedAt: null }, _sum: { convertedAmount: true } }),
-    prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "CDF_TO_USD", deletedAt: null }, _sum: { convertedAmount: true } }),
+    prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "USD_TO_CDF", status: "approved", deletedAt: null }, _sum: { convertedAmount: true } }),
+    prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "CDF_TO_USD", status: "approved", deletedAt: null }, _sum: { convertedAmount: true } }),
   ]);
   return { cdf: cdfAgg._sum.convertedAmount ?? 0, usd: usdAgg._sum.convertedAmount ?? 0 };
 }
 
 export type CurrencyConversionRow = {
   id: string; date: Date; type: ConversionType; amount: number; exchangeRate: number; convertedAmount: number; notes: string;
+  status: "pending" | "approved"; locked: boolean;
   createdByName: string; createdAt: Date;
   updatedByName: string | null; updatedAt: Date | null;
+  approvedByName: string | null; approvedAt: Date | null;
 };
 
 // Full audit trail for the Currency Conversion History table — newest first. Editing is
 // allowed (see updateCurrencyConversion), so updatedByName/updatedAt surface who last changed
-// a record and when, alongside the original createdByName/createdAt.
+// a record and when, alongside the original createdByName/createdAt and (once approved)
+// approvedByName/approvedAt.
 export const getCurrencyConversionHistory = cache(async (): Promise<CurrencyConversionRow[]> => {
-  const rows = await prisma.currencyConversion.findMany({ where: { deletedAt: null }, orderBy: { date: "desc" }, include: { createdBy: true, updatedBy: true } });
+  const rows = await prisma.currencyConversion.findMany({ where: { deletedAt: null }, orderBy: { date: "desc" }, include: { createdBy: true, updatedBy: true, approvedBy: true } });
   return rows.map((r) => ({
     id: r.id, date: r.date, type: r.type as ConversionType, amount: r.amount, exchangeRate: r.exchangeRate, convertedAmount: r.convertedAmount, notes: r.notes,
+    status: r.status as "pending" | "approved", locked: r.locked,
     createdByName: r.createdBy?.name ?? "—", createdAt: r.createdAt,
     updatedByName: r.updatedBy?.name ?? null, updatedAt: r.updatedAt,
+    approvedByName: r.approvedBy?.name ?? null, approvedAt: r.approvedAt,
   }));
 });
 

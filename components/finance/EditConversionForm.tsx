@@ -37,7 +37,7 @@ export default function EditConversionForm({ conversion }: { conversion: Currenc
     setSaving(false);
     if (res.ok) {
       setOpen(false);
-      toast("Conversion updated", "Available Cash has been recalculated");
+      toast("Conversion updated", "Still pending approval");
       router.refresh();
     } else setError(res.error ?? "Could not save changes.");
   }

@@ -48,6 +48,7 @@ model User {
   currencyConversionsCreated CurrencyConversion[] @relation("ConversionCreatedBy")
   currencyConversionsUpdated CurrencyConversion[] @relation("ConversionUpdatedBy")
   currencyConversionsDeleted CurrencyConversion[] @relation("ConversionDeletedBy")
+  currencyConversionsApproved CurrencyConversion[] @relation("ConversionApprovedBy")
   generatedReports           GeneratedReport[]    @relation("GeneratedReportGeneratedBy")
   generatedReportsDeleted    GeneratedReport[]    @relation("GeneratedReportDeletedBy")
 
@@ -421,12 +422,22 @@ model CurrencyConversion {
   updatedBy       User?    @relation("ConversionUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   updatedAt       DateTime?
 
+  // Pending -> approved lifecycle, same convention as DailyReport/SupplierPayment — a
+  // conversion's destination-currency amount only counts toward Available Cash once approved
+  // (see getCurrencyConversionsTotal in lib/metrics.ts). "locked" mirrors DailyReport: an
+  // approved conversion can't be edited/deleted until explicitly unapproved first.
+  status       String     @default("pending") // pending | approved
+  locked       Boolean    @default(false)
+  approvedAt   DateTime?
+  approvedById String?
+  approvedBy   User?      @relation("ConversionApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+
   // Soft-delete only. Every conversion only ever increases its destination currency — it never
   // touches the source currency at all (see getAvailableCash in lib/metrics.ts) — so deleting
   // one is a clean, symmetric reversal of that single increase, regardless of direction. The
   // row itself is kept (not hard-deleted) so the full audit trail always has something to
-  // point to. See getCurrencyConversionsTotal: each currency's total only counts rows of the
-  // matching type where deletedAt is still null.
+  // point to. See getCurrencyConversionsTotal: each currency's total only counts approved rows
+  // of the matching type where deletedAt is still null.
   deletedAt      DateTime?
   deletedById    String?
   deletedBy      User?     @relation("ConversionDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
@@ -436,6 +447,7 @@ model CurrencyConversion {
   // existing row with the same date/type/amount/convertedAmount/exchangeRate — indexed since that
   // lookup runs on every save.
   @@index([date, type, amount, convertedAmount, exchangeRate])
+  @@index([status, deletedAt])
 }
 
 model AuditLog {

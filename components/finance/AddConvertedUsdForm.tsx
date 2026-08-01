@@ -60,7 +60,7 @@ export default function AddConvertedUsdForm() {
     if (res.ok) {
       setOpen(false);
       reset();
-      toast("Currency conversion recorded", "Available Cash has been updated");
+      toast("Currency conversion recorded", "Pending approval — Available Cash will update once approved");
       router.refresh();
     } else setError(res.error ?? "Could not save this conversion.");
   }
@@ -76,7 +76,7 @@ export default function AddConvertedUsdForm() {
             <div className="modal-body">
               <div className="notice" style={{ margin: "0 0 16px" }}>
                 <Icon name="info" className="ico" size={18} />
-                <div>Record a physical currency exchange completed outside the system. Only the converted amount is added to Available Cash — the source currency is left untouched.</div>
+                <div>Record a physical currency exchange completed outside the system. This is saved as <b>pending</b> — only the converted amount will be added to Available Cash once it&apos;s approved, and the source currency is never touched.</div>
               </div>
 
               <label className="field-label">Conversion type</label>
