@@ -123,7 +123,6 @@ export type BranchStatement = {
   conversions: StatementSection; conversionsCdf: number; conversionsUsd: number;
   cashSummary: StatementSection;
   transactionCount: number;
-  netMovementCdf: number; netMovementUsd: number;
   closingCdf: number; closingUsd: number;
 };
 
@@ -259,12 +258,22 @@ async function branchSummaryTable(opts: { slug: string; title: string; subtitle:
 
   const columns = ["Branch", "Manager", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Profit CDF", "Status"];
   const rows: (string | number)[][] = [];
+
+  // One query covering every branch's reports in range, grouped back out per branch below —
+  // avoids an N+1 round-trip per branch on every Daily/Monthly/Annual/Custom/Finance report.
+  const allReports = await prisma.dailyReport.findMany({
+    where: { branchId: { in: branches.map((b) => b.id) }, date: { gte: from, lt: to }, deletedAt: null, ...(filters.status ? { status: filters.status } : {}) },
+    include: { expenses: true },
+    orderBy: { date: "desc" },
+  });
+  const reportsByBranch = new Map<string, typeof allReports>();
+  for (const r of allReports) {
+    const list = reportsByBranch.get(r.branchId);
+    if (list) list.push(r); else reportsByBranch.set(r.branchId, [r]);
+  }
+
   for (const b of branches) {
-    const reports = await prisma.dailyReport.findMany({
-      where: { branchId: b.id, date: { gte: from, lt: to }, deletedAt: null, ...(filters.status ? { status: filters.status } : {}) },
-      include: { expenses: true },
-      orderBy: { date: "desc" },
-    });
+    const reports = reportsByBranch.get(b.id) ?? [];
     const cashCdf = reports.reduce((a, r) => a + r.cashCdf, 0);
     const cashUsd = reports.reduce((a, r) => a + r.cashUsd, 0);
     let expCdf = 0, expUsd = 0;
@@ -703,7 +712,10 @@ async function buildBranchStatement(branchId: string, from: Date, to: Date): Pro
       ["Cash Collected", cashCdf, cashUsd],
       ["Expenses", -expCdf, -expUsd],
       ["Supplier Payments", -payCdf, -payUsd],
-      ["Currency Conversions", conversionImpact.cdf, conversionImpact.usd],
+      // Shown for context only — company-wide, not attributable to this one branch, so it is
+      // deliberately NOT included in the Closing Balance total below (see BranchStatement's
+      // conversionsCdf/conversionsUsd doc comment for why).
+      ["Currency Conversions (not in total)", conversionImpact.cdf, conversionImpact.usd],
     ],
     totals: ["Closing Balance", closingCdf, closingUsd],
     numericCols: [1, 2],
@@ -730,7 +742,6 @@ async function buildBranchStatement(branchId: string, from: Date, to: Date): Pro
     conversions, conversionsCdf: conversionImpact.cdf, conversionsUsd: conversionImpact.usd,
     cashSummary,
     transactionCount,
-    netMovementCdf: netCdf, netMovementUsd: netUsd,
     closingCdf, closingUsd,
   };
 }

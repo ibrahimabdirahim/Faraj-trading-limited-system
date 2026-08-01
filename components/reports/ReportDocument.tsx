@@ -4,11 +4,12 @@ import type { ReportMeta, ReportTable, StatementSection } from "@/lib/reports";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
 import { buildExecutiveSummary } from "@/lib/reportSummaryText";
 
-// The single source of truth for what a report looks like — used by both the print route
-// (server-rendered, generatedAt as a real Date) and the in-app preview modal (client-rendered
-// from the JSON API route, where generatedAt has round-tripped through JSON as a string).
-// Rendering both from this one component guarantees the preview looks exactly like what
-// printing/exporting produces.
+// Renders the print view (app/print/[type]/page.tsx) — the printed-on-paper document, using a
+// fixed light-theme palette (lib/docTheme.ts) since exports never follow dark mode. The in-app
+// on-screen preview is a separate, dark-mode-aware component (components/reports/ReportPreview.tsx)
+// that intentionally does NOT reuse this one — see that file for why. generatedAt is typed as
+// string | Date since this table has round-tripped through JSON when reused for a stored
+// Report History snapshot (see lib/reportHistory.ts).
 export type ReportDocumentTable = Omit<ReportTable, "generatedAt"> & { generatedAt: string | Date };
 
 const STATUS_COLOR: Record<string, string> = { approved: DOC_THEME.brand, pending: "#C77300", missing: "#DC2626" };

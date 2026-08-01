@@ -9,7 +9,7 @@ import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, MODUL
 import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
-import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getOpeningCashBalance, type ConversionType } from "@/lib/metrics";
+import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, type ConversionType } from "@/lib/metrics";
 import { fmt } from "@/lib/format";
 import { revalidatePath } from "next/cache";
 
@@ -784,11 +784,6 @@ function openingBalanceSnapshot(row: { amountUsd: number; amountCdf: number; eff
   return { amountUsd: row.amountUsd, amountCdf: row.amountCdf, effectiveDate: row.effectiveDate.toISOString().slice(0, 10), notes: row.notes };
 }
 
-export async function getOpeningCashBalanceAction() {
-  await requirePermission("finance", "view");
-  return getOpeningCashBalance();
-}
-
 export async function createOpeningCashBalance(input: OpeningCashBalanceInput) {
   const user = await requirePermission("finance", "edit");
   if (!canManageOpeningBalance(user.roleRef?.key)) return { ok: false, error: "Only Administrators can set the opening cash balance." };
@@ -1029,12 +1024,13 @@ export async function unapproveCurrencyConversion(id: string) {
 // ============================================================================
 // FINANCIAL DATA RESET — Super Administrator only. Available Cash, Overall Cash
 // Collected, Today's Cash Collected, and the Cash Ledger are never stored; they're
-// always computed live from DailyReport + Expense + SupplierPayment (see
-// lib/metrics.ts). There is nothing to "reset" independently of those three tables —
-// this action deletes the real underlying records, and the computed figures read as
-// zero/empty as a direct consequence. Every Expense has a required (non-nullable)
-// reportId with onDelete: Cascade, so deleting Daily Reports always deletes their
-// Expenses too, regardless of whether "expenses" is separately selected.
+// always computed live from DailyReport + Expense + SupplierPayment +
+// OpeningCashBalance + CurrencyConversion (see getAvailableCash in lib/metrics.ts).
+// There is nothing to "reset" independently of those tables — this action deletes
+// (or, for OpeningCashBalance, zeroes) the real underlying records, and the computed
+// figures read as zero/empty as a direct consequence. Every Expense has a required
+// (non-nullable) reportId with onDelete: Cascade, so deleting Daily Reports always
+// deletes their Expenses too, regardless of whether "expenses" is separately selected.
 // ============================================================================
 
 export type CashResetScope = "reports" | "expenses" | "payments" | "openingBalance" | "conversions";
