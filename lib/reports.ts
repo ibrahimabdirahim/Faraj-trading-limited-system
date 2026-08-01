@@ -1,6 +1,6 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, startOfToday, dayStart, addDays } from "./metrics";
-import { fmt, fmtDate, reportNumber } from "./format";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, startOfToday, dayStart, addDays, type ConversionType } from "./metrics";
+import { fmt, fmtDate, money, reportNumber } from "./format";
 
 export type ReportMeta = { slug: string; title: string; subtitle: string; color: string };
 
@@ -91,11 +91,13 @@ export type SupplierSection = {
 // statement's Expenses / Supplier Payments / Goods Received sections.
 export type StatementSection = SupplierSection;
 
-// The single-branch, single-day "statement" view of a Daily Report — Branch Name, Report
-// Number, Submitted By, Approved By, Status up top, then Opening Balance → Cash Collected →
-// Expenses → Supplier Payments → Goods Received → Closing Balance → Summary Totals in order.
-// Only built when the report is narrowed to exactly one branch and exactly one calendar day
-// (see buildBranchStatement) — otherwise the report stays the plain multi-branch comparison table.
+// The single-branch, single-day "Daily Operations Report" — a full business document merging
+// what used to be two separate exports (the branch's Daily Report and its Supplier Report) into
+// one: Branch Name/Report Number/Submitted By/Approved By/Status up top, then Executive Summary
+// → Cash Summary → Products Received → Supplier Report → Expenses → Currency Conversion Summary
+// → Final Totals → signatures, in that order. Only built when the report is narrowed to exactly
+// one branch and exactly one calendar day (see buildBranchStatement) — otherwise the report
+// stays the plain multi-branch comparison table.
 export type BranchStatement = {
   branchName: string;
   reportNumber: string;
@@ -106,8 +108,21 @@ export type BranchStatement = {
   openingCdf: number; openingUsd: number;
   cashCollectedCdf: number; cashCollectedUsd: number;
   expenses: StatementSection; expensesCdf: number; expensesUsd: number;
-  payments: StatementSection; paymentsCdf: number; paymentsUsd: number;
+  // Supplier Payments made at this branch on this day, presented as the merged-in Supplier
+  // Report section — see buildBranchStatement for why this can only ever be payments (not
+  // purchase invoices, which the schema never ties to a branch).
+  supplierReport: StatementSection; paymentsCdf: number; paymentsUsd: number;
   goodsReceived: StatementSection;
+  productsReceivedQty: number; // sum of quantities across every goods-received line this day
+  distinctProductsReceived: number; // count of distinct products among those lines
+  // Company-wide (never branch-specific — CurrencyConversion has no branchId) conversions
+  // approved on this exact date. conversionsCdf/conversionsUsd is the NET effect (destination
+  // added, source deducted, see getCurrencyConversionCashImpact) — shown for context in the
+  // Executive Summary, but deliberately NOT folded into this branch's own closingCdf/closingUsd,
+  // since a company-wide movement can't correctly be attributed to one single branch.
+  conversions: StatementSection; conversionsCdf: number; conversionsUsd: number;
+  cashSummary: StatementSection;
+  transactionCount: number;
   netMovementCdf: number; netMovementUsd: number;
   closingCdf: number; closingUsd: number;
 };
@@ -507,6 +522,10 @@ function shortRef(prefix: string, id: string): string {
   return `${prefix}-${id.slice(-8).toUpperCase()}`;
 }
 
+function directionLabel(type: ConversionType): string {
+  return type === "CDF_TO_USD" ? "CDF → USD" : "USD → CDF";
+}
+
 // Paid/Partially Paid/Unpaid reflects the supplier's overall (all-time, live) payment
 // standing — the same balanceCdf/balanceUsd/paidCdf/paidUsd figures the Suppliers module
 // itself shows — not a per-invoice allocation, since purchases and payments aren't linked
@@ -605,18 +624,24 @@ async function branchRunningBalanceBefore(branchId: string, asOf: Date): Promise
   return { cdf, usd };
 }
 
-// Builds the single-branch statement (see BranchStatement) for exactly one calendar day.
-// Returns undefined when the range isn't exactly one day — the caller falls back to the
-// plain multi-branch table in that case.
+// Builds the single-branch "Daily Operations Report" (see BranchStatement) for exactly one
+// calendar day — merging in what used to be the separate Supplier Report and adding a Currency
+// Conversion Summary, Cash Summary, and richer Executive Summary counts. Returns undefined when
+// the range isn't exactly one day — the caller falls back to the plain multi-branch table in
+// that case.
 async function buildBranchStatement(branchId: string, from: Date, to: Date): Promise<BranchStatement | undefined> {
   if (addDays(from, 1).getTime() !== to.getTime()) return undefined;
 
-  const [branch, report, opening, dayPayments, receipts] = await Promise.all([
+  const [branch, report, opening, dayPayments, receipts, conversionRows, conversionImpact, balances] = await Promise.all([
     prisma.branch.findUnique({ where: { id: branchId } }),
     prisma.dailyReport.findFirst({ where: { branchId, date: from, deletedAt: null }, include: { expenses: true, createdBy: true, approvedBy: true } }),
     branchRunningBalanceBefore(branchId, from),
     prisma.supplierPayment.findMany({ where: { branchId, date: from, status: "approved" }, include: { supplier: true } }),
     prisma.stockReceipt.findMany({ where: { branchId, date: { gte: from, lt: to } }, include: { product: true, goodsReceipt: { include: { supplier: true } } }, orderBy: { id: "asc" } }),
+    // Company-wide (not branch-scoped — see BranchStatement) conversions approved on this date.
+    prisma.currencyConversion.findMany({ where: { date: { gte: from, lt: to }, status: "approved", deletedAt: null }, include: { createdBy: true }, orderBy: { date: "asc" } }),
+    getCurrencyConversionCashImpact(from, to),
+    getSuppliersWithBalances(),
   ]);
   if (!branch) return undefined;
 
@@ -629,27 +654,66 @@ async function buildBranchStatement(branchId: string, from: Date, to: Date): Pro
   const netCdf = cashCdf - expCdf - payCdf, netUsd = cashUsd - expUsd - payUsd;
   const closingCdf = opening.cdf + netCdf, closingUsd = opening.usd + netUsd;
 
+  // Category isn't a stored field on Expense — derived the same way the standalone Expense
+  // Report already does (the description's first word), so the two never disagree.
   const expenses: StatementSection = {
     title: "Expenses",
-    columns: ["Description", "Amount", "Currency"],
-    rows: expenseLines.map((e) => [e.description, e.amount, e.currency]),
-    totals: ["Total", `${fmt(expCdf)} CDF · $${fmt(expUsd)}`, ""],
-    numericCols: [1],
+    columns: ["Category", "Description", "Currency", "Amount"],
+    rows: expenseLines.map((e) => [e.description.split(" ")[0] || "Other", e.description, e.currency, e.amount]),
+    totals: ["Total", "", "", `${fmt(expCdf)} CDF · $${fmt(expUsd, 2)}`],
+    numericCols: [3],
   };
-  const payments: StatementSection = {
-    title: "Supplier Payments",
-    columns: ["Supplier", "Method", "Reference", "Paid (CDF)", "Paid (USD)"],
-    rows: dayPayments.map((p) => [p.supplier.name, p.method, p.referenceNumber || "—", p.amountCdf, p.amountUsd]),
-    totals: ["Total", "", "", payCdf, payUsd],
-    numericCols: [3, 4],
+
+  const balanceBySupplier = new Map(balances.map((b) => [b.id, b]));
+  const zeroBal = { balanceCdf: 0, balanceUsd: 0, paidCdf: 0, paidUsd: 0 };
+  const supplierReport: StatementSection = {
+    title: "Supplier Report",
+    columns: ["Supplier Name", "Invoice/Reference", "Amount Paid (CDF)", "Amount Paid (USD)", "Outstanding Balance", "Payment Status", "Notes"],
+    rows: dayPayments.map((p) => {
+      const bal = balanceBySupplier.get(p.supplierId) ?? zeroBal;
+      return [p.supplier.name, p.referenceNumber || "—", p.amountCdf, p.amountUsd, `${fmt(bal.balanceCdf)} CDF · $${fmt(bal.balanceUsd, 2)}`, supplierStatus(bal), p.notes || "—"];
+    }),
+    totals: ["Total", "", payCdf, payUsd, "", "", ""],
+    numericCols: [2, 3],
   };
+
   const goodsReceived: StatementSection = {
-    title: "Goods Received",
+    title: "Products Received",
     columns: ["Product", "Quantity", "Supplier", "Note"],
     rows: receipts.map((r) => [r.product.name, r.quantity, r.goodsReceipt?.supplier.name ?? r.supplier, r.note || "—"]),
     totals: ["Total", receipts.reduce((a, r) => a + r.quantity, 0), "", ""],
     numericCols: [1],
   };
+  const productsReceivedQty = receipts.reduce((a, r) => a + r.quantity, 0);
+  const distinctProductsReceived = new Set(receipts.map((r) => r.productId)).size;
+
+  const conversions: StatementSection = {
+    title: "Currency Conversion Summary",
+    columns: ["Conversion Type", "Exchange Rate", "Amount Converted", "User", "Date"],
+    rows: conversionRows.map((c) => [directionLabel(c.type as ConversionType), c.exchangeRate, money(c.convertedAmount, c.type === "CDF_TO_USD" ? "USD" : "CDF"), c.createdBy?.name ?? "—", fmtDate(c.date)]),
+    totals: ["Total", "", `${fmt(conversionImpact.cdf, conversionImpact.cdf % 1 === 0 ? 0 : 2)} CDF · ${fmt(conversionImpact.usd, conversionImpact.usd % 1 === 0 ? 0 : 2)} USD (net)`, "", ""],
+    numericCols: [1],
+  };
+
+  const cashSummary: StatementSection = {
+    title: "Cash Summary",
+    columns: ["Item", "CDF", "USD"],
+    rows: [
+      ["Opening Balance", opening.cdf, opening.usd],
+      ["Cash Collected", cashCdf, cashUsd],
+      ["Expenses", -expCdf, -expUsd],
+      ["Supplier Payments", -payCdf, -payUsd],
+      ["Currency Conversions", conversionImpact.cdf, conversionImpact.usd],
+    ],
+    totals: ["Closing Balance", closingCdf, closingUsd],
+    numericCols: [1, 2],
+  };
+
+  // Every individually recorded money/goods movement this branch-day — cash collection (if
+  // submitted), each expense line, each supplier payment, each goods-received line — matching
+  // the same "count every record" convention getReportSummaryMetrics uses for its own
+  // transactionCount.
+  const transactionCount = (report ? 1 : 0) + expenseLines.length + dayPayments.length + receipts.length;
 
   return {
     branchName: branch.name,
@@ -661,8 +725,11 @@ async function buildBranchStatement(branchId: string, from: Date, to: Date): Pro
     openingCdf: opening.cdf, openingUsd: opening.usd,
     cashCollectedCdf: cashCdf, cashCollectedUsd: cashUsd,
     expenses, expensesCdf: expCdf, expensesUsd: expUsd,
-    payments, paymentsCdf: payCdf, paymentsUsd: payUsd,
-    goodsReceived,
+    supplierReport, paymentsCdf: payCdf, paymentsUsd: payUsd,
+    goodsReceived, productsReceivedQty, distinctProductsReceived,
+    conversions, conversionsCdf: conversionImpact.cdf, conversionsUsd: conversionImpact.usd,
+    cashSummary,
+    transactionCount,
     netMovementCdf: netCdf, netMovementUsd: netUsd,
     closingCdf, closingUsd,
   };

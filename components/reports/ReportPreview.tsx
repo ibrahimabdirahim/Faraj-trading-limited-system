@@ -58,6 +58,15 @@ function SectionBlock({ section }: { section: StatementSection }) {
   );
 }
 
+function MiniStat({ label, value }: { label: string; value: number }) {
+  return (
+    <div style={{ flex: 1, minWidth: 150, background: "var(--surface-2)", borderRadius: 10, padding: "12px 16px" }}>
+      <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--text-2)", opacity: 0.9 }}>{label}</div>
+      <div style={{ fontSize: 20, fontWeight: 800, color: "var(--text-2)", marginTop: 5 }}>{fmt(value)}</div>
+    </div>
+  );
+}
+
 function SignatureBlock({ label }: { label: string }) {
   return (
     <div style={{ flex: 1, minWidth: 180 }}>
@@ -96,7 +105,8 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
           {settings.companyLogo && <img src={settings.companyLogo} alt={settings.companyName} style={{ width: 46, height: 46, objectFit: "contain", background: "#fff", borderRadius: 8, padding: 4 }} />}
           <div style={{ flex: 1, minWidth: 200 }}>
             <div style={{ fontSize: 18, fontWeight: 700 }}>{settings.companyName}</div>
-            <div style={{ fontSize: 12, opacity: 0.9, marginTop: 2 }}>{bs ? `Daily Branch Report — ${bs.branchName}` : table.title}</div>
+            {bs && <div style={{ fontSize: 10.5, opacity: 0.85, marginTop: 1 }}>Faraj OS – Business Operating System</div>}
+            <div style={{ fontSize: 12, opacity: 0.9, marginTop: 2 }}>{bs ? `Daily Operations Report — ${bs.branchName}` : table.title}</div>
           </div>
           <div style={{ textAlign: "right", fontSize: 11.5, opacity: 0.95 }}>
             <div>Report No: {bs?.reportNumber ?? reportNo}</div>
@@ -106,7 +116,7 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
         </div>
 
         <div className="report-preview-meta">
-          <div className="report-preview-meta-item"><span>Prepared By</span><b>{userName}</b></div>
+          <div className="report-preview-meta-item"><span>Prepared By</span><b>{bs ? bs.submittedBy : userName}</b></div>
           <div className="report-preview-meta-item"><span>Generated</span><b>{fmtDate(table.generatedAt)} {fmtTime(table.generatedAt)}</b></div>
           <div className="report-preview-meta-item"><span>Selected Date Range</span><b>{table.reportingPeriod}</b></div>
           <div className="report-preview-meta-item">
@@ -115,32 +125,51 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
           </div>
         </div>
 
-        <div className="report-section-title"><Icon name="file" size={15} />Executive Summary</div>
-        <div className="report-exec-summary">{buildExecutiveSummary(table)}</div>
-
-        <div className="report-section-title"><Icon name="bars" size={15} />Key Statistics</div>
-        <div className="kpi-grid-v2" style={{ marginBottom: 22 }}>
-          <StatCard label="Total Revenue" cdf={s.totalRevenueCdf} usd={s.totalRevenueUsd} tone="good" />
-          <StatCard label="Total Expenses" cdf={s.totalExpensesCdf} usd={s.totalExpensesUsd} tone="crit" />
-          <StatCard label="Net Cash Position" cdf={s.netCashPositionCdf} usd={s.netCashPositionUsd} tone={s.netCashPositionCdf >= 0 && s.netCashPositionUsd >= 0 ? "good" : "crit"} />
-          <StatCard label="Available Cash" cdf={s.totalAvailableCashCdf} usd={s.totalAvailableCashUsd} tone="brand" />
-        </div>
-
-        {chartSeries && <ReportCharts series={chartSeries} />}
-
         {bs ? (
           <>
-            <div className="report-section-title">Opening &amp; Closing Balance</div>
-            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 18 }}>
-              <StatCard label="Opening" cdf={bs.openingCdf} usd={bs.openingUsd} tone="neutral" />
+            {/* 2. Executive Summary */}
+            <div className="report-section-title"><Icon name="file" size={15} />Executive Summary</div>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 10 }}>
+              <StatCard label="Opening Cash" cdf={bs.openingCdf} usd={bs.openingUsd} tone="neutral" />
               <StatCard label="Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
-              <StatCard label="Net Movement" cdf={bs.netMovementCdf} usd={bs.netMovementUsd} tone={bs.netMovementCdf >= 0 && bs.netMovementUsd >= 0 ? "good" : "crit"} />
-              <StatCard label="Closing" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
+              <StatCard label="Expenses" cdf={bs.expensesCdf} usd={bs.expensesUsd} tone="crit" />
+              <StatCard label="Supplier Payments" cdf={bs.paymentsCdf} usd={bs.paymentsUsd} tone="warn" />
+              <StatCard label="Currency Conversions" cdf={bs.conversionsCdf} usd={bs.conversionsUsd} tone={bs.conversionsCdf >= 0 && bs.conversionsUsd >= 0 ? "good" : "crit"} />
+              <StatCard label="Closing Cash" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
             </div>
-            <SectionBlock section={bs.expenses} />
-            <SectionBlock section={bs.payments} />
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 22 }}>
+              <MiniStat label="Products Received" value={bs.productsReceivedQty} />
+              <MiniStat label="Total Products" value={bs.distinctProductsReceived} />
+              <MiniStat label="Total Transactions" value={bs.transactionCount} />
+            </div>
+
+            {/* 3. Cash Summary */}
+            <SectionBlock section={bs.cashSummary} />
+            {/* 4. Products Received */}
             <SectionBlock section={bs.goodsReceived} />
-            <div style={{ display: "flex", gap: 40, marginTop: 40, flexWrap: "wrap" }}>
+            {/* 5. Supplier Report (merged in) */}
+            <SectionBlock section={bs.supplierReport} />
+            {/* 6. Expenses */}
+            <SectionBlock section={bs.expenses} />
+            {/* 7. Currency Conversion Summary */}
+            <SectionBlock section={bs.conversions} />
+
+            {/* 8. Final Totals */}
+            <div className="report-section-title" style={{ marginTop: 22 }}><Icon name="bars" size={15} />Final Totals</div>
+            <div className="kpi-grid-v2" style={{ marginBottom: 22 }}>
+              <StatCard label="Total Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
+              <StatCard label="Total Expenses" cdf={bs.expensesCdf} usd={bs.expensesUsd} tone="crit" />
+              <StatCard label="Total Supplier Payments" cdf={bs.paymentsCdf} usd={bs.paymentsUsd} tone="warn" />
+              <StatCard label="Closing Cash Balance" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
+            </div>
+
+            {/* 9. Footer — Prepared By/Approved By + signatures; company name/timestamp are in
+                the shared footer below. */}
+            <div style={{ display: "flex", gap: 40, flexWrap: "wrap", fontSize: 13 }}>
+              <div><span style={{ color: "var(--muted)" }}>Prepared By: </span><b>{bs.submittedBy}</b></div>
+              <div><span style={{ color: "var(--muted)" }}>Approved By: </span><b>{bs.approvedBy ?? "Pending"}</b></div>
+            </div>
+            <div style={{ display: "flex", gap: 40, marginTop: 16, flexWrap: "wrap" }}>
               <SignatureBlock label="Manager Signature" />
               <SignatureBlock label="Approval Signature" />
             </div>
@@ -150,6 +179,21 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
             <div className="report-section-title"><Icon name="report" size={15} />Detailed Table</div>
             <DataTable columns={table.columns} rows={table.rows} totals={table.totals} numericCols={table.numericCols} />
             {table.supplierSection && <SectionBlock section={table.supplierSection} />}
+
+            {chartSeries && <ReportCharts series={chartSeries} />}
+
+            <div className="report-section-title" style={{ marginTop: 22 }}><Icon name="file" size={15} />Executive Summary</div>
+            <div className="report-exec-summary">{buildExecutiveSummary(table)}</div>
+
+            <div className="report-section-title"><Icon name="bars" size={15} />Key Statistics</div>
+            <div className="kpi-grid-v2" style={{ marginBottom: 22 }}>
+              <StatCard label="Total Revenue" cdf={s.totalRevenueCdf} usd={s.totalRevenueUsd} tone="good" />
+              <StatCard label="Total Expenses" cdf={s.totalExpensesCdf} usd={s.totalExpensesUsd} tone="crit" />
+              <StatCard label="Net Cash Position" cdf={s.netCashPositionCdf} usd={s.netCashPositionUsd} tone={s.netCashPositionCdf >= 0 && s.netCashPositionUsd >= 0 ? "good" : "crit"} />
+              <StatCard label="Available Cash" cdf={s.totalAvailableCashCdf} usd={s.totalAvailableCashUsd} tone="brand" />
+            </div>
+
+            <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 4 }}><b style={{ color: "var(--text-2)" }}>Notes:</b> ______________________________________________________</div>
           </>
         )}
 

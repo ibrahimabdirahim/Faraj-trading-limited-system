@@ -106,21 +106,14 @@ function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; setting
 }
 
 function drawNotes(doc: jsPDF, y: number): number {
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const boxH = 24;
-  doc.setDrawColor(...hexToRgb(DOC_THEME.border));
-  doc.setTextColor(...hexToRgb(DOC_THEME.text));
-  doc.setFontSize(9);
+  doc.setFontSize(8.5);
   doc.setFont("helvetica", "bold");
-  doc.text("Notes", 10, y);
+  doc.setTextColor(...hexToRgb(DOC_THEME.text));
+  doc.text("Notes:", 10, y);
   doc.setFont("helvetica", "normal");
-  doc.rect(10, y + 3, pageWidth - 20, boxH);
-  for (let i = 1; i <= 2; i++) {
-    const lineY = y + 3 + (boxH / 3) * i;
-    doc.setDrawColor(...hexToRgb(DOC_THEME.border));
-    doc.line(12, lineY, pageWidth - 12, lineY);
-  }
-  return y + 3 + boxH + 10;
+  doc.setTextColor(...hexToRgb(DOC_THEME.muted));
+  doc.text("______________________________________________________", 26, y);
+  return y + 10;
 }
 
 function summaryPair(cdf: number, usd: number): string {
@@ -210,6 +203,59 @@ function drawStatCard(doc: jsPDF, x: number, y: number, w: number, label: string
   return h;
 }
 
+// A single plain-number stat (Products Received, Total Products, Total Transactions) — same
+// card shell as drawStatCard but one figure, no CDF/USD split.
+function drawMiniStat(doc: jsPDF, x: number, y: number, w: number, label: string, value: number): number {
+  const h = 22;
+  doc.setFillColor(241, 245, 249);
+  doc.roundedRect(x, y, w, h, 2, 2, "F");
+  doc.setFontSize(6.5);
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(71, 85, 105);
+  doc.text(label.toUpperCase(), x + 4, y + 6);
+  doc.setFontSize(13);
+  doc.text(fmt(value), x + 4, y + 15);
+  return h;
+}
+
+// Final Totals — the closing recap (Total Cash Collected/Expenses/Supplier Payments/Closing
+// Balance) for the single-branch Daily Operations Report. Distinct from drawSummary's generic
+// 9-row "Key Statistics" (which reads table.summary, the same for every report type) since
+// this reads the statement's own bs fields directly.
+function drawFinalTotals(doc: jsPDF, y: number, brandDark: [number, number, number], bs: NonNullable<ReportTable["branchStatement"]>): number {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  doc.setFontSize(9);
+  doc.setTextColor(...brandDark);
+  doc.setFont("helvetica", "bold");
+  doc.text("Final Totals", 10, y);
+  doc.setFont("helvetica", "normal");
+
+  const rows: [string, string][] = [
+    ["Total Cash Collected", summaryPair(bs.cashCollectedCdf, bs.cashCollectedUsd)],
+    ["Total Expenses", summaryPair(bs.expensesCdf, bs.expensesUsd)],
+    ["Total Supplier Payments", summaryPair(bs.paymentsCdf, bs.paymentsUsd)],
+    ["Closing Cash Balance (CDF)", `${fmt(Math.round(bs.closingCdf))} CDF`],
+    ["Closing Cash Balance (USD)", `$${fmt(bs.closingUsd, 2)}`],
+  ];
+
+  const colW = (pageWidth - 20) / 2;
+  doc.setFontSize(8.5);
+  doc.setTextColor(...hexToRgb(DOC_THEME.text));
+  rows.forEach(([label, value], i) => {
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    const x = 10 + col * colW;
+    const rowY = y + 7 + row * 6;
+    doc.setTextColor(...hexToRgb(DOC_THEME.muted));
+    doc.text(label, x, rowY);
+    doc.setTextColor(...hexToRgb(DOC_THEME.text));
+    doc.setFont("helvetica", "bold");
+    doc.text(value, x + colW - 4, rowY, { align: "right" });
+    doc.setFont("helvetica", "normal");
+  });
+  return y + 7 + Math.ceil(rows.length / 2) * 6 + 6;
+}
+
 function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: number; brand: [number, number, number]; brandDark: [number, number, number]; band: [number, number, number]; table: ReportTable; settings: AppSettings; userName: string }): number {
   const { section, y, brand, brandDark, band, table, settings, userName } = opts;
   doc.setFontSize(11);
@@ -282,60 +328,65 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
 
   if (bs) {
     let y = topMargin + 4;
-    const cardW = (pageWidth - 20 - 12) / 2;
+    const cardW = (pageWidth - 20 - 2 * 6) / 3;
 
+    // 2. Executive Summary
     doc.setFontSize(11); doc.setFont("helvetica", "bold"); doc.setTextColor(...brandDark);
-    doc.text("Opening Balance", 10, y);
-    drawStatCard(doc, 10, y + 3, cardW, "Opening Balance", bs.openingCdf, bs.openingUsd, "neutral");
-    y += 3 + 22 + 12;
-
-    doc.setTextColor(...brandDark);
-    doc.text("Cash Collected", 10, y);
-    drawStatCard(doc, 10, y + 3, cardW, "Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good");
-    y += 3 + 22 + 12;
-
-    y = drawSectionTable(doc, { section: bs.expenses, y, brand, brandDark, band, table, settings, userName });
-    y = drawSectionTable(doc, { section: bs.payments, y, brand, brandDark, band, table, settings, userName });
-    y = drawSectionTable(doc, { section: bs.goodsReceived, y, brand, brandDark, band, table, settings, userName });
-
-    if (y + 34 > pageHeight - FOOTER_RESERVE) {
-      doc.addPage();
-      drawHeader(doc, { brand, settings, table, userName });
-      y = topMargin + 4;
-    }
-    doc.setFontSize(11); doc.setFont("helvetica", "bold"); doc.setTextColor(...brandDark);
-    doc.text("Closing Balance", 10, y);
-    drawStatCard(doc, 10, y + 3, cardW, "Closing Balance", bs.closingCdf, bs.closingUsd, "brand");
-    y += 3 + 22 + 12;
-
-    if (y + 30 > pageHeight - FOOTER_RESERVE) {
-      doc.addPage();
-      drawHeader(doc, { brand, settings, table, userName });
-      y = topMargin + 4;
-    }
-    doc.setTextColor(...brandDark);
-    doc.text("Summary Totals", 10, y);
+    doc.text("Executive Summary", 10, y);
     y += 3;
-    const cards: [string, number, number, keyof typeof TONE][] = [
-      ["Opening", bs.openingCdf, bs.openingUsd, "neutral"],
-      ["Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good"],
+    const execCards: [string, number, number, keyof typeof TONE][] = [
+      ["Opening Cash", bs.openingCdf, bs.openingUsd, "neutral"],
+      ["Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good"],
       ["Expenses", bs.expensesCdf, bs.expensesUsd, "crit"],
       ["Supplier Payments", bs.paymentsCdf, bs.paymentsUsd, "warn"],
-      ["Net Movement", bs.netMovementCdf, bs.netMovementUsd, bs.netMovementCdf >= 0 && bs.netMovementUsd >= 0 ? "good" : "crit"],
-      ["Closing", bs.closingCdf, bs.closingUsd, "brand"],
+      ["Currency Conversions", bs.conversionsCdf, bs.conversionsUsd, bs.conversionsCdf >= 0 && bs.conversionsUsd >= 0 ? "good" : "crit"],
+      ["Closing Cash", bs.closingCdf, bs.closingUsd, "brand"],
     ];
-    const miniW = (pageWidth - 20 - 2 * 6) / 3;
-    cards.forEach(([label, cdf, usd, tone], i) => {
+    execCards.forEach(([label, cdf, usd, tone], i) => {
       const col = i % 3, row = Math.floor(i / 3);
-      drawStatCard(doc, 10 + col * (miniW + 6), y + row * (22 + 6), miniW, label, cdf, usd, tone);
+      drawStatCard(doc, 10 + col * (cardW + 6), y + row * (22 + 6), cardW, label, cdf, usd, tone);
     });
-    y += 2 * (22 + 6) + 14;
+    y += 2 * (22 + 6) + 6;
+    const miniCards: [string, number][] = [
+      ["Products Received", bs.productsReceivedQty],
+      ["Total Products", bs.distinctProductsReceived],
+      ["Total Transactions", bs.transactionCount],
+    ];
+    miniCards.forEach(([label, value], i) => {
+      drawMiniStat(doc, 10 + i * (cardW + 6), y, cardW, label, value);
+    });
+    y += 22 + 12;
 
+    // 3. Cash Summary, 4. Products Received, 5. Supplier Report, 6. Expenses,
+    // 7. Currency Conversion Summary — each section checks for a page break the same way the
+    // rest of this file does (drawSectionTable itself paginates via autoTable's didDrawPage).
+    y = drawSectionTable(doc, { section: bs.cashSummary, y, brand, brandDark, band, table, settings, userName });
+    y = drawSectionTable(doc, { section: bs.goodsReceived, y, brand, brandDark, band, table, settings, userName });
+    y = drawSectionTable(doc, { section: bs.supplierReport, y, brand, brandDark, band, table, settings, userName });
+    y = drawSectionTable(doc, { section: bs.expenses, y, brand, brandDark, band, table, settings, userName });
+    y = drawSectionTable(doc, { section: bs.conversions, y, brand, brandDark, band, table, settings, userName });
+
+    // 8. Final Totals
     if (y + 40 > pageHeight - FOOTER_RESERVE) {
       doc.addPage();
       drawHeader(doc, { brand, settings, table, userName });
       y = topMargin + 4;
     }
+    y = drawFinalTotals(doc, y, brandDark, bs) + 6;
+
+    // 9. Footer — Prepared By/Approved By + signature lines (company name/page/timestamp are
+    // in the page-footer loop below, outside this bs/else branch).
+    if (y + 40 > pageHeight - FOOTER_RESERVE) {
+      doc.addPage();
+      drawHeader(doc, { brand, settings, table, userName });
+      y = topMargin + 4;
+    }
+    doc.setFontSize(9); doc.setFont("helvetica", "bold"); doc.setTextColor(...hexToRgb(DOC_THEME.text));
+    doc.text(`Prepared By: ${bs.submittedBy}`, 10, y);
+    doc.text(`Approved By: ${bs.approvedBy ?? "Pending"}`, pageWidth / 2, y);
+    doc.setFont("helvetica", "normal");
+    y += 12;
+
     const sigW = (pageWidth - 20 - 20) / 2;
     [["Manager Signature", 10], ["Approval Signature", 10 + sigW + 20]].forEach(([label, x]) => {
       const xn = Number(x);
@@ -346,18 +397,6 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
       doc.setFontSize(7.5); doc.setFont("helvetica", "normal"); doc.setTextColor(...muted);
       doc.text("Date: ______________________", xn, y + 23);
     });
-    y += 34;
-
-    const { height: execH } = measureExecutiveSummary(doc, table);
-    const closingBlockHeight = execH + 10 + 7 + Math.ceil(9 / 2) * 6 + 6 + 24 + 13;
-    if (y + closingBlockHeight > pageHeight - FOOTER_RESERVE) {
-      doc.addPage();
-      drawHeader(doc, { brand, settings, table, userName });
-      y = topMargin + 4;
-    }
-    y = drawExecutiveSummary(doc, y, brandDark, table);
-    y = drawSummary(doc, y, brandDark, table);
-    drawNotes(doc, y);
   } else {
     autoTable(doc, {
       startY: topMargin,
@@ -389,7 +428,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     // Executive Summary + Key Statistics + Notes always close the document, after the detailed
     // table and any supplier section.
     const { height: execH } = measureExecutiveSummary(doc, table);
-    const blockHeight = execH + 10 + 7 + Math.ceil(9 / 2) * 6 + 6 + 24 + 13; // exec summary + summary block (9 rows) + notes box
+    const blockHeight = execH + 10 + 7 + Math.ceil(9 / 2) * 6 + 6 + 10; // exec summary + summary block (9 rows) + notes box
     if (y + blockHeight > pageHeight - FOOTER_RESERVE) {
       doc.addPage();
       drawHeader(doc, { brand, settings, table, userName });

@@ -46,6 +46,17 @@ function StatCard({ label, cdf, usd, tone }: { label: string; cdf: number; usd: 
   );
 }
 
+// A single plain-number stat (Products Received, Total Products, Total Transactions) — same
+// card shell as StatCard but one figure, no CDF/USD split.
+function MiniStat({ label, value }: { label: string; value: number }) {
+  return (
+    <div style={{ flex: 1, minWidth: 150, background: "#F1F5F9", borderRadius: 10, padding: "12px 16px" }}>
+      <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "#475569", opacity: 0.85 }}>{label}</div>
+      <div style={{ fontSize: 20, fontWeight: 800, color: "#475569", marginTop: 5 }}>{fmt(value)}</div>
+    </div>
+  );
+}
+
 // A titled, bordered table with an optional totals row — the same visual language for every
 // itemized section (Expenses, Supplier Payments, Goods Received, the generic Supplier Report).
 function SectionTable({ section, brand }: { section: StatementSection; brand: string }) {
@@ -119,11 +130,8 @@ function ExecSummaryBlock({ table, summaryRows }: { table: ReportDocumentTable; 
 
 function NotesBlock() {
   return (
-    <div style={{ marginTop: 20 }}>
-      <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Notes</div>
-      <div style={{ border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "10px 14px", minHeight: 60 }}>
-        {[0, 1].map((i) => <div key={i} style={{ borderBottom: `1px solid ${DOC_THEME.border}`, height: 20 }} />)}
-      </div>
+    <div style={{ marginTop: 16, fontSize: 11, color: DOC_THEME.muted }}>
+      <span style={{ fontWeight: 700, color: DOC_THEME.text }}>Notes:</span> ______________________________________________________
     </div>
   );
 }
@@ -171,12 +179,13 @@ export default function ReportDocument({ table, settings, meta, userName }: { ta
                 ) : null}
                 <div style={{ flex: 1 }}>
                   <div style={{ fontSize: 18, fontWeight: 700 }}>{settings.companyName}</div>
+                  {bs && <div style={{ fontSize: 10.5, opacity: 0.85, marginTop: 1 }}>Faraj OS – Business Operating System</div>}
                   <div style={{ fontSize: 11, opacity: 0.9, marginTop: 2 }}>
                     {[settings.companyAddress, settings.companyPhone, settings.companyEmail].filter(Boolean).join("  ·  ")}
                   </div>
                 </div>
                 <div style={{ textAlign: "right", fontSize: 11, opacity: 0.95 }}>
-                  <div style={{ fontSize: 14, fontWeight: 700 }}>{bs ? "Daily Branch Report" : table.title}</div>
+                  <div style={{ fontSize: 14, fontWeight: 700 }}>{bs ? "Daily Operations Report" : table.title}</div>
                   <div style={{ marginTop: 3 }}>No: {bs?.reportNumber ?? table.documentNo}</div>
                   <div>Period: {table.reportingPeriod}</div>
                   <div>Generated {fmtDate(table.generatedAt)} {fmtTime(table.generatedAt)} by {userName}</div>
@@ -191,7 +200,7 @@ export default function ReportDocument({ table, settings, meta, userName }: { ta
                   <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: DOC_THEME.muted }}>📍 Branch</div><div style={{ fontSize: 14, fontWeight: 750, marginTop: 2 }}>{bs.branchName}</div></div>
                   <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: DOC_THEME.muted }}>Report Date</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{fmtDate(bs.reportDate)}</div></div>
                   <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: DOC_THEME.muted }}>Report Status</div><div style={{ fontSize: 13, fontWeight: 700, marginTop: 2, color: STATUS_COLOR[bs.status], textTransform: "capitalize" }}>{bs.status === "missing" ? "Not submitted" : bs.status}</div></div>
-                  <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: DOC_THEME.muted }}>Submitted By</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{bs.submittedBy}</div></div>
+                  <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: DOC_THEME.muted }}>Prepared By</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{bs.submittedBy}</div></div>
                   <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: DOC_THEME.muted }}>Approved By</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{bs.approvedBy ?? "—"}</div></div>
                   <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: DOC_THEME.muted }}>Generated</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{fmtDate(table.generatedAt)} {fmtTime(table.generatedAt)}</div></div>
                 </div>
@@ -239,36 +248,57 @@ export default function ReportDocument({ table, settings, meta, userName }: { ta
 
       {bs ? (
         <>
-          <div style={{ fontSize: 13, fontWeight: 700, margin: "18px 0 8px", color: DOC_THEME.brandDark }}>Opening Balance</div>
-          <div style={{ display: "flex", gap: 12 }}><StatCard label="Opening Balance" cdf={bs.openingCdf} usd={bs.openingUsd} tone="neutral" /></div>
-
-          <div style={{ fontSize: 13, fontWeight: 700, margin: "18px 0 8px", color: DOC_THEME.brandDark }}>Cash Collected</div>
-          <div style={{ display: "flex", gap: 12 }}><StatCard label="Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" /></div>
-
-          <SectionTable section={bs.expenses} brand={brand} />
-          <SectionTable section={bs.payments} brand={brand} />
-          <SectionTable section={bs.goodsReceived} brand={brand} />
-
-          <div style={{ fontSize: 13, fontWeight: 700, margin: "22px 0 8px", color: DOC_THEME.brandDark }}>Closing Balance</div>
-          <div style={{ display: "flex", gap: 12 }}><StatCard label="Closing Balance" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" /></div>
-
-          <div style={{ fontSize: 13, fontWeight: 700, margin: "22px 0 8px", color: DOC_THEME.brandDark }}>Summary Totals</div>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <StatCard label="Opening" cdf={bs.openingCdf} usd={bs.openingUsd} tone="neutral" />
-            <StatCard label="Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
+          {/* 2. Executive Summary */}
+          <div style={{ fontSize: 13, fontWeight: 700, margin: "18px 0 8px", color: DOC_THEME.brandDark }}>Executive Summary</div>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+            <StatCard label="Opening Cash" cdf={bs.openingCdf} usd={bs.openingUsd} tone="neutral" />
+            <StatCard label="Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
             <StatCard label="Expenses" cdf={bs.expensesCdf} usd={bs.expensesUsd} tone="crit" />
             <StatCard label="Supplier Payments" cdf={bs.paymentsCdf} usd={bs.paymentsUsd} tone="warn" />
-            <StatCard label="Net Movement" cdf={bs.netMovementCdf} usd={bs.netMovementUsd} tone={bs.netMovementCdf >= 0 && bs.netMovementUsd >= 0 ? "good" : "crit"} />
-            <StatCard label="Closing" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
+            <StatCard label="Currency Conversions" cdf={bs.conversionsCdf} usd={bs.conversionsUsd} tone={bs.conversionsCdf >= 0 && bs.conversionsUsd >= 0 ? "good" : "crit"} />
+            <StatCard label="Closing Cash" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
+          </div>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <MiniStat label="Products Received" value={bs.productsReceivedQty} />
+            <MiniStat label="Total Products" value={bs.distinctProductsReceived} />
+            <MiniStat label="Total Transactions" value={bs.transactionCount} />
           </div>
 
-          <div style={{ display: "flex", gap: 40, marginTop: 40 }}>
+          {/* 3. Cash Summary */}
+          <SectionTable section={bs.cashSummary} brand={brand} />
+
+          {/* 4. Products Received */}
+          <SectionTable section={bs.goodsReceived} brand={brand} />
+
+          {/* 5. Supplier Report (merged in — see BranchStatement) */}
+          <SectionTable section={bs.supplierReport} brand={brand} />
+
+          {/* 6. Expenses */}
+          <SectionTable section={bs.expenses} brand={brand} />
+
+          {/* 7. Currency Conversion Summary */}
+          <SectionTable section={bs.conversions} brand={brand} />
+
+          {/* 8. Final Totals */}
+          <div style={{ fontSize: 13, fontWeight: 700, margin: "22px 0 8px", color: DOC_THEME.brandDark }}>Final Totals</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 24px", border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "12px 14px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Cash Collected</span><span style={{ fontWeight: 700 }}>{summaryPair(bs.cashCollectedCdf, bs.cashCollectedUsd)}</span></div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Expenses</span><span style={{ fontWeight: 700 }}>{summaryPair(bs.expensesCdf, bs.expensesUsd)}</span></div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Supplier Payments</span><span style={{ fontWeight: 700 }}>{summaryPair(bs.paymentsCdf, bs.paymentsUsd)}</span></div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Closing Cash Balance (CDF)</span><span style={{ fontWeight: 700 }}>{fmt(Math.round(bs.closingCdf))} CDF</span></div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Closing Cash Balance (USD)</span><span style={{ fontWeight: 700 }}>${fmt(bs.closingUsd, 2)}</span></div>
+          </div>
+
+          {/* 9. Footer — Prepared By/Approved By + signature lines; company name/page/timestamp
+              are in the shared document footer below (outside this bs/non-bs branch). */}
+          <div style={{ display: "flex", gap: 40, marginTop: 30, flexWrap: "wrap", fontSize: 12 }}>
+            <div><span style={{ color: DOC_THEME.muted }}>Prepared By: </span><b>{bs.submittedBy}</b></div>
+            <div><span style={{ color: DOC_THEME.muted }}>Approved By: </span><b>{bs.approvedBy ?? "Pending"}</b></div>
+          </div>
+          <div style={{ display: "flex", gap: 40, marginTop: 16, flexWrap: "wrap" }}>
             <SignatureBlock label="Manager Signature" />
             <SignatureBlock label="Approval Signature" />
           </div>
-
-          <ExecSummaryBlock table={table} summaryRows={summaryRows} />
-          <NotesBlock />
         </>
       ) : (
         <>

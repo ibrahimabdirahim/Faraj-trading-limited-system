@@ -133,13 +133,44 @@ function writeKeyStatistics(ws: ExcelJS.Worksheet, cursor: number, table: Report
 }
 
 function writeNotes(ws: ExcelJS.Worksheet, cursor: number, colCount: number): number {
-  ws.getCell(cursor, 1).value = "Notes";
-  ws.getCell(cursor, 1).font = { bold: true, size: 10 };
+  ws.mergeCells(cursor, 1, cursor, colCount);
+  const cell = ws.getCell(cursor, 1);
+  cell.value = "Notes: ______________________________________________________";
+  cell.font = { size: 9.5, color: { argb: "FF69766F" } };
+  return cursor + 1;
+}
+
+// A single plain-number row (Products Received, Total Products, Total Transactions) — same
+// shell as writeStatRow but one figure, no CDF/USD split.
+function writeMiniStatRow(ws: ExcelJS.Worksheet, cursor: number, label: string, value: number): number {
+  ws.getCell(cursor, 1).value = label;
+  ws.getCell(cursor, 1).font = { bold: true, color: { argb: "FF475569" } };
+  ws.getCell(cursor, 2).value = value;
+  ws.getCell(cursor, 2).font = { bold: true, color: { argb: "FF475569" } };
+  for (const c of [1, 2]) ws.getCell(cursor, c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F5F9" } };
+  ws.getRow(cursor).height = 20;
+  return cursor + 1;
+}
+
+// Final Totals — the closing recap for the single-branch Daily Operations Report, distinct
+// from writeKeyStatistics' generic 9-row block (which reads table.summary, the same for every
+// report type) since this reads the statement's own bs fields directly.
+function writeFinalTotals(ws: ExcelJS.Worksheet, cursor: number, bs: NonNullable<ReportTable["branchStatement"]>): number {
+  ws.getCell(cursor, 1).value = "Final Totals";
+  ws.getCell(cursor, 1).font = { bold: true, size: 12, color: { argb: argb(DOC_THEME.brandDark) } };
   cursor += 1;
-  for (let i = 0; i < 3; i++) {
-    ws.mergeCells(cursor, 1, cursor, colCount);
-    ws.getCell(cursor, 1).border = { bottom: { style: "hair", color: { argb: "FFE6EAE8" } } };
-    ws.getRow(cursor).height = 16;
+  const rows: [string, string][] = [
+    ["Total Cash Collected", summaryPair(bs.cashCollectedCdf, bs.cashCollectedUsd)],
+    ["Total Expenses", summaryPair(bs.expensesCdf, bs.expensesUsd)],
+    ["Total Supplier Payments", summaryPair(bs.paymentsCdf, bs.paymentsUsd)],
+    ["Closing Cash Balance (CDF)", `${fmt(Math.round(bs.closingCdf))} CDF`],
+    ["Closing Cash Balance (USD)", `$${fmt(bs.closingUsd, 2)}`],
+  ];
+  for (const [label, value] of rows) {
+    ws.getCell(cursor, 1).value = label;
+    ws.getCell(cursor, 1).font = { color: { argb: "FF69766F" } };
+    ws.getCell(cursor, 2).value = value;
+    ws.getCell(cursor, 2).font = { bold: true };
     cursor += 1;
   }
   return cursor;
@@ -178,7 +209,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   wb.creator = settings.companyName;
   wb.created = new Date();
   const ws = wb.addWorksheet(table.title.slice(0, 31));
-  const colCount = Math.max(table.columns.length, sec?.columns.length ?? 0, bs?.expenses.columns.length ?? 0, bs?.payments.columns.length ?? 0, 3);
+  const colCount = Math.max(table.columns.length, sec?.columns.length ?? 0, bs?.expenses.columns.length ?? 0, bs?.supplierReport.columns.length ?? 0, bs?.conversions.columns.length ?? 0, 3);
 
   // Logo is always saved as a PNG data URL (see components/settings/LogoUpload.tsx's
   // canvas.toDataURL("image/png")) — floats over the title band's top-left corner, same
@@ -211,7 +242,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
 
   ws.mergeCells(2, 1, 2, colCount);
   const subCell = ws.getCell(2, 1);
-  subCell.value = bs ? `Daily Branch Report — ${bs.branchName}` : `${table.title} — ${table.subtitle}`;
+  subCell.value = bs ? `Faraj OS – Business Operating System   |   Daily Operations Report — ${bs.branchName}` : `${table.title} — ${table.subtitle}`;
   subCell.font = { size: 11, color: { argb: "FFFFFFFF" } };
   for (let c = 1; c <= colCount; c++) ws.getCell(2, c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(DOC_THEME.brandDark) } };
 
@@ -225,13 +256,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   ws.getCell(4, 1).font = { size: 9, italic: true, color: { argb: "FF69766F" } };
 
   if (bs) {
-    // Report metadata — Branch/Date/Status/Submitted By/Approved By/Generated, one row each.
+    // Report metadata — Branch/Date/Status/Prepared By/Approved By, one row each.
     let metaCursor = 6;
     const metaPairs: [string, string][] = [
       ["Branch", bs.branchName],
       ["Report Date", fmtDate(bs.reportDate)],
       ["Report Status", bs.status === "missing" ? "Not submitted" : bs.status[0].toUpperCase() + bs.status.slice(1)],
-      ["Submitted By", bs.submittedBy],
+      ["Prepared By", bs.submittedBy],
       ["Approved By", bs.approvedBy ?? "—"],
     ];
     for (const [label, value] of metaPairs) {
@@ -243,29 +274,40 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     }
     metaCursor += 1;
 
-    metaCursor = writeStatRow(ws, metaCursor, "Opening Balance", bs.openingCdf, bs.openingUsd, "neutral", colCount);
-    metaCursor += 1;
-    metaCursor = writeStatRow(ws, metaCursor, "Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good", colCount);
-    metaCursor += 2;
-
-    metaCursor = writeSection(ws, metaCursor, bs.expenses, brand, colCount);
-    metaCursor = writeSection(ws, metaCursor, bs.payments, brand, colCount);
-    metaCursor = writeSection(ws, metaCursor, bs.goodsReceived, brand, colCount);
-
-    metaCursor = writeStatRow(ws, metaCursor, "Closing Balance", bs.closingCdf, bs.closingUsd, "brand", colCount);
-    metaCursor += 2;
-
-    ws.getCell(metaCursor, 1).value = "Summary Totals";
+    // 2. Executive Summary
+    ws.getCell(metaCursor, 1).value = "Executive Summary";
     ws.getCell(metaCursor, 1).font = { bold: true, size: 12, color: { argb: argb(DOC_THEME.brandDark) } };
     metaCursor += 1;
-    metaCursor = writeStatRow(ws, metaCursor, "Opening", bs.openingCdf, bs.openingUsd, "neutral", colCount);
-    metaCursor = writeStatRow(ws, metaCursor, "Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good", colCount);
+    metaCursor = writeStatRow(ws, metaCursor, "Opening Cash", bs.openingCdf, bs.openingUsd, "neutral", colCount);
+    metaCursor = writeStatRow(ws, metaCursor, "Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good", colCount);
     metaCursor = writeStatRow(ws, metaCursor, "Expenses", bs.expensesCdf, bs.expensesUsd, "crit", colCount);
     metaCursor = writeStatRow(ws, metaCursor, "Supplier Payments", bs.paymentsCdf, bs.paymentsUsd, "warn", colCount);
-    metaCursor = writeStatRow(ws, metaCursor, "Net Movement", bs.netMovementCdf, bs.netMovementUsd, bs.netMovementCdf >= 0 && bs.netMovementUsd >= 0 ? "good" : "crit", colCount);
-    metaCursor = writeStatRow(ws, metaCursor, "Closing", bs.closingCdf, bs.closingUsd, "brand", colCount);
+    metaCursor = writeStatRow(ws, metaCursor, "Currency Conversions", bs.conversionsCdf, bs.conversionsUsd, bs.conversionsCdf >= 0 && bs.conversionsUsd >= 0 ? "good" : "crit", colCount);
+    metaCursor = writeStatRow(ws, metaCursor, "Closing Cash", bs.closingCdf, bs.closingUsd, "brand", colCount);
+    metaCursor += 1;
+    metaCursor = writeMiniStatRow(ws, metaCursor, "Products Received", bs.productsReceivedQty);
+    metaCursor = writeMiniStatRow(ws, metaCursor, "Total Products", bs.distinctProductsReceived);
+    metaCursor = writeMiniStatRow(ws, metaCursor, "Total Transactions", bs.transactionCount);
+    metaCursor += 1;
+
+    // 3-7. Cash Summary, Products Received, Supplier Report, Expenses, Currency Conversion Summary
+    metaCursor = writeSection(ws, metaCursor, bs.cashSummary, brand, colCount);
+    metaCursor = writeSection(ws, metaCursor, bs.goodsReceived, brand, colCount);
+    metaCursor = writeSection(ws, metaCursor, bs.supplierReport, brand, colCount);
+    metaCursor = writeSection(ws, metaCursor, bs.expenses, brand, colCount);
+    metaCursor = writeSection(ws, metaCursor, bs.conversions, brand, colCount);
+
+    // 8. Final Totals
+    metaCursor = writeFinalTotals(ws, metaCursor, bs);
     metaCursor += 2;
 
+    // 9. Footer — Prepared By/Approved By + signature lines (company name/timestamp are in
+    // the sheet's headerFooter already set above).
+    ws.getCell(metaCursor, 1).value = `Prepared By: ${bs.submittedBy}`;
+    ws.getCell(metaCursor, 1).font = { bold: true };
+    ws.getCell(metaCursor, 3).value = `Approved By: ${bs.approvedBy ?? "Pending"}`;
+    ws.getCell(metaCursor, 3).font = { bold: true };
+    metaCursor += 2;
     ws.getCell(metaCursor, 1).value = "Manager Signature: ______________________";
     ws.getCell(metaCursor, 1).font = { bold: true };
     metaCursor += 1;
@@ -275,15 +317,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     ws.getCell(metaCursor, 1).font = { bold: true };
     metaCursor += 1;
     ws.getCell(metaCursor, 1).value = "Date: ______________________";
-    metaCursor += 2;
-
-    metaCursor = writeExecutiveSummary(ws, metaCursor, table, colCount);
-    metaCursor = writeKeyStatistics(ws, metaCursor, table);
-    metaCursor += 1;
-    writeNotes(ws, metaCursor, colCount);
 
     for (let i = 0; i < colCount; i++) {
-      const header = bs.expenses.columns[i] ?? bs.payments.columns[i] ?? bs.goodsReceived.columns[i] ?? "";
+      const header = bs.supplierReport.columns[i] ?? bs.expenses.columns[i] ?? bs.conversions.columns[i] ?? bs.goodsReceived.columns[i] ?? "";
       ws.getColumn(i + 1).width = Math.min(32, Math.max(16, header.length + 6));
     }
 

@@ -533,10 +533,16 @@ export async function getCurrencyConversionsTotal(from?: Date, to?: Date): Promi
 // contributes nothing to either side until approved; deleting/unapproving an approved one
 // reverses cleanly since this is recomputed live from whatever rows are currently approved and
 // not soft-deleted — no separate "reversal" bookkeeping needed.
-export async function getCurrencyConversionCashImpact(): Promise<{ cdf: number; usd: number }> {
+//
+// Optionally scoped to a date range (used by the Daily Report's Executive Summary to show
+// "Currency Conversions" for just that one day) — with no range, this is the all-time figure
+// that feeds getAvailableCash below. Conversions aren't tied to any branch in the schema, so a
+// date-scoped call here is always company-wide, never per-branch.
+export async function getCurrencyConversionCashImpact(from?: Date, to?: Date): Promise<{ cdf: number; usd: number }> {
+  const dateWhere = from && to ? { date: { gte: from, lt: to } } : {};
   const [cdfToUsd, usdToCdf] = await Promise.all([
-    prisma.currencyConversion.aggregate({ where: { type: "CDF_TO_USD", status: "approved", deletedAt: null }, _sum: { amount: true, convertedAmount: true } }),
-    prisma.currencyConversion.aggregate({ where: { type: "USD_TO_CDF", status: "approved", deletedAt: null }, _sum: { amount: true, convertedAmount: true } }),
+    prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "CDF_TO_USD", status: "approved", deletedAt: null }, _sum: { amount: true, convertedAmount: true } }),
+    prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "USD_TO_CDF", status: "approved", deletedAt: null }, _sum: { amount: true, convertedAmount: true } }),
   ]);
   const cdfSpentOnUsd = cdfToUsd._sum.amount ?? 0;
   const usdReceivedFromCdf = cdfToUsd._sum.convertedAmount ?? 0;
