@@ -47,6 +47,7 @@ model User {
   productsUpdated        Product[]            @relation("ProductUpdatedBy")
   currencyConversionsCreated CurrencyConversion[] @relation("ConversionCreatedBy")
   currencyConversionsUpdated CurrencyConversion[] @relation("ConversionUpdatedBy")
+  currencyConversionsDeleted CurrencyConversion[] @relation("ConversionDeletedBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -416,6 +417,16 @@ model CurrencyConversion {
   updatedById  String?
   updatedBy    User?    @relation("ConversionUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   updatedAt    DateTime?
+
+  // Soft-delete only — deleting a conversion deliberately does NOT restore the CDF it deducted
+  // (the physical CDF was already exchanged in the real world regardless of the system record),
+  // it only reverses the USD it added. See getCurrencyConversionsTotal in lib/metrics.ts: CDF
+  // sums every row ever recorded, USD sums only rows where deletedAt is still null. The row
+  // itself is kept (not hard-deleted) so the full audit trail always has something to point to.
+  deletedAt      DateTime?
+  deletedById    String?
+  deletedBy      User?     @relation("ConversionDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
+  deletionReason String    @default("")
 
   // Duplicate-entry guard (see createCurrencyConversion/updateCurrencyConversion) checks for an
   // existing row with the same date/cdfAmount/usdAmount/exchangeRate — indexed since that

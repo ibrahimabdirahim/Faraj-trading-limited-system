@@ -927,6 +927,32 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
   return { ok: true };
 }
 
+// Soft-delete only, and deliberately asymmetric: removes the USD this conversion added to
+// Available Cash, but leaves its CDF deduction in place — see getCurrencyConversionsTotal.
+// Restricted to "finance:delete", which only admin-tier roles get by default (see
+// ROLE_DEFAULTS in lib/permissionTypes.ts) — the same effect as "Administrators only" without
+// a hardcoded role check.
+export async function deleteCurrencyConversion(id: string, reason?: string) {
+  const user = await requirePermission("finance", "delete");
+  const existing = await prisma.currencyConversion.findFirst({ where: { id, deletedAt: null } });
+  if (!existing) return { ok: false, error: "Conversion record not found." };
+
+  const deletionReason = reason || "";
+  await prisma.currencyConversion.update({
+    where: { id },
+    data: { deletedAt: new Date(), deletedById: user.id, deletionReason },
+  });
+  await auditChange(
+    user.id, "delete", "CurrencyConversion",
+    `Deleted conversion ${id} — $${fmt(existing.usdAmount, 2)} USD removed from Available Cash (the ${fmt(existing.cdfAmount)} CDF already exchanged is not restored)${deletionReason ? ` · Reason: ${deletionReason}` : ""}`,
+    { ...conversionSnapshot(existing), recordId: id, usdAmountRemoved: existing.usdAmount, deletionReason },
+    null,
+  );
+  revalidatePath("/finance");
+  revalidatePath("/");
+  return { ok: true };
+}
+
 // ============================================================================
 // FINANCIAL DATA RESET — Super Administrator only. Available Cash, Overall Cash
 // Collected, Today's Cash Collected, and the Cash Ledger are never stored; they're

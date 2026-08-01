@@ -28,6 +28,7 @@ export default async function FinancePage() {
   const canManageOpening = canManageOpeningBalance(user.roleRef?.key);
   const canAddConversion = await hasPermission(user.id, "finance", "create");
   const canEditConversion = await hasPermission(user.id, "finance", "edit");
+  const canDeleteConversion = await hasPermission(user.id, "finance", "delete");
 
   const today = startOfToday();
 
@@ -134,7 +135,7 @@ export default async function FinancePage() {
       </div>
 
       <div style={{ marginTop: 16 }}>
-        <CurrencyConversionHistory rows={conversions} canEdit={canEditConversion} />
+        <CurrencyConversionHistory rows={conversions} canEdit={canEditConversion} canDelete={canDeleteConversion} />
       </div>
     </>
   );

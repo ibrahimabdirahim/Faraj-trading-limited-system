@@ -507,12 +507,18 @@ export const getOpeningCashBalance = cache(async (): Promise<OpeningBalance | nu
 // a date range (used by report summaries); with no range, this is the all-time total that
 // feeds getAvailableCash below. Every conversion counts the moment it's recorded — there is no
 // pending/approval step for this transaction type (see createCurrencyConversion).
+// CDF and USD are summed with deliberately different scopes: the CDF side counts every
+// conversion ever recorded, deleted or not — the physical CDF was already exchanged in the
+// real world, so deleting the system record can't un-spend it. The USD side only counts
+// conversions that haven't been deleted — deleting one means "we didn't actually receive that
+// USD," which does reverse. See deleteCurrencyConversion in app/actions.ts.
 export async function getCurrencyConversionsTotal(from?: Date, to?: Date): Promise<{ cdf: number; usd: number }> {
-  const agg = await prisma.currencyConversion.aggregate({
-    where: from && to ? { date: { gte: from, lt: to } } : {},
-    _sum: { cdfAmount: true, usdAmount: true },
-  });
-  return { cdf: agg._sum.cdfAmount ?? 0, usd: agg._sum.usdAmount ?? 0 };
+  const dateWhere = from && to ? { date: { gte: from, lt: to } } : {};
+  const [cdfAgg, usdAgg] = await Promise.all([
+    prisma.currencyConversion.aggregate({ where: dateWhere, _sum: { cdfAmount: true } }),
+    prisma.currencyConversion.aggregate({ where: { ...dateWhere, deletedAt: null }, _sum: { usdAmount: true } }),
+  ]);
+  return { cdf: cdfAgg._sum.cdfAmount ?? 0, usd: usdAgg._sum.usdAmount ?? 0 };
 }
 
 export type CurrencyConversionRow = {
@@ -525,7 +531,7 @@ export type CurrencyConversionRow = {
 // allowed (see updateCurrencyConversion), so updatedByName/updatedAt surface who last changed
 // a record and when, alongside the original createdByName/createdAt.
 export const getCurrencyConversionHistory = cache(async (): Promise<CurrencyConversionRow[]> => {
-  const rows = await prisma.currencyConversion.findMany({ orderBy: { date: "desc" }, include: { createdBy: true, updatedBy: true } });
+  const rows = await prisma.currencyConversion.findMany({ where: { deletedAt: null }, orderBy: { date: "desc" }, include: { createdBy: true, updatedBy: true } });
   return rows.map((r) => ({
     id: r.id, date: r.date, cdfAmount: r.cdfAmount, exchangeRate: r.exchangeRate, usdAmount: r.usdAmount, notes: r.notes,
     createdByName: r.createdBy?.name ?? "—", createdAt: r.createdAt,
