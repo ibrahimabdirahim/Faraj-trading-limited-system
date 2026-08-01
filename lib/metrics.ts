@@ -135,7 +135,7 @@ export const getActiveBranchCount = cache(async (): Promise<number> => {
   return prisma.branch.count({ where: { type: "branch", active: true } });
 });
 
-export type DateRangePreset = "today" | "yesterday" | "week" | "month" | "custom";
+export type DateRangePreset = "today" | "yesterday" | "week" | "month" | "lastMonth" | "year" | "custom";
 
 // Monday of the calendar week containing `d` — used for "This Week" (calendar week to date,
 // not a rolling "last 7 days" window).
@@ -150,6 +150,12 @@ export function resolveDateRange(preset: DateRangePreset, customFrom?: string, c
   if (preset === "yesterday") return { from: addDays(today, -1), to: today, label: "Yesterday" };
   if (preset === "week") return { from: startOfWeek(today), to: addDays(today, 1), label: "This Week" };
   if (preset === "month") return { from: new Date(today.getFullYear(), today.getMonth(), 1), to: addDays(today, 1), label: today.toLocaleDateString("en-GB", { month: "long", year: "numeric" }) };
+  if (preset === "lastMonth") {
+    const from = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+    const to = new Date(today.getFullYear(), today.getMonth(), 1);
+    return { from, to, label: from.toLocaleDateString("en-GB", { month: "long", year: "numeric" }) };
+  }
+  if (preset === "year") return { from: new Date(today.getFullYear(), 0, 1), to: addDays(today, 1), label: String(today.getFullYear()) };
   if (preset === "custom" && customFrom && customTo) {
     const from = dayStart(new Date(customFrom + "T00:00:00"));
     const to = addDays(dayStart(new Date(customTo + "T00:00:00")), 1);

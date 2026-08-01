@@ -6,6 +6,9 @@ import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
 import { setSetting } from "@/lib/settings";
 import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
+import { canExportReports } from "@/lib/permissionTypes";
+import { getReportTable, reportRequiredModule, parseReportFilters, type ReportFilters } from "@/lib/reports";
+import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getOpeningCashBalance, type ConversionType } from "@/lib/metrics";
 import { fmt } from "@/lib/format";
 import { revalidatePath } from "next/cache";
@@ -1082,4 +1085,34 @@ export async function resetFinancialData(input: {
     ok: true, deletedReports: reportsCount, deletedExpenses: expensesCount, deletedPayments: paymentsCount,
     zeroedOpeningBalance: openingBalanceCount, deletedConversions: conversionsCount, totalDeleted,
   };
+}
+
+// Generates a report from the Report Toolbar's filter state and immediately files it into
+// Report History (see GeneratedReport in schema.prisma) — every "Generate Report" click
+// produces one persisted, reopenable snapshot. filterState mirrors the toolbar's own string
+// shape (from/to as yyyy-mm-dd, empty string = not set), converted the same way the print/PDF
+// routes already convert a query string into ReportFilters, so all three paths stay in sync.
+export async function generateReport(slug: string, filterState: Record<string, string>, filterLabel: string) {
+  const user = await requirePermission(reportRequiredModule(slug), "view");
+  const usp = new URLSearchParams(Object.entries(filterState).filter(([, v]) => v));
+  const filters: ReportFilters = parseReportFilters(usp);
+  const table = await getReportTable(slug, filters);
+  const { id } = await saveGeneratedReport({ table, filters, filterLabel, userId: user.id });
+  revalidatePath("/reports/history");
+  return { ok: true as const, id, table };
+}
+
+// Soft-delete only, mirroring CurrencyConversion — the snapshot stays for audit purposes.
+// Gated by the same hardcoded admin-tier rule as every other report export/print action
+// (canExportReports), not the per-user permission matrix, so "delete with permission" means
+// exactly the same people who can already generate/download/print reports.
+export async function deleteGeneratedReport(id: string, reason?: string) {
+  const user = await getCurrentUser();
+  if (!user) return { ok: false, error: "Not authenticated." };
+  if (!canExportReports(user.roleRef?.key)) {
+    return { ok: false, error: "Only Super Administrator and General Administrator can delete generated reports." };
+  }
+  await softDeleteGeneratedReport(id, user.id, reason || "");
+  revalidatePath("/reports/history");
+  return { ok: true as const };
 }

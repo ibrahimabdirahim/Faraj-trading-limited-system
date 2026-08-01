@@ -2,6 +2,7 @@ import { DOC_THEME, docColor } from "@/lib/docTheme";
 import type { AppSettings } from "@/lib/settings";
 import type { ReportMeta, ReportTable, StatementSection } from "@/lib/reports";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
+import { buildExecutiveSummary } from "@/lib/reportSummaryText";
 
 // The single source of truth for what a report looks like — used by both the print route
 // (server-rendered, generatedAt as a real Date) and the in-app preview modal (client-rendered
@@ -84,6 +85,45 @@ function SectionTable({ section, brand }: { section: StatementSection; brand: st
           </tfoot>
         </table>
       )}
+    </div>
+  );
+}
+
+// Executive Summary (narrative) + Key Statistics (the same figures every report already
+// carries) — placed at the very end of the document, after the detailed table/statement and
+// any supplier section/signatures, so every export (PDF/Excel/print) closes on the same
+// professional summary regardless of report type.
+function ExecSummaryBlock({ table, summaryRows }: { table: ReportDocumentTable; summaryRows: [string, string][] }) {
+  return (
+    <>
+      <div style={{ marginTop: 22 }}>
+        <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6, color: DOC_THEME.brandDark }}>Executive Summary</div>
+        <div style={{ border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "12px 14px", fontSize: 12, lineHeight: 1.6, color: DOC_THEME.text }}>
+          {buildExecutiveSummary(table)}
+        </div>
+      </div>
+      <div style={{ marginTop: 20 }}>
+        <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6, color: DOC_THEME.brandDark }}>Key Statistics</div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 24px", border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "12px 14px" }}>
+          {summaryRows.map(([label, value]) => (
+            <div key={label} style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+              <span style={{ color: DOC_THEME.muted }}>{label}</span>
+              <span style={{ fontWeight: 700 }}>{value}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function NotesBlock() {
+  return (
+    <div style={{ marginTop: 20 }}>
+      <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Notes</div>
+      <div style={{ border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "10px 14px", minHeight: 60 }}>
+        {[0, 1].map((i) => <div key={i} style={{ borderBottom: `1px solid ${DOC_THEME.border}`, height: 20 }} />)}
+      </div>
     </div>
   );
 }
@@ -226,29 +266,16 @@ export default function ReportDocument({ table, settings, meta, userName }: { ta
             <SignatureBlock label="Manager Signature" />
             <SignatureBlock label="Approval Signature" />
           </div>
+
+          <ExecSummaryBlock table={table} summaryRows={summaryRows} />
+          <NotesBlock />
         </>
       ) : (
         <>
-          <div style={{ marginTop: 20 }}>
-            <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Notes</div>
-            <div style={{ border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "10px 14px", minHeight: 60 }}>
-              {[0, 1].map((i) => <div key={i} style={{ borderBottom: `1px solid ${DOC_THEME.border}`, height: 20 }} />)}
-            </div>
-          </div>
-
-          <div style={{ marginTop: 20 }}>
-            <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6, color: DOC_THEME.brandDark }}>Summary</div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 24px", border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "12px 14px" }}>
-              {summaryRows.map(([label, value]) => (
-                <div key={label} style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-                  <span style={{ color: DOC_THEME.muted }}>{label}</span>
-                  <span style={{ fontWeight: 700 }}>{value}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
           {table.supplierSection && <SectionTable section={table.supplierSection} brand={brand} />}
+
+          <ExecSummaryBlock table={table} summaryRows={summaryRows} />
+          <NotesBlock />
         </>
       )}
 

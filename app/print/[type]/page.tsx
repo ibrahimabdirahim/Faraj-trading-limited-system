@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule } from "@/lib/reports";
+import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import AutoPrint from "@/components/reports/AutoPrint";
@@ -25,8 +26,16 @@ export default async function PrintReportPage({ params, searchParams }: { params
   }
   const sp = await searchParams;
   const usp = new URLSearchParams(Object.entries(sp).flatMap(([k, v]) => (v === undefined ? [] : [[k, Array.isArray(v) ? v[0] : v] as [string, string]])));
+  const historyId = usp.get("historyId");
+  const historical = historyId ? await getGeneratedReport(historyId) : null;
+  if (historyId && !historical) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason="This report is no longer available." /></div>;
+
   const filters = parseReportFilters(usp);
-  const [table, settings, meta] = await Promise.all([getReportTable(type, filters), getSettings(), Promise.resolve(reportMeta(type))]);
+  const [table, settings, meta] = await Promise.all([
+    historical ? Promise.resolve(historical.table) : getReportTable(type, filters),
+    getSettings(),
+    Promise.resolve(reportMeta(type)),
+  ]);
 
   return (
     <div style={{ maxWidth: 900, margin: "0 auto", padding: "0 0 40px" }}>
@@ -42,7 +51,7 @@ export default async function PrintReportPage({ params, searchParams }: { params
 
       <div className="no-print" style={{ height: 14 }} />
 
-      <ReportDocument table={table} settings={settings} meta={meta} userName={user.name} />
+      <ReportDocument table={table} settings={settings} meta={meta} userName={historical ? historical.generatedByName : user.name} />
 
       <AutoPrint />
     </div>

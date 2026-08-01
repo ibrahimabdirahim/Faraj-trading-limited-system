@@ -1,0 +1,57 @@
+import { NextResponse } from "next/server";
+import { getCurrentUser } from "@/lib/session";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule } from "@/lib/reports";
+import { getGeneratedReport } from "@/lib/reportHistory";
+import { hasPermission } from "@/lib/permissions";
+import { canExportReports } from "@/lib/permissionTypes";
+
+// Quotes a CSV field only when it needs it (contains a comma, quote, or newline) — RFC 4180.
+function csvField(val: string | number): string {
+  const s = String(val);
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function toCsvRow(cells: (string | number)[]): string {
+  return cells.map(csvField).join(",");
+}
+
+export async function GET(req: Request, { params }: { params: Promise<{ type: string }> }) {
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+
+  const { type } = await params;
+  if (!(await hasPermission(user.id, reportRequiredModule(type), "view"))) {
+    return NextResponse.json({ error: "You do not have permission to view this report." }, { status: 403 });
+  }
+  // Hard rule, independent of the permission matrix: only Super Administrator and General
+  // Administrator may download/export reports. See lib/permissionTypes.ts.
+  if (!canExportReports(user.roleRef?.key)) {
+    return NextResponse.json({ error: "Only Super Administrator and General Administrator can export reports." }, { status: 403 });
+  }
+  const searchParams = new URL(req.url).searchParams;
+  const historyId = searchParams.get("historyId");
+  const historical = historyId ? await getGeneratedReport(historyId) : null;
+  if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
+
+  const filters = parseReportFilters(searchParams);
+  const [table, meta] = await Promise.all([
+    historical ? Promise.resolve(historical.table) : getReportTable(type, filters),
+    Promise.resolve(reportMeta(type)),
+  ]);
+
+  // A flat data export of the report's detailed table — column headers, every row, then the
+  // totals row if there is one. Statement-style formatting (branch statement stat cards,
+  // signatures, etc.) doesn't translate to a spreadsheet, so CSV always exports the plain
+  // table, which every report type always has (see branchSummaryTable and friends).
+  const lines = [toCsvRow(table.columns), ...table.rows.map(toCsvRow)];
+  if (table.totals) lines.push(toCsvRow(table.totals));
+  const csv = lines.join("\r\n") + "\r\n";
+
+  const filename = `${meta.slug}-report-${new Date().toISOString().slice(0, 10)}.csv`;
+  return new NextResponse(csv, {
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${filename}"`,
+    },
+  });
+}

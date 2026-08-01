@@ -3,10 +3,13 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, type StatementSection } from "@/lib/reports";
+import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
+import { buildExecutiveSummary } from "@/lib/reportSummaryText";
+import type { ReportTable } from "@/lib/reports";
 
 function argb(hex: string): string {
   return "FF" + hex.replace("#", "").toUpperCase();
@@ -87,6 +90,61 @@ function writeSection(ws: ExcelJS.Worksheet, cursor: number, section: StatementS
   return cursor + 2;
 }
 
+// The three sections that close every report — after the detailed table/statement and any
+// supplier section/signatures — same order and content as ReportDocument.tsx (print/preview)
+// and the PDF route, so every export format agrees.
+function writeExecutiveSummary(ws: ExcelJS.Worksheet, cursor: number, table: ReportTable, colCount: number): number {
+  ws.getCell(cursor, 1).value = "Executive Summary";
+  ws.getCell(cursor, 1).font = { bold: true, size: 10, color: { argb: argb(DOC_THEME.brandDark) } };
+  cursor += 1;
+  ws.mergeCells(cursor, 1, cursor, colCount);
+  const cell = ws.getCell(cursor, 1);
+  cell.value = buildExecutiveSummary(table);
+  cell.alignment = { wrapText: true, vertical: "top" };
+  cell.font = { size: 9.5 };
+  ws.getRow(cursor).height = 60;
+  return cursor + 2;
+}
+
+function writeKeyStatistics(ws: ExcelJS.Worksheet, cursor: number, table: ReportTable): number {
+  ws.getCell(cursor, 1).value = "Key Statistics";
+  ws.getCell(cursor, 1).font = { bold: true, size: 10, color: { argb: argb(DOC_THEME.brandDark) } };
+  cursor += 1;
+  const s = table.summary;
+  const rows: [string, string][] = [
+    ["Total Revenue", summaryPair(s.totalRevenueCdf, s.totalRevenueUsd)],
+    ["Total Available Cash", summaryPair(s.totalAvailableCashCdf, s.totalAvailableCashUsd)],
+    ["Total Expenses", summaryPair(s.totalExpensesCdf, s.totalExpensesUsd)],
+    ["Total Supplier Payments", summaryPair(s.totalSupplierPaymentsCdf, s.totalSupplierPaymentsUsd)],
+    ["Converted CDF → USD", s.totalConvertedToUsd ? `$${fmt(s.totalConvertedToUsd, 2)}` : "—"],
+    ["Converted USD → CDF", s.totalConvertedToCdf ? `${fmt(Math.round(s.totalConvertedToCdf))} CDF` : "—"],
+    ["Net Cash Position", summaryPair(s.netCashPositionCdf, s.netCashPositionUsd)],
+    ["Transactions", String(s.transactionCount)],
+    ["Branches Included", String(s.branchCount)],
+  ];
+  for (const [label, value] of rows) {
+    ws.getCell(cursor, 1).value = label;
+    ws.getCell(cursor, 1).font = { color: { argb: "FF69766F" } };
+    ws.getCell(cursor, 2).value = value;
+    ws.getCell(cursor, 2).font = { bold: true };
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function writeNotes(ws: ExcelJS.Worksheet, cursor: number, colCount: number): number {
+  ws.getCell(cursor, 1).value = "Notes";
+  ws.getCell(cursor, 1).font = { bold: true, size: 10 };
+  cursor += 1;
+  for (let i = 0; i < 3; i++) {
+    ws.mergeCells(cursor, 1, cursor, colCount);
+    ws.getCell(cursor, 1).border = { bottom: { style: "hair", color: { argb: "FFE6EAE8" } } };
+    ws.getRow(cursor).height = 16;
+    cursor += 1;
+  }
+  return cursor;
+}
+
 export async function GET(req: Request, { params }: { params: Promise<{ type: string }> }) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
@@ -100,8 +158,18 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   if (!canExportReports(user.roleRef?.key)) {
     return NextResponse.json({ error: "Only Super Administrator and General Administrator can export reports." }, { status: 403 });
   }
-  const filters = parseReportFilters(new URL(req.url).searchParams);
-  const [table, settings, meta] = await Promise.all([getReportTable(type, filters), getSettings(), Promise.resolve(reportMeta(type))]);
+  const searchParams = new URL(req.url).searchParams;
+  const historyId = searchParams.get("historyId");
+  const historical = historyId ? await getGeneratedReport(historyId) : null;
+  if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
+
+  const filters = parseReportFilters(searchParams);
+  const [table, settings, meta] = await Promise.all([
+    historical ? Promise.resolve(historical.table) : getReportTable(type, filters),
+    getSettings(),
+    Promise.resolve(reportMeta(type)),
+  ]);
+  const userName = historical ? historical.generatedByName : user.name;
   const brand = docColor(meta.color);
   const sec = table.supplierSection;
   const bs = table.branchStatement;
@@ -153,7 +221,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   ws.getCell(3, 1).font = { size: 9, color: { argb: "FF69766F" } };
 
   ws.mergeCells(4, 1, 4, colCount);
-  ws.getCell(4, 1).value = `No: ${bs?.reportNumber ?? table.documentNo}   ·   Period: ${table.reportingPeriod}   ·   Generated ${fmtDate(table.generatedAt)} ${fmtTime(table.generatedAt)} by ${user.name}`;
+  ws.getCell(4, 1).value = `No: ${bs?.reportNumber ?? table.documentNo}   ·   Period: ${table.reportingPeriod}   ·   Generated ${fmtDate(table.generatedAt)} ${fmtTime(table.generatedAt)} by ${userName}`;
   ws.getCell(4, 1).font = { size: 9, italic: true, color: { argb: "FF69766F" } };
 
   if (bs) {
@@ -207,6 +275,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     ws.getCell(metaCursor, 1).font = { bold: true };
     metaCursor += 1;
     ws.getCell(metaCursor, 1).value = "Date: ______________________";
+    metaCursor += 2;
+
+    metaCursor = writeExecutiveSummary(ws, metaCursor, table, colCount);
+    metaCursor = writeKeyStatistics(ws, metaCursor, table);
+    metaCursor += 1;
+    writeNotes(ws, metaCursor, colCount);
 
     for (let i = 0; i < colCount; i++) {
       const header = bs.expenses.columns[i] ?? bs.payments.columns[i] ?? bs.goodsReceived.columns[i] ?? "";
@@ -259,45 +333,18 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     cursor += 1;
   }
 
-  cursor += 1;
-  ws.getCell(cursor, 1).value = "Notes";
-  ws.getCell(cursor, 1).font = { bold: true, size: 10 };
-  cursor += 1;
-  for (let i = 0; i < 3; i++) {
-    ws.mergeCells(cursor, 1, cursor, colCount);
-    ws.getCell(cursor, 1).border = { bottom: { style: "hair", color: { argb: "FFE6EAE8" } } };
-    ws.getRow(cursor).height = 16;
-    cursor += 1;
-  }
-
-  cursor += 1;
-  ws.getCell(cursor, 1).value = "Summary";
-  ws.getCell(cursor, 1).font = { bold: true, size: 10, color: { argb: argb(DOC_THEME.brandDark) } };
-  cursor += 1;
-  const s = table.summary;
-  const summaryRows: [string, string][] = [
-    ["Total Revenue", summaryPair(s.totalRevenueCdf, s.totalRevenueUsd)],
-    ["Total Available Cash", summaryPair(s.totalAvailableCashCdf, s.totalAvailableCashUsd)],
-    ["Total Expenses", summaryPair(s.totalExpensesCdf, s.totalExpensesUsd)],
-    ["Total Supplier Payments", summaryPair(s.totalSupplierPaymentsCdf, s.totalSupplierPaymentsUsd)],
-    ["Converted CDF → USD", s.totalConvertedToUsd ? `$${fmt(s.totalConvertedToUsd, 2)}` : "—"],
-    ["Converted USD → CDF", s.totalConvertedToCdf ? `${fmt(Math.round(s.totalConvertedToCdf))} CDF` : "—"],
-    ["Net Cash Position", summaryPair(s.netCashPositionCdf, s.netCashPositionUsd)],
-    ["Transactions", String(s.transactionCount)],
-    ["Branches Included", String(s.branchCount)],
-  ];
-  for (const [label, value] of summaryRows) {
-    ws.getCell(cursor, 1).value = label;
-    ws.getCell(cursor, 1).font = { color: { argb: "FF69766F" } };
-    ws.getCell(cursor, 2).value = value;
-    ws.getCell(cursor, 2).font = { bold: true };
-    cursor += 1;
-  }
-
   if (sec) {
-    cursor += 2;
+    cursor += 1;
     cursor = writeSection(ws, cursor, sec, brand, colCount);
   }
+
+  // Executive Summary + Key Statistics + Notes always close the document, after the detailed
+  // table and any supplier section.
+  cursor += 1;
+  cursor = writeExecutiveSummary(ws, cursor, table, colCount);
+  cursor = writeKeyStatistics(ws, cursor, table);
+  cursor += 1;
+  cursor = writeNotes(ws, cursor, colCount);
 
   for (let i = 0; i < colCount; i++) {
     const header = table.columns[i] ?? sec?.columns[i] ?? "";

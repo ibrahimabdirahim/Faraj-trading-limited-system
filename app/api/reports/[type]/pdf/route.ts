@@ -4,10 +4,12 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings, type AppSettings } from "@/lib/settings";
 import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, type ReportTable, type StatementSection } from "@/lib/reports";
+import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
+import { buildExecutiveSummary } from "@/lib/reportSummaryText";
 
 function hexToRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.replace("#", ""), 16);
@@ -125,13 +127,39 @@ function summaryPair(cdf: number, usd: number): string {
   return `${fmt(Math.round(cdf))} CDF${usd ? ` · $${fmt(usd, 2)}` : ""}`;
 }
 
+// Word-wraps the auto-generated Executive Summary paragraph to the page width — measured
+// ahead of drawing (measureExecutiveSummary) so callers can page-break *before* it overflows,
+// same pattern as every other section in this file.
+function measureExecutiveSummary(doc: jsPDF, table: ReportTable): { lines: string[]; height: number } {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  doc.setFontSize(8.5);
+  doc.setFont("helvetica", "normal");
+  const lines = doc.splitTextToSize(buildExecutiveSummary(table), pageWidth - 24) as string[];
+  return { lines, height: 8 + lines.length * 4.2 + 8 };
+}
+
+function drawExecutiveSummary(doc: jsPDF, y: number, brandDark: [number, number, number], table: ReportTable): number {
+  const { lines, height } = measureExecutiveSummary(doc, table);
+  doc.setFontSize(9);
+  doc.setTextColor(...brandDark);
+  doc.setFont("helvetica", "bold");
+  doc.text("Executive Summary", 10, y);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.setTextColor(...hexToRgb(DOC_THEME.text));
+  doc.text(lines, 12, y + 8);
+  return y + height;
+}
+
+// Placed at the very end of the document (after the detailed table/statement and any supplier
+// section/signatures) — see drawExecutiveSummary above and drawNotes below.
 function drawSummary(doc: jsPDF, y: number, brandDark: [number, number, number], table: ReportTable): number {
   const pageWidth = doc.internal.pageSize.getWidth();
   const s = table.summary;
   doc.setFontSize(9);
   doc.setTextColor(...brandDark);
   doc.setFont("helvetica", "bold");
-  doc.text("Summary", 10, y);
+  doc.text("Key Statistics", 10, y);
   doc.setFont("helvetica", "normal");
 
   const rows: [string, string][] = [
@@ -226,8 +254,20 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   if (!canExportReports(user.roleRef?.key)) {
     return NextResponse.json({ error: "Only Super Administrator and General Administrator can export reports." }, { status: 403 });
   }
-  const filters = parseReportFilters(new URL(req.url).searchParams);
-  const [table, settings, meta] = await Promise.all([getReportTable(type, filters), getSettings(), Promise.resolve(reportMeta(type))]);
+  const searchParams = new URL(req.url).searchParams;
+  const historyId = searchParams.get("historyId");
+  // A historyId re-renders the exact locked snapshot from Report History instead of
+  // recomputing against (possibly since-changed) live data — see lib/reportHistory.ts.
+  const historical = historyId ? await getGeneratedReport(historyId) : null;
+  if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
+
+  const filters = parseReportFilters(searchParams);
+  const [table, settings, meta] = await Promise.all([
+    historical ? Promise.resolve(historical.table) : getReportTable(type, filters),
+    getSettings(),
+    Promise.resolve(reportMeta(type)),
+  ]);
+  const userName = historical ? historical.generatedByName : user.name;
   const brand = hexToRgb(docColor(meta.color));
   const brandDark = hexToRgb(DOC_THEME.brandDark);
   const band = hexToRgb(DOC_THEME.bandFill);
@@ -238,7 +278,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const topMargin = headerHeight(table) + 6;
-  drawHeader(doc, { brand, settings, table, userName: user.name });
+  drawHeader(doc, { brand, settings, table, userName });
 
   if (bs) {
     let y = topMargin + 4;
@@ -254,13 +294,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     drawStatCard(doc, 10, y + 3, cardW, "Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good");
     y += 3 + 22 + 12;
 
-    y = drawSectionTable(doc, { section: bs.expenses, y, brand, brandDark, band, table, settings, userName: user.name });
-    y = drawSectionTable(doc, { section: bs.payments, y, brand, brandDark, band, table, settings, userName: user.name });
-    y = drawSectionTable(doc, { section: bs.goodsReceived, y, brand, brandDark, band, table, settings, userName: user.name });
+    y = drawSectionTable(doc, { section: bs.expenses, y, brand, brandDark, band, table, settings, userName });
+    y = drawSectionTable(doc, { section: bs.payments, y, brand, brandDark, band, table, settings, userName });
+    y = drawSectionTable(doc, { section: bs.goodsReceived, y, brand, brandDark, band, table, settings, userName });
 
     if (y + 34 > pageHeight - FOOTER_RESERVE) {
       doc.addPage();
-      drawHeader(doc, { brand, settings, table, userName: user.name });
+      drawHeader(doc, { brand, settings, table, userName });
       y = topMargin + 4;
     }
     doc.setFontSize(11); doc.setFont("helvetica", "bold"); doc.setTextColor(...brandDark);
@@ -270,7 +310,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
 
     if (y + 30 > pageHeight - FOOTER_RESERVE) {
       doc.addPage();
-      drawHeader(doc, { brand, settings, table, userName: user.name });
+      drawHeader(doc, { brand, settings, table, userName });
       y = topMargin + 4;
     }
     doc.setTextColor(...brandDark);
@@ -293,7 +333,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
 
     if (y + 40 > pageHeight - FOOTER_RESERVE) {
       doc.addPage();
-      drawHeader(doc, { brand, settings, table, userName: user.name });
+      drawHeader(doc, { brand, settings, table, userName });
       y = topMargin + 4;
     }
     const sigW = (pageWidth - 20 - 20) / 2;
@@ -306,6 +346,18 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
       doc.setFontSize(7.5); doc.setFont("helvetica", "normal"); doc.setTextColor(...muted);
       doc.text("Date: ______________________", xn, y + 23);
     });
+    y += 34;
+
+    const { height: execH } = measureExecutiveSummary(doc, table);
+    const closingBlockHeight = execH + 10 + 7 + Math.ceil(9 / 2) * 6 + 6 + 24 + 13;
+    if (y + closingBlockHeight > pageHeight - FOOTER_RESERVE) {
+      doc.addPage();
+      drawHeader(doc, { brand, settings, table, userName });
+      y = topMargin + 4;
+    }
+    y = drawExecutiveSummary(doc, y, brandDark, table);
+    y = drawSummary(doc, y, brandDark, table);
+    drawNotes(doc, y);
   } else {
     autoTable(doc, {
       startY: topMargin,
@@ -318,29 +370,34 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
       styles: { fontSize: 9, cellPadding: 2.5 },
       columnStyles: Object.fromEntries(table.numericCols.map((i) => [i, { halign: "right" }])),
       margin: { left: 10, right: 10, top: topMargin, bottom: FOOTER_RESERVE },
-      didDrawPage: () => drawHeader(doc, { brand, settings, table, userName: user.name }),
+      didDrawPage: () => drawHeader(doc, { brand, settings, table, userName }),
     });
 
     let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
-    const blockHeight = 24 + 10 + 7 + Math.ceil(9 / 2) * 6 + 6; // notes box + summary block (9 summary rows)
-    if (y + blockHeight > pageHeight - FOOTER_RESERVE) {
-      doc.addPage();
-      drawHeader(doc, { brand, settings, table, userName: user.name });
-      y = topMargin;
-    }
-    y = drawNotes(doc, y);
-    y = drawSummary(doc, y, brandDark, table);
 
     if (table.supplierSection) {
       const sec = table.supplierSection;
       const sectionHeadHeight = 20;
       if (y + sectionHeadHeight > pageHeight - FOOTER_RESERVE) {
         doc.addPage();
-        drawHeader(doc, { brand, settings, table, userName: user.name });
+        drawHeader(doc, { brand, settings, table, userName });
         y = topMargin;
       }
-      drawSectionTable(doc, { section: sec, y, brand, brandDark, band, table, settings, userName: user.name });
+      y = drawSectionTable(doc, { section: sec, y, brand, brandDark, band, table, settings, userName });
     }
+
+    // Executive Summary + Key Statistics + Notes always close the document, after the detailed
+    // table and any supplier section.
+    const { height: execH } = measureExecutiveSummary(doc, table);
+    const blockHeight = execH + 10 + 7 + Math.ceil(9 / 2) * 6 + 6 + 24 + 13; // exec summary + summary block (9 rows) + notes box
+    if (y + blockHeight > pageHeight - FOOTER_RESERVE) {
+      doc.addPage();
+      drawHeader(doc, { brand, settings, table, userName });
+      y = topMargin;
+    }
+    y = drawExecutiveSummary(doc, y, brandDark, table);
+    y = drawSummary(doc, y, brandDark, table);
+    drawNotes(doc, y);
   }
 
   const pageCount = doc.getNumberOfPages();

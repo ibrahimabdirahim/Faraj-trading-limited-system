@@ -48,6 +48,8 @@ model User {
   currencyConversionsCreated CurrencyConversion[] @relation("ConversionCreatedBy")
   currencyConversionsUpdated CurrencyConversion[] @relation("ConversionUpdatedBy")
   currencyConversionsDeleted CurrencyConversion[] @relation("ConversionDeletedBy")
+  generatedReports           GeneratedReport[]    @relation("GeneratedReportGeneratedBy")
+  generatedReportsDeleted    GeneratedReport[]    @relation("GeneratedReportDeletedBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -457,4 +459,33 @@ model AuditLog {
   @@index([userId])
   @@index([targetUserId])
   @@index([branchName])
+}
+
+// A locked snapshot of a report at the moment it was generated (see generateReport in
+// app/actions.ts) — "Report History" / "All Reports". Kept deliberately separate from the
+// "compute, don't store" philosophy of lib/reports.ts: the live builders there stay 100%
+// derived, but once a user explicitly generates a report, it's filed away exactly as shown,
+// so reopening it later never disagrees with what was actually produced/shared at the time,
+// even if the underlying transactions are later edited or deleted.
+model GeneratedReport {
+  id            String   @id @default(cuid())
+  slug          String
+  title         String
+  documentNo    String // same FRJ-SLUG-YYYYMMDD-HHMM number shown inside the document itself
+  filters       String // JSON-encoded ReportFilters as submitted
+  filterLabel   String // human-readable, e.g. "This Month · Kinshasa Branch · USD"
+  snapshot      String // JSON.stringify(ReportTable) — the exact locked data
+  generatedById String?
+  generatedBy   User?    @relation("GeneratedReportGeneratedBy", fields: [generatedById], references: [id], onDelete: SetNull)
+  generatedAt   DateTime @default(now())
+
+  // Soft-delete only, matching CurrencyConversion's convention — the row (and its snapshot)
+  // stays for audit purposes even once "deleted" from the All Reports list.
+  deletedAt      DateTime?
+  deletedById    String?
+  deletedBy      User?     @relation("GeneratedReportDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
+  deletionReason String    @default("")
+
+  @@index([slug, generatedAt])
+  @@index([generatedById])
 }

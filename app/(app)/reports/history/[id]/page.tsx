@@ -1,0 +1,56 @@
+import { redirect } from "next/navigation";
+import Link from "next/link";
+import { getCurrentUser } from "@/lib/session";
+import { hasPermission } from "@/lib/permissions";
+import { canExportReports } from "@/lib/permissionTypes";
+import { reportRequiredModule, reportMeta } from "@/lib/reports";
+import { getGeneratedReport } from "@/lib/reportHistory";
+import { getSettings } from "@/lib/settings";
+import { fmtDate, fmtTime } from "@/lib/format";
+import Icon from "@/components/shared/Icon";
+import AccessDenied from "@/components/shared/AccessDenied";
+import ReportPreview from "@/components/reports/ReportPreview";
+import ReportExportActions from "@/components/reports/ReportExportActions";
+
+export const dynamic = "force-dynamic";
+
+// Reopens a persisted Report History snapshot exactly as it was generated — never recomputed
+// against live (possibly since-changed) data. See lib/reportHistory.ts.
+export default async function ViewGeneratedReportPage({ params }: { params: Promise<{ id: string }> }) {
+  const user = await getCurrentUser();
+  if (!user) redirect("/login");
+
+  const { id } = await params;
+  const historical = await getGeneratedReport(id);
+  if (!historical) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason="This report is no longer available — it may have been deleted from Report History." /></div>;
+
+  const slug = historical.table.slug;
+  if (!(await hasPermission(user.id, reportRequiredModule(slug), "view"))) {
+    return <div style={{ padding: 40 }}><AccessDenied module="this report" /></div>;
+  }
+
+  const settings = await getSettings();
+  const meta = reportMeta(slug);
+  const data = { table: historical.table, settings, meta, userName: historical.generatedByName };
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <div className="page-title">{historical.table.title}</div>
+          <div className="page-sub">Report No: {historical.table.documentNo} · Generated {fmtDate(historical.generatedAt)} {fmtTime(historical.generatedAt)} by {historical.generatedByName}</div>
+        </div>
+        <div className="head-actions">
+          <Link href="/reports/history" className="btn"><Icon name="history" className="ico" size={15} />Back to All Reports</Link>
+        </div>
+      </div>
+
+      <div className="card" style={{ padding: 16, marginBottom: 16, display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+        <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 600 }}>Export:</span>
+        <ReportExportActions slug={slug} id={id} title={historical.table.title} canExport={canExportReports(user.roleRef?.key)} />
+      </div>
+
+      <ReportPreview data={data} filterLabel={historical.filterLabel} reportNo={historical.table.documentNo} />
+    </>
+  );
+}
