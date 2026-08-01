@@ -159,6 +159,7 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
                 {wantOpeningBalance && <>The <b>Opening Cash Balance amount will be reset to zero</b>. </>}
                 This cannot be undone — there is no backup or recovery built into this action.
               </p>
+              {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
             <div className="modal-foot">
               <button className="btn" onClick={() => setConfirming(false)} disabled={submitting}>Cancel</button>
