@@ -17,7 +17,7 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
 
   const { id } = await params;
   const e = await getCompanyExpenseDetail(id);
-  if (!e) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="This expense no longer exists." /></div>;
+  if (!e) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="This expense no longer exists." hint={false} /></div>;
 
   return (
     <>

@@ -40,25 +40,28 @@ export default function Sidebar({ userName, role, pending, companyName, companyL
         <div><div className="brand-name">Faraj&nbsp;OS</div><div className="brand-sub">Business Operating System</div></div>
       </Link>
       <nav>
-        {NAV.map((g) => {
-          const items = g.items.filter((it) => permissions[it.module]?.view);
-          if (!items.length) return null;
-          return (
-            <div key={g.group}>
-              <div className="nav-label">{g.group}</div>
-              {items.map((it) => {
-                const active = it.href === "/" ? path === "/" : path.startsWith(it.href);
-                return (
-                  <Link key={it.href} href={it.href} className={`nav-item ${active ? "active" : ""}`}>
-                    <Icon name={it.icon} className="ico" size={18} />
-                    {it.label}
-                    {it.badgeKey === "pending" && pending > 0 && <span className="nav-badge">{pending}</span>}
-                  </Link>
-                );
-              })}
-            </div>
-          );
-        })}
+        {NAV.map((g) => (
+          <div key={g.group}>
+            <div className="nav-label">{g.group}</div>
+            {g.items.map((it) => {
+              const active = it.href === "/" ? path === "/" : path.startsWith(it.href);
+              const restricted = !permissions[it.module]?.view;
+              return (
+                <Link
+                  key={it.href} href={it.href}
+                  className={`nav-item ${active ? "active" : ""}`}
+                  style={restricted ? { opacity: 0.5 } : undefined}
+                  title={restricted ? "Access restricted — click to see what's needed" : undefined}
+                >
+                  <Icon name={it.icon} className="ico" size={18} />
+                  {it.label}
+                  {restricted && <Icon name="lock" size={12} style={{ marginLeft: "auto" }} />}
+                  {!restricted && it.badgeKey === "pending" && pending > 0 && <span className="nav-badge">{pending}</span>}
+                </Link>
+              );
+            })}
+          </div>
+        ))}
       </nav>
       <div className="sidebar-foot">
         <div className="admin">

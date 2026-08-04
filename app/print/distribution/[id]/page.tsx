@@ -25,7 +25,7 @@ export default async function PrintDistributionPage({ params }: { params: Promis
 
   const { id } = await params;
   const [d, settings] = await Promise.all([getDistributionDetail(id), getSettings()]);
-  if (!d) return <div style={{ padding: 40 }}><AccessDenied module="this distribution" reason="This distribution no longer exists." /></div>;
+  if (!d) return <div style={{ padding: 40 }}><AccessDenied module="this distribution" reason="This distribution no longer exists." hint={false} /></div>;
 
   const now = new Date();
 

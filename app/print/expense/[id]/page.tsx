@@ -27,7 +27,7 @@ export default async function PrintExpensePage({ params }: { params: Promise<{ i
 
   const { id } = await params;
   const [e, settings] = await Promise.all([getCompanyExpenseDetail(id), getSettings()]);
-  if (!e) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="This expense no longer exists." /></div>;
+  if (!e) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="This expense no longer exists." hint={false} /></div>;
 
   const now = new Date();
 

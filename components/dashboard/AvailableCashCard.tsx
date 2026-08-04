@@ -1,5 +1,5 @@
 import { PiggyBank } from "lucide-react";
-import { fmt } from "@/lib/format";
+import { fmt, MASKED_AMOUNT } from "@/lib/format";
 import DualCurrencyStat from "./DualCurrencyStat";
 
 // Available Cash — the company's current spendable cash, a single running balance (NOT a
@@ -8,16 +8,16 @@ import DualCurrencyStat from "./DualCurrencyStat";
 // getAvailableCash, the one canonical source for this number). Deliberately never subtracted
 // from Overall Cash Collected itself — that figure must always stay a pure "money received" number.
 export default function AvailableCashCard({
-  cdf, usd,
+  cdf, usd, masked,
 }: {
-  cdf: number; usd: number;
+  cdf: number; usd: number; masked?: boolean;
 }) {
   return (
     <DualCurrencyStat
       icon={<PiggyBank size={17} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Available Cash"
-      cdf={`${cdf < 0 ? "-" : ""}${fmt(Math.abs(cdf))}`}
-      usd={`${usd < 0 ? "-$" : "$"}${fmt(Math.abs(usd))}`}
-      cdfNegative={cdf < 0} usdNegative={usd < 0}
+      cdf={masked ? MASKED_AMOUNT : `${cdf < 0 ? "-" : ""}${fmt(Math.abs(cdf))}`}
+      usd={masked ? MASKED_AMOUNT : `${usd < 0 ? "-$" : "$"}${fmt(Math.abs(usd))}`}
+      cdfNegative={!masked && cdf < 0} usdNegative={!masked && usd < 0}
     />
   );
 }

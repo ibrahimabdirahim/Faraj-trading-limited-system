@@ -1,10 +1,13 @@
 "use client";
 import { useMemo, useState } from "react";
-import { compact, fmt, fmtDateInput } from "@/lib/format";
+import { compact, fmt, fmtDateInput, MASKED_AMOUNT } from "@/lib/format";
 import type { BranchComparisonRow, DateRangePreset } from "@/lib/metrics";
 import BranchDetailDrawer from "./BranchDetailDrawer";
 
-type Row = BranchComparisonRow & { pctDiffVsTop: number };
+// revenueCdf/revenueUsd come back null (never the real number) when the viewer lacks
+// finance:view — see maskRevenue in lib/metrics.ts, applied server-side before this ever reaches
+// the client, both on the initial load and on every /api/branch-comparison refetch.
+type Row = Omit<BranchComparisonRow, "revenueCdf" | "revenueUsd"> & { revenueCdf: number | null; revenueUsd: number | null; pctDiffVsTop: number };
 
 const PRESETS: { key: DateRangePreset; label: string }[] = [
   { key: "today", label: "Today" },
@@ -30,7 +33,10 @@ function scoreColor(score: number): string {
 
 const today = () => fmtDateInput(new Date());
 
-export default function BranchRankingPanel({ initialRows, initialLabel, canViewBranchDetail }: { initialRows: Row[]; initialLabel: string; canViewBranchDetail: boolean }) {
+export default function BranchRankingPanel({ initialRows, initialLabel, canViewBranchDetail, canViewFinance }: { initialRows: Row[]; initialLabel: string; canViewBranchDetail: boolean; canViewFinance: boolean }) {
+  // "Cash Collected" sort is only offered when the viewer can actually see the cash figures it
+  // sorts by — revenueCdf comes back null (masked) otherwise, which can't be sorted numerically.
+  const sorts = canViewFinance ? SORTS : SORTS.filter((s) => s.key !== "revenueCdf");
   // Defaults to "This Week" — never "Today" — so the comparison never silently narrows to a
   // single day unless the user explicitly asks for it.
   const [preset, setPreset] = useState<DateRangePreset>("week");
@@ -87,7 +93,7 @@ export default function BranchRankingPanel({ initialRows, initialLabel, canViewB
     if (customMode === "range" && customFrom <= v) load("custom", customFrom, v);
   }
 
-  const sorted = useMemo(() => [...rows].sort((a, b) => b[sortKey] - a[sortKey]), [rows, sortKey]);
+  const sorted = useMemo(() => [...rows].sort((a, b) => (b[sortKey] ?? 0) - (a[sortKey] ?? 0)), [rows, sortKey]);
 
   return (
     <>
@@ -95,7 +101,7 @@ export default function BranchRankingPanel({ initialRows, initialLabel, canViewB
         <div className="card-head" style={{ padding: 0, marginBottom: 14 }}>
           <div><h3>Branch Comparison</h3><div className="sub">{label}{canViewBranchDetail ? " — click a branch for full detail" : ""}</div></div>
           <select className="field" style={{ width: "auto" }} value={sortKey} onChange={(e) => setSortKey(e.target.value as (typeof SORTS)[number]["key"])}>
-            {SORTS.map((s) => <option key={s.key} value={s.key}>Sort by {s.label}</option>)}
+            {sorts.map((s) => <option key={s.key} value={s.key}>Sort by {s.label}</option>)}
           </select>
         </div>
 
@@ -143,12 +149,12 @@ export default function BranchRankingPanel({ initialRows, initialLabel, canViewB
 
                   <span className="rank-row-metric m1">
                     <span className="rank-row-metric-label">Cash Collected (USD)</span>
-                    <span className="rank-row-metric-value">${fmt(r.revenueUsd)}</span>
+                    <span className="rank-row-metric-value">{r.revenueUsd === null ? MASKED_AMOUNT : `$${fmt(r.revenueUsd)}`}</span>
                   </span>
 
                   <span className="rank-row-metric m2">
                     <span className="rank-row-metric-label">Cash Collected (CDF)</span>
-                    <span className="rank-row-metric-value">{compact(r.revenueCdf)} CDF</span>
+                    <span className="rank-row-metric-value">{r.revenueCdf === null ? MASKED_AMOUNT : `${compact(r.revenueCdf)} CDF`}</span>
                   </span>
 
                   <span className="rank-row-metric m3">

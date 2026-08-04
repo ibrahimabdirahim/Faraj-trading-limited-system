@@ -1,5 +1,11 @@
 // Money & date formatting. CDF and USD are always kept separate.
 
+// Placeholder shown instead of a real figure when the viewer lacks permission to see it (e.g.
+// Dashboard cash/expense/revenue figures for a user without finance/expense-management/suppliers
+// view access) — a fixed string rather than blanking the field, so it's visually obvious this is
+// a masked value and not a genuine "0".
+export const MASKED_AMOUNT = "•••";
+
 export function fmt(n: number, digits = 0): string {
   return n.toLocaleString("en-US", {
     minimumFractionDigits: digits,

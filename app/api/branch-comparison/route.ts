@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
-import { getBranchComparison, resolveDateRange, withPctDiffVsTop, type DateRangePreset } from "@/lib/metrics";
+import { getBranchComparison, resolveDateRange, withPctDiffVsTop, maskRevenue, type DateRangePreset } from "@/lib/metrics";
 
 const VALID_PRESETS: DateRangePreset[] = ["today", "yesterday", "week", "month", "custom"];
 
@@ -23,7 +23,8 @@ export async function GET(req: Request) {
   const customTo = sp.get("to") ?? undefined;
 
   const { from, to, label } = resolveDateRange(preset, customFrom, customTo);
-  const rows = await getBranchComparison(from, to);
+  const [rows, canViewFinance] = await Promise.all([getBranchComparison(from, to), hasPermission(user.id, "finance", "view")]);
+  const withDiff = withPctDiffVsTop(rows);
 
-  return NextResponse.json({ rows: withPctDiffVsTop(rows), label, from: from.toISOString(), to: to.toISOString() });
+  return NextResponse.json({ rows: canViewFinance ? withDiff : maskRevenue(withDiff), label, from: from.toISOString(), to: to.toISOString() });
 }

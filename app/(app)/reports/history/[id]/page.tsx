@@ -2,8 +2,7 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
-import { canExportReports } from "@/lib/permissionTypes";
-import { reportRequiredModule, reportMeta } from "@/lib/reports";
+import { reportRequiredModule, reportMeta, canAccessReportExport } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { getSettings } from "@/lib/settings";
 import { fmtDate, fmtTime } from "@/lib/format";
@@ -22,11 +21,20 @@ export default async function ViewGeneratedReportPage({ params }: { params: Prom
 
   const { id } = await params;
   const historical = await getGeneratedReport(id);
-  if (!historical) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason="This report is no longer available — it may have been deleted from Report History." /></div>;
+  if (!historical) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason="This report is no longer available — it may have been deleted from Report History." hint={false} /></div>;
 
   const slug = historical.table.slug;
   if (!(await hasPermission(user.id, reportRequiredModule(slug), "view"))) {
     return <div style={{ padding: 40 }}><AccessDenied module="this report" /></div>;
+  }
+  // Hard rule, independent of the permission matrix: only Super Administrator and General
+  // Administrator may preview/export/print reports — except "company-expense", which is
+  // permission-driven instead (see canAccessReportExport in lib/reports.ts).
+  if (!(await canAccessReportExport(slug, user.id, user.roleRef?.key))) {
+    const reason = slug === "company-expense"
+      ? "Viewing this report requires the Expense Management export permission."
+      : "Viewing generated reports is restricted to Super Administrator and General Administrator.";
+    return <div style={{ padding: 40 }}><AccessDenied module="this report" reason={reason} /></div>;
   }
 
   const settings = await getSettings();
@@ -47,7 +55,7 @@ export default async function ViewGeneratedReportPage({ params }: { params: Prom
 
       <div className="card" style={{ padding: 16, marginBottom: 16, display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
         <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 600 }}>Export:</span>
-        <ReportExportActions slug={slug} id={id} title={historical.table.title} canExport={canExportReports(user.roleRef?.key)} />
+        <ReportExportActions slug={slug} id={id} title={historical.table.title} canExport={true} />
       </div>
 
       <ReportPreview data={data} filterLabel={historical.filterLabel} reportNo={historical.table.documentNo} />

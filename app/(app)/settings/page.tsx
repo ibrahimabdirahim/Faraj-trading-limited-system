@@ -12,6 +12,7 @@ import LogoUpload from "@/components/settings/LogoUpload";
 import ChangePasswordForm from "@/components/settings/ChangePasswordForm";
 import CashResetPanel from "@/components/settings/CashResetPanel";
 import AuditChangeViewer from "@/components/settings/AuditChangeViewer";
+import AccessDenied from "@/components/shared/AccessDenied";
 
 export const dynamic = "force-dynamic";
 
@@ -44,7 +45,7 @@ export default async function SettingsPage() {
           {NAV.map((n, i) => <a key={n[0]} href={n[0]} className={i === 0 ? "on" : ""}><Icon name={n[2]} size={16} />{n[1]}</a>)}
         </div>
         <div className="set-body">
-          {canViewSettings && (
+          {canViewSettings ? (
             <>
               <section id="company">
                 <LogoUpload logo={settings.companyLogo} companyName={settings.companyName} />
@@ -72,6 +73,8 @@ export default async function SettingsPage() {
                   <Link className="btn btn-primary" href="/users"><Icon name="users" className="ico" size={16} />Open User Management</Link></div>
               </section>
             </>
+          ) : (
+            <AccessDenied module="the rest of Settings" reason="Your role doesn't have permission to manage company settings, branches, backups, or audit logs." />
           )}
 
           <section id="account" style={{ marginTop: canViewSettings ? 32 : 0 }}>

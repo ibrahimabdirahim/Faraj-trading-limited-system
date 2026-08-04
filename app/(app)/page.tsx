@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import {
-  getDashboard, getBranchComparison, resolveDateRange, withPctDiffVsTop, getProductsReceivedToday, getTodayExpenseCount,
+  getDashboard, getBranchComparison, resolveDateRange, withPctDiffVsTop, maskRevenue, getProductsReceivedToday, getTodayExpenseCount,
   getOverallCashCollected, getAvailableCash, getSupplierPaymentsTotal,
   getSubmittedTodayCount, getActiveBranchCount,
 } from "@/lib/metrics";
@@ -32,23 +32,26 @@ export const dynamic = "force-dynamic";
 // One unified grid of small stat cards: cash figures + today's operational counters side by
 // side, all the same size/shape — replaces the old split of oversized "hero" cash cards next
 // to a separate KPI row.
-async function KeyMetricsSection({ submitted, totalBranches }: { submitted: number; totalBranches: number }) {
-  const [{ totals }, overall, expenseCount, productsReceived, supplierPayments] = await Promise.all([
+async function KeyMetricsSection({ submitted, totalBranches, userId }: { submitted: number; totalBranches: number; userId: string }) {
+  const [{ totals }, overall, expenseCount, productsReceived, supplierPayments, canViewFinance, canViewSuppliers] = await Promise.all([
     getDashboard(),
     getOverallCashCollected(),
     getTodayExpenseCount(),
     getProductsReceivedToday(),
     getSupplierPaymentsTotal("today"),
+    hasPermission(userId, "finance", "view"),
+    hasPermission(userId, "suppliers", "view"),
   ]);
   const availableCash = await getAvailableCash(overall);
 
   return (
     <div className="kpi-grid-v2">
-      <TotalCashHeroCard todayCdf={totals.cashCdf} todayUsd={totals.cashUsd} overallCdf={overall.cashCdf} overallUsd={overall.cashUsd} />
-      <AvailableCashCard cdf={availableCash.cdf} usd={availableCash.usd} />
+      <TotalCashHeroCard todayCdf={totals.cashCdf} todayUsd={totals.cashUsd} overallCdf={overall.cashCdf} overallUsd={overall.cashUsd} masked={!canViewFinance} />
+      <AvailableCashCard cdf={availableCash.cdf} usd={availableCash.usd} masked={!canViewFinance} />
       <TodaySummaryGrid
         submitted={submitted} totalBranches={totalBranches} totals={totals}
         expenseCount={expenseCount} productsReceived={productsReceived} supplierPayments={supplierPayments}
+        canViewFinance={canViewFinance} canViewSuppliers={canViewSuppliers}
       />
     </div>
   );
@@ -59,11 +62,16 @@ async function KeyMetricsSection({ submitted, totalBranches }: { submitted: numb
 // /api/branch-comparison (see BranchRankingPanel).
 async function BranchRankingSection({ userId }: { userId: string }) {
   const { from, to, label } = resolveDateRange("week");
-  const [rows, canViewBranchDetail] = await Promise.all([
+  const [rows, canViewBranchDetail, canViewFinance] = await Promise.all([
     getBranchComparison(from, to),
     hasPermission(userId, "branches", "view"),
+    hasPermission(userId, "finance", "view"),
   ]);
-  return <BranchRankingPanel initialRows={withPctDiffVsTop(rows)} initialLabel={label} canViewBranchDetail={canViewBranchDetail} />;
+  // pctDiffVsTop/progressPct are computed from the real numbers first (they're relative visual
+  // indicators, not raw amounts) — masking only replaces the displayed cash figures themselves.
+  const withDiff = withPctDiffVsTop(rows);
+  const initialRows = canViewFinance ? withDiff : maskRevenue(withDiff);
+  return <BranchRankingPanel initialRows={initialRows} initialLabel={label} canViewBranchDetail={canViewBranchDetail} canViewFinance={canViewFinance} />;
 }
 
 async function ActivitySection() {
@@ -76,10 +84,21 @@ async function DistributionSection() {
   return <div className="kpi-grid-v2"><DistributionSummaryGrid summary={summary} /></div>;
 }
 
-async function ExpenseManagementSection() {
-  const [summary, overall] = await Promise.all([getExpenseManagementDashboardSummary(), getOverallCashCollected()]);
+async function ExpenseManagementSection({ userId }: { userId: string }) {
+  const [summary, overall, canViewExpenses, canViewFinance] = await Promise.all([
+    getExpenseManagementDashboardSummary(), getOverallCashCollected(),
+    hasPermission(userId, "expense-management", "view"),
+    hasPermission(userId, "finance", "view"),
+  ]);
   const availableCash = await getAvailableCash(overall);
-  return <div className="kpi-grid-v2"><ExpenseManagementSummaryGrid summary={summary} availableCashCdf={availableCash.cdf} availableCashUsd={availableCash.usd} /></div>;
+  return (
+    <div className="kpi-grid-v2">
+      <ExpenseManagementSummaryGrid
+        summary={summary} availableCashCdf={availableCash.cdf} availableCashUsd={availableCash.usd}
+        canViewExpenses={canViewExpenses} canViewFinance={canViewFinance}
+      />
+    </div>
+  );
 }
 
 export default async function DashboardPage() {
@@ -108,7 +127,7 @@ export default async function DashboardPage() {
 
       <div style={{ fontSize: 13.5, fontWeight: 630, margin: "0 0 8px" }}>Key Metrics</div>
       <Suspense fallback={<KpiGridSkeleton />}>
-        <KeyMetricsSection submitted={submitted} totalBranches={totalBranches} />
+        <KeyMetricsSection submitted={submitted} totalBranches={totalBranches} userId={user.id} />
       </Suspense>
 
       <div style={{ fontSize: 13.5, fontWeight: 630, margin: "20px 0 8px" }}>Product Distribution</div>
@@ -118,7 +137,7 @@ export default async function DashboardPage() {
 
       <div style={{ fontSize: 13.5, fontWeight: 630, margin: "20px 0 8px" }}>Expense Management</div>
       <Suspense fallback={<KpiGridSkeleton />}>
-        <ExpenseManagementSection />
+        <ExpenseManagementSection userId={user.id} />
       </Suspense>
 
       <div style={{ fontSize: 13.5, fontWeight: 630, margin: "20px 0 8px" }}>Quick Actions</div>

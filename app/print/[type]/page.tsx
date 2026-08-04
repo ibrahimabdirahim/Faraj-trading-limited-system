@@ -25,13 +25,13 @@ export default async function PrintReportPage({ params, searchParams }: { params
     const reason = type === "company-expense"
       ? "Downloading, exporting, and printing this report requires the Expense Management export permission."
       : "Downloading, exporting, and printing reports is restricted to Super Administrator and General Administrator. Ask an administrator to generate this file for you.";
-    return <div style={{ padding: 40 }}><AccessDenied module="this report" reason={reason} /></div>;
+    return <div style={{ padding: 40 }}><AccessDenied module="this report" reason={reason} hint={false} /></div>;
   }
   const sp = await searchParams;
   const usp = new URLSearchParams(Object.entries(sp).flatMap(([k, v]) => (v === undefined ? [] : [[k, Array.isArray(v) ? v[0] : v] as [string, string]])));
   const historyId = usp.get("historyId");
   const historical = historyId ? await getGeneratedReport(historyId) : null;
-  if (historyId && !historical) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason="This report is no longer available." /></div>;
+  if (historyId && !historical) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason="This report is no longer available." hint={false} /></div>;
 
   const filters = parseReportFilters(usp);
   const [table, settings, meta] = await Promise.all([

@@ -19,7 +19,7 @@ export default async function DistributionDetailPage({ params }: { params: Promi
 
   const { id } = await params;
   const d = await getDistributionDetail(id);
-  if (!d) return <div style={{ padding: 40 }}><AccessDenied module="this distribution" reason="This distribution no longer exists." /></div>;
+  if (!d) return <div style={{ padding: 40 }}><AccessDenied module="this distribution" reason="This distribution no longer exists." hint={false} /></div>;
 
   // Who can use the "Confirm Receipt" button on this page, and for which branches — Super
   // Admin/General Admin/IT Admin (or anyone with allBranches) can confirm on behalf of any
