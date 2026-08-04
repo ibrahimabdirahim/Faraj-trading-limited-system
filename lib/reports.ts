@@ -371,15 +371,27 @@ async function financeTable(filters: ReportFilters): Promise<ReportTableBase> {
 
 async function weeklyTable(filters: ReportFilters): Promise<ReportTableBase> {
   const endDay = filters.to ? dayStart(addDays(filters.to, -1)) : startOfToday();
+  const startDay = addDays(endDay, -6);
   const columns = ["Date", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD"];
   const rows: (string | number)[][] = [];
   let tCdf = 0, tUsd = 0, tExpCdf = 0, tExpUsd = 0;
+
+  // One query covering the whole week, grouped back out per day below — avoids an N+1
+  // round-trip per day (same pattern branchSummaryTable uses per branch).
+  const allReports = await prisma.dailyReport.findMany({
+    where: { date: { gte: startDay, lt: addDays(endDay, 1) }, deletedAt: null, ...(filters.branchId ? { branchId: filters.branchId } : {}), ...(filters.status ? { status: filters.status } : {}) },
+    include: { expenses: true },
+  });
+  const reportsByDay = new Map<number, typeof allReports>();
+  for (const r of allReports) {
+    const key = dayStart(r.date).getTime();
+    const list = reportsByDay.get(key);
+    if (list) list.push(r); else reportsByDay.set(key, [r]);
+  }
+
   for (let i = 6; i >= 0; i--) {
     const d = addDays(endDay, -i);
-    const reps = await prisma.dailyReport.findMany({
-      where: { date: d, deletedAt: null, ...(filters.branchId ? { branchId: filters.branchId } : {}), ...(filters.status ? { status: filters.status } : {}) },
-      include: { expenses: true },
-    });
+    const reps = reportsByDay.get(d.getTime()) ?? [];
     const cdf = reps.reduce((a, r) => a + r.cashCdf, 0);
     const usd = reps.reduce((a, r) => a + r.cashUsd, 0);
     let expCdf = 0, expUsd = 0;
@@ -453,6 +465,7 @@ async function profitTable(filters: ReportFilters): Promise<ReportTableBase> {
   const to = filters.to ?? addDays(from, 1);
   let rows = await getBranchComparison(from, to);
   if (filters.branchId) rows = rows.filter((r) => r.id === filters.branchId);
+  if (filters.status) rows = rows.filter((r) => r.lastReportStatus === filters.status);
   rows = [...rows].sort((a, b) => b.profitCdf - a.profitCdf);
   const columns = ["Rank", "Branch", "Cash CDF", "Expenses CDF", "Profit CDF"];
   const tableRows = rows.map((r, i) => [i + 1, r.name, r.revenueCdf, r.expenseCdf, r.profitCdf]);
@@ -473,12 +486,18 @@ async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
     include: { supplier: true, createdBy: true },
     orderBy: { date: "desc" },
   });
-  const columns = ["Date", "Supplier", "Invoice #", "Amount", "Currency", "Recorded By"];
-  const rows = purchases.map((p) => [fmtDate(p.date), p.supplier.name, p.invoiceNumber || "—", p.totalAmount, p.currency, p.createdBy?.name ?? "—"]);
+  const columns = ["Date", "Supplier", "Invoice #", "Due Date", "Amount", "Currency", "Linked Delivery", "Attachment", "Recorded By"];
+  const rows = purchases.map((p) => [
+    fmtDate(p.date), p.supplier.name, p.invoiceNumber || "—", p.dueDate ? fmtDate(p.dueDate) : "—",
+    p.totalAmount, p.currency, p.goodsReceiptId ? "Yes" : "—", p.attachment ? "Yes" : "—", p.createdBy?.name ?? "—",
+  ]);
   const totalsByCurrency: Record<string, number> = {};
   for (const p of purchases) totalsByCurrency[p.currency] = (totalsByCurrency[p.currency] ?? 0) + p.totalAmount;
   const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
-  return { slug: "purchase", title: "Purchase Report", subtitle: `Supplier invoices — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`, generatedAt: new Date(), columns, rows, totals: ["Total", "", "", totalsLabel, "", ""], numericCols: [3] };
+  return {
+    slug: "purchase", title: "Purchase Report", subtitle: `Supplier invoices — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,
+    generatedAt: new Date(), columns, rows, totals: ["Total", "", "", "", totalsLabel, "", "", "", ""], numericCols: [4],
+  };
 }
 
 async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
@@ -513,13 +532,19 @@ async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBa
       ...(filters.branchId ? { branchId: filters.branchId } : {}),
       ...(filters.supplierId ? { goodsReceipt: { supplierId: filters.supplierId } } : {}),
     },
-    include: { branch: true, product: true, goodsReceipt: { include: { supplier: true, createdBy: true } } },
+    include: { branch: true, product: true, goodsReceipt: { include: { supplier: true, createdBy: true, purchases: { select: { id: true } } } } },
     orderBy: { date: "desc" },
   });
-  const columns = ["Date", "Supplier", "Branch", "Goods", "Quantity", "Recorded By"];
-  const rows = receipts.map((r) => [fmtDate(r.date), r.goodsReceipt?.supplier.name ?? r.supplier, r.branch.name, r.product.name, r.quantity, r.goodsReceipt?.createdBy?.name ?? "—"]);
-  const totals = ["Total", "", "", "", rows.reduce((a, r) => a + (Number(r[4]) || 0), 0), ""];
-  return { slug: "goods-received", title: "Goods Received Report", subtitle: `Stock received from suppliers — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`, generatedAt: new Date(), columns, rows, totals, numericCols: [4] };
+  const columns = ["Date", "Supplier", "Branch", "Goods", "Quantity", "Attachment", "Linked Purchase", "Recorded By"];
+  const rows = receipts.map((r) => [
+    fmtDate(r.date), r.goodsReceipt?.supplier.name ?? r.supplier, r.branch.name, r.product.name, r.quantity,
+    r.goodsReceipt?.attachment ? "Yes" : "—", (r.goodsReceipt?.purchases.length ?? 0) > 0 ? "Yes" : "—", r.goodsReceipt?.createdBy?.name ?? "—",
+  ]);
+  const totals = ["Total", "", "", "", rows.reduce((a, r) => a + (Number(r[4]) || 0), 0), "", "", ""];
+  return {
+    slug: "goods-received", title: "Goods Received Report", subtitle: `Stock received from suppliers — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,
+    generatedAt: new Date(), columns, rows, totals, numericCols: [4],
+  };
 }
 
 // One row per DistributionLine (mirrors goodsReceivedTable's one-row-per-StockReceipt-line
@@ -599,13 +624,40 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
 // Delegates to getSuppliersWithBalances (lib/metrics.ts) — the single canonical source for
 // outstanding-balance math — instead of re-deriving purchased-minus-paid inline here.
 // Purchased = balance + paid (algebraically identical to what this used to compute directly).
+//
+// "Days Overdue" is an approximation, not exact per-invoice aging: payments are never allocated
+// to a specific purchase (the balance is one running total per supplier — see lib/metrics.ts),
+// so this can only ever mean "oldest invoice whose due date has passed, for a supplier that
+// still carries any balance" — not "this exact invoice is unpaid". Blank when nothing is overdue
+// by that definition (no balance, or no purchase with a past due date).
 async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
   const balances = (await getSuppliersWithBalances()).filter((b) => !filters.supplierId || b.id === filters.supplierId);
-  const columns = ["Supplier", "Company", "Purchases CDF", "Payments CDF", "Outstanding CDF", "Purchases USD", "Payments USD", "Outstanding USD"];
-  const rows = balances.map((b) => [b.name, b.company || "—", b.balanceCdf + b.paidCdf, b.paidCdf, b.balanceCdf, b.balanceUsd + b.paidUsd, b.paidUsd, b.balanceUsd]);
+  const supplierIdsWithBalance = balances.filter((b) => b.balanceCdf > 0 || b.balanceUsd > 0).map((b) => b.id);
+  const overduePurchases = supplierIdsWithBalance.length
+    ? await prisma.supplierPurchase.findMany({
+        where: { supplierId: { in: supplierIdsWithBalance }, dueDate: { lt: new Date() } },
+        orderBy: { dueDate: "asc" },
+        select: { supplierId: true, dueDate: true },
+      })
+    : [];
+  const oldestOverdueBySupplier = new Map<string, Date>();
+  for (const p of overduePurchases) {
+    if (!oldestOverdueBySupplier.has(p.supplierId)) oldestOverdueBySupplier.set(p.supplierId, p.dueDate!);
+  }
+  const columns = ["Supplier", "Company", "Purchases CDF", "Payments CDF", "Outstanding CDF", "Purchases USD", "Payments USD", "Outstanding USD", "Days Overdue (oldest unpaid invoice, approx.)"];
+  const rows = balances.map((b) => {
+    const oldest = oldestOverdueBySupplier.get(b.id);
+    const daysOverdue = oldest ? Math.floor((Date.now() - oldest.getTime()) / 86_400_000) : "";
+    return [b.name, b.company || "—", b.balanceCdf + b.paidCdf, b.paidCdf, b.balanceCdf, b.balanceUsd + b.paidUsd, b.paidUsd, b.balanceUsd, daysOverdue];
+  });
   const totals: (string | number)[] = ["Total", ""];
   for (let i = 2; i <= 7; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
-  return { slug: "outstanding-balance", title: "Outstanding Balance Report", subtitle: `As of ${fmtDate(new Date())}`, generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7] };
+  totals.push("");
+  return {
+    slug: "outstanding-balance", title: "Outstanding Balance Report",
+    subtitle: `As of ${fmtDate(new Date())} — "Days Overdue" is approximate (payments aren't tracked per invoice)`,
+    generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7, 8],
+  };
 }
 
 // Short, readable internal reference for records that don't carry a dedicated reference field
@@ -928,5 +980,10 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}):
     : undefined;
 
   const full: ReportTable = { ...table, documentNo, reportingPeriod, summary: summaryWithCounts, supplierSection, branchStatement, missingReportsPanel, branchPerformance };
+  // Purchase/Payment already narrow by currency themselves (see the comment above
+  // purchaseTable/paymentTable) — running them through applyCurrencyFilter too would strip a
+  // "Paid USD"/"Paid CDF"-style column purely because its header contains the currency code,
+  // even though paymentTable deliberately keeps both amounts on a row that has either.
+  if (slug === "purchase" || slug === "payment") return full;
   return applyCurrencyFilter(full, filters.currency);
 }

@@ -1,17 +1,30 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createSupplierPurchase, updateSupplierPurchase } from "@/app/actions";
+import { resizeToDataUrl } from "@/lib/image";
+import { fmt } from "@/lib/format";
+import SupplierSelect from "./SupplierSelect";
 
 type Supplier = { id: string; name: string };
-type Purchase = { id: string; supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string };
+type Product = { id: string; name: string; unit: string };
+type GoodsReceiptOption = { id: string; supplierId: string; date: string; branchName: string };
+type PurchaseLine = { productId: string; quantity: string; unitCost: string };
+type Purchase = {
+  id: string; supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
+  dueDate: string | null; attachment: string | null; goodsReceiptId: string | null;
+  lines: { productId: string; quantity: number; unitCost: number }[];
+};
 
 const today = () => new Date().toISOString().slice(0, 10);
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
+const EMPTY_LINE: PurchaseLine = { productId: "", quantity: "", unitCost: "" };
 
-export default function RecordPurchaseForm({ suppliers, purchase }: { suppliers: Supplier[]; purchase?: Purchase }) {
+export default function RecordPurchaseForm({ suppliers, products, goodsReceipts, purchase }: {
+  suppliers: Supplier[]; products: Product[]; goodsReceipts: GoodsReceiptOption[]; purchase?: Purchase;
+}) {
   const router = useRouter();
   const editing = !!purchase;
   const [open, setOpen] = useState(false);
@@ -23,9 +36,33 @@ export default function RecordPurchaseForm({ suppliers, purchase }: { suppliers:
   const [amount, setAmount] = useState(purchase ? String(purchase.totalAmount) : "");
   const [currency, setCurrency] = useState(purchase?.currency ?? "CDF");
   const [notes, setNotes] = useState(purchase?.notes ?? "");
+  const [dueDate, setDueDate] = useState(purchase?.dueDate ?? "");
+  const [attachment, setAttachment] = useState(purchase?.attachment ?? "");
+  const [goodsReceiptId, setGoodsReceiptId] = useState(purchase?.goodsReceiptId ?? "");
+  const [lines, setLines] = useState<PurchaseLine[]>(
+    purchase?.lines.length ? purchase.lines.map((l) => ({ productId: l.productId, quantity: String(l.quantity), unitCost: String(l.unitCost) })) : []
+  );
+
+  const matchingReceipts = useMemo(() => goodsReceipts.filter((g) => g.supplierId === supplierId), [goodsReceipts, supplierId]);
+
+  function updateLines(next: PurchaseLine[]) {
+    setLines(next);
+    const total = next.reduce((a, l) => a + parseNum(l.quantity) * parseNum(l.unitCost), 0);
+    if (total > 0) setAmount(String(total));
+  }
+
+  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) { toast("Invalid file", "Please choose an image file", "err"); return; }
+    const dataUrl = await resizeToDataUrl(file);
+    setAttachment(dataUrl);
+  }
 
   function reset() {
     setSupplierId(suppliers[0]?.id ?? ""); setDate(today()); setInvoiceNumber(""); setAmount(""); setCurrency("CDF"); setNotes("");
+    setDueDate(""); setAttachment(""); setGoodsReceiptId(""); setLines([]);
   }
 
   async function save() {
@@ -34,7 +71,11 @@ export default function RecordPurchaseForm({ suppliers, purchase }: { suppliers:
     if (!supplierId || !totalAmount) { setError("Supplier and amount are required."); return; }
     setSaving(true);
     try {
-      const input = { supplierId, date, invoiceNumber, totalAmount, currency, notes };
+      const input = {
+        supplierId, date, invoiceNumber, totalAmount, currency, notes,
+        dueDate: dueDate || undefined, attachment: attachment || undefined, goodsReceiptId: goodsReceiptId || undefined,
+        lines: lines.filter((l) => l.productId && parseNum(l.quantity) > 0).map((l) => ({ productId: l.productId, quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost) })),
+      };
       const res = editing ? await updateSupplierPurchase({ id: purchase.id, ...input }) : await createSupplierPurchase(input);
       if (res.ok) {
         setOpen(false);
@@ -58,29 +99,73 @@ export default function RecordPurchaseForm({ suppliers, purchase }: { suppliers:
       )}
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 480 }}>
+          <div className="modal" style={{ maxWidth: 560 }}>
             <div className="modal-head"><Icon name="finance" size={20} stroke={2} /><h3>{editing ? "Edit Purchase" : "Record Purchase"}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div className="field-row">
                 <div className="fg"><label className="field-label">Supplier</label>
-                  <select className="field" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
-                    {suppliers.length === 0 && <option value="">No suppliers yet</option>}
-                    {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  </select>
+                  <SupplierSelect suppliers={suppliers} value={supplierId} onChange={(id) => { setSupplierId(id); setGoodsReceiptId(""); }} placeholder="No suppliers yet" />
                 </div>
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Purchase date</label>
                   <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
               </div>
               <div className="field-row">
                 <div className="fg"><label className="field-label">Invoice number</label><input className="field" value={invoiceNumber} onChange={(e) => setInvoiceNumber(e.target.value)} /></div>
+                <div className="fg" style={{ maxWidth: 170 }}><label className="field-label">Due date (optional)</label>
+                  <input type="date" className="field num" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></div>
               </div>
-              <div className="field-row">
+
+              {matchingReceipts.length > 0 && (
+                <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Link to goods received (optional)</label>
+                  <select className="field" value={goodsReceiptId} onChange={(e) => setGoodsReceiptId(e.target.value)}>
+                    <option value="">Not linked</option>
+                    {matchingReceipts.map((g) => <option key={g.id} value={g.id}>{g.date} · {g.branchName}</option>)}
+                  </select>
+                </div>
+              )}
+
+              <label className="field-label">Line items (optional)</label>
+              {products.length === 0 ? (
+                <div className="notice" style={{ marginBottom: 12 }}><Icon name="info" className="ico" size={18} /><div>No products in the catalogue yet — the amount below can still be entered as a lump sum.</div></div>
+              ) : (
+                <div style={{ marginTop: 4 }}>
+                  {lines.map((l, i) => (
+                    <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 90px 100px 30px", gap: 8, marginBottom: 8, alignItems: "center" }}>
+                      <select className="field" value={l.productId} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, productId: e.target.value } : x))}>
+                        <option value="">Select product…</option>
+                        {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </select>
+                      <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
+                      <input className="field num" placeholder="Unit cost" value={l.unitCost} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, unitCost: e.target.value } : x))} />
+                      <button className="rm-line" onClick={() => updateLines(lines.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
+                    </div>
+                  ))}
+                  <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add line item</button>
+                  {lines.some((l) => l.productId && parseNum(l.quantity) > 0) && (
+                    <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "6px 0 0" }}>
+                      Line items total: {fmt(lines.reduce((a, l) => a + parseNum(l.quantity) * parseNum(l.unitCost), 0))} — auto-filled into Amount below, still editable.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="field-row" style={{ marginTop: 14 }}>
                 <div className="fg"><div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>AMOUNT</div>
                   <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>
                 <div className="fg" style={{ maxWidth: 130 }}><label className="field-label">Currency</label>
                   <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value)}><option>CDF</option><option>USD</option></select></div>
               </div>
+
+              <label className="field-label" style={{ marginTop: 14 }}>Invoice image (optional)</label>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+                {attachment && <img src={attachment} alt="Invoice" style={{ width: 46, height: 46, objectFit: "cover", borderRadius: 8, border: "1px solid var(--border)" }} />}
+                <label className="btn" style={{ cursor: "pointer" }}>
+                  <Icon name="camera" className="ico" size={15} />{attachment ? "Change image" : "Upload image"}
+                  <input type="file" accept="image/*" hidden onChange={onFile} />
+                </label>
+              </div>
+
               <label className="field-label">Notes</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}

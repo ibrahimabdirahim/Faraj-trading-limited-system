@@ -3,7 +3,7 @@ import { prisma } from "./db";
 import { getEffectivePermissions } from "./permissions";
 import type { PermissionMap } from "./permissionTypes";
 import { REPORTS } from "./reports";
-import { distributionNumber, companyExpenseNumber } from "./format";
+import { distributionNumber, companyExpenseNumber, fmtDate } from "./format";
 
 // Global search — every query below reads straight from the database on each call (no
 // cache, no denormalized search index to keep in sync). For this dataset's size that is
@@ -132,7 +132,11 @@ export async function globalSearch(rawQuery: string, userId: string): Promise<Se
         take: TAKE,
       }).then((rows) => rows.map((p) => ({
         module: "Supplier Purchases", id: p.id, title: `${p.supplier.name} — ${p.currency} ${p.totalAmount}`,
-        subtitle: p.invoiceNumber ? `Invoice ${p.invoiceNumber}` : "",
+        subtitle: [
+          p.invoiceNumber ? `Invoice ${p.invoiceNumber}` : null,
+          p.dueDate ? `Due ${fmtDate(p.dueDate)}` : null,
+          p.attachment ? "📎 Attachment" : null,
+        ].filter(Boolean).join(" · "),
         createdAt: p.createdAt, status: null, href: "/suppliers/purchases",
         rank: rankOf(p.supplier.name, keywords, p.createdAt),
       })))
@@ -143,11 +147,15 @@ export async function globalSearch(rawQuery: string, userId: string): Promise<Se
         where: keywordWhere(keywords, (k) => [
           { supplier: { name: ci(k) } }, { branch: { name: ci(k) } }, { note: ci(k) },
         ]),
-        include: { supplier: true, branch: true },
+        include: { supplier: true, branch: true, purchases: { select: { id: true } } },
         take: TAKE,
       }).then((rows) => rows.map((g) => ({
         module: "Goods Received", id: g.id, title: `${g.supplier.name} → ${g.branch.name}`,
-        subtitle: g.note || "Goods receipt",
+        subtitle: [
+          g.note || "Goods receipt",
+          g.attachment ? "📎 Attachment" : null,
+          g.purchases.length > 0 ? "Invoiced" : null,
+        ].filter(Boolean).join(" · "),
         createdAt: g.createdAt, status: null, href: "/suppliers/goods-received",
         rank: rankOf(g.supplier.name, keywords, g.createdAt),
       })))

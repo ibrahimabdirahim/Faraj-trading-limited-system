@@ -178,10 +178,11 @@ model Product {
   updatedById String?
   updatedBy   User?     @relation("ProductUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
 
-  prices            BranchPrice[]
-  receipts          StockReceipt[]
-  movements         StockMovement[]
-  distributionLines DistributionLine[]
+  prices              BranchPrice[]
+  receipts            StockReceipt[]
+  movements           StockMovement[]
+  distributionLines   DistributionLine[]
+  purchaseLines       SupplierPurchaseLine[]
 }
 
 // Each branch sets its own selling price per product
@@ -305,9 +306,17 @@ model StockMovement {
   note      String   @default("")
   date      DateTime @default(now())
 
+  // Set only for "receipt" movements created by a GoodsReceipt, and only going forward from the
+  // migration that added this column (existing rows stay null, immutable historical record) —
+  // lets updateGoodsReceipt find and replace exactly the movement rows a given receipt created
+  // instead of guessing by branch/product/note match.
+  goodsReceiptId String?
+  goodsReceipt   GoodsReceipt? @relation(fields: [goodsReceiptId], references: [id], onDelete: SetNull)
+
   @@index([branchId])
   @@index([productId])
   @@index([date])
+  @@index([goodsReceiptId])
 }
 
 // ---- Suppliers ----
@@ -340,6 +349,9 @@ model GoodsReceipt {
   branch      Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
   date        DateTime
   note        String   @default("")
+  // Optional delivery-note/invoice image — same base64 data-URL storage as
+  // CompanyExpense.receiptImage (see lib/image.ts's resizeToDataUrl).
+  attachment  String?
   createdById String?
   createdBy   User?    @relation("GoodsReceiptCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt   DateTime @default(now())
@@ -356,7 +368,9 @@ model GoodsReceipt {
   approvedById String?
   approvedBy   User?     @relation("GoodsReceiptApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
 
-  receipts StockReceipt[]
+  receipts  StockReceipt[]
+  movements StockMovement[]
+  purchases SupplierPurchase[]
 
   @@index([supplierId])
   @@index([branchId])
@@ -531,23 +545,58 @@ model CompanyExpense {
 }
 
 // The financial/invoice side of buying from a supplier — increases outstanding balance.
-// Deliberately not linked to GoodsReceipt: an invoice and a physical delivery are recorded
-// independently in this module (see plan's "Assumptions" — keeps the module simple).
+// Optionally cross-referenced to the GoodsReceipt it corresponds to (an invoice and its physical
+// delivery are still recorded independently — this is a non-mandatory link, not a merge of the
+// two workflows). `lines` is a purely descriptive breakdown of the invoice total — it never
+// creates StockReceipt/StockMovement rows itself (that stays exclusively GoodsReceipt's job),
+// so itemizing a purchase can never double-count physical stock. `totalAmount` remains the one
+// field getSuppliersWithBalances (lib/metrics.ts) reads for outstanding-balance math; when lines
+// are present the form auto-sums them into totalAmount as a convenience, still independently
+// editable.
 model SupplierPurchase {
-  id            String   @id @default(cuid())
-  supplierId    String
-  supplier      Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
-  date          DateTime
-  invoiceNumber String   @default("")
-  totalAmount   Float
-  currency      String   @default("CDF")
-  notes         String   @default("")
-  createdById   String?
-  createdBy     User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt     DateTime @default(now())
+  id             String        @id @default(cuid())
+  supplierId     String
+  supplier       Supplier      @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  date           DateTime
+  invoiceNumber  String        @default("")
+  totalAmount    Float
+  currency       String        @default("CDF")
+  notes          String        @default("")
+  // Payments are never allocated to a specific invoice (outstanding balance stays one running
+  // total per supplier — see lib/metrics.ts) — so "overdue" can only ever mean "this due date has
+  // passed and the supplier still carries any balance," not "this exact invoice is unpaid". That
+  // approximation is stated wherever it's surfaced (UI badge, Outstanding Balance report).
+  dueDate        DateTime?
+  // Optional invoice image — same base64 data-URL storage as CompanyExpense.receiptImage.
+  attachment     String?
+  goodsReceiptId String?
+  goodsReceipt   GoodsReceipt? @relation(fields: [goodsReceiptId], references: [id], onDelete: SetNull)
+  createdById    String?
+  createdBy      User?         @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime      @default(now())
+
+  lines SupplierPurchaseLine[]
 
   @@index([supplierId])
   @@index([date])
+  @@index([goodsReceiptId])
+  @@index([dueDate])
+}
+
+// A purely descriptive breakdown of a SupplierPurchase's total — see the comment on
+// SupplierPurchase for why this never touches StockReceipt/StockMovement/warehouse stock.
+model SupplierPurchaseLine {
+  id         String           @id @default(cuid())
+  purchaseId String
+  purchase   SupplierPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product          @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantity   Float
+  unitCost   Float            @default(0)
+  lineTotal  Float
+
+  @@index([purchaseId])
+  @@index([productId])
 }
 
 model SupplierPayment {

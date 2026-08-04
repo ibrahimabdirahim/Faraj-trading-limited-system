@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
-import { deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment } from "@/app/actions";
+import { deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment, getSupplierPaymentsPage } from "@/app/actions";
 import { fmt, fmtDate, paymentNumber } from "@/lib/format";
 import PaySupplierForm from "./PaySupplierForm";
 
@@ -79,10 +79,29 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
   );
 }
 
-export default function PaymentsTable({ rows, suppliers, branches, canApprove, canEdit, canDelete }: {
+const PAGE_SIZE = 300;
+
+export default function PaymentsTable({ rows: initialRows, suppliers, branches, canApprove, canEdit, canDelete }: {
   rows: PaymentRow[]; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[]; branches: { id: string; name: string }[];
   canApprove: boolean; canEdit: boolean; canDelete: boolean;
 }) {
+  const [rows, setRows] = useState(initialRows);
+  const [hasMore, setHasMore] = useState(initialRows.length >= PAGE_SIZE);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  async function loadMore() {
+    setLoadingMore(true);
+    try {
+      const page = await getSupplierPaymentsPage(rows.length);
+      setRows((p) => [...p, ...page.items]);
+      setHasMore(page.hasMore);
+    } catch {
+      toast("Could not load more", "Something went wrong. Please try again.", "err");
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
   if (rows.length === 0) {
     return (
       <div className="card"><div className="empty">
@@ -93,27 +112,34 @@ export default function PaymentsTable({ rows, suppliers, branches, canApprove, c
     );
   }
   return (
-    <div className="card table-wrap">
-      <table>
-        <thead><tr><th>Payment #</th><th>Date</th><th>Supplier</th><th>USD Paid</th><th>CDF Paid</th><th>Method</th><th>Reference</th><th>Branch</th><th>Status</th><th>User</th><th></th></tr></thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.id}>
-              <td className="t-sub">{paymentNumber(r.seq)}</td>
-              <td className="num">{fmtDate(r.date)}</td>
-              <td className="t-name">{r.supplierName}</td>
-              <td className="num">{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>
-              <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
-              <td className="t-sub">{r.method}</td>
-              <td className="t-sub">{r.referenceNumber || "—"}</td>
-              <td className="t-sub">{r.branchName || "—"}</td>
-              <td><span className={`status ${r.status === "approved" ? "locked" : "pending"}`}><i />{r.status === "approved" ? "Approved" : "Pending"}</span></td>
-              <td className="t-sub">{r.createdByName}</td>
-              <td><RowActions row={r} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <div className="card table-wrap">
+        <table>
+          <thead><tr><th>Payment #</th><th>Date</th><th>Supplier</th><th>USD Paid</th><th>CDF Paid</th><th>Method</th><th>Reference</th><th>Branch</th><th>Status</th><th>User</th><th></th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <td className="t-sub">{paymentNumber(r.seq)}</td>
+                <td className="num">{fmtDate(r.date)}</td>
+                <td className="t-name">{r.supplierName}</td>
+                <td className="num">{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>
+                <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
+                <td className="t-sub">{r.method}</td>
+                <td className="t-sub">{r.referenceNumber || "—"}</td>
+                <td className="t-sub">{r.branchName || "—"}</td>
+                <td><span className={`status ${r.status === "approved" ? "locked" : "pending"}`}><i />{r.status === "approved" ? "Approved" : "Pending"}</span></td>
+                <td className="t-sub">{r.createdByName}</td>
+                <td><RowActions row={r} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {hasMore && (
+        <div style={{ textAlign: "center", marginTop: 14 }}>
+          <button className="btn" disabled={loadingMore} onClick={loadMore}>{loadingMore ? "Loading…" : "Load more"}</button>
+        </div>
+      )}
+    </>
   );
 }

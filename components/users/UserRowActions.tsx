@@ -22,8 +22,9 @@ export default function UserRowActions({ userId, userName, locked, active, isSel
     setBusy(true);
     try {
       const reason = locked ? undefined : window.prompt("Reason for locking this account (optional):") ?? "";
-      await setUserLocked(userId, !locked, reason);
-      toast(locked ? "Account unlocked" : "Account locked", userName); router.refresh();
+      const res = await setUserLocked(userId, !locked, reason);
+      if (res.ok) { toast(locked ? "Account unlocked" : "Account locked", userName); router.refresh(); }
+      else toast("Couldn't update account", res.error ?? "", "err");
     } catch {
       toast("Couldn't update account", "Something went wrong. Please try again.", "err");
     } finally {
@@ -77,7 +78,7 @@ export default function UserRowActions({ userId, userName, locked, active, isSel
     <>
       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
         {canEdit && (
-          <button className="icon-btn" title={locked ? "Unlock account" : "Lock account"} aria-label="Lock/unlock" disabled={busy} onClick={toggleLock}>
+          <button className="icon-btn" title={locked ? "Unlock account" : isSelf ? "You can't lock your own account" : "Lock account"} aria-label="Lock/unlock" disabled={busy || (isSelf && !locked)} onClick={toggleLock}>
             <Icon name={locked ? "unlock" : "lock"} size={15} />
           </button>
         )}

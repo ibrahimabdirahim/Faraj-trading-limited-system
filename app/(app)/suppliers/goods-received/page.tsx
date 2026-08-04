@@ -17,33 +17,38 @@ export default async function GoodsReceivedPage() {
     hasPermission(user.id, "suppliers", "approve"),
   ]);
 
-  const [receipts, suppliers, branches, products] = await Promise.all([
+  const [receipts, allSuppliers, branches, products] = await Promise.all([
     prisma.goodsReceipt.findMany({
       orderBy: { date: "desc" },
-      include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } } },
+      include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
       take: 300,
     }),
-    prisma.supplier.findMany({ where: { status: "Active" }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    // Fetched unfiltered — see the note by the head-actions form below.
+    prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
     // Includes warehouse-type branches too — goods can be received directly into the Main
     // Warehouse here, then distributed onward via Product Distribution.
     prisma.branch.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
   ]);
+  const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");
 
   const rows: GoodsReceiptRow[] = receipts.map((r) => ({
-    id: r.id, date: r.date, supplierName: r.supplier.name, branchName: r.branch.name, note: r.note,
-    createdByName: r.createdBy?.name ?? "—", status: r.status, locked: r.locked,
-    lines: r.receipts.map((l) => ({ productName: l.product.name, quantity: l.quantity })),
+    id: r.id, date: r.date, supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: r.branch.name,
+    note: r.note, attachment: r.attachment, createdByName: r.createdBy?.name ?? "—", status: r.status, locked: r.locked,
+    hasLinkedPurchase: r.purchases.length > 0,
+    lines: r.receipts.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity })),
   }));
 
   return (
     <>
       <div className="page-head">
         <div><div className="page-title">Goods Received</div><div className="page-sub">Stock delivered from suppliers into branches and the Main Warehouse</div></div>
-        <div className="head-actions">{canCreate && <RecordGoodsReceivedForm suppliers={suppliers} branches={branches} products={products} />}</div>
+        <div className="head-actions">{canCreate && <RecordGoodsReceivedForm suppliers={activeSuppliers} branches={branches} products={products} />}</div>
       </div>
       <SupplierTabs />
-      <GoodsReceivedTable rows={rows} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} />
+      {/* Unfiltered (allSuppliers) — a receipt already tied to a since-deactivated supplier
+          still needs it in its own edit dropdown. */}
+      <GoodsReceivedTable rows={rows} suppliers={allSuppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} />
     </>
   );
 }

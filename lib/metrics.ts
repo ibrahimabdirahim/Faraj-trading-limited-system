@@ -279,6 +279,15 @@ export function withPctDiffVsTop<T extends { revenueCdf: number }>(rows: T[]): (
   return rows.map((r) => ({ ...r, pctDiffVsTop: topCdf ? ((r.revenueCdf - topCdf) / topCdf) * 100 : 0 }));
 }
 
+// Nulls the two cash figures on each branch-comparison row for a caller who lacks "finance"
+// view permission — used by the Dashboard's Branch Comparison panel (both the initial
+// server-rendered load and /api/branch-comparison) so a restricted user never receives the real
+// numbers in the response at all; the UI renders null as a masked placeholder instead of a "0"
+// (which would misleadingly look like genuine zero revenue).
+export function maskRevenue<T extends { revenueCdf: number; revenueUsd: number }>(rows: T[]): (Omit<T, "revenueCdf" | "revenueUsd"> & { revenueCdf: number | null; revenueUsd: number | null })[] {
+  return rows.map((r) => ({ ...r, revenueCdf: null, revenueUsd: null }));
+}
+
 
 export type ProductsReceivedToday = { totalQty: number; productCount: number; deliveries: number };
 
@@ -439,21 +448,57 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
   });
 }
 
+// Lightweight sibling of getSuppliersWithBalances for callers that only need to know WHICH
+// suppliers currently have an outstanding balance (e.g. the Purchases list's overdue badge) —
+// aggregates in the database instead of loading every purchase/payment row into memory, so it
+// stays cheap as purchase/payment history grows (unlike calling getSuppliersWithBalances on
+// every paginated "Load more" click).
+export async function getSupplierIdsWithBalance(): Promise<Set<string>> {
+  const [purchased, paid] = await Promise.all([
+    prisma.supplierPurchase.groupBy({ by: ["supplierId", "currency"], _sum: { totalAmount: true } }),
+    prisma.supplierPayment.groupBy({ by: ["supplierId"], where: { status: "approved" }, _sum: { amountCdf: true, amountUsd: true } }),
+  ]);
+  const balances = new Map<string, { cdf: number; usd: number }>();
+  for (const p of purchased) {
+    const b = balances.get(p.supplierId) ?? { cdf: 0, usd: 0 };
+    if (p.currency === "USD") b.usd += p._sum.totalAmount ?? 0; else b.cdf += p._sum.totalAmount ?? 0;
+    balances.set(p.supplierId, b);
+  }
+  for (const p of paid) {
+    const b = balances.get(p.supplierId) ?? { cdf: 0, usd: 0 };
+    b.cdf -= p._sum.amountCdf ?? 0;
+    b.usd -= p._sum.amountUsd ?? 0;
+    balances.set(p.supplierId, b);
+  }
+  const result = new Set<string>();
+  for (const [id, b] of balances) if (b.cdf > 0 || b.usd > 0) result.add(id);
+  return result;
+}
+
 export type SupplierDetail = {
   id: string; name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
   balanceCdf: number; balanceUsd: number;
-  purchases: { id: string; date: Date; invoiceNumber: string; totalAmount: number; currency: string; notes: string }[];
+  purchases: {
+    id: string; date: Date; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
+    dueDate: Date | null; hasAttachment: boolean;
+    linkedGoodsReceipt: { id: string; date: Date; branchName: string } | null;
+    lines: { productName: string; quantity: number; unitCost: number; lineTotal: number }[];
+  }[];
   payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
-  goodsReceipts: { id: string; date: Date; branchName: string; note: string; lines: { productName: string; quantity: number }[] }[];
+  goodsReceipts: {
+    id: string; date: Date; branchName: string; note: string; status: string; hasAttachment: boolean;
+    linkedPurchaseIds: string[];
+    lines: { productName: string; quantity: number }[];
+  }[];
 };
 
 export async function getSupplierDetail(supplierId: string): Promise<SupplierDetail | null> {
   const s = await prisma.supplier.findUnique({
     where: { id: supplierId },
     include: {
-      purchases: { orderBy: { date: "desc" } },
+      purchases: { orderBy: { date: "desc" }, include: { goodsReceipt: { include: { branch: true } }, lines: { include: { product: true } } } },
       payments: { orderBy: { date: "desc" }, include: { branch: true, createdBy: true } },
-      goodsReceipts: { orderBy: { date: "desc" }, include: { branch: true, receipts: { include: { product: true } } } },
+      goodsReceipts: { orderBy: { date: "desc" }, include: { branch: true, receipts: { include: { product: true } }, purchases: true } },
     },
   });
   if (!s) return null;
@@ -463,9 +508,18 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
   return {
     id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
     balanceCdf: purchased.cdf - paid.cdf, balanceUsd: purchased.usd - paid.usd,
-    purchases: s.purchases.map((p) => ({ id: p.id, date: p.date, invoiceNumber: p.invoiceNumber, totalAmount: p.totalAmount, currency: p.currency, notes: p.notes })),
+    purchases: s.purchases.map((p) => ({
+      id: p.id, date: p.date, invoiceNumber: p.invoiceNumber, totalAmount: p.totalAmount, currency: p.currency, notes: p.notes,
+      dueDate: p.dueDate, hasAttachment: !!p.attachment,
+      linkedGoodsReceipt: p.goodsReceipt ? { id: p.goodsReceipt.id, date: p.goodsReceipt.date, branchName: p.goodsReceipt.branch.name } : null,
+      lines: p.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
+    })),
     payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
-    goodsReceipts: s.goodsReceipts.map((g) => ({ id: g.id, date: g.date, branchName: g.branch.name, note: g.note, lines: g.receipts.map((r) => ({ productName: r.product.name, quantity: r.quantity })) })),
+    goodsReceipts: s.goodsReceipts.map((g) => ({
+      id: g.id, date: g.date, branchName: g.branch.name, note: g.note, status: g.status, hasAttachment: !!g.attachment,
+      linkedPurchaseIds: g.purchases.map((p) => p.id),
+      lines: g.receipts.map((r) => ({ productName: r.product.name, quantity: r.quantity })),
+    })),
   };
 }
 

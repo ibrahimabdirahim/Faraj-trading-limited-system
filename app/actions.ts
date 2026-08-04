@@ -7,9 +7,9 @@ import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib
 import { setSetting } from "@/lib/settings";
 import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
-import { getReportTable, reportRequiredModule, parseReportFilters, type ReportFilters } from "@/lib/reports";
+import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
-import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getAvailableCash, getOverallCashCollected, type ConversionType } from "@/lib/metrics";
+import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getAvailableCash, getOverallCashCollected, type ConversionType } from "@/lib/metrics";
 import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
 import { fmt, money, distributionNumber, companyExpenseNumber } from "@/lib/format";
@@ -348,6 +348,7 @@ export type UserUpdateInput = { id: string; name: string; email: string; usernam
 
 export async function updateUser(input: UserUpdateInput) {
   const admin = await requirePermission("user-management", "edit");
+  if (input.id === admin.id && !input.active) return { ok: false, error: "You can't deactivate your own account." };
   const email = input.email.trim().toLowerCase();
   const username = input.username.trim().toLowerCase();
   if (!input.name.trim() || !email || !input.roleId) return { ok: false, error: "Name, email and role are required." };
@@ -397,6 +398,15 @@ export async function deleteUser(id: string, password: string) {
 
 export async function setUserLocked(id: string, locked: boolean, reason?: string) {
   const admin = await requirePermission("user-management", "edit");
+  if (locked && id === admin.id) return { ok: false, error: "You can't lock your own account." };
+  if (locked) {
+    const target = await prisma.user.findUnique({ where: { id }, include: { roleRef: true } });
+    if (!target) return { ok: false, error: "User not found." };
+    if (target.roleRef && ADMIN_TIER_ROLE_KEYS.includes(target.roleRef.key as RoleKey)) {
+      const remainingAdmins = await prisma.user.count({ where: { roleRef: { key: { in: ADMIN_TIER_ROLE_KEYS } }, id: { not: id }, active: true, locked: false } });
+      if (remainingAdmins === 0) return { ok: false, error: "Can't lock the last remaining active administrator." };
+    }
+  }
   const u = await prisma.user.update({ where: { id }, data: { locked, lockedAt: locked ? new Date() : null, lockReason: locked ? (reason ?? "") : "", failedLoginAttempts: locked ? undefined : 0 } });
   if (locked) await prisma.session.deleteMany({ where: { userId: id } });
   await audit(admin.id, locked ? "lock" : "unlock", "User", u.name, u.id);
@@ -571,7 +581,7 @@ export async function deleteSupplier(id: string, password: string) {
 }
 
 export type GoodsReceiptInput = {
-  supplierId: string; branchId: string; date: string; note: string;
+  supplierId: string; branchId: string; date: string; note: string; attachment?: string;
   lines: { productId: string; quantity: number }[];
 };
 
@@ -589,7 +599,7 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
 
   const gr = await prisma.goodsReceipt.create({
     data: {
-      supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", createdById: user.id,
+      supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", attachment: input.attachment || null, createdById: user.id,
       receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date })) },
     },
     include: { receipts: true },
@@ -597,11 +607,63 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
 
   if (gr.receipts.length > 0) {
     await prisma.stockMovement.createMany({
-      data: gr.receipts.map((r) => ({ branchId: input.branchId, productId: r.productId, type: "receipt", quantity: r.quantity, toName: branch.name, fromName: supplier.name, note: "Received from supplier", date })),
+      data: gr.receipts.map((r) => ({ branchId: input.branchId, productId: r.productId, type: "receipt", quantity: r.quantity, toName: branch.name, fromName: supplier.name, note: "Received from supplier", date, goodsReceiptId: gr.id })),
     });
   }
 
-  await audit(user.id, "create", "GoodsReceipt", `${supplier.name} → ${branch.name}`, undefined, branch.name);
+  await audit(user.id, "create", "GoodsReceipt", `${supplier.name} → ${branch.name} — ${lines.length} product${lines.length === 1 ? "" : "s"}${input.attachment ? ", with attachment" : ""}`, undefined, branch.name);
+  revalidateSuppliers();
+  revalidatePath("/products");
+  revalidatePath("/inventory");
+
+  const admins = await resolveAdminTierUserIds();
+  await notifyUsers(admins, {
+    type: "goods-receipt-pending",
+    title: `Goods receipt awaiting approval — ${supplier.name} → ${branch.name}`,
+    body: `${lines.length} product${lines.length === 1 ? "" : "s"} recorded, not yet counted toward warehouse stock.`,
+    href: "/suppliers/goods-received",
+  });
+  return { ok: true, id: gr.id };
+}
+
+// Only while pending (same rule as delete) — precisely replaces this receipt's StockReceipt
+// AND StockMovement rows (now identifiable via StockMovement.goodsReceiptId) rather than trying
+// to reconcile deltas, so the inventory ledger reflects exactly the corrected lines.
+export async function updateGoodsReceipt(input: GoodsReceiptInput & { id: string }) {
+  const user = await requirePermission("suppliers", "edit");
+  const lines = input.lines.filter((l) => l.productId && l.quantity > 0);
+  if (!input.supplierId || !input.branchId || lines.length === 0) return { ok: false, error: "Supplier, branch and at least one product/quantity line are required." };
+  const existing = await prisma.goodsReceipt.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Goods receipt not found." };
+  if (existing.locked) return { ok: false, error: "This goods receipt is approved and locked — unapprove it first to edit it." };
+  const date = new Date(input.date + "T00:00:00");
+
+  const [supplier, branch] = await Promise.all([
+    prisma.supplier.findUnique({ where: { id: input.supplierId } }),
+    prisma.branch.findUnique({ where: { id: input.branchId } }),
+  ]);
+  if (!supplier || !branch) return { ok: false, error: "Supplier or branch not found." };
+
+  const gr = await prisma.$transaction(async (tx) => {
+    await tx.stockReceipt.deleteMany({ where: { goodsReceiptId: input.id } });
+    await tx.stockMovement.deleteMany({ where: { goodsReceiptId: input.id } });
+    const updated = await tx.goodsReceipt.update({
+      where: { id: input.id },
+      data: {
+        supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", attachment: input.attachment || null,
+        receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date })) },
+      },
+      include: { receipts: true },
+    });
+    if (updated.receipts.length > 0) {
+      await tx.stockMovement.createMany({
+        data: updated.receipts.map((r) => ({ branchId: input.branchId, productId: r.productId, type: "receipt", quantity: r.quantity, toName: branch.name, fromName: supplier.name, note: "Received from supplier", date, goodsReceiptId: updated.id })),
+      });
+    }
+    return updated;
+  });
+
+  await audit(user.id, "update", "GoodsReceipt", `${supplier.name} → ${branch.name} — ${lines.length} product${lines.length === 1 ? "" : "s"}${input.attachment ? ", with attachment" : ""}`, undefined, branch.name);
   revalidateSuppliers();
   revalidatePath("/products");
   revalidatePath("/inventory");
@@ -636,6 +698,17 @@ export async function approveGoodsReceipt(id: string) {
   revalidateSuppliers();
   revalidatePath("/product-distribution");
   revalidatePath("/inventory");
+
+  const recipients = await prisma.user.findMany({
+    where: { active: true, OR: [{ allBranches: true }, { branches: { some: { branchId: existing.branchId } } }] },
+    select: { id: true },
+  });
+  await notifyUsers(recipients.map((r) => r.id), {
+    type: "goods-receipt-approved",
+    title: `Stock arrived — ${existing.supplier.name}`,
+    body: `Approved into ${existing.branch.name}'s inventory.`,
+    href: "/suppliers/goods-received",
+  });
   return { ok: true };
 }
 
@@ -655,20 +728,40 @@ export async function unapproveGoodsReceipt(id: string) {
   return { ok: true };
 }
 
-export type SupplierPurchaseInput = { supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string };
+export type SupplierPurchaseLineInput = { productId: string; quantity: number; unitCost: number };
+export type SupplierPurchaseInput = {
+  supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
+  dueDate?: string; attachment?: string; goodsReceiptId?: string; lines?: SupplierPurchaseLineInput[];
+};
+
+// Summarizes the new-since-launch fields (due date, attachment, line items, linked delivery) so
+// the audit trail actually reflects when they're used, instead of a generic "supplier · invoice#".
+function purchaseAuditExtras(input: SupplierPurchaseInput, lineCount: number): string {
+  const parts: string[] = [];
+  if (input.dueDate) parts.push(`due ${input.dueDate}`);
+  if (lineCount > 0) parts.push(`${lineCount} line item${lineCount === 1 ? "" : "s"}`);
+  if (input.goodsReceiptId) parts.push("linked to a goods receipt");
+  if (input.attachment) parts.push("with attachment");
+  return parts.length ? ` — ${parts.join(", ")}` : "";
+}
 
 export async function createSupplierPurchase(input: SupplierPurchaseInput) {
   const user = await requirePermission("suppliers", "create");
   if (!input.supplierId || !input.totalAmount) return { ok: false, error: "Supplier and amount are required." };
+  if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return { ok: false, error: "Amount must be greater than zero." };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
+  const lines = (input.lines ?? []).filter((l) => l.productId && l.quantity > 0);
   const p = await prisma.supplierPurchase.create({
     data: {
       supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "",
       totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "", createdById: user.id,
+      dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
+      attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
+      lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.quantity * l.unitCost })) },
     },
   });
-  await audit(user.id, "create", "SupplierPurchase", `${supplier.name} · ${input.invoiceNumber || "no invoice #"}`);
+  await audit(user.id, "create", "SupplierPurchase", `${supplier.name} · ${input.invoiceNumber || "no invoice #"}${purchaseAuditExtras(input, lines.length)}`);
   revalidateSuppliers();
   return { ok: true, id: p.id };
 }
@@ -677,13 +770,25 @@ export type SupplierPurchaseUpdateInput = SupplierPurchaseInput & { id: string }
 
 export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
-  if (!input.totalAmount) return { ok: false, error: "Amount is required." };
-  const p = await prisma.supplierPurchase.update({
-    where: { id: input.id },
-    data: { date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "", totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "" },
-    include: { supplier: true },
+  if (!input.supplierId || !input.totalAmount) return { ok: false, error: "Supplier and amount are required." };
+  if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return { ok: false, error: "Amount must be greater than zero." };
+  const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
+  if (!supplier) return { ok: false, error: "Supplier not found." };
+  const lines = (input.lines ?? []).filter((l) => l.productId && l.quantity > 0);
+  const p = await prisma.$transaction(async (tx) => {
+    await tx.supplierPurchaseLine.deleteMany({ where: { purchaseId: input.id } });
+    return tx.supplierPurchase.update({
+      where: { id: input.id },
+      data: {
+        supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "", totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "",
+        dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
+        attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
+        lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.quantity * l.unitCost })) },
+      },
+      include: { supplier: true },
+    });
   });
-  await audit(user.id, "update", "SupplierPurchase", `${p.supplier.name} · ${p.invoiceNumber || "no invoice #"}`);
+  await audit(user.id, "update", "SupplierPurchase", `${p.supplier.name} · ${p.invoiceNumber || "no invoice #"}${purchaseAuditExtras(input, lines.length)}`);
   revalidateSuppliers();
   return { ok: true, id: p.id };
 }
@@ -742,6 +847,14 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
   await audit(user.id, "create", "SupplierPayment", `${supplier.name} · ${describePaymentAmounts(amountUsd, amountCdf)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
+
+  const admins = await resolveAdminTierUserIds();
+  await notifyUsers(admins, {
+    type: "supplier-payment-pending",
+    title: `Payment awaiting approval — ${supplier.name}`,
+    body: `${describePaymentAmounts(amountUsd, amountCdf)} recorded, not yet deducted from Available Cash.`,
+    href: "/suppliers/payments",
+  });
   return { ok: true, id: p.id };
 }
 
@@ -751,13 +864,16 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
+  if (!input.supplierId) return { ok: false, error: "Supplier is required." };
   const amountError = validatePaymentAmounts(amountUsd, amountCdf);
   if (amountError) return { ok: false, error: amountError };
+  const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
+  if (!supplier) return { ok: false, error: "Supplier not found." };
   const existing = await prisma.supplierPayment.findUnique({ where: { id: input.id } });
   if (existing?.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
   const p = await prisma.supplierPayment.update({
     where: { id: input.id },
-    data: { date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null },
+    data: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null },
     include: { supplier: true },
   });
   await audit(user.id, "update", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}`);
@@ -811,6 +927,64 @@ export async function unapproveSupplierPayment(id: string) {
 export async function getSupplierDetailAction(supplierId: string) {
   await requirePermission("suppliers", "view");
   return getSupplierDetailData(supplierId);
+}
+
+// Powers the "Load more" button on Purchases/Payments/Goods Received — each list page's first
+// 300 rows are still fetched server-side exactly as before; these fetch subsequent pages the
+// same PAGE_SIZE at a time so older records are never silently hidden once a supplier/branch
+// passes the original hardcoded cap.
+const SUPPLIER_LIST_PAGE_SIZE = 300;
+
+export async function getSupplierPurchasesPage(offset: number) {
+  await requirePermission("suppliers", "view");
+  const [purchases, balanceSupplierIds] = await Promise.all([
+    prisma.supplierPurchase.findMany({
+      orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, lines: true },
+      skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
+    }),
+    getSupplierIdsWithBalance(),
+  ]);
+  const hasMore = purchases.length > SUPPLIER_LIST_PAGE_SIZE;
+  const items = purchases.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((p) => ({
+    id: p.id, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date, invoiceNumber: p.invoiceNumber,
+    totalAmount: p.totalAmount, currency: p.currency, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
+    dueDate: p.dueDate, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
+    lines: p.lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost })),
+    supplierHasBalance: balanceSupplierIds.has(p.supplierId),
+  }));
+  return { items, hasMore };
+}
+
+export async function getSupplierPaymentsPage(offset: number) {
+  await requirePermission("suppliers", "view");
+  const payments = await prisma.supplierPayment.findMany({
+    orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, branch: true },
+    skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
+  });
+  const hasMore = payments.length > SUPPLIER_LIST_PAGE_SIZE;
+  const items = payments.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((p) => ({
+    id: p.id, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date,
+    amountUsd: p.amountUsd, amountCdf: p.amountCdf,
+    method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
+    status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,
+  }));
+  return { items, hasMore };
+}
+
+export async function getGoodsReceiptsPage(offset: number) {
+  await requirePermission("suppliers", "view");
+  const receipts = await prisma.goodsReceipt.findMany({
+    orderBy: { date: "desc" }, include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
+    skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
+  });
+  const hasMore = receipts.length > SUPPLIER_LIST_PAGE_SIZE;
+  const items = receipts.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((r) => ({
+    id: r.id, date: r.date, supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: r.branch.name,
+    note: r.note, attachment: r.attachment, createdByName: r.createdBy?.name ?? "—", status: r.status, locked: r.locked,
+    hasLinkedPurchase: r.purchases.length > 0,
+    lines: r.receipts.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity })),
+  }));
+  return { items, hasMore };
 }
 
 export async function getProductDistributionStatsAction(productId: string) {
@@ -1211,6 +1385,11 @@ export async function resetFinancialData(input: {
 // routes already convert a query string into ReportFilters, so all three paths stay in sync.
 export async function generateReport(slug: string, filterState: Record<string, string>, filterLabel: string) {
   const user = await requirePermission(reportRequiredModule(slug), "view");
+  // Same hard rule every preview/export/print route enforces: view access alone isn't enough
+  // to generate (and permanently file into Report History) a report snapshot.
+  if (!(await canAccessReportExport(slug, user.id, user.roleRef?.key))) {
+    return { ok: false as const, error: "Generating reports is restricted to Super Administrator and General Administrator." };
+  }
   const usp = new URLSearchParams(Object.entries(filterState).filter(([, v]) => v));
   const filters: ReportFilters = parseReportFilters(usp);
   const table = await getReportTable(slug, filters);

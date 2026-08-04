@@ -39,7 +39,9 @@ export default async function PaymentsPage() {
         <div className="head-actions">{canCreate && <PaySupplierForm suppliers={activeSuppliers} branches={branches} />}</div>
       </div>
       <SupplierTabs />
-      <PaymentsTable rows={rows} suppliers={activeSuppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} />
+      {/* Unfiltered (not activeSuppliers) — a payment already tied to a since-deactivated
+          supplier still needs it in its own edit dropdown. */}
+      <PaymentsTable rows={rows} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} />
     </>
   );
 }

@@ -31,8 +31,8 @@ export default async function ProductsPage() {
       <div className="page-head">
         <div><div className="page-title">Products</div><div className="page-sub">Catalogue with base cost set by Head Office · selling price per branch</div></div>
         <div className="head-actions">
-          <ToastButton title="Import Excel" message="Upload your product spreadsheet" label="Import Excel" icon="download" />
-          <ToastButton title="Export" message="Download catalogue as Excel" label="Export" icon="upload" />
+          <ToastButton title="Import Excel" label="Import Excel" icon="download" notImplemented />
+          <ToastButton title="Export" label="Export" icon="upload" notImplemented />
           {canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}
         </div>
       </div>

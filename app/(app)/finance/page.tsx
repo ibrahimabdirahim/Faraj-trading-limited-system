@@ -36,11 +36,20 @@ export default async function FinancePage() {
 
   const today = startOfToday();
 
-  // last 7 days revenue + expenses
+  // last 7 days revenue + expenses — one query covering the whole week, grouped back out per
+  // day below, instead of 7 sequential round-trips.
+  const weekStart = addDays(today, -6);
+  const weekReports = await prisma.dailyReport.findMany({ where: { date: { gte: weekStart, lt: addDays(today, 1) }, deletedAt: null }, include: { expenses: true } });
+  const weekReportsByDay = new Map<number, typeof weekReports>();
+  for (const r of weekReports) {
+    const key = r.date.getTime();
+    const list = weekReportsByDay.get(key);
+    if (list) list.push(r); else weekReportsByDay.set(key, [r]);
+  }
   const days: { label: string; rev: number; exp: number }[] = [];
   for (let i = 6; i >= 0; i--) {
     const d = addDays(today, -i);
-    const reps = await prisma.dailyReport.findMany({ where: { date: d, deletedAt: null }, include: { expenses: true } });
+    const reps = weekReportsByDay.get(d.getTime()) ?? [];
     const rev = reps.reduce((a, r) => a + r.cashCdf, 0);
     const exp = reps.reduce((a, r) => a + r.expenses.filter((e) => e.currency === "CDF").reduce((s, e) => s + e.amount, 0), 0);
     days.push({ label: d.toLocaleDateString("en-GB", { weekday: "short" }), rev, exp });
@@ -73,7 +82,7 @@ export default async function FinancePage() {
         <div><div className="page-title">Finance</div><div className="page-sub">Cash collection · profit &amp; loss · daily, weekly and monthly summaries</div></div>
         <div className="head-actions">
           <Link href="/finance/expenses" className="btn"><Icon name="coins" className="ico" size={15} />Expense Management</Link>
-          <ToastButton title="Export financials" message="Excel or PDF" label="Export" icon="download" />
+          <ToastButton title="Export financials" label="Export" icon="download" notImplemented />
         </div>
       </div>
 

@@ -7,6 +7,20 @@ import { MODULES, ACTIONS, roleDefaultMap, emptyPermissionMap, type Module, type
 
 export * from "./permissionTypes";
 
+// Merges a role default with sparse per-user overrides (override always wins) — the pure part
+// of getEffectivePermissions, extracted so a page listing many users (e.g. /users) can batch-fetch
+// every user's roleRef+permissions in one query and compute each one's map in memory, instead of
+// firing this same lookup once per user.
+export function mergeEffectivePermissions(roleKey: RoleKey | undefined, overrides: { module: string; action: string; allowed: boolean }[]): PermissionMap {
+  const map = roleKey ? roleDefaultMap(roleKey) : emptyPermissionMap();
+  for (const p of overrides) {
+    if (MODULES.includes(p.module as Module) && ACTIONS.includes(p.action as Action)) {
+      map[p.module as Module][p.action as Action] = p.allowed;
+    }
+  }
+  return map;
+}
+
 // Merges the role default with sparse per-user overrides (override always wins). Cached per-request.
 // Only the 3 columns this actually reads are selected — not the full User/Role rows (which
 // includes passwordHash and every other unrelated column) — since the result here is just a
@@ -16,13 +30,7 @@ export const getEffectivePermissions = cache(async (userId: string): Promise<Per
     where: { id: userId },
     select: { roleRef: { select: { key: true } }, permissions: { select: { module: true, action: true, allowed: true } } },
   });
-  const map = user?.roleRef ? roleDefaultMap(user.roleRef.key as RoleKey) : emptyPermissionMap();
-  for (const p of user?.permissions ?? []) {
-    if (MODULES.includes(p.module as Module) && ACTIONS.includes(p.action as Action)) {
-      map[p.module as Module][p.action as Action] = p.allowed;
-    }
-  }
-  return map;
+  return mergeEffectivePermissions(user?.roleRef?.key as RoleKey | undefined, user?.permissions ?? []);
 });
 
 export async function hasPermission(userId: string, module: Module, action: Action): Promise<boolean> {

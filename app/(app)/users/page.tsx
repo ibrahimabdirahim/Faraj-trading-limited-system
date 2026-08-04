@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { checkPageAccess, getEffectivePermissions, roleDefaultMap, hasPermission, type RoleKey } from "@/lib/permissions";
+import { checkPageAccess, mergeEffectivePermissions, roleDefaultMap, hasPermission, type RoleKey } from "@/lib/permissions";
 import UsersTable, { type UserRow } from "@/components/users/UsersTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -17,20 +17,22 @@ export default async function UsersPage() {
   const [users, roles, branches] = await Promise.all([
     prisma.user.findMany({
       orderBy: { createdAt: "asc" },
-      include: { roleRef: true, branches: { include: { branch: true } } },
+      include: { roleRef: true, branches: { include: { branch: true } }, permissions: { select: { module: true, action: true, allowed: true } } },
     }),
     prisma.role.findMany({ orderBy: { createdAt: "asc" } }),
     prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
 
-  const rows: UserRow[] = await Promise.all(users.map(async (u) => ({
+  // Each user's roleRef + permission overrides came back in the query above, so the effective
+  // map is computed in memory here instead of firing one extra query per user (was M+1).
+  const rows: UserRow[] = users.map((u) => ({
     id: u.id, name: u.name, email: u.email, username: u.username ?? "", active: u.active, locked: u.locked, lockReason: u.lockReason,
     roleId: u.roleId, roleKey: u.roleRef.key, roleName: u.roleRef.name,
     allBranches: u.allBranches, branchIds: u.branches.map((b) => b.branchId), branchNames: u.branches.map((b) => b.branch.name),
     createdAt: u.createdAt, lastLoginAt: u.lastLoginAt,
-    effective: await getEffectivePermissions(u.id),
+    effective: mergeEffectivePermissions(u.roleRef.key as RoleKey, u.permissions),
     roleDefaults: roleDefaultMap(u.roleRef.key as RoleKey),
-  })));
+  }));
 
   return (
     <UsersTable

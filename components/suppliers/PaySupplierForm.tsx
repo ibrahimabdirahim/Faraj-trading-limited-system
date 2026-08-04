@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createSupplierPayment, updateSupplierPayment } from "@/app/actions";
 import { fmt } from "@/lib/format";
+import SupplierSelect from "./SupplierSelect";
 
 type SupplierOption = { id: string; name: string; balanceCdf: number; balanceUsd: number };
 type BranchOption = { id: string; name: string };
@@ -79,10 +80,7 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
             <div className="modal-body">
               <div className="field-row">
                 <div className="fg"><label className="field-label">Supplier</label>
-                  <select className="field" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
-                    {suppliers.length === 0 && <option value="">No suppliers yet</option>}
-                    {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  </select>
+                  <SupplierSelect suppliers={suppliers} value={supplierId} onChange={setSupplierId} placeholder="No suppliers yet" />
                 </div>
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Payment date</label>
                   <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>

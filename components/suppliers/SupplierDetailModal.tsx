@@ -5,6 +5,12 @@ import { getSupplierDetailAction } from "@/app/actions";
 import { fmt, fmtDate, paymentNumber } from "@/lib/format";
 import type { SupplierDetail } from "@/lib/metrics";
 
+// A due date has passed and the supplier still carries any balance — payments aren't allocated
+// to a specific invoice, so this is an approximation, not "this exact invoice is unpaid".
+function isOverdue(dueDate: Date | null, hasBalance: boolean): boolean {
+  return !!dueDate && hasBalance && dueDate.getTime() < Date.now();
+}
+
 export default function SupplierDetailModal({ supplierId, onClose }: { supplierId: string; onClose: () => void }) {
   const [detail, setDetail] = useState<SupplierDetail | null>(null);
 
@@ -37,9 +43,34 @@ export default function SupplierDetailModal({ supplierId, onClose }: { supplierI
                 <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No purchases recorded yet.</div>
               ) : (
                 <div className="review-block">
-                  {detail.purchases.map((p) => (
-                    <div className="review-line" key={p.id}><span className="rl">{fmtDate(p.date)} · {p.invoiceNumber || "no invoice #"}</span><span className="rv num">{p.currency === "USD" ? "$" : ""}{fmt(p.totalAmount)}{p.currency === "CDF" ? " FC" : ""}</span></div>
-                  ))}
+                  {detail.purchases.map((p) => {
+                    const overdue = isOverdue(p.dueDate, detail.balanceCdf > 0 || detail.balanceUsd > 0);
+                    return (
+                      <div key={p.id} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+                        <div className="review-line" style={{ padding: 0, border: "none" }}>
+                          <span className="rl">
+                            {fmtDate(p.date)} · {p.invoiceNumber || "no invoice #"}
+                            {p.hasAttachment && <Icon name="file" size={11} style={{ marginLeft: 5, color: "var(--muted)" }} />}
+                            {overdue && (
+                              <span className="status blocked" style={{ marginLeft: 6 }} title="This supplier has an outstanding balance past this invoice's due date — payments aren't tracked per invoice, so this is an approximation.">
+                                <i />Overdue
+                              </span>
+                            )}
+                          </span>
+                          <span className="rv num">{p.currency === "USD" ? "$" : ""}{fmt(p.totalAmount)}{p.currency === "CDF" ? " FC" : ""}</span>
+                        </div>
+                        <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 2, display: "flex", flexWrap: "wrap", gap: 10 }}>
+                          {p.dueDate && <span>Due {fmtDate(p.dueDate)}</span>}
+                          {p.linkedGoodsReceipt && <span>Linked to delivery {fmtDate(p.linkedGoodsReceipt.date)} · {p.linkedGoodsReceipt.branchName}</span>}
+                        </div>
+                        {p.lines.length > 0 && (
+                          <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                            {p.lines.map((l) => `${l.productName} ×${fmt(l.quantity)} @ ${fmt(l.unitCost)}`).join(", ")}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -69,9 +100,16 @@ export default function SupplierDetailModal({ supplierId, onClose }: { supplierI
               ) : (
                 <div className="review-block">
                   {detail.goodsReceipts.map((g) => (
-                    <div className="review-line" key={g.id}>
-                      <span className="rl">{fmtDate(g.date)} · {g.branchName}</span>
-                      <span className="rv" style={{ fontWeight: 500 }}>{g.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</span>
+                    <div key={g.id} style={{ padding: "6px 0" }}>
+                      <div className="review-line" style={{ padding: 0, border: "none" }}>
+                        <span className="rl">
+                          {fmtDate(g.date)} · {g.branchName}
+                          {g.hasAttachment && <Icon name="file" size={11} style={{ marginLeft: 5, color: "var(--muted)" }} />}
+                          <span className={`status ${g.status === "approved" ? "locked" : "pending"}`} style={{ marginLeft: 6 }}><i />{g.status === "approved" ? "Approved" : "Pending"}</span>
+                          {g.linkedPurchaseIds.length > 0 && <span className="status approved" style={{ marginLeft: 6 }} title="Has a linked purchase invoice"><i />Invoiced</span>}
+                        </span>
+                        <span className="rv" style={{ fontWeight: 500 }}>{g.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</span>
+                      </div>
                     </div>
                   ))}
                 </div>
