@@ -24,6 +24,17 @@
 # misc
 .DS_Store
 Thumbs.db
+desktop.ini
+
+# IDE
+.vscode/settings.json
+.vscode/tasks.json
+.idea
+*.iml
+
+# local AI tool config/cache
+.cursor
+.cursorignore
 
 # debug
 npm-debug.log*
@@ -68,6 +79,6 @@ id_rsa.pub
 id_ed25519
 id_ed25519.pub
 
-# local Claude Code tool config (personal permission allowlist, machine-specific paths) —
-# .claude/launch.json stays tracked since it's a generic, shared dev-server launch config
-.claude/settings.local.json
+# local Claude Code tool config (personal permission allowlist, machine-specific paths,
+# launch config) — none of it is committed
+.claude/
