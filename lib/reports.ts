@@ -1,6 +1,8 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, startOfToday, dayStart, addDays, type ConversionType } from "./metrics";
-import { fmt, fmtDate, money, reportNumber } from "./format";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, startOfToday, dayStart, addDays, type ConversionType, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { fmt, fmtDate, money, reportNumber, companyExpenseNumber } from "./format";
+import { canExportReports } from "./permissionTypes";
+import { hasPermission } from "./permissions";
 
 export type ReportMeta = { slug: string; title: string; subtitle: string; color: string };
 
@@ -20,6 +22,8 @@ export const REPORTS: ReportMeta[] = [
   { slug: "payment", title: "Payment report", subtitle: "Supplier payment history", color: "var(--good)" },
   { slug: "goods-received", title: "Goods received report", subtitle: "Stock received from suppliers", color: "var(--cdf)" },
   { slug: "outstanding-balance", title: "Outstanding balance report", subtitle: "What's owed, per supplier", color: "var(--brand)" },
+  { slug: "distribution", title: "Distribution report", subtitle: "Stock sent from warehouse to branches", color: "var(--cdf)" },
+  { slug: "company-expense", title: "Expense management report", subtitle: "Head Office & company expenses", color: "var(--crit)" },
 ];
 
 export function reportMeta(slug: string): ReportMeta {
@@ -32,8 +36,24 @@ export function reportMeta(slug: string): ReportMeta {
 // regardless of which page the request actually came from.
 export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "outstanding-balance"];
 
-export function reportRequiredModule(slug: string): "suppliers" | "reports" {
+// "company-expense" is the one deliberate exception to the flat suppliers/reports split — see
+// the export-gate carve-out in each app/api/reports/[type]/*/route.ts and app/print/[type]/page.tsx,
+// which checks this module's own "export" permission instead of the hardcoded admin-tier-only
+// canExportReports() rule every other slug still uses.
+export function reportRequiredModule(slug: string): "suppliers" | "reports" | "expense-management" {
+  if (slug === "company-expense") return "expense-management";
   return SUPPLIER_REPORT_SLUGS.includes(slug) ? "suppliers" : "reports";
+}
+
+// Every report's preview/export/print is gated by canExportReports (admin-tier only, hardcoded,
+// not overridable via the permission matrix) — EXCEPT "company-expense", which is deliberately
+// permission-driven instead: whoever has been granted expense-management:export (by role
+// default or per-user override) can preview/export/print it, admin or not. See the module's
+// design decision in the plan — every app/api/reports/[type]/*/route.ts and
+// app/print/[type]/page.tsx calls this instead of canExportReports() directly.
+export async function canAccessReportExport(slug: string, userId: string, roleKey: string | null | undefined): Promise<boolean> {
+  if (slug === "company-expense") return hasPermission(userId, "expense-management", "export");
+  return canExportReports(roleKey);
 }
 
 // Every filter is optional — omitted means "don't narrow this dimension" (e.g. no branchId
@@ -74,6 +94,14 @@ export type ReportSummary = {
   totalConvertedToCdf: number; totalConvertedToUsd: number; // manual currency conversions (see CurrencyConversion)
   netCashPositionCdf: number; netCashPositionUsd: number;
   transactionCount: number; branchCount: number;
+  // Report submission counts across this report's own date range — optional because they're
+  // only computed when the range is known (see getReportTable), and absent on any
+  // GeneratedReport snapshot persisted before this field existed (every renderer must guard
+  // its presence rather than assume it's there).
+  approvedReportsCount?: number;
+  pendingReportsCount?: number;
+  missingReportsCount?: number;
+  expectedReportsCount?: number;
 };
 
 // A self-contained mini-table, shaped exactly like ReportTable's own columns/rows/totals, so
@@ -140,6 +168,11 @@ export type ReportTable = {
   summary: ReportSummary;
   supplierSection?: SupplierSection;
   branchStatement?: BranchStatement;
+  // Both optional and both absent from any GeneratedReport snapshot persisted before this
+  // redesign shipped — every renderer must guard their presence, same as supplierSection/
+  // branchStatement already do.
+  branchPerformance?: SupplierSection;
+  missingReportsPanel?: SupplierSection;
 };
 
 // What each individual builder returns — documentNo/reportingPeriod/summary are attached once,
@@ -489,6 +522,63 @@ async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBa
   return { slug: "goods-received", title: "Goods Received Report", subtitle: `Stock received from suppliers — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`, generatedAt: new Date(), columns, rows, totals, numericCols: [4] };
 }
 
+// One row per DistributionLine (mirrors goodsReceivedTable's one-row-per-StockReceipt-line
+// shape) — filters.branchId matches either the source warehouse or the destination branch,
+// since a Distribution Report can reasonably be viewed from either side.
+async function distributionTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const lines = await prisma.distributionLine.findMany({
+    where: {
+      ...(filters.branchId ? { OR: [{ distribution: { warehouseBranchId: filters.branchId } }, { destinationBranchId: filters.branchId }] } : {}),
+      distribution: {
+        ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
+      },
+    },
+    include: { product: true, destinationBranch: true, distribution: { include: { warehouseBranch: true, createdBy: true } } },
+    orderBy: { distribution: { date: "desc" } },
+  });
+  const columns = ["Date", "Warehouse", "Branch", "Product", "Sent", "Confirmed", "Status", "Recorded By"];
+  const rows = lines.map((l) => [
+    fmtDate(l.distribution.date), l.distribution.warehouseBranch.name, l.destinationBranch.name, l.product.name,
+    l.quantitySent, l.quantityConfirmed ?? 0, l.distribution.status, l.distribution.createdBy?.name ?? "—",
+  ]);
+  const totals = ["Total", "", "", "", rows.reduce((a, r) => a + (Number(r[4]) || 0), 0), rows.reduce((a, r) => a + (Number(r[5]) || 0), 0), "", ""];
+  return {
+    slug: "distribution", title: "Distribution Report",
+    subtitle: `Stock sent to branches — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,
+    generatedAt: new Date(), columns, rows, totals, numericCols: [4, 5],
+  };
+}
+
+// Head Office / company expenses (Expense Management module) — a distinct data source from
+// the branch-level "expense" report above (which reads DailyReport.expenses). The shared
+// toolbar's 3-way status choice (Any/Approved/Pending) maps "pending" to draft+submitted here,
+// since CompanyExpense has a richer 5-state workflow than the toolbar's binary status filter —
+// rejected/cancelled rows are only visible under "Any".
+async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const statusWhere = filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {};
+  const expenses = await prisma.companyExpense.findMany({
+    where: {
+      ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
+      ...(filters.branchId ? { branchId: filters.branchId } : {}),
+      ...(filters.currency ? { currency: filters.currency } : {}),
+      ...statusWhere,
+    },
+    include: { category: true, branch: true, createdBy: true },
+    orderBy: { date: "desc" },
+  });
+  const columns = ["Reference", "Date", "Category", "Description", "Vendor", "Branch", "Currency", "Amount", "Payment Method", "Recorded By", "Status"];
+  const rows = expenses.map((e) => [
+    companyExpenseNumber(e.seq), fmtDate(e.date), e.category.name, e.description, e.vendorName || "—",
+    e.branch?.name ?? "Head Office", e.currency, e.amount, e.paymentMethod, e.createdBy?.name ?? "—", e.status,
+  ]);
+  const totals = ["Total", "", "", "", "", "", "", expenses.reduce((a, e) => a + e.amount, 0), "", "", ""];
+  return {
+    slug: "company-expense", title: "Expense Management Report",
+    subtitle: `Head Office & company expenses — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,
+    generatedAt: new Date(), columns, rows, totals, numericCols: [7],
+  };
+}
+
 async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
   const ledger = await getCashLedger({ from: filters.from, to: filters.to, branchId: filters.branchId, supplierId: filters.supplierId });
   const columns = ["Date", "Type", "Description", "In CDF", "Out CDF", "In USD", "Out USD", "Balance CDF", "Balance USD"];
@@ -506,19 +596,13 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
   };
 }
 
+// Delegates to getSuppliersWithBalances (lib/metrics.ts) — the single canonical source for
+// outstanding-balance math — instead of re-deriving purchased-minus-paid inline here.
+// Purchased = balance + paid (algebraically identical to what this used to compute directly).
 async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const suppliers = await prisma.supplier.findMany({
-    where: filters.supplierId ? { id: filters.supplierId } : {},
-    include: { purchases: true, payments: true },
-    orderBy: { name: "asc" },
-  });
+  const balances = (await getSuppliersWithBalances()).filter((b) => !filters.supplierId || b.id === filters.supplierId);
   const columns = ["Supplier", "Company", "Purchases CDF", "Payments CDF", "Outstanding CDF", "Purchases USD", "Payments USD", "Outstanding USD"];
-  const rows = suppliers.map((s) => {
-    let pCdf = 0, pUsd = 0, payCdf = 0, payUsd = 0;
-    for (const p of s.purchases) { if (p.currency === "USD") pUsd += p.totalAmount; else pCdf += p.totalAmount; }
-    for (const p of s.payments.filter((p) => p.status === "approved")) { payUsd += p.amountUsd; payCdf += p.amountCdf; }
-    return [s.name, s.company || "—", pCdf, payCdf, pCdf - payCdf, pUsd, payUsd, pUsd - payUsd];
-  });
+  const rows = balances.map((b) => [b.name, b.company || "—", b.balanceCdf + b.paidCdf, b.paidCdf, b.balanceCdf, b.balanceUsd + b.paidUsd, b.paidUsd, b.balanceUsd]);
   const totals: (string | number)[] = ["Total", ""];
   for (let i = 2; i <= 7; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
   return { slug: "outstanding-balance", title: "Outstanding Balance Report", subtitle: `As of ${fmtDate(new Date())}`, generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7] };
@@ -746,6 +830,47 @@ async function buildBranchStatement(branchId: string, from: Date, to: Date): Pro
   };
 }
 
+// Branch Performance and Missing Reports are only meaningful for a multi-branch, date-ranged
+// view — not when the Daily Report has already narrowed to one branch (which gets its own,
+// richer BranchStatement instead) and not for report types that aren't branch/date shaped
+// (inventory, expense, cash, purchase, payment, goods-received, outstanding-balance).
+function reportShowsMissingReportsPanel(slug: string): boolean {
+  return ["daily", "weekly", "monthly", "annual", "custom", "finance", "branch"].includes(slug);
+}
+function reportShowsBranchPerformance(slug: string): boolean {
+  // "branch"/"profit" already show rank/status in their own main table, but not trend%/
+  // performanceScore/badges — this section is genuinely incremental there, not redundant.
+  return ["daily", "weekly", "monthly", "annual", "custom", "finance", "branch", "profit"].includes(slug);
+}
+
+const BADGE_LABELS: Record<ComparisonBadge, string> = { best: "Best", improved: "Most Improved", attention: "Needs Attention" };
+function badgeLabel(badges: ComparisonBadge[]): string {
+  return badges.map((b) => BADGE_LABELS[b]).join(" · ") || "—";
+}
+
+function buildBranchPerformanceSection(rows: BranchComparisonRow[]): SupplierSection {
+  const columns = ["Rank", "Branch", "Manager", "Revenue CDF", "Revenue USD", "Expenses CDF", "Profit CDF", "Trend %", "Score", "Badges"];
+  const tableRows = rows.map((r) => [r.rank, r.name, r.manager, r.revenueCdf, r.revenueUsd, r.expenseCdf, r.profitCdf, Math.round(r.trendPct * 10) / 10, r.performanceScore, badgeLabel(r.badges)]);
+  const totals: (string | number)[] = ["", "Total", ""];
+  for (const i of [3, 4, 5, 6]) totals.push(tableRows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
+  totals.push("", "", "");
+  return { title: "Branch Performance", columns, rows: tableRows, totals, numericCols: [0, 3, 4, 5, 6, 7, 8] };
+}
+
+// Truncates a branch's list of missing calendar days to a short, readable string rather than
+// dumping every date (a branch missing 60 days shouldn't produce an unreadable cell).
+function formatMissingDates(dates: Date[]): string {
+  const shown = dates.slice(0, 3).map((d) => fmtDate(d));
+  const extra = dates.length - shown.length;
+  return extra > 0 ? `${shown.join(", ")} (+${extra} more)` : shown.join(", ");
+}
+
+function buildMissingReportsSection(status: ReportStatusCounts): SupplierSection {
+  const columns = ["Branch", "Manager", "Missing Reports", "Missing Dates"];
+  const rows = status.missingByBranch.map((b) => [b.branchName, b.manager, b.missingDates.length, formatMissingDates(b.missingDates)]);
+  return { title: "Missing Reports", columns, rows, totals: ["Total", "", status.missingCount, ""], numericCols: [2] };
+}
+
 export async function getReportTable(slug: string, filters: ReportFilters = {}): Promise<ReportTable> {
   let table: ReportTableBase;
   switch (slug) {
@@ -764,10 +889,17 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}):
     case "payment": table = await paymentTable(filters); break;
     case "goods-received": table = await goodsReceivedTable(filters); break;
     case "outstanding-balance": table = await outstandingBalanceTable(filters); break;
+    case "distribution": table = await distributionTable(filters); break;
+    case "company-expense": table = await companyExpenseTable(filters); break;
     default: table = await dailyTable(filters);
   }
   const summaryFilters: ReportFilters = { ...filters, from: table.resolvedFrom ?? filters.from, to: table.resolvedTo ?? filters.to };
-  const [documentNo, reportingPeriod, summary] = [documentNumber(slug), reportingPeriodFromSubtitle(table.subtitle), await getReportSummaryMetrics(summaryFilters)];
+  const [documentNo, reportingPeriod, summary, statusCounts] = await Promise.all([
+    Promise.resolve(documentNumber(slug)),
+    Promise.resolve(reportingPeriodFromSubtitle(table.subtitle)),
+    getReportSummaryMetrics(summaryFilters),
+    summaryFilters.from && summaryFilters.to ? getMissingReportsSummary(summaryFilters.from, summaryFilters.to, filters.branchId) : Promise.resolve(undefined),
+  ]);
   // Every Daily Report export must carry a Supplier Report section — not gated behind any
   // filter, since it documents that same day's supplier activity regardless of what else the
   // report is narrowed to.
@@ -780,6 +912,21 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}):
   const branchStatement = slug === "daily" && filters.branchId && summaryFilters.from && summaryFilters.to
     ? await buildBranchStatement(filters.branchId, summaryFilters.from, summaryFilters.to)
     : undefined;
-  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary, supplierSection, branchStatement };
+
+  const summaryWithCounts: ReportSummary = statusCounts
+    ? { ...summary, approvedReportsCount: statusCounts.approvedCount, pendingReportsCount: statusCounts.pendingCount, missingReportsCount: statusCounts.missingCount, expectedReportsCount: statusCounts.expectedReports }
+    : summary;
+
+  // Both new sections only make sense for a genuine multi-branch, date-ranged comparison — not
+  // when the Daily Report has already narrowed to a single branch (which gets its own richer
+  // BranchStatement instead), and only for report types that are branch/date shaped.
+  const missingReportsPanel = statusCounts && statusCounts.missingCount > 0 && reportShowsMissingReportsPanel(slug) && !branchStatement && !filters.branchId
+    ? buildMissingReportsSection(statusCounts)
+    : undefined;
+  const branchPerformance = reportShowsBranchPerformance(slug) && !branchStatement && !filters.branchId && summaryFilters.from && summaryFilters.to
+    ? buildBranchPerformanceSection(await getBranchComparison(summaryFilters.from, summaryFilters.to))
+    : undefined;
+
+  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary: summaryWithCounts, supplierSection, branchStatement, missingReportsPanel, branchPerformance };
   return applyCurrencyFilter(full, filters.currency);
 }

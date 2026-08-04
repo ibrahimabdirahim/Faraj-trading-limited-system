@@ -20,37 +20,57 @@ export default function UserRowActions({ userId, userName, locked, active, isSel
 
   async function toggleLock() {
     setBusy(true);
-    const reason = locked ? undefined : window.prompt("Reason for locking this account (optional):") ?? "";
-    const res = await setUserLocked(userId, !locked, reason);
-    setBusy(false);
-    if (res.ok) { toast(locked ? "Account unlocked" : "Account locked", userName); router.refresh(); }
+    try {
+      const reason = locked ? undefined : window.prompt("Reason for locking this account (optional):") ?? "";
+      await setUserLocked(userId, !locked, reason);
+      toast(locked ? "Account unlocked" : "Account locked", userName); router.refresh();
+    } catch {
+      toast("Couldn't update account", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function toggleActive() {
     setBusy(true);
-    const res = await setUserActive(userId, !active);
-    setBusy(false);
-    if (res.ok) { toast(active ? "Account deactivated" : "Account activated", userName); router.refresh(); }
-    else toast("Couldn't update account", res.error ?? "");
+    try {
+      const res = await setUserActive(userId, !active);
+      if (res.ok) { toast(active ? "Account deactivated" : "Account activated", userName); router.refresh(); }
+      else toast("Couldn't update account", res.error ?? "");
+    } catch {
+      toast("Couldn't update account", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function doGenerate() {
     setBusy(true);
-    const res = await resetUserPassword(userId);
-    setBusy(false);
-    if (res.ok) { setPasswordStep(null); setRevealPassword(res.tempPassword); }
+    try {
+      const res = await resetUserPassword(userId);
+      setPasswordStep(null); setRevealPassword(res.tempPassword);
+    } catch {
+      toast("Could not generate password", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function doSetSpecific() {
     setError(null);
     if (newPassword !== confirmPassword) { setError("Passwords don't match."); return; }
     setBusy(true);
-    const res = await setUserPassword(userId, newPassword);
-    setBusy(false);
-    if (res.ok) {
-      setPasswordStep(null); setNewPassword(""); setConfirmPassword("");
-      toast("Password set", `${userName}'s password was updated`);
-    } else setError(res.error ?? "Could not set password.");
+    try {
+      const res = await setUserPassword(userId, newPassword);
+      if (res.ok) {
+        setPasswordStep(null); setNewPassword(""); setConfirmPassword("");
+        toast("Password set", `${userName}'s password was updated`);
+      } else setError(res.error ?? "Could not set password.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

@@ -9,8 +9,11 @@ import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, MODUL
 import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
-import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, type ConversionType } from "@/lib/metrics";
-import { fmt } from "@/lib/format";
+import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getAvailableCash, getOverallCashCollected, type ConversionType } from "@/lib/metrics";
+import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
+import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
+import { fmt, money, distributionNumber, companyExpenseNumber } from "@/lib/format";
+import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { revalidatePath } from "next/cache";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
@@ -114,13 +117,15 @@ export async function createDailyReport(input: ReportInput) {
       status: "pending",
       createdById: user.id,
       expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
-      receipts: { create: input.receipts.filter((r) => r.productId && r.quantity).map((r) => ({ branchId: input.branchId, productId: r.productId, quantity: r.quantity, supplier: r.supplier, note: r.note, date })) },
+      receipts: { create: input.receipts.filter((r) => r.productId && r.quantity > 0).map((r) => ({ branchId: input.branchId, productId: r.productId, quantity: r.quantity, supplier: r.supplier, note: r.note, date })) },
     },
     include: { branch: true, receipts: true },
   });
 
-  for (const r of report.receipts) {
-    await prisma.stockMovement.create({ data: { branchId: input.branchId, productId: r.productId, type: "receipt", quantity: r.quantity, toName: report.branch.name, fromName: r.supplier || "Supplier", note: "Received via daily report", date } });
+  if (report.receipts.length > 0) {
+    await prisma.stockMovement.createMany({
+      data: report.receipts.map((r) => ({ branchId: input.branchId, productId: r.productId, type: "receipt", quantity: r.quantity, toName: report.branch.name, fromName: r.supplier || "Supplier", note: "Received via daily report", date })),
+    });
   }
 
   await audit(user.id, "create", "DailyReport", `${report.branch.name} · ${input.date}`, undefined, report.branch.name);
@@ -163,13 +168,15 @@ export async function updateDailyReport(input: UpdateReportInput) {
   if (existing.deletedAt) return { ok: false, error: "This report is in the Trash — restore it first." };
   if (existing.locked) return { ok: false, error: "This report is approved and locked. Unlock it first to make changes." };
 
-  await prisma.expense.deleteMany({ where: { reportId: input.id } });
-  await prisma.dailyReport.update({
-    where: { id: input.id },
-    data: {
-      cashCdf: input.cashCdf || 0, cashUsd: input.cashUsd || 0, note: input.note || "",
-      expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
-    },
+  await prisma.$transaction(async (tx) => {
+    await tx.expense.deleteMany({ where: { reportId: input.id } });
+    await tx.dailyReport.update({
+      where: { id: input.id },
+      data: {
+        cashCdf: input.cashCdf || 0, cashUsd: input.cashUsd || 0, note: input.note || "",
+        expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
+      },
+    });
   });
   await audit(admin.id, "update", "DailyReport", existing.branch.name, undefined, existing.branch.name);
   revalidatePath("/");
@@ -220,6 +227,7 @@ export type ProductInput = { name: string; categoryId?: string; categoryName?: s
 
 export async function createProduct(input: ProductInput) {
   const user = await requirePermission("products", "create");
+  if (!input.name.trim()) return { ok: false, error: "Product name is required." };
   let categoryId = input.categoryId || null;
   if (!categoryId && input.categoryName) {
     const cat = await prisma.category.upsert({ where: { name: input.categoryName }, update: {}, create: { name: input.categoryName } });
@@ -313,6 +321,7 @@ export async function createUser(input: UserInput) {
   const email = input.email.trim().toLowerCase();
   const username = input.username.trim().toLowerCase();
   if (!input.name.trim() || !email || !input.password || !input.roleId) return { ok: false, error: "Name, email, password and role are required." };
+  if (input.password.length < 8) return { ok: false, error: "Password must be at least 8 characters." };
   if (!username) return { ok: false, error: "Username is required." };
   if (username.includes("@")) return { ok: false, error: "Username can't contain \"@\" — that's what the email field is for." };
   const existing = await prisma.user.findUnique({ where: { email } });
@@ -352,13 +361,15 @@ export async function updateUser(input: UserUpdateInput) {
   if (usernameDupe && usernameDupe.id !== input.id) return { ok: false, error: "That username is already taken." };
 
   const allBranches = ADMIN_TIER_ROLE_KEYS.includes(role.key as RoleKey) || input.allBranches;
-  await prisma.userBranch.deleteMany({ where: { userId: input.id } });
-  const u = await prisma.user.update({
-    where: { id: input.id },
-    data: {
-      name: input.name.trim(), email, username, roleId: role.id, active: input.active, allBranches,
-      branches: allBranches ? undefined : { create: input.branchIds.map((branchId) => ({ branchId })) },
-    },
+  const u = await prisma.$transaction(async (tx) => {
+    await tx.userBranch.deleteMany({ where: { userId: input.id } });
+    return tx.user.update({
+      where: { id: input.id },
+      data: {
+        name: input.name.trim(), email, username, roleId: role.id, active: input.active, allBranches,
+        branches: allBranches ? undefined : { create: input.branchIds.map((branchId) => ({ branchId })) },
+      },
+    });
   });
   if (!input.active) await prisma.session.deleteMany({ where: { userId: input.id } });
   await audit(admin.id, "update", "User", `${u.name} (${role.name})`, u.id);
@@ -448,19 +459,17 @@ export async function updateUserPermissions(userId: string, overrides: Permissio
   if (!u) return { ok: false, error: "User not found." };
   const roleDefaults = u.roleRef ? roleDefaultMap(u.roleRef.key as RoleKey) : null;
 
-  for (const o of overrides) {
-    if (!MODULES.includes(o.module) || !ACTIONS.includes(o.action)) continue;
-    const matchesDefault = roleDefaults ? roleDefaults[o.module][o.action] === o.allowed : false;
-    if (matchesDefault) {
-      await prisma.userPermission.deleteMany({ where: { userId, module: o.module, action: o.action } });
-    } else {
-      await prisma.userPermission.upsert({
-        where: { userId_module_action: { userId, module: o.module, action: o.action } },
-        update: { allowed: o.allowed },
-        create: { userId, module: o.module, action: o.action, allowed: o.allowed },
-      });
-    }
-  }
+  // Every (module, action) pair mentioned here either matches the role default (no override
+  // row needed) or needs one — clear exactly those pairs, then recreate only the ones that need
+  // an override, in 2 queries total instead of one per pair (the client always sends the full
+  // module×action grid, so this used to be up to MODULES.length × ACTIONS.length round trips).
+  const valid = overrides.filter((o) => MODULES.includes(o.module) && ACTIONS.includes(o.action));
+  const toUpsert = valid.filter((o) => !(roleDefaults && roleDefaults[o.module][o.action] === o.allowed));
+
+  await prisma.$transaction([
+    prisma.userPermission.deleteMany({ where: { userId, OR: valid.map((o) => ({ module: o.module, action: o.action })) } }),
+    prisma.userPermission.createMany({ data: toUpsert.map((o) => ({ userId, module: o.module, action: o.action, allowed: o.allowed })) }),
+  ]);
   await audit(admin.id, "update", "UserPermission", `${u.name} permissions`, u.id);
   revalidatePath("/users");
   return { ok: true };
@@ -476,8 +485,14 @@ export async function getUserActivity(userId: string) {
 }
 
 export async function getBranchDetail(branchId: string) {
-  await requireUser();
-  return fetchBranchDetail(branchId);
+  await requirePermission("branches", "view");
+  const [detail, pendingDistributions, distributionHistory] = await Promise.all([
+    fetchBranchDetail(branchId),
+    getPendingConfirmationsForBranch(branchId),
+    getDistributions({ branchId }),
+  ]);
+  if (!detail) return null;
+  return { ...detail, pendingDistributions, distributionHistory: distributionHistory.slice(0, 5) };
 }
 
 export async function updateBranchNotes(branchId: string, notes: string) {
@@ -580,8 +595,10 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
     include: { receipts: true },
   });
 
-  for (const r of gr.receipts) {
-    await prisma.stockMovement.create({ data: { branchId: input.branchId, productId: r.productId, type: "receipt", quantity: r.quantity, toName: branch.name, fromName: supplier.name, note: "Received from supplier", date } });
+  if (gr.receipts.length > 0) {
+    await prisma.stockMovement.createMany({
+      data: gr.receipts.map((r) => ({ branchId: input.branchId, productId: r.productId, type: "receipt", quantity: r.quantity, toName: branch.name, fromName: supplier.name, note: "Received from supplier", date })),
+    });
   }
 
   await audit(user.id, "create", "GoodsReceipt", `${supplier.name} → ${branch.name}`, undefined, branch.name);
@@ -596,10 +613,44 @@ export async function deleteGoodsReceipt(id: string, password: string) {
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
   const gr = await prisma.goodsReceipt.findUnique({ where: { id }, include: { supplier: true, branch: true } });
   if (!gr) return { ok: false, error: "Goods receipt not found." };
+  if (gr.locked) return { ok: false, error: "This goods receipt is approved and locked — unapprove it first to delete it." };
   await prisma.goodsReceipt.delete({ where: { id } });
   await audit(user.id, "delete", "GoodsReceipt", `${gr.supplier.name} → ${gr.branch.name}`, undefined, gr.branch.name);
   revalidateSuppliers();
   revalidatePath("/products");
+  revalidatePath("/inventory");
+  return { ok: true };
+}
+
+// Pending -> approved lifecycle for GoodsReceipt (see schema.prisma) — only StockReceipt rows
+// tied to an APPROVED goods receipt count toward warehouse stock available for Product
+// Distribution (see getWarehouseStockMap in lib/distribution.ts). Nothing else about this
+// record's existing behavior changes.
+export async function approveGoodsReceipt(id: string) {
+  const user = await requirePermission("suppliers", "approve");
+  const existing = await prisma.goodsReceipt.findUnique({ where: { id }, include: { supplier: true, branch: true } });
+  if (!existing) return { ok: false, error: "Goods receipt not found." };
+  if (existing.status === "approved") return { ok: false, error: "This goods receipt is already approved." };
+  await prisma.goodsReceipt.update({ where: { id }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
+  await audit(user.id, "approve", "GoodsReceipt", `${existing.supplier.name} → ${existing.branch.name} approved — now counts toward available warehouse stock`, undefined, existing.branch.name);
+  revalidateSuppliers();
+  revalidatePath("/product-distribution");
+  revalidatePath("/inventory");
+  return { ok: true };
+}
+
+// Reverses approveGoodsReceipt — gated by "suppliers:edit" (not "suppliers:approve"), same
+// asymmetry as CurrencyConversion's approve/unapprove: reopening a record for correction is a
+// lower bar than approving one in the first place.
+export async function unapproveGoodsReceipt(id: string) {
+  const user = await requirePermission("suppliers", "edit");
+  const existing = await prisma.goodsReceipt.findUnique({ where: { id }, include: { supplier: true, branch: true } });
+  if (!existing) return { ok: false, error: "Goods receipt not found." };
+  if (existing.status === "pending") return { ok: false, error: "This goods receipt is already pending." };
+  await prisma.goodsReceipt.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null } });
+  await audit(user.id, "unapprove", "GoodsReceipt", `${existing.supplier.name} → ${existing.branch.name} unapproved`, undefined, existing.branch.name);
+  revalidateSuppliers();
+  revalidatePath("/product-distribution");
   revalidatePath("/inventory");
   return { ok: true };
 }
@@ -760,6 +811,17 @@ export async function unapproveSupplierPayment(id: string) {
 export async function getSupplierDetailAction(supplierId: string) {
   await requirePermission("suppliers", "view");
   return getSupplierDetailData(supplierId);
+}
+
+export async function getProductDistributionStatsAction(productId: string) {
+  await requirePermission("products", "view");
+  return getProductDistributionStats(productId);
+}
+
+// Feeds the Daily Report wizard's "Distributed to you — confirm quantities" panel.
+export async function getPendingConfirmationsForBranchAction(branchId: string) {
+  await requirePermission("product-distribution", "view");
+  return getPendingConfirmationsForBranch(branchId);
 }
 
 // ============================================================================
@@ -1170,4 +1232,581 @@ export async function deleteGeneratedReport(id: string, reason?: string) {
   await softDeleteGeneratedReport(id, user.id, reason || "");
   revalidatePath("/reports/history");
   return { ok: true as const };
+}
+
+// ---- Product Distribution (Main Warehouse -> Branches) ----
+
+function revalidateDistribution() {
+  revalidatePath("/");
+  revalidatePath("/product-distribution");
+  revalidatePath("/inventory");
+  revalidatePath("/products");
+  revalidatePath("/reports-daily");
+}
+
+function distributionSnapshot(row: { warehouseBranchId: string; date: Date; note: string; lines: { productId: string; destinationBranchId: string; quantitySent: number }[] }) {
+  return {
+    warehouseBranchId: row.warehouseBranchId,
+    date: row.date.toISOString().slice(0, 10), note: row.note,
+    lines: row.lines.map((l) => ({ productId: l.productId, destinationBranchId: l.destinationBranchId, quantitySent: l.quantitySent })),
+  };
+}
+
+export type DistributionLineInput = { branchId: string; productId: string; quantity: number };
+export type DistributionInput = { warehouseBranchId: string; date: string; note: string; lines: DistributionLineInput[] };
+
+async function validateDistributionInput(input: DistributionInput) {
+  // Merge rows sharing the same (branch, product) pair — the flat multi-branch table can
+  // otherwise produce duplicate rows for the same destination if a user edits carelessly.
+  const merged = new Map<string, DistributionLineInput>();
+  for (const l of input.lines) {
+    if (!l.branchId || !l.productId || l.quantity <= 0) continue;
+    const key = `${l.branchId}:${l.productId}`;
+    const existing = merged.get(key);
+    merged.set(key, existing ? { ...existing, quantity: existing.quantity + l.quantity } : { ...l });
+  }
+  const lines = [...merged.values()];
+  if (!input.warehouseBranchId || lines.length === 0) {
+    return { error: "Warehouse and at least one branch/product/quantity line are required." };
+  }
+  if (lines.some((l) => l.branchId === input.warehouseBranchId)) {
+    return { error: "The warehouse and destination branch must be different." };
+  }
+  const warehouse = await prisma.branch.findUnique({ where: { id: input.warehouseBranchId } });
+  if (!warehouse || warehouse.type !== "warehouse") return { error: "Select a valid warehouse." };
+  const branchIds = [...new Set(lines.map((l) => l.branchId))];
+  const branches = await prisma.branch.findMany({ where: { id: { in: branchIds } } });
+  if (branches.length !== branchIds.length) return { error: "One or more destination branches were not found." };
+  const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
+  return { lines, warehouse, branchNameById, date: new Date(input.date + "T00:00:00") };
+}
+
+// Distinct destination-branch names referenced by a set of lines, alphabetical, capped for
+// display ("Luilu 1, Luilu 2" or "Luilu 1, Luilu 2 +2 more" past 2 branches).
+function branchNameList(names: string[]): string {
+  const distinct = [...new Set(names)].sort((a, b) => a.localeCompare(b));
+  if (distinct.length <= 2) return distinct.join(", ");
+  return `${distinct.slice(0, 2).join(", ")} +${distinct.length - 2} more`;
+}
+
+export async function createDistribution(input: DistributionInput) {
+  const user = await requirePermission("product-distribution", "create");
+  const v = await validateDistributionInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+
+  const d = await prisma.distribution.create({
+    data: {
+      warehouseBranchId: input.warehouseBranchId, date: v.date, note: input.note || "", createdById: user.id,
+      lines: { create: v.lines.map((l) => ({ productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity })) },
+    },
+    include: { lines: true },
+  });
+  const branchNames = branchNameList(v.lines.map((l) => v.branchNameById.get(l.branchId) ?? ""));
+  await auditChange(user.id, "create", "Distribution", `${distributionNumber(d.seq)}: ${v.warehouse.name} → ${branchNames} (draft)`, null, distributionSnapshot(d));
+  revalidateDistribution();
+  return { ok: true, id: d.id };
+}
+
+export async function updateDistribution(input: DistributionInput & { id: string }) {
+  const user = await requirePermission("product-distribution", "edit");
+  const existing = await prisma.distribution.findUnique({ where: { id: input.id }, include: { lines: true } });
+  if (!existing) return { ok: false, error: "Distribution not found." };
+  if (existing.status !== "draft") return { ok: false, error: "Only draft distributions can be edited." };
+
+  const v = await validateDistributionInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+
+  const d = await prisma.$transaction(async (tx) => {
+    await tx.distributionLine.deleteMany({ where: { distributionId: input.id } });
+    return tx.distribution.update({
+      where: { id: input.id },
+      data: {
+        warehouseBranchId: input.warehouseBranchId, date: v.date, note: input.note || "",
+        lines: { create: v.lines.map((l) => ({ productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity })) },
+      },
+      include: { lines: true },
+    });
+  });
+  const branchNames = branchNameList(v.lines.map((l) => v.branchNameById.get(l.branchId) ?? ""));
+  await auditChange(user.id, "update", "Distribution", `${distributionNumber(d.seq)}: ${v.warehouse.name} → ${branchNames}`, distributionSnapshot(existing), distributionSnapshot(d));
+  revalidateDistribution();
+  return { ok: true };
+}
+
+export async function submitDistribution(id: string) {
+  const user = await requirePermission("product-distribution", "edit");
+  const existing = await prisma.distribution.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Distribution not found." };
+  if (existing.status !== "draft") return { ok: false, error: "Only draft distributions can be submitted." };
+  await prisma.distribution.update({ where: { id }, data: { status: "submitted", submittedAt: new Date() } });
+  await audit(user.id, "submit", "Distribution", `${distributionNumber(existing.seq)} submitted for approval`);
+  revalidateDistribution();
+  return { ok: true };
+}
+
+// The real warehouse-stock commitment point — re-validates against CURRENT stock right before
+// approving (stock may have shifted since this distribution was drafted/submitted). This
+// distribution's own lines are correctly excluded from "available" here since they aren't yet
+// approved/completed. On success, notifies whoever is assigned to the destination branch.
+export async function approveDistribution(id: string) {
+  const user = await requirePermission("product-distribution", "approve");
+  const existing = await prisma.distribution.findUnique({ where: { id }, include: { lines: { include: { destinationBranch: true } }, warehouseBranch: true } });
+  if (!existing) return { ok: false, error: "Distribution not found." };
+  if (existing.status !== "submitted") return { ok: false, error: "Only submitted distributions can be approved." };
+
+  // Aggregate needed quantity per product ACROSS every line/branch in this distribution —
+  // two lines requesting the same product for different branches must not each individually
+  // pass against the same un-decremented available figure (getWarehouseStockMap is already
+  // warehouse-scoped, not destination-scoped, so it needs no changes for this to work).
+  const neededByProduct = new Map<string, number>();
+  for (const l of existing.lines) neededByProduct.set(l.productId, (neededByProduct.get(l.productId) ?? 0) + l.quantitySent);
+  const stockMap = await getWarehouseStockMap(existing.warehouseBranchId);
+  for (const [productId, needed] of neededByProduct) {
+    const available = stockMap.get(productId) ?? 0;
+    if (needed > available) {
+      const product = await prisma.product.findUnique({ where: { id: productId } });
+      return { ok: false, error: `Not enough warehouse stock for ${product?.name ?? "a product"} — available: ${available}, needed: ${needed} (combined across all branches in this distribution).` };
+    }
+  }
+
+  const branchNames = branchNameList(existing.lines.map((l) => l.destinationBranch.name));
+  await prisma.distribution.update({ where: { id }, data: { status: "approved", approvedAt: new Date(), approvedById: user.id } });
+  await audit(user.id, "approve", "Distribution", `${distributionNumber(existing.seq)}: ${existing.warehouseBranch.name} → ${branchNames} approved — stock committed`, undefined, branchNames);
+  revalidateDistribution();
+
+  // One recipients query covering every destination branch, then one batched notification
+  // insert — instead of a resolveBranchRecipients + notifyUsers round trip per branch.
+  const branchIds = [...new Set(existing.lines.map((l) => l.destinationBranchId))];
+  const recipientUsers = await prisma.user.findMany({
+    where: { active: true, OR: [{ allBranches: true }, { branches: { some: { branchId: { in: branchIds } } } }] },
+    select: { id: true, allBranches: true, branches: { select: { branchId: true } } },
+  });
+  const notificationRows = branchIds.flatMap((branchId) => {
+    const branchLines = existing.lines.filter((l) => l.destinationBranchId === branchId);
+    const branchName = branchLines[0].destinationBranch.name;
+    const recipients = recipientUsers.filter((u) => u.allBranches || u.branches.some((b) => b.branchId === branchId));
+    return recipients.map((r) => ({
+      userId: r.id, type: "distribution-sent",
+      title: `${distributionNumber(existing.seq)} sent to ${branchName}`,
+      body: `${existing.warehouseBranch.name} has dispatched ${branchLines.length} product${branchLines.length === 1 ? "" : "s"} to your branch — confirm receipt in today's Daily Report.`,
+      href: `/product-distribution/${id}`,
+    }));
+  });
+  if (notificationRows.length > 0) await prisma.notification.createMany({ data: notificationRows });
+  return { ok: true };
+}
+
+export async function cancelDistribution(id: string, reason?: string) {
+  const user = await requirePermission("product-distribution", "edit");
+  const existing = await prisma.distribution.findUnique({ where: { id }, include: { lines: true } });
+  if (!existing) return { ok: false, error: "Distribution not found." };
+  if (!["draft", "submitted", "approved"].includes(existing.status)) return { ok: false, error: "This distribution can no longer be cancelled." };
+  if (existing.lines.some((l) => l.quantityConfirmed !== null)) return { ok: false, error: "This distribution has already been confirmed and can no longer be cancelled." };
+  await prisma.distribution.update({ where: { id }, data: { status: "cancelled", cancelledAt: new Date(), cancelledById: user.id, cancellationReason: reason || "" } });
+  await audit(user.id, "cancel", "Distribution", `${distributionNumber(existing.seq)} cancelled${reason ? ` — ${reason}` : ""}`);
+  revalidateDistribution();
+  return { ok: true };
+}
+
+// Hard delete, mirroring deleteGoodsReceipt's precedent — draft/cancelled distributions never
+// had a live stock effect to preserve for audit reversal.
+export async function deleteDistribution(id: string, password: string) {
+  const user = await requirePermission("product-distribution", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.distribution.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Distribution not found." };
+  if (!["draft", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft or cancelled distributions can be deleted." };
+  await prisma.distribution.delete({ where: { id } });
+  await audit(user.id, "delete", "Distribution", `${distributionNumber(existing.seq)} deleted`);
+  revalidateDistribution();
+  return { ok: true };
+}
+
+export type ConfirmReceiptLineInput = { lineId: string; confirmedQuantity: number; reason?: string };
+
+// The branch-side action — the FIRST time stock actually lands at the branch. Branches confirm
+// independently: this call only ever touches lines belonging to the passed branchId, so one
+// multi-branch Distribution can have some branches confirmed and others still pending at the
+// same time. Writes one StockReceipt per confirmed line (distributionLineId set, never edited
+// again outside this action — see schema.prisma) plus a pair of "transfer" StockMovement rows
+// (one leg at each branch), sets quantityConfirmed/confirmedAt/confirmedById per line, and flips
+// the distribution to "completed" only once EVERY line, across every branch, is confirmed.
+// Callable either by the branch's own Daily Report wizard (the original flow) or, on behalf of
+// any branch, by Super Administrator / General Administrator / IT Admin from the distribution
+// detail page — the admin-tier bypass below is an explicit hard rule (like
+// canManageOpeningBalance elsewhere), not just a side effect of the allBranches flag, so it
+// keeps working even if a specific admin account's allBranches were ever hand-edited off.
+// Always notifies admin-tier users, whether confirmed exactly as sent, partial, or fully rejected.
+export async function confirmDistributionReceipt(distributionId: string, branchId: string, lines: ConfirmReceiptLineInput[]) {
+  const user = await requirePermission("product-distribution", "confirm");
+  const existing = await prisma.distribution.findUnique({
+    where: { id: distributionId },
+    include: { lines: { include: { destinationBranch: true, product: true } }, warehouseBranch: true },
+  });
+  if (!existing) return { ok: false, error: "Distribution not found." };
+  if (existing.status !== "approved") return { ok: false, error: "This distribution is not awaiting confirmation." };
+
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
+  if (!user.allBranches && !isAdminTier) {
+    const membership = await prisma.userBranch.findFirst({ where: { userId: user.id, branchId } });
+    if (!membership) return { ok: false, error: "You are not assigned to this branch." };
+  }
+
+  const branchLines = existing.lines.filter((l) => l.destinationBranchId === branchId);
+  if (branchLines.length === 0) return { ok: false, error: "This distribution has no lines for that branch." };
+  const pendingBranchLines = branchLines.filter((l) => l.quantityConfirmed === null);
+  if (pendingBranchLines.length === 0) return { ok: false, error: "That branch has already confirmed this distribution." };
+
+  const byId = new Map(pendingBranchLines.map((l) => [l.id, l]));
+  if (lines.length !== pendingBranchLines.length) return { ok: false, error: "Every line for that branch must be confirmed (enter 0 to reject a line)." };
+  for (const l of lines) {
+    const line = byId.get(l.lineId);
+    if (!line) return { ok: false, error: "One of these lines doesn't belong to that branch on this distribution." };
+    if (l.confirmedQuantity < 0 || l.confirmedQuantity > line.quantitySent) {
+      return { ok: false, error: `Confirmed quantity must be between 0 and ${line.quantitySent}.` };
+    }
+    if (l.confirmedQuantity !== line.quantitySent && !l.reason?.trim()) {
+      return { ok: false, error: `A reason is required for ${line.product.name} — the confirmed quantity differs from what was sent.` };
+    }
+  }
+
+  const branchName = branchLines[0].destinationBranch.name;
+  const roleLabel = user.roleRef?.name ?? "Unknown role";
+  let hasDiscrepancy = existing.hasDiscrepancy; // preserve a flag a sibling branch may have already raised
+  const now = new Date();
+  let completed = false;
+
+  await prisma.$transaction(async (tx) => {
+    for (const input of lines) {
+      const line = byId.get(input.lineId)!;
+      if (input.confirmedQuantity < line.quantitySent) hasDiscrepancy = true;
+
+      await tx.distributionLine.update({ where: { id: line.id }, data: { quantityConfirmed: input.confirmedQuantity, confirmedAt: now, confirmedById: user.id, note: input.reason?.trim() || "" } });
+
+      if (input.confirmedQuantity > 0) {
+        await tx.stockReceipt.create({
+          data: {
+            branchId, productId: line.productId, quantity: input.confirmedQuantity,
+            supplier: existing.warehouseBranch.name, note: "Confirmed from Product Distribution", date: now,
+            distributionLineId: line.id,
+          },
+        });
+        // A pair of "transfer" movements — one leg per branch — so the Inventory page's
+        // recent-movements feed shows "+" at the destination and "−" at the warehouse.
+        await tx.stockMovement.create({ data: { branchId, productId: line.productId, type: "transfer", quantity: input.confirmedQuantity, fromName: existing.warehouseBranch.name, toName: branchName, note: "Product Distribution confirmed", date: now } });
+        await tx.stockMovement.create({ data: { branchId: existing.warehouseBranchId, productId: line.productId, type: "transfer", quantity: input.confirmedQuantity, fromName: existing.warehouseBranch.name, toName: branchName, note: "Product Distribution confirmed", date: now } });
+      }
+    }
+    // Derived completion — checks ALL lines of the whole distribution (every branch), not just
+    // this branch's, since other branches may confirm independently at other times.
+    const stillPending = await tx.distributionLine.count({ where: { distributionId, quantityConfirmed: null } });
+    completed = stillPending === 0;
+    await tx.distribution.update({ where: { id: distributionId }, data: { hasDiscrepancy, ...(completed ? { status: "completed" } : {}) } });
+  });
+
+  // One audit entry per confirmed product line — Confirmed By/Role/Date/Branch/Distribution
+  // Reference/Product/Quantity Confirmed/Quantity Difference/Reason all in one readable row,
+  // rather than a single whole-distribution summary that can't be filtered per product.
+  for (const input of lines) {
+    const line = byId.get(input.lineId)!;
+    const diff = line.quantitySent - input.confirmedQuantity;
+    await audit(
+      user.id, "confirm", "DistributionLine",
+      `${distributionNumber(existing.seq)}: ${branchName} — ${line.product.name} confirmed ${input.confirmedQuantity}/${line.quantitySent}` +
+      `${diff !== 0 ? ` (short ${diff})` : ""} by ${user.name} (${roleLabel})${input.reason?.trim() ? ` — ${input.reason.trim()}` : ""}`,
+      undefined, branchName,
+    );
+  }
+
+  revalidateDistribution();
+
+  const admins = await resolveAdminTierUserIds();
+  await notifyUsers(admins, {
+    type: hasDiscrepancy ? "distribution-discrepancy" : "distribution-confirmed",
+    title: `${distributionNumber(existing.seq)} ${hasDiscrepancy ? "confirmed with a discrepancy" : "confirmed"} by ${branchName}`,
+    body: `${branchName} has confirmed receipt (by ${user.name}, ${roleLabel})${hasDiscrepancy ? ", but some quantities differ from what was sent." : "."}`,
+    href: `/product-distribution/${distributionId}`,
+  });
+  return { ok: true };
+}
+
+export type StockAdjustmentInput = { branchId: string; productId: string; quantity: number; note: string };
+
+// The documented manual mechanism for reconciling a partial/rejected distribution's un-returned
+// remainder at the warehouse (or any other manual stock correction) — a single signed
+// StockMovement of type "adjustment". See getWarehouseStockMap in lib/distribution.ts.
+export async function createStockAdjustment(input: StockAdjustmentInput) {
+  const user = await requirePermission("inventory", "edit");
+  if (!input.branchId || !input.productId || !input.quantity) return { ok: false, error: "Branch, product, and a non-zero quantity are required." };
+  const [branch, product] = await Promise.all([
+    prisma.branch.findUnique({ where: { id: input.branchId } }),
+    prisma.product.findUnique({ where: { id: input.productId } }),
+  ]);
+  if (!branch || !product) return { ok: false, error: "Branch or product not found." };
+  await prisma.stockMovement.create({
+    data: { branchId: input.branchId, productId: input.productId, type: "adjustment", quantity: input.quantity, fromName: "Manual Adjustment", toName: branch.name, note: input.note || "", date: new Date() },
+  });
+  await audit(user.id, "create", "StockMovement", `Adjustment: ${input.quantity > 0 ? "+" : ""}${input.quantity} ${product.name} at ${branch.name}${input.note ? ` — ${input.note}` : ""}`, undefined, branch.name);
+  revalidatePath("/inventory");
+  revalidatePath("/product-distribution");
+  return { ok: true };
+}
+
+// ---- Notifications (thin wrappers — the Topbar bell is a client component) ----
+
+export async function getNotificationsAction() {
+  const user = await requireUser();
+  const [unread, items] = await Promise.all([getUnreadCount(user.id), getRecentNotifications(user.id)]);
+  return { unread, items };
+}
+
+export async function markNotificationRead(id: string) {
+  const user = await requireUser();
+  await markRead(id, user.id);
+  revalidatePath("/");
+  return { ok: true };
+}
+
+export async function markAllNotificationsRead() {
+  const user = await requireUser();
+  await markAllRead(user.id);
+  revalidatePath("/");
+  return { ok: true };
+}
+
+// ---- Expense Management (Head Office / company expenses, outside the Daily Report) ----
+
+function revalidateExpenseManagement() {
+  revalidatePath("/");
+  revalidatePath("/finance");
+  revalidatePath("/finance/expenses");
+}
+
+function companyExpenseSnapshot(row: { date: Date; categoryId: string; description: string; vendorName: string; branchId: string | null; currency: string; amount: number; paymentMethod: string; notes: string }) {
+  return {
+    date: row.date.toISOString().slice(0, 10), categoryId: row.categoryId, description: row.description,
+    vendorName: row.vendorName, branchId: row.branchId, currency: row.currency, amount: row.amount,
+    paymentMethod: row.paymentMethod, notes: row.notes,
+  };
+}
+
+// ---- Expense Categories ----
+
+export type ExpenseCategoryInput = { name: string; code: string; description: string; icon: string; color: string };
+
+export async function createExpenseCategory(input: ExpenseCategoryInput) {
+  const user = await requirePermission("expense-management", "create");
+  if (!input.name.trim()) return { ok: false, error: "Category name is required." };
+  const existing = await prisma.expenseCategory.findUnique({ where: { name: input.name.trim() } });
+  if (existing) return { ok: false, error: "A category with this name already exists." };
+  const c = await prisma.expenseCategory.create({
+    data: { name: input.name.trim(), code: input.code || null, description: input.description || "", icon: input.icon || null, color: input.color || null, createdById: user.id },
+  });
+  await audit(user.id, "create", "ExpenseCategory", c.name);
+  revalidateExpenseManagement();
+  return { ok: true, id: c.id };
+}
+
+export type ExpenseCategoryUpdateInput = ExpenseCategoryInput & { id: string };
+
+export async function updateExpenseCategory(input: ExpenseCategoryUpdateInput) {
+  const user = await requirePermission("expense-management", "edit");
+  if (!input.name.trim()) return { ok: false, error: "Category name is required." };
+  const duplicate = await prisma.expenseCategory.findFirst({ where: { name: input.name.trim(), NOT: { id: input.id } } });
+  if (duplicate) return { ok: false, error: "Another category already has this name." };
+  const c = await prisma.expenseCategory.update({
+    where: { id: input.id },
+    data: { name: input.name.trim(), code: input.code || null, description: input.description || "", icon: input.icon || null, color: input.color || null, updatedById: user.id, updatedAt: new Date() },
+  });
+  await audit(user.id, "update", "ExpenseCategory", c.name);
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
+export async function archiveExpenseCategory(id: string) {
+  const user = await requirePermission("expense-management", "edit");
+  const c = await prisma.expenseCategory.update({ where: { id }, data: { status: "Inactive", updatedById: user.id, updatedAt: new Date() } });
+  await audit(user.id, "archive", "ExpenseCategory", c.name);
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
+export async function reactivateExpenseCategory(id: string) {
+  const user = await requirePermission("expense-management", "edit");
+  const c = await prisma.expenseCategory.update({ where: { id }, data: { status: "Active", updatedById: user.id, updatedAt: new Date() } });
+  await audit(user.id, "restore", "ExpenseCategory", c.name);
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
+// Hard delete, only when unused (also enforced at the DB level — CompanyExpense.categoryId
+// uses onDelete: Restrict — this app-layer check just gives a clean error message instead of
+// a raw FK-violation error).
+export async function deleteExpenseCategory(id: string, password: string) {
+  const user = await requirePermission("expense-management", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const c = await prisma.expenseCategory.findUnique({ where: { id }, include: { _count: { select: { expenses: true } } } });
+  if (!c) return { ok: false, error: "Category not found." };
+  if (c._count.expenses > 0) return { ok: false, error: `${c.name} has expense history — archive it instead of deleting.` };
+  await prisma.expenseCategory.delete({ where: { id } });
+  await audit(user.id, "delete", "ExpenseCategory", c.name);
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
+// ---- Company Expenses ----
+
+export type CompanyExpenseInput = {
+  date: string; categoryId: string; description: string; vendorName: string; branchId: string;
+  currency: string; amount: number; paymentMethod: string; receiptImage: string; notes: string;
+};
+
+async function validateCompanyExpenseInput(input: CompanyExpenseInput) {
+  if (!input.categoryId) return { error: "Category is required." };
+  if (!input.description.trim()) return { error: "Description is required." };
+  if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
+  if (!input.amount || input.amount <= 0) return { error: "Enter an amount greater than zero." };
+  if (!input.date) return { error: "Date is required." };
+  const category = await prisma.expenseCategory.findUnique({ where: { id: input.categoryId } });
+  if (!category) return { error: "Category not found." };
+  if (category.status !== "Active") return { error: "This category is archived — reactivate it or choose another." };
+  return { date: new Date(input.date + "T00:00:00"), category };
+}
+
+export async function createCompanyExpense(input: CompanyExpenseInput) {
+  const user = await requirePermission("expense-management", "create");
+  const v = await validateCompanyExpenseInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+
+  const e = await prisma.companyExpense.create({
+    data: {
+      date: v.date, categoryId: input.categoryId, description: input.description.trim(), vendorName: input.vendorName || "",
+      branchId: input.branchId || null, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
+      receiptImage: input.receiptImage || null, notes: input.notes || "", createdById: user.id,
+    },
+  });
+  await auditChange(user.id, "create", "CompanyExpense", `${companyExpenseNumber(e.seq)}: ${v.category.name} — ${money(input.amount, input.currency as "CDF" | "USD")} (draft)`, null, companyExpenseSnapshot(e));
+  revalidateExpenseManagement();
+  return { ok: true, id: e.id };
+}
+
+export async function updateCompanyExpense(input: CompanyExpenseInput & { id: string }) {
+  const user = await requirePermission("expense-management", "edit");
+  const existing = await prisma.companyExpense.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Expense not found." };
+  if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected expenses can be edited." };
+  const v = await validateCompanyExpenseInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+
+  const e = await prisma.companyExpense.update({
+    where: { id: input.id },
+    data: {
+      date: v.date, categoryId: input.categoryId, description: input.description.trim(), vendorName: input.vendorName || "",
+      branchId: input.branchId || null, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
+      receiptImage: input.receiptImage || null, notes: input.notes || "",
+      // Editing a rejected expense resets it to draft so it can be corrected and resubmitted —
+      // there's no separate "resubmit" concept, this is the simplest coherent rule.
+      status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
+    },
+  });
+  await auditChange(user.id, "update", "CompanyExpense", `${companyExpenseNumber(e.seq)}: ${v.category.name} — ${money(input.amount, input.currency as "CDF" | "USD")}`, companyExpenseSnapshot(existing), companyExpenseSnapshot(e));
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
+export async function submitCompanyExpense(id: string) {
+  const user = await requirePermission("expense-management", "edit");
+  const existing = await prisma.companyExpense.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Expense not found." };
+  if (existing.status !== "draft") return { ok: false, error: "Only draft expenses can be submitted." };
+  await prisma.companyExpense.update({ where: { id }, data: { status: "submitted", submittedAt: new Date() } });
+  await audit(user.id, "submit", "CompanyExpense", `${companyExpenseNumber(existing.seq)} submitted for approval`);
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
+// The real cash-commitment point — re-validates against CURRENT Available Cash right before
+// approving (mirrors approveDistribution's warehouse-stock re-check). Records before/after
+// Available Cash in the audit detail, per the module's audit requirement.
+export async function approveCompanyExpense(id: string) {
+  const user = await requirePermission("expense-management", "approve");
+  const existing = await prisma.companyExpense.findUnique({ where: { id }, include: { category: true } });
+  if (!existing) return { ok: false, error: "Expense not found." };
+  if (existing.status !== "submitted") return { ok: false, error: "Only submitted expenses can be approved." };
+
+  const cur = existing.currency as "CDF" | "USD";
+  const before = await getAvailableCash(await getOverallCashCollected());
+  const beforeInCurrency = cur === "USD" ? before.usd : before.cdf;
+  if (existing.amount > beforeInCurrency) {
+    return { ok: false, error: `This exceeds Available Cash — ${money(beforeInCurrency, cur)} available, ${money(existing.amount, cur)} requested.` };
+  }
+
+  await prisma.companyExpense.update({ where: { id }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
+  const after = await getAvailableCash(await getOverallCashCollected());
+  const afterInCurrency = cur === "USD" ? after.usd : after.cdf;
+  await audit(user.id, "approve", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — ${money(existing.amount, cur)} deducted · Available Cash ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`);
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
+export async function rejectCompanyExpense(id: string, reason?: string) {
+  const user = await requirePermission("expense-management", "approve");
+  const existing = await prisma.companyExpense.findUnique({ where: { id }, include: { category: true } });
+  if (!existing) return { ok: false, error: "Expense not found." };
+  if (existing.status !== "submitted") return { ok: false, error: "Only submitted expenses can be rejected." };
+  await prisma.companyExpense.update({ where: { id }, data: { status: "rejected", rejectedById: user.id, rejectedAt: new Date(), rejectionReason: reason || "" } });
+  await audit(user.id, "reject", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} rejected${reason ? ` — ${reason}` : ""}`);
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
+// Reverses approveCompanyExpense — gated by "expense-management:edit" (not "approve"), same
+// asymmetry as CurrencyConversion/GoodsReceipt: reopening a record for correction is a lower
+// bar than approving one in the first place. Immediately restores the deducted amount to
+// Available Cash.
+export async function unapproveCompanyExpense(id: string) {
+  const user = await requirePermission("expense-management", "edit");
+  const existing = await prisma.companyExpense.findUnique({ where: { id }, include: { category: true } });
+  if (!existing) return { ok: false, error: "Expense not found." };
+  if (existing.status !== "approved") return { ok: false, error: "Only approved expenses can be unapproved." };
+
+  const cur = existing.currency as "CDF" | "USD";
+  const before = await getAvailableCash(await getOverallCashCollected());
+  const beforeInCurrency = cur === "USD" ? before.usd : before.cdf;
+  await prisma.companyExpense.update({ where: { id }, data: { status: "submitted", approvedById: null, approvedAt: null } });
+  const after = await getAvailableCash(await getOverallCashCollected());
+  const afterInCurrency = cur === "USD" ? after.usd : after.cdf;
+  await audit(user.id, "unapprove", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — ${money(existing.amount, cur)} restored · Available Cash ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`);
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
+export async function cancelCompanyExpense(id: string, reason?: string) {
+  const user = await requirePermission("expense-management", "edit");
+  const existing = await prisma.companyExpense.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Expense not found." };
+  if (!["draft", "submitted"].includes(existing.status)) return { ok: false, error: "Only draft or submitted expenses can be cancelled — unapprove an approved expense first." };
+  await prisma.companyExpense.update({ where: { id }, data: { status: "cancelled", cancelledById: user.id, cancelledAt: new Date(), cancellationReason: reason || "" } });
+  await audit(user.id, "cancel", "CompanyExpense", `${companyExpenseNumber(existing.seq)} cancelled${reason ? ` — ${reason}` : ""}`);
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
+// Hard delete, mirroring deleteDistribution's precedent — draft/rejected/cancelled expenses
+// never had a live Available Cash effect to preserve for audit reversal.
+export async function deleteCompanyExpense(id: string, password: string) {
+  const user = await requirePermission("expense-management", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.companyExpense.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Expense not found." };
+  if (!["draft", "rejected", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft, rejected, or cancelled expenses can be deleted." };
+  await prisma.companyExpense.delete({ where: { id } });
+  await audit(user.id, "delete", "CompanyExpense", `${companyExpenseNumber(existing.seq)} deleted`);
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
+export async function getCompanyExpenseDetailAction(id: string) {
+  await requirePermission("expense-management", "view");
+  return getCompanyExpenseDetailData(id);
 }

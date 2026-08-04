@@ -758,7 +758,20 @@ tbody tr:hover{background:var(--surface-2)}
   padding:16px 18px;font-size:13.5px;line-height:1.6;color:var(--text-2);margin-bottom:22px}
 .report-section-title{font-size:13px;font-weight:700;color:var(--text);margin:0 0 12px;display:flex;align-items:center;gap:7px}
 
-.report-chart-card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px 18px 10px;margin-bottom:22px}
+.report-chart-card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px 18px 10px;margin-bottom:0}
+.report-charts-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px;margin-bottom:22px}
+
+/* Zebra striping for Reports tables only (bringing the print document's existing banding
+   on-screen) — scoped via this class rather than touching the app-wide table rule. */
+.report-table-zebra tbody tr:nth-child(even) td{background:color-mix(in srgb, var(--surface-2) 70%, var(--surface))}
+.report-table-zebra tbody tr:hover td{background:var(--surface-2)}
+
+/* Audit Information label/value grid (Prepared/Approved/Printed By, Printed Date) */
+.report-kv-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 24px;background:var(--surface-2);
+  border:1px solid var(--border);border-radius:10px;padding:14px 18px}
+.report-kv-row{display:flex;justify-content:space-between;gap:12px;font-size:12.5px}
+.report-kv-row span{color:var(--muted)}
+.report-kv-row b{font-weight:700;color:var(--text)}
 
 .report-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
   padding:70px 20px;color:var(--muted);text-align:center}
@@ -771,11 +784,13 @@ tbody tr:hover{background:var(--surface-2)}
 
 @media (max-width:900px){
   .report-preview-meta{grid-template-columns:1fr 1fr}
+  .report-kv-grid{grid-template-columns:1fr}
 }
 @media (max-width:640px){
   .report-preview-body{padding:18px 16px}
   .report-preview-head{flex-direction:column;align-items:flex-start;text-align:left}
   .report-preview-meta{grid-template-columns:1fr}
   .report-toolbar-actions{margin-left:0;width:100%}
+  .report-charts-grid{grid-template-columns:1fr}
 }
 .skel-card{padding:18px}

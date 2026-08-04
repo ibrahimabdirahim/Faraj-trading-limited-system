@@ -14,43 +14,55 @@ datasource db {
 
 // ---- Auth ----
 model User {
-  id           String    @id @default(cuid())
+  id           String     @id @default(cuid())
   name         String
-  email        String    @unique
-  username     String?   @unique
+  email        String     @unique
+  username     String?    @unique
   passwordHash String
-  active       Boolean   @default(true)
-  createdAt    DateTime  @default(now())
+  active       Boolean    @default(true)
+  createdAt    DateTime   @default(now())
   sessions     Session[]
-  auditLogs    AuditLog[]        @relation("AuditActor")
-  targetOfLogs AuditLog[]        @relation("AuditTarget")
+  auditLogs    AuditLog[] @relation("AuditActor")
+  targetOfLogs AuditLog[] @relation("AuditTarget")
 
-  roleId              String
-  roleRef             Role            @relation(fields: [roleId], references: [id])
-  allBranches         Boolean         @default(false)
-  branches            UserBranch[]
-  permissions         UserPermission[]
-  locked              Boolean         @default(false)
-  lockedAt            DateTime?
-  lockReason          String          @default("")
-  failedLoginAttempts Int             @default(0)
-  lastLoginAt         DateTime?
-  loginAttempts       LoginAttempt[]
-  reportsCreated      DailyReport[] @relation("ReportCreatedBy")
-  reportsApproved     DailyReport[] @relation("ReportApprovedBy")
-  reportsDeleted      DailyReport[] @relation("ReportDeletedBy")
-  goodsReceiptsCreated GoodsReceipt[]
-  purchasesCreated     SupplierPurchase[]
-  paymentsCreated      SupplierPayment[]
-  openingBalancesCreated OpeningCashBalance[] @relation("OpeningBalanceCreatedBy")
-  openingBalancesUpdated OpeningCashBalance[] @relation("OpeningBalanceUpdatedBy")
-  productsUpdated        Product[]            @relation("ProductUpdatedBy")
-  currencyConversionsCreated CurrencyConversion[] @relation("ConversionCreatedBy")
-  currencyConversionsUpdated CurrencyConversion[] @relation("ConversionUpdatedBy")
-  currencyConversionsDeleted CurrencyConversion[] @relation("ConversionDeletedBy")
+  roleId                      String
+  roleRef                     Role                 @relation(fields: [roleId], references: [id])
+  allBranches                 Boolean              @default(false)
+  branches                    UserBranch[]
+  permissions                 UserPermission[]
+  locked                      Boolean              @default(false)
+  lockedAt                    DateTime?
+  lockReason                  String               @default("")
+  failedLoginAttempts         Int                  @default(0)
+  lastLoginAt                 DateTime?
+  loginAttempts               LoginAttempt[]
+  reportsCreated              DailyReport[]        @relation("ReportCreatedBy")
+  reportsApproved             DailyReport[]        @relation("ReportApprovedBy")
+  reportsDeleted              DailyReport[]        @relation("ReportDeletedBy")
+  goodsReceiptsCreated        GoodsReceipt[]       @relation("GoodsReceiptCreatedBy")
+  goodsReceiptsApproved       GoodsReceipt[]       @relation("GoodsReceiptApprovedBy")
+  purchasesCreated            SupplierPurchase[]
+  paymentsCreated             SupplierPayment[]
+  openingBalancesCreated      OpeningCashBalance[] @relation("OpeningBalanceCreatedBy")
+  openingBalancesUpdated      OpeningCashBalance[] @relation("OpeningBalanceUpdatedBy")
+  productsUpdated             Product[]            @relation("ProductUpdatedBy")
+  currencyConversionsCreated  CurrencyConversion[] @relation("ConversionCreatedBy")
+  currencyConversionsUpdated  CurrencyConversion[] @relation("ConversionUpdatedBy")
+  currencyConversionsDeleted  CurrencyConversion[] @relation("ConversionDeletedBy")
   currencyConversionsApproved CurrencyConversion[] @relation("ConversionApprovedBy")
-  generatedReports           GeneratedReport[]    @relation("GeneratedReportGeneratedBy")
-  generatedReportsDeleted    GeneratedReport[]    @relation("GeneratedReportDeletedBy")
+  generatedReports            GeneratedReport[]    @relation("GeneratedReportGeneratedBy")
+  generatedReportsDeleted     GeneratedReport[]    @relation("GeneratedReportDeletedBy")
+  distributionsCreated        Distribution[]       @relation("DistributionCreatedBy")
+  distributionsApproved       Distribution[]       @relation("DistributionApprovedBy")
+  distributionsCancelled      Distribution[]       @relation("DistributionCancelledBy")
+  distributionLinesConfirmed  DistributionLine[]   @relation("DistributionLineConfirmedBy")
+  notifications               Notification[]
+  expenseCategoriesCreated    ExpenseCategory[]    @relation("ExpenseCategoryCreatedBy")
+  expenseCategoriesUpdated    ExpenseCategory[]    @relation("ExpenseCategoryUpdatedBy")
+  companyExpensesCreated      CompanyExpense[]     @relation("CompanyExpenseCreatedBy")
+  companyExpensesApproved     CompanyExpense[]     @relation("CompanyExpenseApprovedBy")
+  companyExpensesRejected     CompanyExpense[]     @relation("CompanyExpenseRejectedBy")
+  companyExpensesCancelled    CompanyExpense[]     @relation("CompanyExpenseCancelledBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -73,7 +85,7 @@ model Session {
 model Role {
   id        String   @id @default(cuid())
   key       String   @unique // super_admin | general_admin | branch_manager | accountant | inventory_officer | auditor | viewer
-  name      String   // display label
+  name      String // display label
   isSystem  Boolean  @default(true)
   createdAt DateTime @default(now())
 
@@ -132,14 +144,17 @@ model Branch {
   notes     String   @default("")
   createdAt DateTime @default(now())
 
-  userBranches UserBranch[]
-  prices       BranchPrice[]
-  reports      DailyReport[]
-  receipts     StockReceipt[]
-  valuations   InventoryValuation[]
-  movements    StockMovement[]
-  goodsReceipts GoodsReceipt[]
-  supplierPayments SupplierPayment[]
+  userBranches      UserBranch[]
+  prices            BranchPrice[]
+  reports           DailyReport[]
+  receipts          StockReceipt[]
+  valuations        InventoryValuation[]
+  movements         StockMovement[]
+  goodsReceipts     GoodsReceipt[]
+  supplierPayments  SupplierPayment[]
+  distributionsFrom Distribution[]       @relation("DistributionFromWarehouse")
+  distributionLines DistributionLine[]   @relation("DistributionLineToBranch")
+  companyExpenses   CompanyExpense[]
 }
 
 model Category {
@@ -149,23 +164,24 @@ model Category {
 }
 
 model Product {
-  id         String   @id @default(cuid())
-  name       String
-  categoryId String?
-  category   Category? @relation(fields: [categoryId], references: [id])
-  baseCost   Float     @default(0)
-  currency   String    @default("CDF") // currency of the base cost
-  unit       String    @default("Unit")
-  barcode    String?
-  status     String    @default("Active") // Active | Inactive | Low
-  createdAt  DateTime  @default(now())
+  id          String    @id @default(cuid())
+  name        String
+  categoryId  String?
+  category    Category? @relation(fields: [categoryId], references: [id])
+  baseCost    Float     @default(0)
+  currency    String    @default("CDF") // currency of the base cost
+  unit        String    @default("Unit")
+  barcode     String?
+  status      String    @default("Active") // Active | Inactive | Low
+  createdAt   DateTime  @default(now())
   updatedAt   DateTime?
   updatedById String?
   updatedBy   User?     @relation("ProductUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
 
-  prices    BranchPrice[]
-  receipts  StockReceipt[]
-  movements StockMovement[]
+  prices            BranchPrice[]
+  receipts          StockReceipt[]
+  movements         StockMovement[]
+  distributionLines DistributionLine[]
 }
 
 // Each branch sets its own selling price per product
@@ -183,26 +199,26 @@ model BranchPrice {
 
 // ---- Daily reports (the WhatsApp replacement) ----
 model DailyReport {
-  id        String   @id @default(cuid())
-  branchId  String
-  branch    Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  date      DateTime
-  cashCdf   Float    @default(0)
-  cashUsd   Float    @default(0)
-  status    String   @default("pending") // pending | approved
-  locked    Boolean  @default(false)
-  source    String   @default("WhatsApp")
-  note      String   @default("")
-  createdAt DateTime @default(now())
+  id         String    @id @default(cuid())
+  branchId   String
+  branch     Branch    @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  date       DateTime
+  cashCdf    Float     @default(0)
+  cashUsd    Float     @default(0)
+  status     String    @default("pending") // pending | approved
+  locked     Boolean   @default(false)
+  source     String    @default("WhatsApp")
+  note       String    @default("")
+  createdAt  DateTime  @default(now())
   approvedAt DateTime?
 
-  createdById String?
-  createdBy   User?    @relation("ReportCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdById  String?
+  createdBy    User?     @relation("ReportCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   approvedById String?
-  approvedBy   User?    @relation("ReportApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
-  deletedAt   DateTime?
-  deletedById String?
-  deletedBy   User?     @relation("ReportDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
+  approvedBy   User?     @relation("ReportApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  deletedAt    DateTime?
+  deletedById  String?
+  deletedBy    User?     @relation("ReportDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
 
   receipts StockReceipt[]
   expenses Expense[]
@@ -215,31 +231,40 @@ model DailyReport {
 }
 
 model StockReceipt {
-  id        String   @id @default(cuid())
-  reportId  String?
-  report    DailyReport? @relation(fields: [reportId], references: [id], onDelete: SetNull)
-  goodsReceiptId String?
-  goodsReceipt   GoodsReceipt? @relation(fields: [goodsReceiptId], references: [id], onDelete: SetNull)
-  branchId  String
-  branch    Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  productId String
-  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
-  quantity  Float
-  supplier  String   @default("")
-  note      String   @default("")
-  date      DateTime @default(now())
+  id                 String            @id @default(cuid())
+  reportId           String?
+  report             DailyReport?      @relation(fields: [reportId], references: [id], onDelete: SetNull)
+  goodsReceiptId     String?
+  goodsReceipt       GoodsReceipt?     @relation(fields: [goodsReceiptId], references: [id], onDelete: SetNull)
+  // Set once, at the moment a branch confirms a Distribution line — never updated afterward
+  // (see DistributionLine/confirmDistributionReceipt). This is the permanent record of exactly
+  // what was confirmed against exactly which distribution, independent of the Distribution's own
+  // later-computed status, satisfying "Daily Reports permanently store the linked Distribution
+  // references" without a separate JSON-snapshot mechanism.
+  distributionLineId String?
+  distributionLine   DistributionLine? @relation(fields: [distributionLineId], references: [id], onDelete: SetNull)
+  branchId           String
+  branch             Branch            @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  productId          String
+  product            Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantity           Float
+  supplier           String            @default("")
+  note               String            @default("")
+  date               DateTime          @default(now())
 
   @@index([branchId])
   @@index([reportId])
+  @@index([distributionLineId])
+  @@index([date])
 }
 
 model Expense {
-  id          String   @id @default(cuid())
+  id          String      @id @default(cuid())
   reportId    String
   report      DailyReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
   description String
   amount      Float
-  currency    String   @default("CDF")
+  currency    String      @default("CDF")
   receiptUrl  String?
 
   @@index([reportId])
@@ -247,20 +272,20 @@ model Expense {
 
 // ---- Inventory valuations entered every Friday (weekly) and month-end (monthly) ----
 model InventoryValuation {
-  id          String   @id @default(cuid())
-  branchId    String?
-  branch      Branch?  @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  periodType  String   // weekly | monthly
-  periodEnding DateTime
-  valueCdf    Float    @default(0)
-  valueUsd    Float    @default(0)
+  id             String   @id @default(cuid())
+  branchId       String?
+  branch         Branch?  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  periodType     String // weekly | monthly
+  periodEnding   DateTime
+  valueCdf       Float    @default(0)
+  valueUsd       Float    @default(0)
   // month-end extras
-  cashCdf         Float?  // current cash available
-  cashUsd         Float?
-  warehouseValue  Float?
-  branchValue     Float?
-  remarks     String   @default("")
-  createdAt   DateTime @default(now())
+  cashCdf        Float? // current cash available
+  cashUsd        Float?
+  warehouseValue Float?
+  branchValue    Float?
+  remarks        String   @default("")
+  createdAt      DateTime @default(now())
 
   // Matches exactly how getBranchMetrics/getBranchDetail look this up: latest periodEnding
   // for a given branch + periodType.
@@ -273,12 +298,16 @@ model StockMovement {
   branch    Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
   productId String?
   product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
-  type      String   // receipt | transfer | sale | adjustment
+  type      String // receipt | transfer | sale | adjustment
   quantity  Float
   fromName  String   @default("")
   toName    String   @default("")
   note      String   @default("")
   date      DateTime @default(now())
+
+  @@index([branchId])
+  @@index([productId])
+  @@index([date])
 }
 
 // ---- Suppliers ----
@@ -312,13 +341,193 @@ model GoodsReceipt {
   date        DateTime
   note        String   @default("")
   createdById String?
-  createdBy   User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy   User?    @relation("GoodsReceiptCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt   DateTime @default(now())
 
-  receipts    StockReceipt[]
+  // Pending -> approved lifecycle, same convention as DailyReport/SupplierPayment/
+  // CurrencyConversion — only StockReceipt rows tied to an APPROVED GoodsReceipt count toward
+  // warehouse stock available for Product Distribution (see getWarehouseStockMap in
+  // lib/distribution.ts). Nothing else about this model's existing behavior changes: rows are
+  // still created and still show up in the Inventory "recent movements" feed immediately,
+  // exactly as before.
+  status       String    @default("pending") // pending | approved
+  locked       Boolean   @default(false)
+  approvedAt   DateTime?
+  approvedById String?
+  approvedBy   User?     @relation("GoodsReceiptApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  receipts StockReceipt[]
 
   @@index([supplierId])
   @@index([branchId])
+  @@index([status])
+}
+
+// ---- Product Distribution (Main Warehouse -> Branches) ----
+// Header row for a warehouse-to-many-branches stock transfer — one Distribution Reference can
+// carry lines destined for several different branches (see DistributionLine.destinationBranchId).
+// Lifecycle: draft -> submitted -> approved (admin commits/reserves warehouse stock — counted
+// against getWarehouseStockMap so it can't be double-allocated, but no branch treats it as
+// received yet) -> completed (every line, across every destination branch, has been confirmed —
+// see DistributionLine.quantityConfirmed/confirmedAt and confirmDistributionReceipt in
+// app/actions.ts) | cancelled (only allowed before any line, in any branch, has been confirmed —
+// once goods have physically moved, per line, a distribution is no longer cancellable).
+model Distribution {
+  id                String   @id @default(cuid())
+  // Display reference: distributionNumber(seq) in lib/format.ts, mirrors SupplierPayment.seq.
+  seq               Int      @default(autoincrement())
+  warehouseBranchId String
+  warehouseBranch   Branch   @relation("DistributionFromWarehouse", fields: [warehouseBranchId], references: [id], onDelete: Cascade)
+  date              DateTime
+  status            String   @default("draft") // draft | submitted | approved | completed | cancelled
+  note              String   @default("")
+  // True once any line, in any branch, is confirmed at a lower quantity than sent (partial) or
+  // rejected (0) — surfaced on the list view and used to decide which notification type to send.
+  hasDiscrepancy    Boolean  @default(false)
+
+  createdById String?
+  createdBy   User?    @relation("DistributionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+
+  submittedAt DateTime?
+
+  approvedAt   DateTime?
+  approvedById String?
+  approvedBy   User?     @relation("DistributionApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  cancelledAt        DateTime?
+  cancelledById      String?
+  cancelledBy        User?     @relation("DistributionCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancellationReason String    @default("")
+
+  lines DistributionLine[]
+
+  @@index([status])
+  @@index([warehouseBranchId])
+  @@index([date])
+}
+
+model DistributionLine {
+  id                  String       @id @default(cuid())
+  distributionId      String
+  distribution        Distribution @relation(fields: [distributionId], references: [id], onDelete: Cascade)
+  productId           String
+  product             Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  destinationBranchId String
+  destinationBranch   Branch       @relation("DistributionLineToBranch", fields: [destinationBranchId], references: [id], onDelete: Cascade)
+  quantitySent        Float
+  // Null until this line's destination branch confirms. May be less than quantitySent (partial —
+  // sets the parent Distribution's hasDiscrepancy) or 0 (rejected). The un-confirmed remainder is
+  // NOT automatically returned to warehouse stock — an admin reconciles it manually via a
+  // StockMovement of type "adjustment" (see createStockAdjustment in app/actions.ts).
+  quantityConfirmed   Float?
+  note                String       @default("")
+
+  // Set once, when this line's destination branch confirms receipt
+  // (confirmDistributionReceipt) — branches confirm independently, so this lives per line, not
+  // on the Distribution header. The parent Distribution flips to "completed" only once every
+  // line, across every branch, has a non-null quantityConfirmed.
+  confirmedAt   DateTime?
+  confirmedById String?
+  confirmedBy   User?     @relation("DistributionLineConfirmedBy", fields: [confirmedById], references: [id], onDelete: SetNull)
+
+  // The StockReceipt(s) created at confirmation time — see StockReceipt.distributionLineId.
+  stockReceipts StockReceipt[]
+
+  @@index([distributionId])
+  @@index([productId])
+  @@index([destinationBranchId])
+}
+
+// Persistent, cross-session, per-user notification — the in-app bell in components/layout/
+// Topbar.tsx. Deliberately separate from lib/toast.ts's ephemeral client-side broadcasts (which
+// stay exactly as they are, for immediate action feedback); this is for things a DIFFERENT user
+// needs to learn about later (a branch being sent stock, an admin needing to review a
+// confirmation). No email/push — fetched on load + a short poll, matching this app's fully
+// request-driven style everywhere else.
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String // distribution-sent | distribution-confirmed | distribution-discrepancy
+  title     String
+  body      String    @default("")
+  href      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt])
+  @@index([createdAt])
+}
+
+// ---- Expense Management (Head Office / company expenses, outside the Daily Report) ----
+model ExpenseCategory {
+  id          String    @id @default(cuid())
+  name        String    @unique
+  code        String?
+  description String    @default("")
+  icon        String?
+  color       String?
+  status      String    @default("Active") // Active | Inactive (archive/reactivate toggles this)
+  createdById String?
+  createdBy   User?     @relation("ExpenseCategoryCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime  @default(now())
+  updatedById String?
+  updatedBy   User?     @relation("ExpenseCategoryUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedAt   DateTime?
+
+  expenses CompanyExpense[]
+
+  @@index([status])
+}
+
+// A company-wide expense (rent, salaries, utilities, etc.) that doesn't belong to any one
+// branch's Daily Report. Lifecycle: draft -> submitted -> approved (deducts from Available
+// Cash, see getApprovedCompanyExpensesTotal in lib/metrics.ts) | rejected (editing resets it
+// to draft so it can be corrected and resubmitted) | cancelled (draft/submitted only — an
+// approved expense must be unapproved first, same asymmetry as CurrencyConversion/GoodsReceipt).
+model CompanyExpense {
+  id            String          @id @default(cuid())
+  // Display reference: companyExpenseNumber(seq) in lib/format.ts.
+  seq           Int             @default(autoincrement())
+  date          DateTime
+  categoryId    String
+  // Restrict (not Cascade/SetNull) is deliberate — this is the DB-level guarantee behind
+  // "delete category only if unused" (see deleteExpenseCategory in app/actions.ts).
+  category      ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  description   String
+  vendorName    String          @default("") // free text — deliberately not linked to Supplier (goods-suppliers only)
+  branchId      String?
+  branch        Branch?         @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  // The expense's currency IS the Available Cash bucket it deducts from once approved — no
+  // separate "paid from" field, matching how CDF/USD are never auto-converted elsewhere.
+  currency      String // CDF | USD
+  amount        Float
+  paymentMethod String          @default("Cash") // Cash | Bank | Mobile Money
+  receiptImage  String? // base64 data URL, see lib/image.ts resizeToDataUrl
+  notes         String          @default("")
+
+  status             String    @default("draft") // draft | submitted | approved | rejected | cancelled
+  createdById        String?
+  createdBy          User?     @relation("CompanyExpenseCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt          DateTime  @default(now())
+  submittedAt        DateTime?
+  approvedById       String?
+  approvedBy         User?     @relation("CompanyExpenseApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedAt         DateTime?
+  rejectedById       String?
+  rejectedBy         User?     @relation("CompanyExpenseRejectedBy", fields: [rejectedById], references: [id], onDelete: SetNull)
+  rejectedAt         DateTime?
+  rejectionReason    String    @default("")
+  cancelledById      String?
+  cancelledBy        User?     @relation("CompanyExpenseCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancelledAt        DateTime?
+  cancellationReason String    @default("")
+
+  @@index([status])
+  @@index([categoryId])
+  @@index([branchId])
+  @@index([date])
 }
 
 // The financial/invoice side of buying from a supplier — increases outstanding balance.
@@ -338,37 +547,38 @@ model SupplierPurchase {
   createdAt     DateTime @default(now())
 
   @@index([supplierId])
+  @@index([date])
 }
 
 model SupplierPayment {
-  id              String   @id @default(cuid())
+  id              String    @id @default(cuid())
   // A real, stable, sequential display number ("Payment #1025") — separate from the cuid `id`
   // used everywhere internally, since a position-in-a-sorted-list number would silently shift
   // as payments are added or removed over time, which is wrong for something meant to identify
   // one specific payment permanently.
-  seq             Int      @default(autoincrement())
+  seq             Int       @default(autoincrement())
   supplierId      String
-  supplier        Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  supplier        Supplier  @relation(fields: [supplierId], references: [id], onDelete: Cascade)
   date            DateTime
   // A single payment can settle both currencies at once (e.g. $250 + 650,000 CDF in one
   // transaction) — each is independent and never converted/merged into the other; either can
   // be zero but not both (enforced in createSupplierPayment/updateSupplierPayment).
-  amountUsd       Float    @default(0)
-  amountCdf       Float    @default(0)
-  method          String   @default("Cash") // Cash | Bank Transfer | Mobile Money | Cheque | Other
-  referenceNumber String   @default("")
-  notes           String   @default("")
-  status          String   @default("pending") // pending | approved
-  locked          Boolean  @default(false)
+  amountUsd       Float     @default(0)
+  amountCdf       Float     @default(0)
+  method          String    @default("Cash") // Cash | Bank Transfer | Mobile Money | Cheque | Other
+  referenceNumber String    @default("")
+  notes           String    @default("")
+  status          String    @default("pending") // pending | approved
+  locked          Boolean   @default(false)
   approvedAt      DateTime?
   createdById     String?
-  createdBy       User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy       User?     @relation(fields: [createdById], references: [id], onDelete: SetNull)
   // Which branch this payment is associated with, if any — supplier payments are a company-wide
   // financial transaction by default (unlike goods receipts, which always belong to a branch),
   // so this is optional.
   branchId        String?
-  branch          Branch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
-  createdAt       DateTime @default(now())
+  branch          Branch?   @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  createdAt       DateTime  @default(now())
 
   // getSupplierPaymentsTotal filters on exactly this pair (status always, date for "today").
   @@index([supplierId])
@@ -391,17 +601,17 @@ model Setting {
 // may ever exist" is a business rule, not a structural one — mirrors how report/branch
 // uniqueness is enforced elsewhere in this codebase.
 model OpeningCashBalance {
-  id            String    @id @default(cuid())
-  amountUsd     Float     @default(0)
-  amountCdf     Float     @default(0)
+  id            String   @id @default(cuid())
+  amountUsd     Float    @default(0)
+  amountCdf     Float    @default(0)
   effectiveDate DateTime
-  notes         String    @default("")
+  notes         String   @default("")
   createdById   String?
-  createdBy     User?     @relation("OpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy     User?    @relation("OpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   updatedById   String?
-  updatedBy     User?     @relation("OpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  updatedBy     User?    @relation("OpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 }
 
 // Manual record of a physical currency exchange done outside the system, in either direction
@@ -410,29 +620,29 @@ model OpeningCashBalance {
 // the converted amount to the destination currency in Available Cash, exactly like a real
 // currency exchange. See getCurrencyConversionCashImpact/getAvailableCash in lib/metrics.ts.
 model CurrencyConversion {
-  id              String   @id @default(cuid())
+  id              String    @id @default(cuid())
   date            DateTime
   type            String // "CDF_TO_USD" | "USD_TO_CDF" — which currency is the source, which is the destination
   amount          Float // source amount, in the source currency implied by type
   exchangeRate    Float // always CDF per 1 USD, regardless of direction
   convertedAmount Float // destination amount, in the destination currency implied by type
-  notes           String   @default("")
+  notes           String    @default("")
   createdById     String?
-  createdBy       User?    @relation("ConversionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt       DateTime @default(now())
+  createdBy       User?     @relation("ConversionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime  @default(now())
   updatedById     String?
-  updatedBy       User?    @relation("ConversionUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedBy       User?     @relation("ConversionUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   updatedAt       DateTime?
 
   // Pending -> approved lifecycle, same convention as DailyReport/SupplierPayment — a
   // conversion only affects Available Cash (both currencies — see
   // getCurrencyConversionCashImpact in lib/metrics.ts) once approved. "locked" mirrors
   // DailyReport: an approved conversion can't be edited/deleted until explicitly unapproved first.
-  status       String     @default("pending") // pending | approved
-  locked       Boolean    @default(false)
+  status       String    @default("pending") // pending | approved
+  locked       Boolean   @default(false)
   approvedAt   DateTime?
   approvedById String?
-  approvedBy   User?      @relation("ConversionApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedBy   User?     @relation("ConversionApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
 
   // Soft-delete only. Available Cash is always recomputed live from whichever rows are
   // currently approved and not deleted (see getCurrencyConversionCashImpact in
@@ -453,21 +663,21 @@ model CurrencyConversion {
 }
 
 model AuditLog {
-  id           String   @id @default(cuid())
-  userId       String?
-  user         User?    @relation("AuditActor", fields: [userId], references: [id], onDelete: SetNull)
-  targetUserId String?
-  targetUser   User?    @relation("AuditTarget", fields: [targetUserId], references: [id], onDelete: SetNull)
-  action       String
-  entity       String   @default("")
-  detail       String   @default("")
-  branchName   String?
+  id             String   @id @default(cuid())
+  userId         String?
+  user           User?    @relation("AuditActor", fields: [userId], references: [id], onDelete: SetNull)
+  targetUserId   String?
+  targetUser     User?    @relation("AuditTarget", fields: [targetUserId], references: [id], onDelete: SetNull)
+  action         String
+  entity         String   @default("")
+  detail         String   @default("")
+  branchName     String?
   // Structured before/after snapshots for edit-type actions — JSON-encoded field:value maps,
   // not just the free-text "detail" summary. Null for actions with nothing meaningful to diff
   // (logins, deletes-with-no-remaining-state, etc.) — see auditChange() in app/actions.ts.
   previousValues String?
   newValues      String?
-  createdAt    DateTime @default(now())
+  createdAt      DateTime @default(now())
 
   @@index([createdAt])
   @@index([userId])

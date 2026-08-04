@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import Icon from "@/components/shared/Icon";
+import { toast } from "@/lib/toast";
 import { downloadReport, printReportUrl, shareReport } from "@/lib/reportClient";
 
 // The one Download/Print/Share/Email action row, reused by both the Report Toolbar (right
@@ -13,8 +14,13 @@ export default function ReportExportActions({ slug, id, title, canExport }: { sl
 
   async function handle(kind: "excel" | "pdf" | "csv") {
     setBusy(kind);
-    await downloadReport({ slug, kind, historyId: id, title });
-    setBusy(null);
+    try {
+      await downloadReport({ slug, kind, historyId: id, title });
+    } catch {
+      toast("Could not download report", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(null);
+    }
   }
 
   if (!canExport) {

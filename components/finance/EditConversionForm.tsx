@@ -31,15 +31,20 @@ export default function EditConversionForm({ conversion }: { conversion: Currenc
   async function save() {
     setError(null);
     setSaving(true);
-    const res = await updateCurrencyConversion({
-      id: conversion.id, date, type, amount: parseNum(amount), exchangeRate: parseNum(exchangeRate), convertedAmount: parseNum(convertedAmount), notes,
-    });
-    setSaving(false);
-    if (res.ok) {
-      setOpen(false);
-      toast("Conversion updated", "Still pending approval");
-      router.refresh();
-    } else setError(res.error ?? "Could not save changes.");
+    try {
+      const res = await updateCurrencyConversion({
+        id: conversion.id, date, type, amount: parseNum(amount), exchangeRate: parseNum(exchangeRate), convertedAmount: parseNum(convertedAmount), notes,
+      });
+      if (res.ok) {
+        setOpen(false);
+        toast("Conversion updated", "Still pending approval");
+        router.refresh();
+      } else setError(res.error ?? "Could not save changes.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

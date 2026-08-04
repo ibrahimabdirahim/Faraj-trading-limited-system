@@ -2,10 +2,9 @@ import ExcelJS from "exceljs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, type StatementSection } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, type StatementSection } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
-import { canExportReports } from "@/lib/permissionTypes";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
 import { buildExecutiveSummary } from "@/lib/reportSummaryText";
@@ -121,6 +120,11 @@ function writeKeyStatistics(ws: ExcelJS.Worksheet, cursor: number, table: Report
     ["Net Cash Position", summaryPair(s.netCashPositionCdf, s.netCashPositionUsd)],
     ["Transactions", String(s.transactionCount)],
     ["Branches Included", String(s.branchCount)],
+    ...(s.missingReportsCount !== undefined ? ([
+      ["Approved Reports", String(s.approvedReportsCount ?? 0)],
+      ["Pending Reports", String(s.pendingReportsCount ?? 0)],
+      ["Missing Reports", String(s.missingReportsCount ?? 0)],
+    ] as [string, string][]) : []),
   ];
   for (const [label, value] of rows) {
     ws.getCell(cursor, 1).value = label;
@@ -176,6 +180,23 @@ function writeFinalTotals(ws: ExcelJS.Worksheet, cursor: number, bs: NonNullable
   return cursor;
 }
 
+// Prepared/Approved/Printed By + Printed Date — only what's real (no "Reviewed By"/"Version",
+// neither exists as a workflow concept anywhere in this app). Same vertical label/value list
+// shape as writeKeyStatistics/writeFinalTotals above.
+function writeAuditInfo(ws: ExcelJS.Worksheet, cursor: number, rows: [string, string][]): number {
+  ws.getCell(cursor, 1).value = "Audit Information";
+  ws.getCell(cursor, 1).font = { bold: true, size: 12, color: { argb: argb(DOC_THEME.brandDark) } };
+  cursor += 1;
+  for (const [label, value] of rows) {
+    ws.getCell(cursor, 1).value = label;
+    ws.getCell(cursor, 1).font = { color: { argb: "FF69766F" } };
+    ws.getCell(cursor, 2).value = value;
+    ws.getCell(cursor, 2).font = { bold: true };
+    cursor += 1;
+  }
+  return cursor;
+}
+
 export async function GET(req: Request, { params }: { params: Promise<{ type: string }> }) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
@@ -185,9 +206,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     return NextResponse.json({ error: "You do not have permission to view this report." }, { status: 403 });
   }
   // Hard rule, independent of the permission matrix: only Super Administrator and General
-  // Administrator may download/export reports. See lib/permissionTypes.ts.
-  if (!canExportReports(user.roleRef?.key)) {
-    return NextResponse.json({ error: "Only Super Administrator and General Administrator can export reports." }, { status: 403 });
+  // Administrator may download/export reports — except "company-expense", which is
+  // permission-driven instead (see canAccessReportExport in lib/reports.ts).
+  if (!(await canAccessReportExport(type, user.id, user.roleRef?.key))) {
+    return NextResponse.json({ error: "You do not have permission to export this report." }, { status: 403 });
   }
   const searchParams = new URL(req.url).searchParams;
   const historyId = searchParams.get("historyId");
@@ -201,6 +223,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     Promise.resolve(reportMeta(type)),
   ]);
   const userName = historical ? historical.generatedByName : user.name;
+  const viewerName = user.name;
   const brand = docColor(meta.color);
   const sec = table.supplierSection;
   const bs = table.branchStatement;
@@ -209,7 +232,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   wb.creator = settings.companyName;
   wb.created = new Date();
   const ws = wb.addWorksheet(table.title.slice(0, 31));
-  const colCount = Math.max(table.columns.length, sec?.columns.length ?? 0, bs?.expenses.columns.length ?? 0, bs?.supplierReport.columns.length ?? 0, bs?.conversions.columns.length ?? 0, 3);
+  const colCount = Math.max(table.columns.length, sec?.columns.length ?? 0, table.branchPerformance?.columns.length ?? 0, table.missingReportsPanel?.columns.length ?? 0, bs?.expenses.columns.length ?? 0, bs?.supplierReport.columns.length ?? 0, bs?.conversions.columns.length ?? 0, 3);
 
   // Logo is always saved as a PNG data URL (see components/settings/LogoUpload.tsx's
   // canvas.toDataURL("image/png")) — floats over the title band's top-left corner, same
@@ -246,7 +269,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   subCell.font = { size: 11, color: { argb: "FFFFFFFF" } };
   for (let c = 1; c <= colCount; c++) ws.getCell(2, c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(DOC_THEME.brandDark) } };
 
-  const contactLine = [settings.companyAddress, settings.companyPhone, settings.companyEmail].filter(Boolean).join("  ·  ");
+  const contactLine = [settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join("  ·  ");
   ws.mergeCells(3, 1, 3, colCount);
   ws.getCell(3, 1).value = contactLine || " ";
   ws.getCell(3, 1).font = { size: 9, color: { argb: "FF69766F" } };
@@ -301,13 +324,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     metaCursor = writeFinalTotals(ws, metaCursor, bs);
     metaCursor += 2;
 
-    // 9. Footer — Prepared By/Approved By + signature lines (company name/timestamp are in
-    // the sheet's headerFooter already set above).
-    ws.getCell(metaCursor, 1).value = `Prepared By: ${bs.submittedBy}`;
-    ws.getCell(metaCursor, 1).font = { bold: true };
-    ws.getCell(metaCursor, 3).value = `Approved By: ${bs.approvedBy ?? "Pending"}`;
-    ws.getCell(metaCursor, 3).font = { bold: true };
-    metaCursor += 2;
+    // 9. Footer — Audit Information + signature lines (company name/timestamp are in the
+    // sheet's headerFooter already set above).
+    metaCursor = writeAuditInfo(ws, metaCursor, [
+      ["Prepared By", bs.submittedBy],
+      ["Approved By", bs.approvedBy ?? "Pending"],
+      ["Printed By", viewerName],
+      ["Printed Date", `${fmtDate(new Date())} ${fmtTime(new Date())}`],
+    ]);
+    metaCursor += 1;
     ws.getCell(metaCursor, 1).value = "Manager Signature: ______________________";
     ws.getCell(metaCursor, 1).font = { bold: true };
     metaCursor += 1;
@@ -369,21 +394,28 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     cursor += 1;
   }
 
-  if (sec) {
+  for (const section of [sec, table.branchPerformance, table.missingReportsPanel]) {
+    if (!section) continue;
     cursor += 1;
-    cursor = writeSection(ws, cursor, sec, brand, colCount);
+    cursor = writeSection(ws, cursor, section, brand, colCount);
   }
 
-  // Executive Summary + Key Statistics + Notes always close the document, after the detailed
-  // table and any supplier section.
+  // Executive Summary + Key Statistics + Audit Information + Notes always close the document,
+  // after the detailed table and any supplier/branch-performance/missing-reports sections.
   cursor += 1;
   cursor = writeExecutiveSummary(ws, cursor, table, colCount);
   cursor = writeKeyStatistics(ws, cursor, table);
   cursor += 1;
+  cursor = writeAuditInfo(ws, cursor, [
+    ["Prepared By", userName],
+    ["Printed By", viewerName],
+    ["Printed Date", `${fmtDate(new Date())} ${fmtTime(new Date())}`],
+  ]);
+  cursor += 1;
   cursor = writeNotes(ws, cursor, colCount);
 
   for (let i = 0; i < colCount; i++) {
-    const header = table.columns[i] ?? sec?.columns[i] ?? "";
+    const header = table.columns[i] ?? sec?.columns[i] ?? table.branchPerformance?.columns[i] ?? table.missingReportsPanel?.columns[i] ?? "";
     const widestMain = table.rows.map((r) => String(r[i] ?? "").length);
     const widestSec = sec?.rows.map((r) => String(r[i] ?? "").length) ?? [];
     const widest = Math.max(header.length, 0, ...widestMain, ...widestSec);

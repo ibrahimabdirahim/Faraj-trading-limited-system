@@ -18,13 +18,18 @@ export default function EditBranchForm({ branch }: { branch: { id: string; name:
   async function save() {
     setSaving(true);
     setError(null);
-    const res = await updateBranch({ id: branch.id, ...f });
-    setSaving(false);
-    if (res.ok) {
-      setOpen(false);
-      toast("Branch updated", f.name);
-      router.refresh();
-    } else setError(res.error ?? "Could not update branch.");
+    try {
+      const res = await updateBranch({ id: branch.id, ...f });
+      if (res.ok) {
+        setOpen(false);
+        toast("Branch updated", f.name);
+        router.refresh();
+      } else setError(res.error ?? "Could not update branch.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

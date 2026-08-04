@@ -1,0 +1,99 @@
+import { redirect } from "next/navigation";
+import { getCurrentUser } from "@/lib/session";
+import { getSettings } from "@/lib/settings";
+import { getCompanyExpenseDetail } from "@/lib/expenses";
+import { hasPermission } from "@/lib/permissions";
+import { companyExpenseNumber, fmtDate, fmtTime, money } from "@/lib/format";
+import { DOC_THEME } from "@/lib/docTheme";
+import AutoPrint from "@/components/reports/AutoPrint";
+import AccessDenied from "@/components/shared/AccessDenied";
+
+export const dynamic = "force-dynamic";
+
+const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
+
+export default async function PrintExpensePage({ params }: { params: Promise<{ id: string }> }) {
+  const user = await getCurrentUser();
+  if (!user) redirect("/login");
+  if (!(await hasPermission(user.id, "expense-management", "view"))) {
+    return <div style={{ padding: 40 }}><AccessDenied module="this expense" /></div>;
+  }
+  // Per this module's decision to be permission-driven rather than role-hardcoded (see
+  // lib/reports.ts's export-gate carve-out for "company-expense"), printing here checks the
+  // module's own "export" permission instead of the Reports Center's admin-tier-only rule.
+  if (!(await hasPermission(user.id, "expense-management", "export"))) {
+    return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="Printing requires Expense Management export permission." /></div>;
+  }
+
+  const { id } = await params;
+  const [e, settings] = await Promise.all([getCompanyExpenseDetail(id), getSettings()]);
+  if (!e) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="This expense no longer exists." /></div>;
+
+  const now = new Date();
+
+  return (
+    <div data-theme="light" style={{ maxWidth: 900, margin: "0 auto", padding: "0 0 40px" }}>
+      <style>{`
+        @media print {
+          .no-print { display: none !important; }
+          @page { margin: 16mm 10mm 20mm; }
+          @page { @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8px; color: #69766F; } }
+          body { background: #fff; }
+        }
+        body { background: #f3f5f4; }
+      `}</style>
+      <div className="no-print" style={{ height: 14 }} />
+
+      <div style={{ fontFamily: "var(--sans, system-ui, sans-serif)", color: DOC_THEME.text }}>
+        <div style={{ background: `linear-gradient(135deg, ${DOC_THEME.brand}, ${DOC_THEME.brandDark})`, borderRadius: 10, padding: "18px 22px", display: "flex", alignItems: "center", gap: 16, color: "#fff", marginBottom: 16 }}>
+          {settings.companyLogo ? <img src={settings.companyLogo} alt={settings.companyName} style={{ width: 48, height: 48, objectFit: "contain", background: "#fff", borderRadius: 8, padding: 4 }} /> : null}
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 18, fontWeight: 700 }}>{settings.companyName}</div>
+            <div style={{ fontSize: 11, opacity: 0.9, marginTop: 2 }}>
+              {[settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join("  ·  ")}
+            </div>
+          </div>
+          <div style={{ textAlign: "right", fontSize: 11, opacity: 0.95 }}>
+            <div style={{ fontSize: 14, fontWeight: 700 }}>Expense Voucher</div>
+            <div style={{ marginTop: 3 }}>No: {companyExpenseNumber(e.seq)}</div>
+            <div>Date: {fmtDate(e.date)}</div>
+            <div>Status: {STATUS_LABEL[e.status] ?? e.status}</div>
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: "10px 18px", background: DOC_THEME.bandFill, border: `1px solid ${DOC_THEME.border}`, borderRadius: 10, padding: "14px 18px", marginBottom: 16 }}>
+          <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Category</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{e.categoryName}</div></div>
+          <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Vendor</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{e.vendorName || "—"}</div></div>
+          <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Branch</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{e.branchName || "Head Office"}</div></div>
+          <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Amount</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{money(e.amount, e.currency as "CDF" | "USD")}</div></div>
+          <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Payment Method</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{e.paymentMethod}</div></div>
+          <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Recorded By</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{e.createdByName}</div></div>
+        </div>
+
+        <div style={{ fontSize: 12 }}><b>Description: </b>{e.description}</div>
+        {e.notes && <div style={{ marginTop: 10, fontSize: 12 }}><b>Notes: </b>{e.notes}</div>}
+        {e.approvedByName && <div style={{ marginTop: 10, fontSize: 12 }}><b>Approved By: </b>{e.approvedByName}{e.approvedAt ? ` · ${fmtDate(e.approvedAt)}` : ""}</div>}
+
+        <div style={{ display: "flex", gap: 40, marginTop: 30, flexWrap: "wrap" }}>
+          <div style={{ flex: 1 }}>
+            <div style={{ borderBottom: `1px solid ${DOC_THEME.text}`, height: 40 }} />
+            <div style={{ fontSize: 11.5, fontWeight: 650, marginTop: 6 }}>Prepared By</div>
+            <div style={{ fontSize: 10, color: DOC_THEME.muted, marginTop: 10 }}>Date: ______________________</div>
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ borderBottom: `1px solid ${DOC_THEME.text}`, height: 40 }} />
+            <div style={{ fontSize: 11.5, fontWeight: 650, marginTop: 6 }}>Approved By</div>
+            <div style={{ fontSize: 10, color: DOC_THEME.muted, marginTop: 10 }}>Date: ______________________</div>
+          </div>
+        </div>
+
+        <div style={{ marginTop: 20, paddingTop: 8, borderTop: `1px solid ${DOC_THEME.border}`, fontSize: 10.5, color: DOC_THEME.muted, display: "flex", justifyContent: "space-between" }}>
+          <span>Generated by Faraj OS · {settings.companyName} · Confidential — for internal business use only</span>
+          <span>{fmtDate(now)} {fmtTime(now)}</span>
+        </div>
+      </div>
+
+      <AutoPrint />
+    </div>
+  );
+}

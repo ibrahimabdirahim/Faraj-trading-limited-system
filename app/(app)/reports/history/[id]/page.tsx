@@ -31,7 +31,7 @@ export default async function ViewGeneratedReportPage({ params }: { params: Prom
 
   const settings = await getSettings();
   const meta = reportMeta(slug);
-  const data = { table: historical.table, settings, meta, userName: historical.generatedByName };
+  const data = { table: historical.table, settings, meta, userName: historical.generatedByName, viewerName: user.name };
 
   return (
     <>

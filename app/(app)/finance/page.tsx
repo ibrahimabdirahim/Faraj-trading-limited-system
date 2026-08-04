@@ -1,8 +1,11 @@
+import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { startOfToday, addDays, getOpeningCashBalance, getOverallCashCollected, getAvailableCash, getCurrencyConversionHistory } from "@/lib/metrics";
+import { getExpenseManagementDashboardSummary } from "@/lib/expenses";
 import { checkPageAccess, canManageOpeningBalance, hasPermission } from "@/lib/permissions";
 import { compact, fmt, fmtDate } from "@/lib/format";
 import { AreaChart } from "@/components/shared/ChartPrimitives";
+import Icon from "@/components/shared/Icon";
 import ToastButton from "@/components/shared/ToastButton";
 import AccessDenied from "@/components/shared/AccessDenied";
 import OpeningBalanceForm from "@/components/finance/OpeningBalanceForm";
@@ -61,14 +64,17 @@ export default async function FinancePage() {
 
   // Opening Cash Balance + the Available Cash figures it feeds into (see lib/metrics.ts —
   // never counted toward Cash Collected Today / Total Cash Collected / Daily Reports above).
-  const [opening, overallCash, conversions] = await Promise.all([getOpeningCashBalance(), getOverallCashCollected(), getCurrencyConversionHistory()]);
+  const [opening, overallCash, conversions, expenseSummary] = await Promise.all([getOpeningCashBalance(), getOverallCashCollected(), getCurrencyConversionHistory(), getExpenseManagementDashboardSummary()]);
   const availableCash = await getAvailableCash(overallCash);
 
   return (
     <>
       <div className="page-head">
         <div><div className="page-title">Finance</div><div className="page-sub">Cash collection · profit &amp; loss · daily, weekly and monthly summaries</div></div>
-        <div className="head-actions"><ToastButton title="Export financials" message="Excel or PDF" label="Export" icon="download" /></div>
+        <div className="head-actions">
+          <Link href="/finance/expenses" className="btn"><Icon name="coins" className="ico" size={15} />Expense Management</Link>
+          <ToastButton title="Export financials" message="Excel or PDF" label="Export" icon="download" />
+        </div>
       </div>
 
       <div className="card" style={{ padding: 18, marginBottom: 16 }}>
@@ -113,6 +119,7 @@ export default async function FinancePage() {
         <MiniStat label="Expenses today" value={compact(todayExp) + " CDF"} color="var(--warn)" delta="recorded" />
         <MiniStat label="Net profit today" value={compact(todayRev - todayExp) + " CDF"} color="var(--brand)" delta="cash − expenses" />
         <MiniStat label="This month" value={compact(tm.rev) + " CDF"} color="var(--cdf)" delta={`${thisMonth.length} report(s)`} />
+        <MiniStat label="Company expenses (month)" value={compact(expenseSummary.monthCdf) + " CDF"} color="var(--crit)" delta={expenseSummary.pendingApprovalCount > 0 ? `${expenseSummary.pendingApprovalCount} awaiting approval` : "nothing pending"} />
       </div>
 
       <div className="grid" style={{ gridTemplateColumns: "1.6fr 1fr", gap: 16 }}>

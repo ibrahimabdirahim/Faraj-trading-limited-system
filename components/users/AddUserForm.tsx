@@ -26,16 +26,21 @@ export default function AddUserForm({ branches, roles }: { branches: { id: strin
   async function save() {
     setSaving(true);
     setError(null);
-    const res = await createUser({ name: f.name, email: f.email, username: f.username, password: f.password, roleId: f.roleId, branchIds: assignment.branchIds, allBranches: assignment.mode === "all" });
-    setSaving(false);
-    if (res.ok) {
-      setOpen(false);
-      setF({ name: "", email: "", username: "", password: "", roleId: defaultRoleId });
-      setUsernameTouched(false);
-      setAssignment({ mode: "one", branchIds: branches[0] ? [branches[0].id] : [] });
-      toast("Login created", `${f.name} can now sign in`);
-      router.refresh();
-    } else setError(res.error ?? "Could not create login.");
+    try {
+      const res = await createUser({ name: f.name, email: f.email, username: f.username, password: f.password, roleId: f.roleId, branchIds: assignment.branchIds, allBranches: assignment.mode === "all" });
+      if (res.ok) {
+        setOpen(false);
+        setF({ name: "", email: "", username: "", password: "", roleId: defaultRoleId });
+        setUsernameTouched(false);
+        setAssignment({ mode: "one", branchIds: branches[0] ? [branches[0].id] : [] });
+        toast("Login created", `${f.name} can now sign in`);
+        router.refresh();
+      } else setError(res.error ?? "Could not create login.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

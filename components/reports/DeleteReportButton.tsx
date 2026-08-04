@@ -15,13 +15,18 @@ export default function DeleteReportButton({ id, title }: { id: string; title: s
   async function doDelete() {
     setBusy(true);
     setError(null);
-    const res = await deleteGeneratedReport(id, reason);
-    setBusy(false);
-    if (res.ok) {
-      setConfirmOpen(false);
-      toast("Report deleted", `${title} removed from Report History`);
-      router.refresh();
-    } else setError(res.error ?? "Could not delete this report.");
+    try {
+      const res = await deleteGeneratedReport(id, reason);
+      if (res.ok) {
+        setConfirmOpen(false);
+        toast("Report deleted", `${title} removed from Report History`);
+        router.refresh();
+      } else setError(res.error ?? "Could not delete this report.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

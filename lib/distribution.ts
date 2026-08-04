@@ -1,0 +1,275 @@
+// Product Distribution — Main Warehouse -> Branches. Mirrors lib/metrics.ts's "Cash Calculation
+// Service" style: everything here is computed live from StockReceipt/StockMovement/
+// DistributionLine rows — no stock-on-hand field is ever stored, matching this app's
+// "compute, don't store" philosophy used everywhere else (Available Cash, Outstanding Supplier
+// Balance, etc.).
+import { cache } from "react";
+import { prisma } from "./db";
+import { startOfToday, addDays } from "./metrics";
+
+export async function getWarehouseBranches(): Promise<{ id: string; name: string }[]> {
+  return prisma.branch.findMany({ where: { type: "warehouse", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } });
+}
+
+// Available warehouse stock per product = approved-goods-receipt StockReceipt sums (only
+// StockReceipt rows tied to a GoodsReceipt whose status is "approved" count — see the
+// GoodsReceipt approval workflow) + any StockReceipt rows not tied to a GoodsReceipt at all
+// (e.g. entered directly via a Daily Report's Stock In step) - committed-but-not-yet-confirmed
+// Distribution quantities (status "approved" or "completed" — completed still counts here since
+// that stock has physically left the warehouse) + manual StockMovement "adjustment" entries
+// (signed, see createStockAdjustment in app/actions.ts).
+export async function getWarehouseStockMap(warehouseBranchId: string): Promise<Map<string, number>> {
+  const [approvedReceipts, directReceipts, committed, adjustments] = await Promise.all([
+    prisma.stockReceipt.groupBy({
+      by: ["productId"],
+      where: { branchId: warehouseBranchId, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } },
+      _sum: { quantity: true },
+    }),
+    prisma.stockReceipt.groupBy({
+      by: ["productId"],
+      where: { branchId: warehouseBranchId, goodsReceiptId: null },
+      _sum: { quantity: true },
+    }),
+    prisma.distributionLine.groupBy({
+      by: ["productId"],
+      where: { distribution: { warehouseBranchId, status: { in: ["approved", "completed"] } } },
+      _sum: { quantitySent: true },
+    }),
+    prisma.stockMovement.groupBy({
+      by: ["productId"],
+      where: { branchId: warehouseBranchId, type: "adjustment" },
+      _sum: { quantity: true },
+    }),
+  ]);
+
+  const map = new Map<string, number>();
+  const add = (productId: string | null, qty: number | null | undefined) => {
+    if (!productId || !qty) return;
+    map.set(productId, (map.get(productId) ?? 0) + qty);
+  };
+  for (const r of approvedReceipts) add(r.productId, r._sum.quantity);
+  for (const r of directReceipts) add(r.productId, r._sum.quantity);
+  for (const r of committed) add(r.productId, r._sum.quantitySent ? -r._sum.quantitySent : 0);
+  for (const r of adjustments) add(r.productId, r._sum.quantity);
+  return map;
+}
+
+export type WarehouseStockRow = { productId: string; productName: string; unit: string; available: number };
+
+// The above joined with Product — powers the create-distribution form's "available: N" hint
+// per line and the Inventory page's per-warehouse breakdown.
+export async function getWarehouseStockRows(warehouseBranchId: string): Promise<WarehouseStockRow[]> {
+  const [stockMap, products] = await Promise.all([
+    getWarehouseStockMap(warehouseBranchId),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
+  ]);
+  return products.map((p) => ({ productId: p.id, productName: p.name, unit: p.unit, available: stockMap.get(p.id) ?? 0 }));
+}
+
+export type DistributionListRow = {
+  id: string; seq: number; date: Date;
+  warehouseBranchId: string; warehouseName: string; branchIds: string[]; branchNames: string[];
+  status: string; hasDiscrepancy: boolean; note: string;
+  lineCount: number; totalQtySent: number; createdByName: string;
+  lines: { productId: string; branchId: string; quantitySent: number }[];
+};
+
+export async function getDistributions(filters: { status?: string; branchId?: string; from?: Date; to?: Date } = {}): Promise<DistributionListRow[]> {
+  const rows = await prisma.distribution.findMany({
+    where: {
+      ...(filters.status ? { status: filters.status } : {}),
+      ...(filters.branchId ? { OR: [{ warehouseBranchId: filters.branchId }, { lines: { some: { destinationBranchId: filters.branchId } } }] } : {}),
+      ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
+    },
+    include: { warehouseBranch: true, createdBy: true, lines: { include: { destinationBranch: true } } },
+    orderBy: { date: "desc" },
+  });
+  return rows.map((d) => {
+    const branchById = new Map(d.lines.map((l) => [l.destinationBranchId, l.destinationBranch.name]));
+    const branchIds = [...branchById.keys()];
+    return {
+      id: d.id, seq: d.seq, date: d.date,
+      warehouseBranchId: d.warehouseBranchId, warehouseName: d.warehouseBranch.name,
+      branchIds, branchNames: branchIds.map((id) => branchById.get(id)!).sort((a, b) => a.localeCompare(b)),
+      status: d.status, hasDiscrepancy: d.hasDiscrepancy, note: d.note, lineCount: d.lines.length,
+      totalQtySent: d.lines.reduce((a, l) => a + l.quantitySent, 0), createdByName: d.createdBy?.name ?? "—",
+      lines: d.lines.map((l) => ({ productId: l.productId, branchId: l.destinationBranchId, quantitySent: l.quantitySent })),
+    };
+  });
+}
+
+export type DistributionDetail = {
+  id: string; seq: number; date: Date; status: string; note: string; hasDiscrepancy: boolean;
+  warehouse: { id: string; name: string };
+  totalBranches: number; totalProducts: number; totalQtySent: number;
+  lines: { id: string; productId: string; productName: string; unit: string; branchId: string; branchName: string; quantitySent: number; quantityConfirmed: number | null; confirmedByName: string | null; confirmedAt: Date | null; note: string }[];
+  branchBreakdown: { branchId: string; branchName: string; lineCount: number; totalQtySent: number; totalQtyConfirmed: number; allConfirmed: boolean; confirmedByName: string | null; confirmedAt: Date | null }[];
+  createdByName: string; createdAt: Date;
+  submittedAt: Date | null;
+  approvedByName: string | null; approvedAt: Date | null;
+  cancelledByName: string | null; cancelledAt: Date | null; cancellationReason: string;
+};
+
+export async function getDistributionDetail(id: string): Promise<DistributionDetail | null> {
+  const d = await prisma.distribution.findUnique({
+    where: { id },
+    include: {
+      warehouseBranch: true, createdBy: true, approvedBy: true, cancelledBy: true,
+      lines: { include: { product: true, destinationBranch: true, confirmedBy: true } },
+    },
+  });
+  if (!d) return null;
+
+  const byBranch = new Map<string, typeof d.lines>();
+  for (const l of d.lines) {
+    const arr = byBranch.get(l.destinationBranchId) ?? [];
+    arr.push(l);
+    byBranch.set(l.destinationBranchId, arr);
+  }
+  const branchBreakdown = [...byBranch.entries()].map(([branchId, branchLines]) => {
+    const allConfirmed = branchLines.every((l) => l.quantityConfirmed !== null);
+    const latestConfirmed = branchLines
+      .filter((l) => l.confirmedAt)
+      .sort((a, b) => (b.confirmedAt as Date).getTime() - (a.confirmedAt as Date).getTime())[0];
+    return {
+      branchId, branchName: branchLines[0].destinationBranch.name, lineCount: branchLines.length,
+      totalQtySent: branchLines.reduce((a, l) => a + l.quantitySent, 0),
+      totalQtyConfirmed: branchLines.reduce((a, l) => a + (l.quantityConfirmed ?? 0), 0),
+      allConfirmed, confirmedByName: latestConfirmed?.confirmedBy?.name ?? null, confirmedAt: latestConfirmed?.confirmedAt ?? null,
+    };
+  }).sort((a, b) => a.branchName.localeCompare(b.branchName));
+
+  return {
+    id: d.id, seq: d.seq, date: d.date, status: d.status, note: d.note, hasDiscrepancy: d.hasDiscrepancy,
+    warehouse: { id: d.warehouseBranch.id, name: d.warehouseBranch.name },
+    totalBranches: byBranch.size, totalProducts: new Set(d.lines.map((l) => l.productId)).size,
+    totalQtySent: d.lines.reduce((a, l) => a + l.quantitySent, 0),
+    lines: d.lines.map((l) => ({
+      id: l.id, productId: l.productId, productName: l.product.name, unit: l.product.unit,
+      branchId: l.destinationBranchId, branchName: l.destinationBranch.name,
+      quantitySent: l.quantitySent, quantityConfirmed: l.quantityConfirmed,
+      confirmedByName: l.confirmedBy?.name ?? null, confirmedAt: l.confirmedAt, note: l.note,
+    })),
+    branchBreakdown,
+    createdByName: d.createdBy?.name ?? "—", createdAt: d.createdAt,
+    submittedAt: d.submittedAt,
+    approvedByName: d.approvedBy?.name ?? null, approvedAt: d.approvedAt,
+    cancelledByName: d.cancelledBy?.name ?? null, cancelledAt: d.cancelledAt, cancellationReason: d.cancellationReason,
+  };
+}
+
+export type PendingConfirmation = {
+  distributionId: string; seq: number; date: Date; warehouseName: string; note: string;
+  lines: { lineId: string; productId: string; productName: string; unit: string; quantitySent: number }[];
+};
+
+// Distributions the warehouse has already committed stock to and dispatched (status
+// "approved") with at least one still-unconfirmed line for THIS branch — feeds both the Daily
+// Report wizard's confirm panel and the Branch drawer's "Pending Confirmations" figure. Filters
+// both at the query level and on the returned `lines`, so a branch only ever sees (and can only
+// ever submit confirmations for) its own lines, never another branch's within the same
+// multi-branch Distribution.
+export async function getPendingConfirmationsForBranch(branchId: string): Promise<PendingConfirmation[]> {
+  const rows = await prisma.distribution.findMany({
+    where: { status: "approved", lines: { some: { destinationBranchId: branchId, quantityConfirmed: null } } },
+    include: { warehouseBranch: true, lines: { where: { destinationBranchId: branchId, quantityConfirmed: null }, include: { product: true } } },
+    orderBy: { date: "asc" },
+  });
+  return rows.map((d) => ({
+    distributionId: d.id, seq: d.seq, date: d.date, warehouseName: d.warehouseBranch.name, note: d.note,
+    lines: d.lines.map((l) => ({ lineId: l.id, productId: l.productId, productName: l.product.name, unit: l.product.unit, quantitySent: l.quantitySent })),
+  }));
+}
+
+export type ProductDistributionStats = {
+  warehouseBreakdown: { branchId: string; branchName: string; available: number }[];
+  totalWarehouseQty: number;
+  totalDistributedQty: number; // sum quantitySent, status in [approved, completed]
+  totalReceivedByBranchesQty: number; // sum quantityConfirmed, status = completed
+  branchReceivedBreakdown: { branchId: string; branchName: string; confirmedQty: number }[];
+  // Lifetime cumulative sum of every StockReceipt ever recorded for this product at each branch
+  // (from any source — daily report, goods receipt, or distribution confirm). There is no
+  // sell-through/depletion mechanism anywhere in this app (StockMovement's "sale" type is
+  // declared in the schema comment but no row of that type has ever been created), so this is a
+  // cumulative-received figure, not a live "net of sales" on-hand figure.
+  currentBranchStock: { branchId: string; branchName: string; stockQty: number }[];
+  distributionHistory: { id: string; seq: number; date: Date; destinationBranchName: string; quantitySent: number; quantityConfirmed: number | null; status: string }[];
+  totalMovements: number;
+};
+
+export async function getProductDistributionStats(productId: string): Promise<ProductDistributionStats> {
+  const warehouses = await getWarehouseBranches();
+  const warehouseMaps = await Promise.all(warehouses.map((w) => getWarehouseStockMap(w.id)));
+  const warehouseBreakdown = warehouses.map((w, i) => ({ branchId: w.id, branchName: w.name, available: warehouseMaps[i].get(productId) ?? 0 }));
+  const totalWarehouseQty = warehouseBreakdown.reduce((a, w) => a + w.available, 0);
+
+  const [distributedAgg, lines, branchStockRows, movementCount, branches] = await Promise.all([
+    prisma.distributionLine.aggregate({ where: { productId, distribution: { status: { in: ["approved", "completed"] } } }, _sum: { quantitySent: true } }),
+    prisma.distributionLine.findMany({
+      where: { productId },
+      include: { distribution: true, destinationBranch: true },
+      orderBy: { distribution: { date: "desc" } },
+    }),
+    prisma.stockReceipt.groupBy({ by: ["branchId"], where: { productId }, _sum: { quantity: true } }),
+    prisma.stockMovement.count({ where: { productId } }),
+    prisma.branch.findMany({ select: { id: true, name: true } }),
+  ]);
+
+  const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
+
+  // A line's own quantityConfirmed is the authoritative "this branch received it" signal —
+  // independent of the header's rollup status, since a sibling branch in the same multi-branch
+  // Distribution may still be pending (keeping the header at "approved").
+  const confirmedLines = lines.filter((l) => l.quantityConfirmed != null);
+  const totalReceivedByBranchesQty = confirmedLines.reduce((a, l) => a + (l.quantityConfirmed ?? 0), 0);
+
+  const receivedByBranch = new Map<string, number>();
+  for (const l of confirmedLines) {
+    const key = l.destinationBranchId;
+    receivedByBranch.set(key, (receivedByBranch.get(key) ?? 0) + (l.quantityConfirmed ?? 0));
+  }
+  const branchReceivedBreakdown = [...receivedByBranch.entries()].map(([branchId, confirmedQty]) => ({ branchId, branchName: branchNameById.get(branchId) ?? "—", confirmedQty }));
+
+  const currentBranchStock = branchStockRows.map((r) => ({ branchId: r.branchId, branchName: branchNameById.get(r.branchId) ?? "—", stockQty: r._sum.quantity ?? 0 }));
+
+  const distributionHistory = lines.map((l) => ({
+    id: l.distribution.id, seq: l.distribution.seq, date: l.distribution.date,
+    destinationBranchName: l.destinationBranch.name,
+    quantitySent: l.quantitySent, quantityConfirmed: l.quantityConfirmed, status: l.distribution.status,
+  }));
+
+  return {
+    warehouseBreakdown, totalWarehouseQty,
+    totalDistributedQty: distributedAgg._sum.quantitySent ?? 0,
+    totalReceivedByBranchesQty,
+    branchReceivedBreakdown,
+    currentBranchStock,
+    distributionHistory,
+    totalMovements: movementCount,
+  };
+}
+
+export type DistributionDashboardSummary = {
+  distributedTodayQty: number; receivedTodayQty: number; pendingConfirmationsCount: number; warehouseStockTotal: number;
+};
+
+// Today-only, matching the dashboard's other "today" metrics (see getDashboard in lib/metrics.ts)
+// — historical rollups belong in Reports, not the Dashboard.
+export const getDistributionDashboardSummary = cache(async (): Promise<DistributionDashboardSummary> => {
+  const today = startOfToday();
+  const tomorrow = addDays(today, 1);
+  const [sentToday, receivedToday, pendingCount, warehouses] = await Promise.all([
+    prisma.distributionLine.aggregate({ where: { distribution: { approvedAt: { gte: today, lt: tomorrow } } }, _sum: { quantitySent: true } }),
+    prisma.stockReceipt.aggregate({ where: { distributionLineId: { not: null }, date: { gte: today, lt: tomorrow } }, _sum: { quantity: true } }),
+    prisma.distribution.count({ where: { status: "approved" } }),
+    getWarehouseBranches(),
+  ]);
+  const warehouseMaps = await Promise.all(warehouses.map((w) => getWarehouseStockMap(w.id)));
+  const warehouseStockTotal = warehouseMaps.reduce((sum, m) => sum + [...m.values()].reduce((a, v) => a + v, 0), 0);
+  return {
+    distributedTodayQty: sentToday._sum.quantitySent ?? 0,
+    receivedTodayQty: receivedToday._sum.quantity ?? 0,
+    pendingConfirmationsCount: pendingCount,
+    warehouseStockTotal,
+  };
+});

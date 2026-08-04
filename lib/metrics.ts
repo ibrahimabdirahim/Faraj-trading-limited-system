@@ -489,6 +489,19 @@ export async function getAllTimeApprovedExpenses(): Promise<{ cdf: number; usd: 
   return sumByCurrency(rows);
 }
 
+// All-time approved Expense Management (Head Office / company) expenses — the "Other Company
+// Expenses" term in getAvailableCash below. Distinct from getAllTimeApprovedExpenses above,
+// which is branch-level Daily Report expenses; this is company-wide spend that never belongs
+// to any one branch's day. A CompanyExpense only counts once approved (see approveCompanyExpense
+// in app/actions.ts) — draft/submitted/rejected/cancelled rows contribute nothing.
+export async function getApprovedCompanyExpensesTotal(): Promise<{ cdf: number; usd: number }> {
+  const rows = await prisma.companyExpense.findMany({
+    where: { status: "approved" },
+    select: { amount: true, currency: true },
+  });
+  return sumByCurrency(rows);
+}
+
 export type OpeningBalance = {
   id: string; amountUsd: number; amountCdf: number; effectiveDate: Date; notes: string;
   createdByName: string; updatedByName: string | null; updatedAt: Date;
@@ -596,23 +609,25 @@ export type AvailableCash = { cdf: number; usd: number };
 // balance is the one true exception — a real starting point that isn't derived from any
 // report/expense/payment — added in as its own term.
 //
-// "Other Company Expenses"/"Cash Adjustments" have no input mechanism yet (no page requested
-// for them), so they're a reserved, hardcoded 0 here — deliberately named so it's easy to wire
-// up later.
+// "Other Company Expenses" = all-time approved Expense Management spend (see
+// getApprovedCompanyExpensesTotal above) — Head Office costs like rent/salaries/utilities that
+// don't belong to any one branch's Daily Report. "Cash Adjustments" still has no input
+// mechanism (no page requested for it), so it stays a reserved, hardcoded 0.
 export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: number }): Promise<AvailableCash> {
-  const OTHER_COMPANY_EXPENSES_CDF = 0;
-  const OTHER_COMPANY_EXPENSES_USD = 0;
   const CASH_ADJUSTMENTS_CDF = 0;
   const CASH_ADJUSTMENTS_USD = 0;
 
-  const [allTimeExpenses, allTimePayments, opening, conversions] = await Promise.all([
+  const [allTimeExpenses, allTimePayments, opening, conversions, otherCompanyExpenses] = await Promise.all([
     getAllTimeApprovedExpenses(),
     getSupplierPaymentsTotal("all"),
     getOpeningCashBalance(),
     getCurrencyConversionCashImpact(),
+    getApprovedCompanyExpensesTotal(),
   ]);
   const openingCdf = opening?.amountCdf ?? 0;
   const openingUsd = opening?.amountUsd ?? 0;
+  const OTHER_COMPANY_EXPENSES_CDF = otherCompanyExpenses.cdf;
+  const OTHER_COMPANY_EXPENSES_USD = otherCompanyExpenses.usd;
 
   return {
     cdf: openingCdf + overallCash.cashCdf - allTimeExpenses.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf,
@@ -693,4 +708,61 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     balanceUsd += e.inUsd - e.outUsd;
     return { ...e, balanceCdf, balanceUsd };
   });
+}
+
+export type MissingBranchRow = { branchId: string; branchName: string; manager: string; missingDates: Date[] };
+export type ReportStatusCounts = {
+  totalBranches: number;
+  expectedReports: number;
+  approvedCount: number;
+  pendingCount: number;
+  missingCount: number;
+  missingByBranch: MissingBranchRow[];
+};
+
+// Which branches failed to submit a Daily Report on which calendar days across [from,to) — the
+// one canonical, range-aware version of "missing reports". Existing per-single-day checks
+// elsewhere (getBranchMetrics for today, branchSummaryTable's per-row status in lib/reports.ts,
+// the raw scalar count in app/(app)/reports-daily/page.tsx) stay as they are — different
+// granularity, different call sites — this is only for report-level Missing Reports panels that
+// need a full range breakdown.
+export async function getMissingReportsSummary(from: Date, to: Date, branchId?: string): Promise<ReportStatusCounts> {
+  const branches = await prisma.branch.findMany({
+    where: { type: "branch", active: true, ...(branchId ? { id: branchId } : {}) },
+    orderBy: { sortOrder: "asc" },
+  });
+  const branchIds = branches.map((b) => b.id);
+  const reports = await prisma.dailyReport.findMany({
+    where: { branchId: { in: branchIds }, date: { gte: from, lt: to }, deletedAt: null },
+    select: { branchId: true, date: true, status: true },
+  });
+
+  const byBranchDay = new Map<string, "approved" | "pending">();
+  for (const r of reports) byBranchDay.set(`${r.branchId}:${dayStart(r.date).getTime()}`, r.status === "approved" ? "approved" : "pending");
+
+  const days: Date[] = [];
+  for (let d = dayStart(from); d < to; d = addDays(d, 1)) days.push(d);
+
+  let approvedCount = 0, pendingCount = 0;
+  const missingByBranch: MissingBranchRow[] = [];
+  for (const b of branches) {
+    const missingDates: Date[] = [];
+    for (const d of days) {
+      const status = byBranchDay.get(`${b.id}:${d.getTime()}`);
+      if (status === "approved") approvedCount++;
+      else if (status === "pending") pendingCount++;
+      else missingDates.push(d);
+    }
+    if (missingDates.length) missingByBranch.push({ branchId: b.id, branchName: b.name, manager: b.manager, missingDates });
+  }
+
+  const expectedReports = branches.length * days.length;
+  return {
+    totalBranches: branches.length,
+    expectedReports,
+    approvedCount,
+    pendingCount,
+    missingCount: expectedReports - approvedCount - pendingCount,
+    missingByBranch,
+  };
 }

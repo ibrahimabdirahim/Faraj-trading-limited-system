@@ -12,9 +12,14 @@ export default function ApproveButton({ id, name }: { id: string; name: string }
 
   async function doApprove() {
     setBusy(true);
-    const res = await approveReport(id);
-    setBusy(false);
-    if (res.ok) { setConfirm(false); toast("Report approved", `${name} locked`); router.refresh(); }
+    try {
+      await approveReport(id);
+      setConfirm(false); toast("Report approved", `${name} locked`); router.refresh();
+    } catch {
+      toast("Could not approve", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

@@ -1,11 +1,14 @@
 import { prisma } from "@/lib/db";
 import { getBranchMetrics } from "@/lib/metrics";
+import { getDistributions } from "@/lib/distribution";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
-import { compact, fmt, timeAgo } from "@/lib/format";
+import { compact, fmt, fmtDate, timeAgo, distributionNumber } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
-import ToastButton from "@/components/shared/ToastButton";
 import NewReportButton from "@/components/daily-reports/NewReportButton";
+import StockAdjustmentForm from "@/components/inventory/StockAdjustmentForm";
 import AccessDenied from "@/components/shared/AccessDenied";
+
+const DIST_STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", completed: "Completed", cancelled: "Cancelled" };
 
 export const dynamic = "force-dynamic";
 
@@ -17,10 +20,16 @@ export default async function InventoryPage() {
   const { user, allowed } = await checkPageAccess("inventory", "view");
   if (!allowed) return <AccessDenied module="Inventory" />;
   const canCreateReport = await hasPermission(user.id, "daily-reports", "create");
+  const canAdjustStock = await hasPermission(user.id, "inventory", "edit");
 
-  const metrics = await getBranchMetrics();
-  const valuations = await prisma.inventoryValuation.findMany({ orderBy: { periodEnding: "desc" } });
-  const movements = await prisma.stockMovement.findMany({ orderBy: { date: "desc" }, take: 12, include: { product: true, branch: true } });
+  const [metrics, valuations, movements, recentDistributions, allBranches, allProducts] = await Promise.all([
+    getBranchMetrics(),
+    prisma.inventoryValuation.findMany({ orderBy: { periodEnding: "desc" } }),
+    prisma.stockMovement.findMany({ orderBy: { date: "desc" }, take: 12, include: { product: true, branch: true } }),
+    getDistributions(),
+    prisma.branch.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
+  ]);
 
   const latestMonthly: Record<string, number> = {};
   let warehouse = 0;
@@ -33,7 +42,7 @@ export default async function InventoryPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Inventory</div><div className="page-sub">Warehouse &amp; branch stock · valuations · movement history</div></div>
-        <div className="head-actions"><ToastButton title="Transfer Stock" message="Move stock between locations" label="Transfer Stock" icon="transfer" />{canCreateReport && <NewReportButton label="Receive Products" />}</div>
+        <div className="head-actions">{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} />}{canCreateReport && <NewReportButton label="Receive Products" />}</div>
       </div>
 
       <div className="grid mini-stats">
@@ -60,9 +69,28 @@ export default async function InventoryPage() {
           <div className="card-head"><div><h3>Recent movements</h3></div></div>
           <div className="feed" style={{ paddingBottom: 14 }}>
             {movements.length ? movements.map((m) => (
-              <div className="feed-item stock" key={m.id}><div className="feed-dot" /><div><div className="feed-txt"><b>{m.type === "receipt" ? "+" : "−"}{fmt(m.quantity)}</b> {m.product?.name ?? "stock"} · {m.branch.name}</div><div className="feed-time">{timeAgo(m.date)}</div></div></div>
+              // "+" when this row's own branch is the recipient (toName matches), "−" when it's
+              // the sending side of a transfer (e.g. the warehouse leg of a Product Distribution
+              // confirmation) — direction-aware now that "transfer" movements exist in both
+              // directions, not just "receipt" (always inbound).
+              <div className="feed-item stock" key={m.id}><div className="feed-dot" /><div><div className="feed-txt"><b>{m.toName === m.branch.name ? "+" : "−"}{fmt(m.quantity)}</b> {m.product?.name ?? "stock"} · {m.branch.name}</div><div className="feed-time">{timeAgo(m.date)}</div></div></div>
             )) : <div className="empty" style={{ padding: "40px 20px" }}><Icon name="inventory" className="ico" size={38} stroke={1.5} /><div>Stock movements appear here as you record receipts and transfers.</div></div>}
           </div>
+        </div>
+      </div>
+
+      <div className="card" style={{ marginTop: 16 }}>
+        <div className="card-head"><div><h3>Recent Distributions</h3><div className="sub">Warehouse → branch transfers</div></div></div>
+        <div className="feed" style={{ paddingBottom: 14 }}>
+          {recentDistributions.length ? recentDistributions.slice(0, 8).map((d) => (
+            <div className="feed-item stock" key={d.id}>
+              <div className="feed-dot" />
+              <div>
+                <div className="feed-txt"><b>{distributionNumber(d.seq)}</b> {d.warehouseName} → {d.branchNames.length <= 2 ? d.branchNames.join(", ") : `${d.branchNames.length} branches`} · {fmt(d.totalQtySent)} units <span className={`status ${d.status === "completed" ? "approved" : d.status === "cancelled" ? "blocked" : "pending"}`} style={{ marginLeft: 6 }}><i />{DIST_STATUS_LABEL[d.status] ?? d.status}</span></div>
+                <div className="feed-time">{fmtDate(d.date)}</div>
+              </div>
+            </div>
+          )) : <div className="empty" style={{ padding: "40px 20px" }}><Icon name="transfer" className="ico" size={38} stroke={1.5} /><div>Distributions from the warehouse to branches appear here.</div></div>}
         </div>
       </div>
     </>

@@ -53,16 +53,21 @@ export default function AddConvertedUsdForm() {
   async function save() {
     setError(null);
     setSaving(true);
-    const res = await createCurrencyConversion({
-      date, type, amount: parseNum(amount), exchangeRate: parseNum(exchangeRate), convertedAmount: parseNum(convertedAmount), notes,
-    });
-    setSaving(false);
-    if (res.ok) {
-      setOpen(false);
-      reset();
-      toast("Currency conversion recorded", "Pending approval — Available Cash will update once approved");
-      router.refresh();
-    } else setError(res.error ?? "Could not save this conversion.");
+    try {
+      const res = await createCurrencyConversion({
+        date, type, amount: parseNum(amount), exchangeRate: parseNum(exchangeRate), convertedAmount: parseNum(convertedAmount), notes,
+      });
+      if (res.ok) {
+        setOpen(false);
+        reset();
+        toast("Currency conversion recorded", "Pending approval — Available Cash will update once approved");
+        router.refresh();
+      } else setError(res.error ?? "Could not save this conversion.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

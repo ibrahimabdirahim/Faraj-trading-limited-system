@@ -11,12 +11,17 @@ export default function UnapproveConversionButton({ id }: { id: string }) {
 
   async function doUnapprove() {
     setBusy(true);
-    const res = await unapproveCurrencyConversion(id);
-    setBusy(false);
-    if (res.ok) {
-      toast("Conversion unapproved", "Removed from Available Cash until re-approved — edit or delete is now available.");
-      router.refresh();
-    } else toast("Could not unapprove", res.error ?? "Please try again.", "err");
+    try {
+      const res = await unapproveCurrencyConversion(id);
+      if (res.ok) {
+        toast("Conversion unapproved", "Removed from Available Cash until re-approved — edit or delete is now available.");
+        router.refresh();
+      } else toast("Could not unapprove", res.error ?? "Please try again.", "err");
+    } catch {
+      toast("Could not unapprove", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

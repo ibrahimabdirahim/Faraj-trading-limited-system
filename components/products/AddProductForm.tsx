@@ -21,9 +21,15 @@ export default function AddProductForm({ categories }: { categories: { id: strin
     const unit = f.unit === OTHER_UNIT ? f.customUnit.trim() : f.unit;
     if (!unit) { toast("Unit required", "Enter a unit of measure", "err"); return; }
     setSaving(true);
-    const res = await createProduct({ name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status });
-    setSaving(false);
-    if (res.ok) { setOpen(false); setF({ ...EMPTY, categoryId: categories[0]?.id ?? "" }); toast("Product added", f.name); router.refresh(); }
+    try {
+      const res = await createProduct({ name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status });
+      if (res.ok) { setOpen(false); setF({ ...EMPTY, categoryId: categories[0]?.id ?? "" }); toast("Product added", f.name); router.refresh(); }
+      else toast("Could not add product", res.error, "err");
+    } catch {
+      toast("Could not add product", "Something went wrong. Please try again.", "err");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

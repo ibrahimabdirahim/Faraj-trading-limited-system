@@ -9,7 +9,7 @@ export default function ToastHost() {
   useEffect(() => {
     let id = 0;
     const handler = (e: Event) => {
-      const d = (e as CustomEvent).detail;
+      const d = (e as CustomEvent<{ title: string; message?: string; type?: "ok" | "err" }>).detail;
       const t: T = { id: ++id, title: d.title, message: d.message ?? "", type: d.type ?? "ok" };
       setToasts((prev) => [...prev, t]);
       setTimeout(() => setToasts((prev) => prev.filter((x) => x.id !== t.id)), 3400);

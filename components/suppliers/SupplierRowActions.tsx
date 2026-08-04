@@ -20,10 +20,15 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete }: { s
 
   async function save() {
     setBusy(true); setError(null);
-    const res = await updateSupplier({ id: supplier.id, ...f });
-    setBusy(false);
-    if (res.ok) { setEdit(false); toast("Supplier updated", f.name); router.refresh(); }
-    else setError(res.error ?? "Could not update supplier.");
+    try {
+      const res = await updateSupplier({ id: supplier.id, ...f });
+      if (res.ok) { setEdit(false); toast("Supplier updated", f.name); router.refresh(); }
+      else setError(res.error ?? "Could not update supplier.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

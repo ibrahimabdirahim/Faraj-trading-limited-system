@@ -48,15 +48,20 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
     if (!supplierId) { setError("Supplier is required."); return; }
     if (usd <= 0 && cdf <= 0) { setError("Enter a USD amount, a CDF amount, or both — at least one must be greater than zero."); return; }
     setSaving(true);
-    const input = { supplierId, date, amountUsd: usd, amountCdf: cdf, method, referenceNumber, notes, branchId: branchId || undefined };
-    const res = editing ? await updateSupplierPayment({ id: payment.id, ...input }) : await createSupplierPayment(input);
-    setSaving(false);
-    if (res.ok) {
-      setOpen(false);
-      if (!editing) reset();
-      toast(editing ? "Payment updated" : "Payment recorded", selectedSupplier?.name);
-      router.refresh();
-    } else setError(res.error ?? "Could not save payment.");
+    try {
+      const input = { supplierId, date, amountUsd: usd, amountCdf: cdf, method, referenceNumber, notes, branchId: branchId || undefined };
+      const res = editing ? await updateSupplierPayment({ id: payment.id, ...input }) : await createSupplierPayment(input);
+      if (res.ok) {
+        setOpen(false);
+        if (!editing) reset();
+        toast(editing ? "Payment updated" : "Payment recorded", selectedSupplier?.name);
+        router.refresh();
+      } else setError(res.error ?? "Could not save payment.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

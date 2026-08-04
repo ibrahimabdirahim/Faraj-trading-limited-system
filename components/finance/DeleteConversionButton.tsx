@@ -16,13 +16,18 @@ export default function DeleteConversionButton({ id, amount, currency }: { id: s
   async function doDelete() {
     setBusy(true);
     setError(null);
-    const res = await deleteCurrencyConversion(id, reason);
-    setBusy(false);
-    if (res.ok) {
-      setConfirmOpen(false);
-      toast("Conversion deleted", "This pending conversion never affected Available Cash");
-      router.refresh();
-    } else setError(res.error ?? "Could not delete this conversion.");
+    try {
+      const res = await deleteCurrencyConversion(id, reason);
+      if (res.ok) {
+        setConfirmOpen(false);
+        toast("Conversion deleted", "This pending conversion never affected Available Cash");
+        router.refresh();
+      } else setError(res.error ?? "Could not delete this conversion.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

@@ -33,15 +33,20 @@ export default function RecordPurchaseForm({ suppliers, purchase }: { suppliers:
     const totalAmount = parseNum(amount);
     if (!supplierId || !totalAmount) { setError("Supplier and amount are required."); return; }
     setSaving(true);
-    const input = { supplierId, date, invoiceNumber, totalAmount, currency, notes };
-    const res = editing ? await updateSupplierPurchase({ id: purchase.id, ...input }) : await createSupplierPurchase(input);
-    setSaving(false);
-    if (res.ok) {
-      setOpen(false);
-      if (!editing) reset();
-      toast(editing ? "Purchase updated" : "Purchase recorded", invoiceNumber || undefined);
-      router.refresh();
-    } else setError(res.error ?? "Could not save purchase.");
+    try {
+      const input = { supplierId, date, invoiceNumber, totalAmount, currency, notes };
+      const res = editing ? await updateSupplierPurchase({ id: purchase.id, ...input }) : await createSupplierPurchase(input);
+      if (res.ok) {
+        setOpen(false);
+        if (!editing) reset();
+        toast(editing ? "Purchase updated" : "Purchase recorded", invoiceNumber || undefined);
+        router.refresh();
+      } else setError(res.error ?? "Could not save purchase.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

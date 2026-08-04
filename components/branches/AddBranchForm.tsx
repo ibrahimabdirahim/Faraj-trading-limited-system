@@ -18,14 +18,19 @@ export default function AddBranchForm() {
   async function save() {
     setSaving(true);
     setError(null);
-    const res = await createBranch(f);
-    setSaving(false);
-    if (res.ok) {
-      setOpen(false);
-      setF({ name: "", manager: "", color: COLORS[0], type: "branch" });
-      toast("Branch added", f.name);
-      router.refresh();
-    } else setError(res.error ?? "Could not create branch.");
+    try {
+      const res = await createBranch(f);
+      if (res.ok) {
+        setOpen(false);
+        setF({ name: "", manager: "", color: COLORS[0], type: "branch" });
+        toast("Branch added", f.name);
+        router.refresh();
+      } else setError(res.error ?? "Could not create branch.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

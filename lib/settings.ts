@@ -7,6 +7,8 @@ export type AppSettings = {
   companyAddress: string;
   companyPhone: string;
   companyEmail: string;
+  companyRegistrationNumber: string; // optional — omitted from report headers when empty
+  companyTaxNumber: string; // optional — omitted from report headers when empty
   fxRate: number; // 1 USD = fxRate CDF
   primaryCurrency: "CDF" | "USD";
   rounding: string;
@@ -18,6 +20,8 @@ const DEFAULTS: AppSettings = {
   companyAddress: "",
   companyPhone: "",
   companyEmail: "",
+  companyRegistrationNumber: "",
+  companyTaxNumber: "",
   fxRate: 2850,
   primaryCurrency: "CDF",
   rounding: "100",
@@ -35,6 +39,8 @@ export const getSettings = cache(async (): Promise<AppSettings> => {
     companyAddress: map.companyAddress ?? DEFAULTS.companyAddress,
     companyPhone: map.companyPhone ?? DEFAULTS.companyPhone,
     companyEmail: map.companyEmail ?? DEFAULTS.companyEmail,
+    companyRegistrationNumber: map.companyRegistrationNumber ?? DEFAULTS.companyRegistrationNumber,
+    companyTaxNumber: map.companyTaxNumber ?? DEFAULTS.companyTaxNumber,
     fxRate: map.fxRate ? Number(map.fxRate) : DEFAULTS.fxRate,
     primaryCurrency: (map.primaryCurrency as "CDF" | "USD") ?? DEFAULTS.primaryCurrency,
     rounding: map.rounding ?? DEFAULTS.rounding,

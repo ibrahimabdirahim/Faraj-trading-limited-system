@@ -4,8 +4,88 @@ import { useRouter, usePathname } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import ThemeToggle from "@/components/layout/ThemeToggle";
 import NewReportButton from "@/components/daily-reports/NewReportButton";
+import { getNotificationsAction, markNotificationRead, markAllNotificationsRead } from "@/app/actions";
 import { timeAgo } from "@/lib/format";
 import type { SearchResult } from "@/lib/search";
+
+const POLL_MS = 60_000;
+
+type NotificationItem = { id: string; type: string; title: string; body: string; href: string | null; readAt: Date | string | null; createdAt: Date | string };
+
+function NotificationBell({ initialUnread }: { initialUnread: number }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [unread, setUnread] = useState(initialUnread);
+  const [items, setItems] = useState<NotificationItem[]>([]);
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  // refresh() is for event handlers (below) only — never called directly from a useEffect body.
+  // The effect itself defines and calls its own local poll() so the initial fetch-on-mount +
+  // interval poll isn't a useCallback identifier invoked synchronously inside an effect.
+  const refresh = useCallback(async () => {
+    const res = await getNotificationsAction();
+    setUnread(res.unread);
+    setItems(res.items);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function poll() {
+      const res = await getNotificationsAction();
+      if (!cancelled) { setUnread(res.unread); setItems(res.items); }
+    }
+    poll();
+    const t = setInterval(poll, POLL_MS);
+    return () => { cancelled = true; clearInterval(t); };
+  }, []);
+
+  useEffect(() => {
+    function onClickOutside(e: MouseEvent) {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
+    }
+    document.addEventListener("mousedown", onClickOutside);
+    return () => document.removeEventListener("mousedown", onClickOutside);
+  }, []);
+
+  async function onItemClick(n: NotificationItem) {
+    setOpen(false);
+    if (!n.readAt) await markNotificationRead(n.id);
+    if (n.href) router.push(n.href);
+    refresh();
+  }
+
+  async function onMarkAllRead() {
+    await markAllNotificationsRead();
+    refresh();
+  }
+
+  return (
+    <div ref={boxRef} style={{ position: "relative" }}>
+      <button className="icon-btn" title="Notifications" aria-label="Notifications" onClick={() => setOpen((v) => !v)}>
+        {unread > 0 && <span className="badge-count">{unread}</span>}
+        <Icon name="bell" size={18} />
+      </button>
+      {open && (
+        <div className="search-results" style={{ right: 0, left: "auto", width: 340 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", borderBottom: "1px solid var(--border)" }}>
+            <span style={{ fontSize: 12.5, fontWeight: 650 }}>Notifications</span>
+            {unread > 0 && <button className="btn" style={{ padding: "3px 8px", fontSize: 11 }} onClick={onMarkAllRead}>Mark all read</button>}
+          </div>
+          {items.length === 0 ? (
+            <div className="search-results-empty">No notifications yet</div>
+          ) : (
+            items.map((n) => (
+              <button key={n.id} className="search-result-item" onClick={() => onItemClick(n)} style={{ opacity: n.readAt ? 0.65 : 1 }}>
+                <div className="search-result-title" style={{ fontWeight: n.readAt ? 500 : 700 }}>{n.title}</div>
+                <div className="search-result-sub">{n.body}<span className="search-result-time">{timeAgo(new Date(n.createdAt))}</span></div>
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 const DEBOUNCE_MS = 200;
 
@@ -29,9 +109,9 @@ function GlobalSearch() {
       abortRef.current = controller;
       setLoading(true);
       fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal: controller.signal })
-        .then((r) => r.json())
+        .then((r) => r.json() as Promise<{ results: SearchResult[] }>)
         .then((data) => { setResults(data.results ?? []); setLoading(false); setActiveIndex(-1); })
-        .catch((e) => { if (e.name !== "AbortError") setLoading(false); });
+        .catch((e: unknown) => { if (!(e instanceof DOMException) || e.name !== "AbortError") setLoading(false); });
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [q]);
@@ -121,7 +201,7 @@ function GlobalSearch() {
   );
 }
 
-export default function Topbar({ userName, role, pending, canCreateReport }: { userName: string; role: string; pending: number; canCreateReport: boolean }) {
+export default function Topbar({ userName, role, unreadNotifications, canCreateReport }: { userName: string; role: string; unreadNotifications: number; canCreateReport: boolean }) {
   const path = usePathname();
   const inSuppliers = path.startsWith("/suppliers");
   const initials = userName.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
@@ -130,10 +210,7 @@ export default function Topbar({ userName, role, pending, canCreateReport }: { u
     <header className="topbar">
       <GlobalSearch />
       <div className="top-actions">
-        <button className="icon-btn" title="Notifications" aria-label="Notifications">
-          {pending > 0 && <span className="badge-count">{pending}</span>}
-          <Icon name="bell" size={18} />
-        </button>
+        <NotificationBell initialUnread={unreadNotifications} />
         <ThemeToggle />
         {canCreateReport && !inSuppliers && <NewReportButton />}
         <div className="top-profile">

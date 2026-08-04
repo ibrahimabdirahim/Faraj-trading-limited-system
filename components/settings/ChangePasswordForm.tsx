@@ -15,12 +15,17 @@ export default function ChangePasswordForm() {
     setError(null);
     if (newPassword !== confirmPassword) { setError("New passwords don't match."); return; }
     setSaving(true);
-    const res = await changeOwnPassword(currentPassword, newPassword);
-    setSaving(false);
-    if (res.ok) {
-      setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
-      toast("Password changed", "Use your new password next time you sign in");
-    } else setError(res.error ?? "Could not change password.");
+    try {
+      const res = await changeOwnPassword(currentPassword, newPassword);
+      if (res.ok) {
+        setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
+        toast("Password changed", "Use your new password next time you sign in");
+      } else setError(res.error ?? "Could not change password.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

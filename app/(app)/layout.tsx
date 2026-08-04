@@ -4,6 +4,7 @@ import { getSettings } from "@/lib/settings";
 import { getEffectivePermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/db";
 import { startOfToday } from "@/lib/metrics";
+import { getUnreadCount } from "@/lib/notifications";
 import Sidebar from "@/components/layout/Sidebar";
 import Topbar from "@/components/layout/Topbar";
 import ToastHost from "@/components/shared/ToastHost";
@@ -16,7 +17,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   // individual page's own checkPageAccess ever gets a chance to. Recovering here (rather than
   // letting a raw Prisma error propagate into Next's default error page) sends users to
   // /login instead of a crash.
-  let user, settings, permissions, branches, pending;
+  let user, settings, permissions, branches, pending, unreadNotifications;
   try {
     // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts).
     user = await getCurrentUser();
@@ -29,6 +30,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     const today = startOfToday();
     const reportsToday = await prisma.dailyReport.count({ where: { date: today, deletedAt: null } });
     pending = Math.max(0, branches.length - reportsToday);
+    unreadNotifications = await getUnreadCount(user.id);
   } catch (err) {
     if (!isDatabaseConnectionError(err)) throw err;
     await destroySession();
@@ -39,7 +41,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     <div className="app">
       <Sidebar userName={user.name} role={user.roleRef.name} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} />
       <div className="main">
-        <Topbar userName={user.name} role={user.roleRef.name} pending={pending} canCreateReport={permissions["daily-reports"].create} />
+        <Topbar userName={user.name} role={user.roleRef.name} unreadNotifications={unreadNotifications} canCreateReport={permissions["daily-reports"].create} />
         <div className="content">{children}</div>
       </div>
       <ToastHost />

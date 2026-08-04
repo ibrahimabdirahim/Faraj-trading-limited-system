@@ -24,10 +24,15 @@ export default function ConfirmDeleteModal({
   async function confirm() {
     setBusy(true);
     setError(null);
-    const res = await onConfirm(password);
-    setBusy(false);
-    if (res.ok) onSuccess();
-    else setError(res.error ?? "Something went wrong.");
+    try {
+      const res = await onConfirm(password);
+      if (res.ok) onSuccess();
+      else setError(res.error ?? "Something went wrong.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

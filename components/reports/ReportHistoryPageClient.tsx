@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
+import { toast } from "@/lib/toast";
 import { fmtDate, fmtTime } from "@/lib/format";
 import { downloadReport, printReportUrl } from "@/lib/reportClient";
 import DeleteReportButton from "./DeleteReportButton";
@@ -37,7 +38,7 @@ export default function ReportHistoryPageClient({
       try {
         const res = await fetch(`/api/reports/history?${qs}`);
         if (res.ok) {
-          const body = await res.json();
+          const body = await res.json() as { rows: Row[] };
           if (!cancelled) setRows(body.rows);
         }
       } finally {
@@ -49,8 +50,13 @@ export default function ReportHistoryPageClient({
 
   async function handleDownload(row: Row, kind: "excel" | "pdf" | "csv") {
     setBusyId(row.id + kind);
-    await downloadReport({ slug: row.slug, kind, historyId: row.id, title: row.title });
-    setBusyId(null);
+    try {
+      await downloadReport({ slug: row.slug, kind, historyId: row.id, title: row.title });
+    } catch {
+      toast("Could not download report", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusyId(null);
+    }
   }
 
   return (

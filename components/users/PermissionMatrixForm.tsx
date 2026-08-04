@@ -9,8 +9,9 @@ import { MODULES, ACTIONS, type Module, type Action, type PermissionMap } from "
 const MODULE_LABELS: Record<Module, string> = {
   "dashboard": "Dashboard", "daily-reports": "Daily Reports", "products": "Products", "inventory": "Inventory",
   "branches": "Branches", "finance": "Finance", "reports": "Reports", "suppliers": "Suppliers", "settings": "Settings", "user-management": "User Management",
+  "product-distribution": "Product Distribution", "expense-management": "Expense Management",
 };
-const ACTION_LABELS: Record<Action, string> = { view: "View", create: "Create", edit: "Edit", delete: "Delete", approve: "Approve", export: "Export", print: "Print" };
+const ACTION_LABELS: Record<Action, string> = { view: "View", create: "Create", edit: "Edit", delete: "Delete", approve: "Approve", export: "Export", print: "Print", confirm: "Confirm" };
 
 export default function PermissionMatrixForm({ userId, userName, roleDefaults, effective }: { userId: string; userName: string; roleDefaults: PermissionMap; effective: PermissionMap }) {
   const router = useRouter();
@@ -24,10 +25,15 @@ export default function PermissionMatrixForm({ userId, userName, roleDefaults, e
 
   async function save() {
     setSaving(true);
-    const overrides = MODULES.flatMap((m) => ACTIONS.map((a) => ({ module: m, action: a, allowed: grid[m][a] })));
-    const res = await updateUserPermissions(userId, overrides);
-    setSaving(false);
-    if (res.ok) { setOpen(false); toast("Permissions updated", userName); router.refresh(); }
+    try {
+      const overrides = MODULES.flatMap((m) => ACTIONS.map((a) => ({ module: m, action: a, allowed: grid[m][a] })));
+      await updateUserPermissions(userId, overrides);
+      setOpen(false); toast("Permissions updated", userName); router.refresh();
+    } catch {
+      toast("Could not save permissions", "Something went wrong. Please try again.", "err");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

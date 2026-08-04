@@ -34,17 +34,22 @@ export default function RecordGoodsReceivedForm({ suppliers, branches, products 
     const validLines = lines.filter((l) => l.productId && parseNum(l.quantity) > 0);
     if (!supplierId || !branchId || validLines.length === 0) { setError("Supplier, branch and at least one product/quantity are required."); return; }
     setSaving(true);
-    const res = await createGoodsReceipt({
-      supplierId, branchId, date, note,
-      lines: validLines.map((l) => ({ productId: l.productId, quantity: parseNum(l.quantity) })),
-    });
-    setSaving(false);
-    if (res.ok) {
-      setOpen(false);
-      reset();
-      toast("Goods received recorded", "Inventory updated");
-      router.refresh();
-    } else setError(res.error ?? "Could not record goods received.");
+    try {
+      const res = await createGoodsReceipt({
+        supplierId, branchId, date, note,
+        lines: validLines.map((l) => ({ productId: l.productId, quantity: parseNum(l.quantity) })),
+      });
+      if (res.ok) {
+        setOpen(false);
+        reset();
+        toast("Goods received recorded", "Inventory updated");
+        router.refresh();
+      } else setError(res.error ?? "Could not record goods received.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

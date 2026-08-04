@@ -16,12 +16,17 @@ export default function ApproveConversionButton({
 
   async function doApprove() {
     setBusy(true);
-    const res = await approveCurrencyConversion(id);
-    setBusy(false);
-    if (res.ok) {
-      toast("Conversion approved", `${money(sourceAmount, sourceCurrency)} deducted, ${money(destAmount, destCurrency)} added to Available Cash`);
-      router.refresh();
-    } else toast("Could not approve", res.error ?? "Please try again.", "err");
+    try {
+      const res = await approveCurrencyConversion(id);
+      if (res.ok) {
+        toast("Conversion approved", `${money(sourceAmount, sourceCurrency)} deducted, ${money(destAmount, destCurrency)} added to Available Cash`);
+        router.refresh();
+      } else toast("Could not approve", res.error ?? "Please try again.", "err");
+    } catch {
+      toast("Could not approve", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

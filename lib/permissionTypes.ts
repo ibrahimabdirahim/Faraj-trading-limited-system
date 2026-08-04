@@ -5,10 +5,16 @@
 export const MODULES = [
   "dashboard", "daily-reports", "products", "inventory",
   "branches", "finance", "reports", "suppliers", "settings", "user-management",
+  "product-distribution", "expense-management",
 ] as const;
 export type Module = (typeof MODULES)[number];
 
-export const ACTIONS = ["view", "create", "edit", "delete", "approve", "export", "print"] as const;
+// "confirm" is specific to Product Distribution (a branch confirming what it received) but
+// lives in this shared array like every other action — it ripples into every module's
+// permission-matrix row automatically (same as "print" already does on modules that don't use
+// it, e.g. Settings), which is accepted/expected rather than building a module-scoped actions
+// system just for this one case.
+export const ACTIONS = ["view", "create", "edit", "delete", "approve", "export", "print", "confirm"] as const;
 export type Action = (typeof ACTIONS)[number];
 
 export type RoleKey = "super_admin" | "general_admin" | "it_admin" | "branch_manager" | "accountant" | "inventory_officer" | "auditor" | "viewer";
@@ -54,6 +60,8 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "branches": ["view"],
     "finance": ["view"],
     "reports": ["view"],
+    "product-distribution": ["view", "confirm"],
+    "expense-management": ["view"],
   },
   accountant: {
     "dashboard": ["view"],
@@ -63,6 +71,11 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "products": ["view"],
     "inventory": ["view"],
     "suppliers": ["view", "create", "edit", "approve"],
+    "product-distribution": ["view"],
+    // No "approve"/"export" by default — deliberately permission-driven rather than
+    // role-hardcoded: specific users are granted those via the per-user Permission Matrix
+    // (User Management) as needed, rather than every accountant getting them automatically.
+    "expense-management": ["view", "create", "edit"],
   },
   inventory_officer: {
     "dashboard": ["view"],
@@ -72,6 +85,8 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "daily-reports": ["view"],
     "reports": ["view"],
     "suppliers": ["view", "create"],
+    "product-distribution": ["view", "create", "edit"],
+    // Not relevant to this role — omitted, same as other modules it has no grants on.
   },
   auditor: Object.fromEntries(ALL_MODULES.map((m) => [m, ["view"] as const])),
   viewer: {
@@ -83,6 +98,8 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "finance": ["view"],
     "reports": ["view"],
     "suppliers": ["view"],
+    "product-distribution": ["view"],
+    "expense-management": ["view"],
   },
 };
 

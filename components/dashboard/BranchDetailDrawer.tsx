@@ -3,36 +3,52 @@ import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { getBranchDetail, updateBranchNotes } from "@/app/actions";
-import { fmt, fmtDate, fmtTime, compact } from "@/lib/format";
+import { fmt, fmtDate, fmtTime, compact, distributionNumber } from "@/lib/format";
 import type { BranchDetail } from "@/lib/metrics";
 
 const STATUS_LABEL: Record<BranchDetail["status"], string> = { approved: "Approved · Locked", pending: "Pending review", missing: "Not reported today" };
+const DIST_STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", completed: "Completed", cancelled: "Cancelled" };
+
+type BranchDetailWithDistribution = Awaited<ReturnType<typeof getBranchDetail>>;
 
 export default function BranchDetailDrawer({ branchId, branchName, onClose }: { branchId: string | null; branchName: string; onClose: () => void }) {
-  const [detail, setDetail] = useState<BranchDetail | null>(null);
+  const [detail, setDetail] = useState<BranchDetailWithDistribution>(null);
   const [notes, setNotes] = useState("");
   const [savingNotes, setSavingNotes] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!branchId) return;
     let cancelled = false;
-    getBranchDetail(branchId).then((d) => {
-      if (cancelled) return;
-      setDetail(d);
-      setNotes(d?.notes ?? "");
-    });
+    async function load() {
+      setLoadError(null);
+      try {
+        const d = await getBranchDetail(branchId!);
+        if (cancelled) return;
+        setDetail(d);
+        setNotes(d?.notes ?? "");
+      } catch {
+        if (!cancelled) setLoadError("Could not load this branch's details.");
+      }
+    }
+    load();
     return () => { cancelled = true; };
   }, [branchId]);
 
   if (!branchId) return null;
-  const loading = !detail || detail.id !== branchId;
+  const loading = !loadError && (!detail || detail.id !== branchId);
 
   async function saveNotes() {
     if (!branchId) return;
     setSavingNotes(true);
-    const res = await updateBranchNotes(branchId, notes);
-    setSavingNotes(false);
-    if (res.ok) toast("Notes saved", branchName);
+    try {
+      await updateBranchNotes(branchId, notes);
+      toast("Notes saved", branchName);
+    } catch {
+      toast("Could not save notes", "Something went wrong. Please try again.", "err");
+    } finally {
+      setSavingNotes(false);
+    }
   }
 
   return (
@@ -45,7 +61,9 @@ export default function BranchDetailDrawer({ branchId, branchName, onClose }: { 
         </div>
 
         <div className="modal-body" style={{ minHeight: 0 }}>
-          {loading || !detail ? (
+          {loadError ? (
+            <div style={{ color: "var(--crit)", fontSize: 13, padding: "30px 0", textAlign: "center" }}>{loadError}</div>
+          ) : loading || !detail ? (
             <div style={{ color: "var(--muted)", fontSize: 13, padding: "30px 0", textAlign: "center" }}>Loading branch details…</div>
           ) : (
             <>
@@ -97,6 +115,23 @@ export default function BranchDetailDrawer({ branchId, branchName, onClose }: { 
                     <div className="review-line" key={a.id}>
                       <span className="rl">{a.action} {a.entity}{a.detail ? ` · ${a.detail}` : ""}</span>
                       <span className="rv" style={{ fontWeight: 500, color: "var(--muted)" }}>{a.userName} · {fmtTime(a.createdAt)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <label className="field-label">Distribution</label>
+              <div className="review-block">
+                <div className="review-line"><span className="rl">Pending confirmations</span><span className="rv num">{detail.pendingDistributions.length}</span></div>
+              </div>
+              {detail.distributionHistory.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No distributions to this branch yet.</div>
+              ) : (
+                <div className="review-block">
+                  {detail.distributionHistory.map((d) => (
+                    <div className="review-line" key={d.id}>
+                      <span className="rl">{distributionNumber(d.seq)} · {fmtDate(d.date)} <span className={`status ${d.status === "completed" ? "approved" : d.status === "cancelled" ? "blocked" : "pending"}`} style={{ marginLeft: 4 }}><i />{DIST_STATUS_LABEL[d.status] ?? d.status}</span></span>
+                      <span className="rv num">{fmt(d.totalQtySent)}</span>
                     </div>
                   ))}
                 </div>

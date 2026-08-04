@@ -20,10 +20,8 @@ function ChartTooltip({ active, payload, label }: { active?: boolean; payload?: 
   );
 }
 
-export default function ReportCharts({ series }: { series: ChartSeries | null }) {
-  if (!series) return null;
+function SingleChart({ series }: { series: ChartSeries }) {
   const title = series.kind === "trend" ? `${series.metricLabel} Trend` : `${series.metricLabel} — Top ${series.data.length}`;
-
   return (
     <div className="report-chart-card">
       <div className="report-section-title"><Icon name="chart" size={15} />{title}</div>
@@ -46,6 +44,15 @@ export default function ReportCharts({ series }: { series: ChartSeries | null })
           </BarChart>
         )}
       </ResponsiveContainer>
+    </div>
+  );
+}
+
+export default function ReportCharts({ specs }: { specs: ChartSeries[] }) {
+  if (!specs.length) return null;
+  return (
+    <div className="report-charts-grid">
+      {specs.map((series, i) => <SingleChart key={i} series={series} />)}
     </div>
   );
 }

@@ -18,14 +18,19 @@ export default function AddSupplierForm() {
   async function save() {
     setSaving(true);
     setError(null);
-    const res = await createSupplier(f);
-    setSaving(false);
-    if (res.ok) {
-      setOpen(false);
-      setF(EMPTY);
-      toast("Supplier added", f.name);
-      router.refresh();
-    } else setError(res.error ?? "Could not create supplier.");
+    try {
+      const res = await createSupplier(f);
+      if (res.ok) {
+        setOpen(false);
+        setF(EMPTY);
+        toast("Supplier added", f.name);
+        router.refresh();
+      } else setError(res.error ?? "Could not create supplier.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

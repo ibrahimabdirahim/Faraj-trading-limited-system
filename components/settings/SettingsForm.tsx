@@ -6,10 +6,11 @@ import { toast } from "@/lib/toast";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
-export default function SettingsForm({ initial }: { initial: { companyName: string; companyAddress: string; companyPhone: string; companyEmail: string; fxRate: number; primaryCurrency: string; rounding: string } }) {
+export default function SettingsForm({ initial }: { initial: { companyName: string; companyAddress: string; companyPhone: string; companyEmail: string; companyRegistrationNumber: string; companyTaxNumber: string; fxRate: number; primaryCurrency: string; rounding: string } }) {
   const router = useRouter();
   const [f, setF] = useState({
     companyName: initial.companyName, companyAddress: initial.companyAddress, companyPhone: initial.companyPhone, companyEmail: initial.companyEmail,
+    companyRegistrationNumber: initial.companyRegistrationNumber, companyTaxNumber: initial.companyTaxNumber,
     fxRate: String(initial.fxRate), primaryCurrency: initial.primaryCurrency, rounding: initial.rounding,
   });
   const [saving, setSaving] = useState(false);
@@ -17,12 +18,18 @@ export default function SettingsForm({ initial }: { initial: { companyName: stri
 
   async function save() {
     setSaving(true);
-    const res = await updateSettings({
-      companyName: f.companyName, companyAddress: f.companyAddress, companyPhone: f.companyPhone, companyEmail: f.companyEmail,
-      fxRate: String(parseNum(f.fxRate)), primaryCurrency: f.primaryCurrency, rounding: f.rounding,
-    });
-    setSaving(false);
-    if (res.ok) { toast("Settings saved", "Currency & company updated"); router.refresh(); }
+    try {
+      await updateSettings({
+        companyName: f.companyName, companyAddress: f.companyAddress, companyPhone: f.companyPhone, companyEmail: f.companyEmail,
+        companyRegistrationNumber: f.companyRegistrationNumber, companyTaxNumber: f.companyTaxNumber,
+        fxRate: String(parseNum(f.fxRate)), primaryCurrency: f.primaryCurrency, rounding: f.rounding,
+      });
+      toast("Settings saved", "Currency & company updated"); router.refresh();
+    } catch {
+      toast("Could not save settings", "Something went wrong. Please try again.", "err");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -37,6 +44,10 @@ export default function SettingsForm({ initial }: { initial: { companyName: stri
         <input className="field" style={{ maxWidth: 200 }} value={f.companyPhone} onChange={(e) => set("companyPhone", e.target.value)} placeholder="+243 …" /></div>
       <div className="set-row"><div className="info"><h4>Email</h4><p>Shown in the header of every report</p></div>
         <input className="field" style={{ maxWidth: 240 }} type="email" value={f.companyEmail} onChange={(e) => set("companyEmail", e.target.value)} placeholder="info@faraj.cd" /></div>
+      <div className="set-row"><div className="info"><h4>Registration number</h4><p>Optional — shown in report headers when set</p></div>
+        <input className="field" style={{ maxWidth: 200 }} value={f.companyRegistrationNumber} onChange={(e) => set("companyRegistrationNumber", e.target.value)} placeholder="e.g. CD/KOL/RCCM/…" /></div>
+      <div className="set-row"><div className="info"><h4>Tax number</h4><p>Optional — shown in report headers when set</p></div>
+        <input className="field" style={{ maxWidth: 200 }} value={f.companyTaxNumber} onChange={(e) => set("companyTaxNumber", e.target.value)} placeholder="e.g. NIF …" /></div>
       <div className="set-row"><div className="info"><h4>Base currencies</h4><p>Always recorded separately — no automatic mixing</p></div>
         <span className="prod-cat" style={{ color: "var(--cdf)", borderColor: "var(--cdf)", background: "var(--cdf-soft)" }}>CDF</span>
         <span className="prod-cat" style={{ color: "var(--usd)", borderColor: "var(--usd)", background: "var(--usd-soft)" }}>USD</span></div>

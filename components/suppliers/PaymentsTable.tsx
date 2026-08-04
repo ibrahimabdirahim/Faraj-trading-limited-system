@@ -24,16 +24,26 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
 
   async function doApprove() {
     setBusy(true);
-    const res = await approveSupplierPayment(row.id);
-    setBusy(false);
-    if (res.ok) { toast("Payment approved", `${row.supplierName} · Available Cash updated`); router.refresh(); }
+    try {
+      await approveSupplierPayment(row.id);
+      toast("Payment approved", `${row.supplierName} · Available Cash updated`); router.refresh();
+    } catch {
+      toast("Could not approve", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function doUnapprove() {
     setBusy(true);
-    const res = await unapproveSupplierPayment(row.id);
-    setBusy(false);
-    if (res.ok) { toast("Payment unapproved", `${row.supplierName} back to pending`); router.refresh(); }
+    try {
+      await unapproveSupplierPayment(row.id);
+      toast("Payment unapproved", `${row.supplierName} back to pending`); router.refresh();
+    } catch {
+      toast("Could not unapprove", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

@@ -3,6 +3,8 @@ import type { AppSettings } from "@/lib/settings";
 import type { ReportMeta, ReportTable, StatementSection } from "@/lib/reports";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
 import { buildExecutiveSummary } from "@/lib/reportSummaryText";
+import { buildChartSpecs } from "@/lib/reportCharts";
+import ReportCharts from "./ReportCharts";
 
 // Renders the print view (app/print/[type]/page.tsx) — the printed-on-paper document, using a
 // fixed light-theme palette (lib/docTheme.ts) since exports never follow dark mode. The in-app
@@ -129,6 +131,24 @@ function ExecSummaryBlock({ table, summaryRows }: { table: ReportDocumentTable; 
   );
 }
 
+// Prepared/Approved/Printed By + Printed Date — only what's real (see plan: no "Reviewed By"
+// or "Version", neither exists as a workflow concept anywhere in this app).
+function AuditInfoBlock({ rows }: { rows: [string, string][] }) {
+  return (
+    <div style={{ marginTop: 20 }}>
+      <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6, color: DOC_THEME.brandDark }}>Audit Information</div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 24px", border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "12px 14px" }}>
+        {rows.map(([label, value]) => (
+          <div key={label} style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+            <span style={{ color: DOC_THEME.muted }}>{label}</span>
+            <span style={{ fontWeight: 700 }}>{value}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function NotesBlock() {
   return (
     <div style={{ marginTop: 16, fontSize: 11, color: DOC_THEME.muted }}>
@@ -147,11 +167,13 @@ function SignatureBlock({ label }: { label: string }) {
   );
 }
 
-export default function ReportDocument({ table, settings, meta, userName }: { table: ReportDocumentTable; settings: AppSettings; meta: ReportMeta; userName: string }) {
+export default function ReportDocument({ table, settings, meta, userName, viewerName }: { table: ReportDocumentTable; settings: AppSettings; meta: ReportMeta; userName: string; viewerName: string }) {
   const brand = docColor(meta.color);
   const colCount = table.columns.length;
   const s = table.summary;
   const bs = table.branchStatement;
+  const now = new Date();
+  const chartSpecs = bs ? [] : buildChartSpecs(table as unknown as ReportTable);
 
   const summaryRows: [string, string][] = [
     ["Total Revenue", summaryPair(s.totalRevenueCdf, s.totalRevenueUsd)],
@@ -163,6 +185,11 @@ export default function ReportDocument({ table, settings, meta, userName }: { ta
     ["Net Cash Position", summaryPair(s.netCashPositionCdf, s.netCashPositionUsd)],
     ["Transactions", String(s.transactionCount)],
     ["Branches Included", String(s.branchCount)],
+    ...(s.missingReportsCount !== undefined ? ([
+      ["Approved Reports", String(s.approvedReportsCount ?? 0)],
+      ["Pending Reports", String(s.pendingReportsCount ?? 0)],
+      ["Missing Reports", String(s.missingReportsCount ?? 0)],
+    ] as [string, string][]) : []),
   ];
 
   return (
@@ -182,7 +209,7 @@ export default function ReportDocument({ table, settings, meta, userName }: { ta
                   <div style={{ fontSize: 18, fontWeight: 700 }}>{settings.companyName}</div>
                   {bs && <div style={{ fontSize: 10.5, opacity: 0.85, marginTop: 1 }}>Faraj OS – Business Operating System</div>}
                   <div style={{ fontSize: 11, opacity: 0.9, marginTop: 2 }}>
-                    {[settings.companyAddress, settings.companyPhone, settings.companyEmail].filter(Boolean).join("  ·  ")}
+                    {[settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join("  ·  ")}
                   </div>
                 </div>
                 <div style={{ textAlign: "right", fontSize: 11, opacity: 0.95 }}>
@@ -290,12 +317,14 @@ export default function ReportDocument({ table, settings, meta, userName }: { ta
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Closing Cash Balance (USD)</span><span style={{ fontWeight: 700 }}>${fmt(bs.closingUsd, 2)}</span></div>
           </div>
 
-          {/* 9. Footer — Prepared By/Approved By + signature lines; company name/page/timestamp
-              are in the shared document footer below (outside this bs/non-bs branch). */}
-          <div style={{ display: "flex", gap: 40, marginTop: 30, flexWrap: "wrap", fontSize: 12 }}>
-            <div><span style={{ color: DOC_THEME.muted }}>Prepared By: </span><b>{bs.submittedBy}</b></div>
-            <div><span style={{ color: DOC_THEME.muted }}>Approved By: </span><b>{bs.approvedBy ?? "Pending"}</b></div>
-          </div>
+          {/* 9. Footer — Audit Information + signature lines; company name/page/timestamp are
+              in the shared document footer below (outside this bs/non-bs branch). */}
+          <AuditInfoBlock rows={[
+            ["Prepared By", bs.submittedBy],
+            ["Approved By", bs.approvedBy ?? "Pending"],
+            ["Printed By", viewerName],
+            ["Printed Date", `${fmtDate(now)} ${fmtTime(now)}`],
+          ]} />
           <div style={{ display: "flex", gap: 40, marginTop: 16, flexWrap: "wrap" }}>
             <SignatureBlock label="Manager Signature" />
             <SignatureBlock label="Approval Signature" />
@@ -304,15 +333,23 @@ export default function ReportDocument({ table, settings, meta, userName }: { ta
       ) : (
         <>
           {table.supplierSection && <SectionTable section={table.supplierSection} brand={brand} />}
+          {table.branchPerformance && <SectionTable section={table.branchPerformance} brand={brand} />}
+          {table.missingReportsPanel && <SectionTable section={table.missingReportsPanel} brand={brand} />}
+          {chartSpecs.length > 0 && <div style={{ marginTop: 22 }}><ReportCharts specs={chartSpecs} /></div>}
 
           <ExecSummaryBlock table={table} summaryRows={summaryRows} />
+          <AuditInfoBlock rows={[
+            ["Prepared By", userName],
+            ["Printed By", viewerName],
+            ["Printed Date", `${fmtDate(now)} ${fmtTime(now)}`],
+          ]} />
           <NotesBlock />
         </>
       )}
 
       <div style={{ marginTop: 20, paddingTop: 8, borderTop: `1px solid ${DOC_THEME.border}`, fontSize: 10.5, color: DOC_THEME.muted, display: "flex", justifyContent: "space-between" }}>
         <span>Generated by Faraj OS · {settings.companyName} · Confidential — for internal business use only</span>
-        <span>{fmtDate(new Date())} {fmtTime(new Date())}</span>
+        <span>{fmtDate(now)} {fmtTime(now)}</span>
       </div>
     </div>
   );

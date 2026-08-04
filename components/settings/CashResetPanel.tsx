@@ -61,17 +61,22 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
 
   async function execute() {
     setSubmitting(true); setError(null);
-    const res = await resetFinancialData({ scopes, confirmPhrase: phrase, password, reason: reason || undefined });
-    setSubmitting(false);
-    if (!res.ok) { setError(res.error); return; }
-    setConfirming(false);
-    setResult(
-      `Deleted ${res.deletedReports} daily report(s), ${res.deletedExpenses} expense(s), ${res.deletedPayments} supplier payment(s), ` +
-      `${res.deletedConversions} currency conversion(s).` +
-      (wantOpeningBalance ? ` Opening Cash Balance amount zeroed (record kept).` : "")
-    );
-    toast("Financial data reset", `${res.totalDeleted} item(s) affected`);
-    reset();
+    try {
+      const res = await resetFinancialData({ scopes, confirmPhrase: phrase, password, reason: reason || undefined });
+      if (!res.ok) { setError(res.error); return; }
+      setConfirming(false);
+      setResult(
+        `Deleted ${res.deletedReports} daily report(s), ${res.deletedExpenses} expense(s), ${res.deletedPayments} supplier payment(s), ` +
+        `${res.deletedConversions} currency conversion(s).` +
+        (wantOpeningBalance ? ` Opening Cash Balance amount zeroed (record kept).` : "")
+      );
+      toast("Financial data reset", `${res.totalDeleted} item(s) affected`);
+      reset();
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (

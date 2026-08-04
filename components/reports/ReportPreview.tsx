@@ -3,12 +3,19 @@ import { useRef, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, fmtTime, money } from "@/lib/format";
 import { buildExecutiveSummary } from "@/lib/reportSummaryText";
-import { buildChartSeries } from "@/lib/reportCharts";
+import { buildChartSpecs } from "@/lib/reportCharts";
 import type { ReportTable, StatementSection } from "@/lib/reports";
 import type { AppSettings } from "@/lib/settings";
 import ReportCharts from "./ReportCharts";
 
-export type ReportPreviewData = { table: ReportTable; settings: AppSettings; meta: { title: string; color: string }; userName: string };
+export type ReportPreviewData = { table: ReportTable; settings: AppSettings; meta: { title: string; color: string }; userName: string; viewerName: string };
+
+const STATUS_PILL_CLASS: Record<string, string> = { approved: "approved", pending: "pending", missing: "missing" };
+function StatusPill({ value }: { value: string }) {
+  const cls = STATUS_PILL_CLASS[value.toLowerCase()];
+  if (!cls) return <>{value}</>;
+  return <span className={`status ${cls}`}><i />{value.charAt(0).toUpperCase() + value.slice(1)}</span>;
+}
 
 const TONE: Record<string, { bg: string; fg: string }> = {
   neutral: { bg: "var(--surface-2)", fg: "var(--text-2)" },
@@ -31,14 +38,21 @@ function StatCard({ label, cdf, usd, tone }: { label: string; cdf: number; usd: 
 
 function DataTable({ columns, rows, totals, numericCols }: { columns: string[]; rows: (string | number)[][]; totals?: (string | number)[]; numericCols: number[] }) {
   return (
-    <div className="table-wrap">
+    <div className="table-wrap report-table-zebra">
       <table>
         <thead><tr>{columns.map((c, i) => <th key={c} style={{ textAlign: numericCols.includes(i) ? "right" : "left" }}>{c}</th>)}</tr></thead>
         <tbody>
           {rows.length === 0 ? (
             <tr><td colSpan={columns.length} className="t-sub" style={{ textAlign: "center", padding: "20px 0" }}>No data for this selection.</td></tr>
           ) : rows.map((row, ri) => (
-            <tr key={ri}>{row.map((val, ci) => <td key={ci} className={numericCols.includes(ci) ? "num" : ""} style={{ textAlign: numericCols.includes(ci) ? "right" : "left" }}>{numericCols.includes(ci) && typeof val === "number" ? fmt(val) : String(val)}</td>)}</tr>
+            <tr key={ri}>{row.map((val, ci) => {
+              const isStatus = columns[ci] === "Status" && typeof val === "string";
+              return (
+                <td key={ci} className={numericCols.includes(ci) ? "num" : ""} style={{ textAlign: numericCols.includes(ci) ? "right" : "left" }}>
+                  {isStatus ? <StatusPill value={val as string} /> : numericCols.includes(ci) && typeof val === "number" ? fmt(val) : String(val)}
+                </td>
+              );
+            })}</tr>
           ))}
         </tbody>
         {totals && (
@@ -67,6 +81,21 @@ function MiniStat({ label, value }: { label: string; value: number }) {
   );
 }
 
+// Prepared/Approved/Printed By + Printed Date — only what's real (no "Reviewed By"/"Version",
+// neither is a workflow concept that exists anywhere in this app).
+function AuditInfoBlock({ rows }: { rows: [string, string][] }) {
+  return (
+    <div style={{ marginTop: 20 }}>
+      <div className="report-section-title">Audit Information</div>
+      <div className="report-kv-grid">
+        {rows.map(([label, value]) => (
+          <div key={label} className="report-kv-row"><span>{label}</span><b>{value}</b></div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function SignatureBlock({ label }: { label: string }) {
   return (
     <div style={{ flex: 1, minWidth: 180 }}>
@@ -78,7 +107,7 @@ function SignatureBlock({ label }: { label: string }) {
 }
 
 export default function ReportPreview({ data, filterLabel, reportNo }: { data: ReportPreviewData; filterLabel: string; reportNo: string }) {
-  const { table, settings, meta, userName } = data;
+  const { table, settings, meta, userName, viewerName } = data;
   const bs = table.branchStatement;
   const [fullscreen, setFullscreen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -90,7 +119,9 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
   }
 
   const s = table.summary;
-  const chartSeries = buildChartSeries(table);
+  const chartSpecs = bs ? [] : buildChartSpecs(table);
+  const now = new Date();
+  const contactLine = [settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join(" · ");
 
   return (
     <div ref={rootRef} className={`report-preview ${fullscreen ? "fullscreen" : ""}`}>
@@ -107,6 +138,7 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
             <div style={{ fontSize: 18, fontWeight: 700 }}>{settings.companyName}</div>
             {bs && <div style={{ fontSize: 10.5, opacity: 0.85, marginTop: 1 }}>Faraj OS – Business Operating System</div>}
             <div style={{ fontSize: 12, opacity: 0.9, marginTop: 2 }}>{bs ? `Daily Operations Report — ${bs.branchName}` : table.title}</div>
+            {contactLine && <div style={{ fontSize: 10.5, opacity: 0.85, marginTop: 2 }}>{contactLine}</div>}
           </div>
           <div style={{ textAlign: "right", fontSize: 11.5, opacity: 0.95 }}>
             <div>Report No: {bs?.reportNumber ?? reportNo}</div>
@@ -163,12 +195,14 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
               <StatCard label="Closing Cash Balance" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
             </div>
 
-            {/* 9. Footer — Prepared By/Approved By + signatures; company name/timestamp are in
-                the shared footer below. */}
-            <div style={{ display: "flex", gap: 40, flexWrap: "wrap", fontSize: 13 }}>
-              <div><span style={{ color: "var(--muted)" }}>Prepared By: </span><b>{bs.submittedBy}</b></div>
-              <div><span style={{ color: "var(--muted)" }}>Approved By: </span><b>{bs.approvedBy ?? "Pending"}</b></div>
-            </div>
+            {/* 9. Footer — Audit Information + signatures; company name/timestamp are in the
+                shared footer below. */}
+            <AuditInfoBlock rows={[
+              ["Prepared By", bs.submittedBy],
+              ["Approved By", bs.approvedBy ?? "Pending"],
+              ["Printed By", viewerName],
+              ["Printed Date", `${fmtDate(now)} ${fmtTime(now)}`],
+            ]} />
             <div style={{ display: "flex", gap: 40, marginTop: 16, flexWrap: "wrap" }}>
               <SignatureBlock label="Manager Signature" />
               <SignatureBlock label="Approval Signature" />
@@ -179,27 +213,43 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
             <div className="report-section-title"><Icon name="report" size={15} />Detailed Table</div>
             <DataTable columns={table.columns} rows={table.rows} totals={table.totals} numericCols={table.numericCols} />
             {table.supplierSection && <SectionBlock section={table.supplierSection} />}
+            {table.branchPerformance && <SectionBlock section={table.branchPerformance} />}
+            {table.missingReportsPanel && <SectionBlock section={table.missingReportsPanel} />}
 
-            {chartSeries && <ReportCharts series={chartSeries} />}
+            {chartSpecs.length > 0 && <div style={{ marginTop: 18 }}><ReportCharts specs={chartSpecs} /></div>}
 
             <div className="report-section-title" style={{ marginTop: 22 }}><Icon name="file" size={15} />Executive Summary</div>
             <div className="report-exec-summary">{buildExecutiveSummary(table)}</div>
 
             <div className="report-section-title"><Icon name="bars" size={15} />Key Statistics</div>
-            <div className="kpi-grid-v2" style={{ marginBottom: 22 }}>
+            <div className="kpi-grid-v2" style={{ marginBottom: s.missingReportsCount !== undefined ? 12 : 22 }}>
               <StatCard label="Total Revenue" cdf={s.totalRevenueCdf} usd={s.totalRevenueUsd} tone="good" />
               <StatCard label="Total Expenses" cdf={s.totalExpensesCdf} usd={s.totalExpensesUsd} tone="crit" />
               <StatCard label="Net Cash Position" cdf={s.netCashPositionCdf} usd={s.netCashPositionUsd} tone={s.netCashPositionCdf >= 0 && s.netCashPositionUsd >= 0 ? "good" : "crit"} />
               <StatCard label="Available Cash" cdf={s.totalAvailableCashCdf} usd={s.totalAvailableCashUsd} tone="brand" />
             </div>
 
-            <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 4 }}><b style={{ color: "var(--text-2)" }}>Notes:</b> ______________________________________________________</div>
+            {s.missingReportsCount !== undefined && (
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 22 }}>
+                <MiniStat label="Approved Reports" value={s.approvedReportsCount ?? 0} />
+                <MiniStat label="Pending Reports" value={s.pendingReportsCount ?? 0} />
+                <MiniStat label="Missing Reports" value={s.missingReportsCount ?? 0} />
+              </div>
+            )}
+
+            <AuditInfoBlock rows={[
+              ["Prepared By", userName],
+              ["Printed By", viewerName],
+              ["Printed Date", `${fmtDate(now)} ${fmtTime(now)}`],
+            ]} />
+
+            <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "16px 0 4px" }}><b style={{ color: "var(--text-2)" }}>Notes:</b> ______________________________________________________</div>
           </>
         )}
 
         <div style={{ marginTop: 24, paddingTop: 10, borderTop: "1px solid var(--border)", fontSize: 11, color: "var(--muted)", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
           <span>Generated by Faraj OS · {settings.companyName} · Confidential — for internal business use only</span>
-          <span>{fmtDate(new Date())} {fmtTime(new Date())}</span>
+          <span>{fmtDate(now)} {fmtTime(now)}</span>
         </div>
       </div>
     </div>

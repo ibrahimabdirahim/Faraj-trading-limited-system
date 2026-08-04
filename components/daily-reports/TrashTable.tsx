@@ -26,9 +26,15 @@ function RowActions({ row }: { row: TrashedReportRow }) {
 
   async function doRestore() {
     setBusy(true);
-    const res = await restoreReport(row.id);
-    setBusy(false);
-    if (res.ok) { toast("Report restored", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
+    try {
+      const res = await restoreReport(row.id);
+      if (res.ok) { toast("Report restored", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
+      else toast("Could not restore", res.error, "err");
+    } catch {
+      toast("Could not restore", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

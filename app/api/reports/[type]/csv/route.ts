@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
-import { canExportReports } from "@/lib/permissionTypes";
 
 // Quotes a CSV field only when it needs it (contains a comma, quote, or newline) — RFC 4180.
 function csvField(val: string | number): string {
@@ -24,9 +23,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     return NextResponse.json({ error: "You do not have permission to view this report." }, { status: 403 });
   }
   // Hard rule, independent of the permission matrix: only Super Administrator and General
-  // Administrator may download/export reports. See lib/permissionTypes.ts.
-  if (!canExportReports(user.roleRef?.key)) {
-    return NextResponse.json({ error: "Only Super Administrator and General Administrator can export reports." }, { status: 403 });
+  // Administrator may download/export reports — except "company-expense", which is
+  // permission-driven instead (see canAccessReportExport in lib/reports.ts).
+  if (!(await canAccessReportExport(type, user.id, user.roleRef?.key))) {
+    return NextResponse.json({ error: "You do not have permission to export this report." }, { status: 403 });
   }
   const searchParams = new URL(req.url).searchParams;
   const historyId = searchParams.get("historyId");

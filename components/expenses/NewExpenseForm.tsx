@@ -1,0 +1,167 @@
+"use client";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import Icon from "@/components/shared/Icon";
+import { toast } from "@/lib/toast";
+import { createCompanyExpense, updateCompanyExpense, getCompanyExpenseDetailAction } from "@/app/actions";
+import { resizeToDataUrl } from "@/lib/image";
+
+type Category = { id: string; name: string };
+type Branch = { id: string; name: string };
+
+const today = () => new Date().toISOString().slice(0, 10);
+const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
+const PAYMENT_METHODS = ["Cash", "Bank", "Mobile Money"];
+const EMPTY = { date: today(), categoryId: "", description: "", vendorName: "", branchId: "", currency: "CDF", amount: "", paymentMethod: "Cash", receiptImage: "", notes: "" };
+
+export default function NewExpenseForm({
+  categories, branches, expenseId, trigger,
+}: {
+  categories: Category[]; branches: Branch[]; expenseId?: string; trigger?: React.ReactNode;
+}) {
+  const router = useRouter();
+  const editing = !!expenseId;
+  const [open, setOpen] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [f, setF] = useState(EMPTY);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const set = (k: keyof typeof EMPTY, v: string) => setF((p) => ({ ...p, [k]: v }));
+  const loading = editing && open && !loaded && !loadError;
+
+  useEffect(() => {
+    if (!open || !expenseId) return;
+    let cancelled = false;
+    async function load() {
+      setLoadError(null);
+      try {
+        const d = await getCompanyExpenseDetailAction(expenseId!);
+        if (cancelled || !d) return;
+        setF({
+          date: d.date.toISOString().slice(0, 10), categoryId: d.categoryId, description: d.description,
+          vendorName: d.vendorName, branchId: d.branchId ?? "", currency: d.currency, amount: String(d.amount),
+          paymentMethod: d.paymentMethod, receiptImage: d.receiptImage ?? "", notes: d.notes,
+        });
+        setLoaded(true);
+      } catch {
+        if (!cancelled) setLoadError("Could not load this expense.");
+      }
+    }
+    load();
+    return () => { cancelled = true; };
+  }, [open, expenseId]);
+
+  function reset() { setF({ ...EMPTY, categoryId: categories[0]?.id ?? "" }); setLoaded(false); setLoadError(null); }
+
+  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) { toast("Invalid file", "Please choose an image file", "err"); return; }
+    const dataUrl = await resizeToDataUrl(file);
+    set("receiptImage", dataUrl);
+  }
+
+  async function save() {
+    setError(null);
+    const amount = parseNum(f.amount);
+    if (!f.categoryId || !f.description.trim() || !amount) { setError("Category, description, and a non-zero amount are required."); return; }
+    setSaving(true);
+    try {
+      const input = {
+        date: f.date, categoryId: f.categoryId, description: f.description.trim(), vendorName: f.vendorName,
+        branchId: f.branchId, currency: f.currency, amount, paymentMethod: f.paymentMethod, receiptImage: f.receiptImage, notes: f.notes,
+      };
+      const res = editing ? await updateCompanyExpense({ ...input, id: expenseId }) : await createCompanyExpense(input);
+      if (res.ok) {
+        setOpen(false);
+        if (!editing) reset();
+        toast(editing ? "Expense updated" : "Expense created as draft", "Submit it for approval when ready");
+        router.refresh();
+      } else setError(res.error ?? "Could not save this expense.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      {trigger ? (
+        <span onClick={() => { reset(); setOpen(true); }}>{trigger}</span>
+      ) : (
+        <button className="btn btn-primary" onClick={() => { reset(); setOpen(true); }}><Icon name="plus" className="ico" size={16} />New Expense</button>
+      )}
+      {open && (
+        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal" style={{ maxWidth: 600 }}>
+            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{editing ? "Edit Expense" : "New Expense"}</h3>
+              <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
+            <div className="modal-body">
+              {loadError ? (
+                <div style={{ color: "var(--crit)", fontSize: 13, padding: "30px 0", textAlign: "center" }}>{loadError}</div>
+              ) : loading ? (
+                <div style={{ color: "var(--muted)", fontSize: 13, padding: "30px 0", textAlign: "center" }}>Loading…</div>
+              ) : (
+                <>
+                  <div className="field-row">
+                    <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Date</label>
+                      <input type="date" className="field num" value={f.date} onChange={(e) => set("date", e.target.value)} /></div>
+                    <div className="fg"><label className="field-label">Category</label>
+                      <select className="field" value={f.categoryId} onChange={(e) => set("categoryId", e.target.value)}>
+                        <option value="">Select category…</option>
+                        {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="fg"><label className="field-label">Branch (optional)</label>
+                      <select className="field" value={f.branchId} onChange={(e) => set("branchId", e.target.value)}>
+                        <option value="">Head Office / not branch-specific</option>
+                        {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                      </select>
+                    </div>
+                  </div>
+
+                  <label className="field-label">Description</label>
+                  <input className="field" value={f.description} onChange={(e) => set("description", e.target.value)} placeholder="e.g. January office rent" />
+
+                  <div className="field-row" style={{ marginTop: 10 }}>
+                    <div className="fg"><label className="field-label">Vendor (optional)</label>
+                      <input className="field" value={f.vendorName} onChange={(e) => set("vendorName", e.target.value)} placeholder="e.g. Landlord name" /></div>
+                    <div className="fg" style={{ maxWidth: 140 }}><label className="field-label">Currency</label>
+                      <select className="field" value={f.currency} onChange={(e) => set("currency", e.target.value)}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>
+                    <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Amount</label>
+                      <input className="field num" value={f.amount} onChange={(e) => set("amount", e.target.value)} placeholder="0" /></div>
+                  </div>
+
+                  <div className="field-row" style={{ marginTop: 10 }}>
+                    <div className="fg"><label className="field-label">Payment Method</label>
+                      <select className="field" value={f.paymentMethod} onChange={(e) => set("paymentMethod", e.target.value)}>
+                        {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+                      </select>
+                    </div>
+                  </div>
+
+                  <label className="field-label" style={{ marginTop: 10 }}>Receipt / Invoice (optional)</label>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    {f.receiptImage && <img src={f.receiptImage} alt="Receipt" style={{ width: 46, height: 46, objectFit: "cover", borderRadius: 8, border: "1px solid var(--border)" }} />}
+                    <label className="btn" style={{ cursor: "pointer" }}>
+                      <Icon name="camera" className="ico" size={15} />{f.receiptImage ? "Change image" : "Upload image"}
+                      <input type="file" accept="image/*" hidden onChange={onFile} />
+                    </label>
+                  </div>
+
+                  <label className="field-label" style={{ marginTop: 14 }}>Notes</label>
+                  <textarea className="field" rows={2} value={f.notes} onChange={(e) => set("notes", e.target.value)} />
+                  {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
+                </>
+              )}
+            </div>
+            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || loading} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Create draft"}</button></div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

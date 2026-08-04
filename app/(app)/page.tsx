@@ -5,12 +5,16 @@ import {
   getSubmittedTodayCount, getActiveBranchCount,
 } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
-import { checkPageAccess } from "@/lib/permissions";
+import { checkPageAccess, hasPermission } from "@/lib/permissions";
+import { getDistributionDashboardSummary } from "@/lib/distribution";
+import { getExpenseManagementDashboardSummary } from "@/lib/expenses";
 import DashboardHero from "@/components/dashboard/DashboardHero";
 import QuickActionsGrid from "@/components/dashboard/QuickActionsGrid";
 import TotalCashHeroCard from "@/components/dashboard/TotalCashHeroCard";
 import AvailableCashCard from "@/components/dashboard/AvailableCashCard";
 import TodaySummaryGrid from "@/components/dashboard/TodaySummaryGrid";
+import DistributionSummaryGrid from "@/components/dashboard/DistributionSummaryGrid";
+import ExpenseManagementSummaryGrid from "@/components/dashboard/ExpenseManagementSummaryGrid";
 import BranchRankingPanel from "@/components/dashboard/BranchRankingPanel";
 import ActivityTimeline from "@/components/dashboard/ActivityTimeline";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -53,15 +57,29 @@ async function KeyMetricsSection({ submitted, totalBranches }: { submitted: numb
 // Server-renders the default period ("This Week" — never "Today") so the panel has real data
 // to show immediately; every subsequent date-filter change is handled client-side via
 // /api/branch-comparison (see BranchRankingPanel).
-async function BranchRankingSection() {
+async function BranchRankingSection({ userId }: { userId: string }) {
   const { from, to, label } = resolveDateRange("week");
-  const rows = await getBranchComparison(from, to);
-  return <BranchRankingPanel initialRows={withPctDiffVsTop(rows)} initialLabel={label} />;
+  const [rows, canViewBranchDetail] = await Promise.all([
+    getBranchComparison(from, to),
+    hasPermission(userId, "branches", "view"),
+  ]);
+  return <BranchRankingPanel initialRows={withPctDiffVsTop(rows)} initialLabel={label} canViewBranchDetail={canViewBranchDetail} />;
 }
 
 async function ActivitySection() {
   const { activity } = await getDashboard();
   return <ActivityTimeline activity={activity} />;
+}
+
+async function DistributionSection() {
+  const summary = await getDistributionDashboardSummary();
+  return <div className="kpi-grid-v2"><DistributionSummaryGrid summary={summary} /></div>;
+}
+
+async function ExpenseManagementSection() {
+  const [summary, overall] = await Promise.all([getExpenseManagementDashboardSummary(), getOverallCashCollected()]);
+  const availableCash = await getAvailableCash(overall);
+  return <div className="kpi-grid-v2"><ExpenseManagementSummaryGrid summary={summary} availableCashCdf={availableCash.cdf} availableCashUsd={availableCash.usd} /></div>;
 }
 
 export default async function DashboardPage() {
@@ -93,12 +111,22 @@ export default async function DashboardPage() {
         <KeyMetricsSection submitted={submitted} totalBranches={totalBranches} />
       </Suspense>
 
+      <div style={{ fontSize: 13.5, fontWeight: 630, margin: "20px 0 8px" }}>Product Distribution</div>
+      <Suspense fallback={<KpiGridSkeleton />}>
+        <DistributionSection />
+      </Suspense>
+
+      <div style={{ fontSize: 13.5, fontWeight: 630, margin: "20px 0 8px" }}>Expense Management</div>
+      <Suspense fallback={<KpiGridSkeleton />}>
+        <ExpenseManagementSection />
+      </Suspense>
+
       <div style={{ fontSize: 13.5, fontWeight: 630, margin: "20px 0 8px" }}>Quick Actions</div>
       <QuickActionsGrid />
 
       <div style={{ marginTop: 20 }}>
         <Suspense fallback={<BranchRankingSkeleton />}>
-          <BranchRankingSection />
+          <BranchRankingSection userId={user.id} />
         </Suspense>
       </div>
 

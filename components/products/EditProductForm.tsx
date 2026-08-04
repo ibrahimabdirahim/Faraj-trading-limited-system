@@ -34,10 +34,15 @@ export default function EditProductForm({ product, categories }: { product: Prod
     const unit = f.unit === OTHER_UNIT ? f.customUnit.trim() : f.unit;
     if (!unit) { toast("Unit required", "Enter a unit of measure", "err"); return; }
     setSaving(true);
-    const res = await updateProduct({ id: product.id, name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status });
-    setSaving(false);
-    if (res.ok) { setOpen(false); toast("Product updated", f.name); router.refresh(); }
-    else setError(res.error ?? "Could not save changes.");
+    try {
+      const res = await updateProduct({ id: product.id, name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status });
+      if (res.ok) { setOpen(false); toast("Product updated", f.name); router.refresh(); }
+      else setError(res.error ?? "Could not save changes.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

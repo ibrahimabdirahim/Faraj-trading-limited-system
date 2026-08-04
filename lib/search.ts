@@ -3,6 +3,7 @@ import { prisma } from "./db";
 import { getEffectivePermissions } from "./permissions";
 import type { PermissionMap } from "./permissionTypes";
 import { REPORTS } from "./reports";
+import { distributionNumber, companyExpenseNumber } from "./format";
 
 // Global search — every query below reads straight from the database on each call (no
 // cache, no denormalized search index to keep in sync). For this dataset's size that is
@@ -198,6 +199,48 @@ export async function globalSearch(rawQuery: string, userId: string): Promise<Se
         subtitle: `${m.type} · ${m.quantity}`,
         createdAt: m.date, status: m.type, href: "/inventory",
         rank: rankOf(m.product?.name ?? m.branch.name, keywords, m.date),
+      })))
+    );
+  }
+
+  if (can("product-distribution")) {
+    tasks.push(
+      prisma.distribution.findMany({
+        where: keywordWhere(keywords, (k) => [
+          { warehouseBranch: { name: ci(k) } }, { lines: { some: { destinationBranch: { name: ci(k) } } } },
+          { status: ci(k) }, { note: ci(k) },
+          { lines: { some: { product: { name: ci(k) } } } },
+        ]),
+        include: { warehouseBranch: true, lines: { include: { destinationBranch: true } } },
+        take: TAKE,
+      }).then((rows) => rows.map((d) => {
+        const branchNames = [...new Set(d.lines.map((l) => l.destinationBranch.name))].sort((a, b) => a.localeCompare(b));
+        const branchLabel = branchNames.length <= 2 ? branchNames.join(", ") : `${branchNames.length} branches`;
+        return {
+          module: "Product Distribution", id: d.id,
+          title: `${distributionNumber(d.seq)} — ${d.warehouseBranch.name} → ${branchLabel}`,
+          subtitle: d.note || d.status,
+          createdAt: d.createdAt, status: d.status, href: `/product-distribution/${d.id}`,
+          rank: rankOf(`${d.warehouseBranch.name} ${branchNames.join(" ")}`, keywords, d.createdAt),
+        };
+      }))
+    );
+  }
+
+  if (can("expense-management")) {
+    tasks.push(
+      prisma.companyExpense.findMany({
+        where: keywordWhere(keywords, (k) => [
+          { description: ci(k) }, { vendorName: ci(k) }, { category: { name: ci(k) } }, { notes: ci(k) },
+        ]),
+        include: { category: true },
+        take: TAKE,
+      }).then((rows) => rows.map((e) => ({
+        module: "Expense Management", id: e.id,
+        title: `${companyExpenseNumber(e.seq)} — ${e.category.name}`,
+        subtitle: e.description,
+        createdAt: e.createdAt, status: e.status, href: `/finance/expenses/${e.id}`,
+        rank: rankOf(e.description, keywords, e.createdAt),
       })))
     );
   }

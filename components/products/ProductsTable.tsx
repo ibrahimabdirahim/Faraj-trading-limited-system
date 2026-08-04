@@ -4,6 +4,7 @@ import { money, timeAgo } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import AddProductForm from "@/components/products/AddProductForm";
 import EditProductForm from "@/components/products/EditProductForm";
+import ProductDetailModal from "@/components/products/ProductDetailModal";
 
 export type ProductRow = {
   id: string; name: string; categoryId: string | null; categoryName: string | null;
@@ -21,6 +22,7 @@ export default function ProductsTable({
   const [q, setQ] = useState("");
   const [category, setCategory] = useState("all");
   const [status, setStatus] = useState("all");
+  const [viewing, setViewing] = useState<ProductRow | null>(null);
 
   const filtered = useMemo(() => products.filter((p) => {
     if (q && !`${p.name} ${p.barcode ?? ""}`.toLowerCase().includes(q.toLowerCase())) return false;
@@ -81,7 +83,7 @@ export default function ProductsTable({
       ) : (
         <div className="card table-wrap">
           <table>
-            <thead><tr><th>Product</th><th>Category</th><th>Base cost</th><th>Unit</th><th>Barcode</th><th>Status</th>{canEdit && <th></th>}</tr></thead>
+            <thead><tr><th>Product</th><th>Category</th><th>Base cost</th><th>Unit</th><th>Barcode</th><th>Status</th><th></th></tr></thead>
             <tbody>
               {filtered.map((p) => (
                 <tr key={p.id}>
@@ -94,13 +96,17 @@ export default function ProductsTable({
                   <td className="dot-unit">{p.unit}</td>
                   <td className="dot-unit num">{p.barcode || "—"}</td>
                   <td><span className={`status ${p.status === "Active" ? "approved" : p.status === "Low" ? "pending" : "missing"}`}><i />{p.status}</span></td>
-                  {canEdit && <td style={{ textAlign: "right" }}><EditProductForm product={p} categories={categories} /></td>}
+                  <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
+                    <button className="icon-btn" title="View distribution details" aria-label="View distribution details" onClick={() => setViewing(p)}><Icon name="eye" size={15} /></button>
+                    {canEdit && <EditProductForm product={p} categories={categories} />}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
+      {viewing && <ProductDetailModal productId={viewing.id} productName={viewing.name} onClose={() => setViewing(null)} />}
     </>
   );
 }

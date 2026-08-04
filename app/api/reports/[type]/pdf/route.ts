@@ -3,10 +3,9 @@ import autoTable from "jspdf-autotable";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings, type AppSettings } from "@/lib/settings";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, type ReportTable, type StatementSection } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, type ReportTable, type StatementSection } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
-import { canExportReports } from "@/lib/permissionTypes";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
 import { buildExecutiveSummary } from "@/lib/reportSummaryText";
@@ -63,7 +62,7 @@ function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; setting
   doc.text(settings.companyName, textX, 12);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
-  const contactLine = [settings.companyAddress, settings.companyPhone, settings.companyEmail].filter(Boolean).join("  ·  ");
+  const contactLine = [settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join("  ·  ");
   if (contactLine) doc.text(contactLine, textX, 18);
 
   const rightX = pageWidth - 12;
@@ -165,6 +164,11 @@ function drawSummary(doc: jsPDF, y: number, brandDark: [number, number, number],
     ["Net Cash Position", summaryPair(s.netCashPositionCdf, s.netCashPositionUsd)],
     ["Transactions", String(s.transactionCount)],
     ["Branches Included", String(s.branchCount)],
+    ...(s.missingReportsCount !== undefined ? ([
+      ["Approved Reports", String(s.approvedReportsCount ?? 0)],
+      ["Pending Reports", String(s.pendingReportsCount ?? 0)],
+      ["Missing Reports", String(s.missingReportsCount ?? 0)],
+    ] as [string, string][]) : []),
   ];
 
   const colW = (pageWidth - 20) / 2;
@@ -256,6 +260,35 @@ function drawFinalTotals(doc: jsPDF, y: number, brandDark: [number, number, numb
   return y + 7 + Math.ceil(rows.length / 2) * 6 + 6;
 }
 
+// Prepared/Approved/Printed By + Printed Date — only what's real (no "Reviewed By"/"Version",
+// neither exists as a workflow concept anywhere in this app). Same 2-column row-pair layout as
+// drawFinalTotals/drawSummary above, just fed arbitrary label/value rows.
+function drawAuditInfo(doc: jsPDF, y: number, brandDark: [number, number, number], rows: [string, string][]): number {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  doc.setFontSize(9);
+  doc.setTextColor(...brandDark);
+  doc.setFont("helvetica", "bold");
+  doc.text("Audit Information", 10, y);
+  doc.setFont("helvetica", "normal");
+
+  const colW = (pageWidth - 20) / 2;
+  doc.setFontSize(8.5);
+  doc.setTextColor(...hexToRgb(DOC_THEME.text));
+  rows.forEach(([label, value], i) => {
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    const x = 10 + col * colW;
+    const rowY = y + 7 + row * 6;
+    doc.setTextColor(...hexToRgb(DOC_THEME.muted));
+    doc.text(label, x, rowY);
+    doc.setTextColor(...hexToRgb(DOC_THEME.text));
+    doc.setFont("helvetica", "bold");
+    doc.text(value, x + colW - 4, rowY, { align: "right" });
+    doc.setFont("helvetica", "normal");
+  });
+  return y + 7 + Math.ceil(rows.length / 2) * 6 + 6;
+}
+
 function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: number; brand: [number, number, number]; brandDark: [number, number, number]; band: [number, number, number]; table: ReportTable; settings: AppSettings; userName: string }): number {
   const { section, y, brand, brandDark, band, table, settings, userName } = opts;
   doc.setFontSize(11);
@@ -296,9 +329,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     return NextResponse.json({ error: "You do not have permission to view this report." }, { status: 403 });
   }
   // Hard rule, independent of the permission matrix: only Super Administrator and General
-  // Administrator may download/export reports. See lib/permissionTypes.ts.
-  if (!canExportReports(user.roleRef?.key)) {
-    return NextResponse.json({ error: "Only Super Administrator and General Administrator can export reports." }, { status: 403 });
+  // Administrator may download/export reports — except "company-expense", which is
+  // permission-driven instead (see canAccessReportExport in lib/reports.ts).
+  if (!(await canAccessReportExport(type, user.id, user.roleRef?.key))) {
+    return NextResponse.json({ error: "You do not have permission to export this report." }, { status: 403 });
   }
   const searchParams = new URL(req.url).searchParams;
   const historyId = searchParams.get("historyId");
@@ -314,6 +348,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     Promise.resolve(reportMeta(type)),
   ]);
   const userName = historical ? historical.generatedByName : user.name;
+  const viewerName = user.name;
   const brand = hexToRgb(docColor(meta.color));
   const brandDark = hexToRgb(DOC_THEME.brandDark);
   const band = hexToRgb(DOC_THEME.bandFill);
@@ -374,18 +409,19 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     }
     y = drawFinalTotals(doc, y, brandDark, bs) + 6;
 
-    // 9. Footer — Prepared By/Approved By + signature lines (company name/page/timestamp are
-    // in the page-footer loop below, outside this bs/else branch).
+    // 9. Footer — Audit Information + signature lines (company name/page/timestamp are in the
+    // page-footer loop below, outside this bs/else branch).
     if (y + 40 > pageHeight - FOOTER_RESERVE) {
       doc.addPage();
       drawHeader(doc, { brand, settings, table, userName });
       y = topMargin + 4;
     }
-    doc.setFontSize(9); doc.setFont("helvetica", "bold"); doc.setTextColor(...hexToRgb(DOC_THEME.text));
-    doc.text(`Prepared By: ${bs.submittedBy}`, 10, y);
-    doc.text(`Approved By: ${bs.approvedBy ?? "Pending"}`, pageWidth / 2, y);
-    doc.setFont("helvetica", "normal");
-    y += 12;
+    y = drawAuditInfo(doc, y, brandDark, [
+      ["Prepared By", bs.submittedBy],
+      ["Approved By", bs.approvedBy ?? "Pending"],
+      ["Printed By", viewerName],
+      ["Printed Date", `${fmtDate(new Date())} ${fmtTime(new Date())}`],
+    ]);
 
     const sigW = (pageWidth - 20 - 20) / 2;
     [["Manager Signature", 10], ["Approval Signature", 10 + sigW + 20]].forEach(([label, x]) => {
@@ -414,8 +450,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
 
     let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
 
-    if (table.supplierSection) {
-      const sec = table.supplierSection;
+    for (const sec of [table.supplierSection, table.branchPerformance, table.missingReportsPanel]) {
+      if (!sec) continue;
       const sectionHeadHeight = 20;
       if (y + sectionHeadHeight > pageHeight - FOOTER_RESERVE) {
         doc.addPage();
@@ -425,10 +461,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
       y = drawSectionTable(doc, { section: sec, y, brand, brandDark, band, table, settings, userName });
     }
 
-    // Executive Summary + Key Statistics + Notes always close the document, after the detailed
-    // table and any supplier section.
+    // Executive Summary + Key Statistics + Audit Information + Notes always close the document,
+    // after the detailed table and any supplier/branch-performance/missing-reports sections.
     const { height: execH } = measureExecutiveSummary(doc, table);
-    const blockHeight = execH + 10 + 7 + Math.ceil(9 / 2) * 6 + 6 + 10; // exec summary + summary block (9 rows) + notes box
+    const s = table.summary;
+    const keyStatsRowCount = 9 + (s.missingReportsCount !== undefined ? 3 : 0);
+    const auditRowCount = 3; // Prepared By, Printed By, Printed Date — no Approved By outside the bs path
+    const blockHeight = execH + 10 + 7 + Math.ceil(keyStatsRowCount / 2) * 6 + 6 + 7 + Math.ceil(auditRowCount / 2) * 6 + 6 + 10;
     if (y + blockHeight > pageHeight - FOOTER_RESERVE) {
       doc.addPage();
       drawHeader(doc, { brand, settings, table, userName });
@@ -436,6 +475,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     }
     y = drawExecutiveSummary(doc, y, brandDark, table);
     y = drawSummary(doc, y, brandDark, table);
+    y = drawAuditInfo(doc, y, brandDark, [
+      ["Prepared By", userName],
+      ["Printed By", viewerName],
+      ["Printed Date", `${fmtDate(new Date())} ${fmtTime(new Date())}`],
+    ]);
     drawNotes(doc, y);
   }
 

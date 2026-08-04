@@ -33,29 +33,44 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
 
   async function doUnlock() {
     setBusy(true);
-    const res = await unlockReport(row.id);
-    setBusy(false);
-    if (res.ok) { toast("Report unlocked", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
+    try {
+      await unlockReport(row.id);
+      toast("Report unlocked", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh();
+    } catch {
+      toast("Could not unlock", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function doSave() {
     setError(null);
     setBusy(true);
-    const res = await updateDailyReport({
-      id: row.id, cashCdf: parseNum(cashCdf), cashUsd: parseNum(cashUsd), note,
-      expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: parseNum(e.amount), currency: e.currency })),
-    });
-    setBusy(false);
-    if (res.ok) { setEdit(false); toast("Report updated", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
-    else setError(res.error ?? "Could not save changes.");
+    try {
+      const res = await updateDailyReport({
+        id: row.id, cashCdf: parseNum(cashCdf), cashUsd: parseNum(cashUsd), note,
+        expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: parseNum(e.amount), currency: e.currency })),
+      });
+      if (res.ok) { setEdit(false); toast("Report updated", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
+      else setError(res.error ?? "Could not save changes.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function doDelete() {
     setBusy(true);
-    const res = await softDeleteReport(row.id);
-    setBusy(false);
-    if (res.ok) { setConfirmDelete(false); toast("Moved to Trash", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
-    else { setError(res.error ?? "Could not delete report."); }
+    try {
+      const res = await softDeleteReport(row.id);
+      if (res.ok) { setConfirmDelete(false); toast("Moved to Trash", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
+      else setError(res.error ?? "Could not delete report.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   function download(kind: "excel" | "pdf") {

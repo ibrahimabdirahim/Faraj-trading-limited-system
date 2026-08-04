@@ -30,7 +30,7 @@ function scoreColor(score: number): string {
 
 const today = () => fmtDateInput(new Date());
 
-export default function BranchRankingPanel({ initialRows, initialLabel }: { initialRows: Row[]; initialLabel: string }) {
+export default function BranchRankingPanel({ initialRows, initialLabel, canViewBranchDetail }: { initialRows: Row[]; initialLabel: string; canViewBranchDetail: boolean }) {
   // Defaults to "This Week" — never "Today" — so the comparison never silently narrows to a
   // single day unless the user explicitly asks for it.
   const [preset, setPreset] = useState<DateRangePreset>("week");
@@ -49,7 +49,7 @@ export default function BranchRankingPanel({ initialRows, initialLabel }: { init
     try {
       const res = await fetch(`/api/branch-comparison?${qs}`);
       if (res.ok) {
-        const body = await res.json();
+        const body = await res.json() as { rows: Row[]; label: string };
         setRows(body.rows);
         setLabel(body.label);
       }
@@ -93,7 +93,7 @@ export default function BranchRankingPanel({ initialRows, initialLabel }: { init
     <>
       <div className="card" style={{ padding: 18 }}>
         <div className="card-head" style={{ padding: 0, marginBottom: 14 }}>
-          <div><h3>Branch Comparison</h3><div className="sub">{label} — click a branch for full detail</div></div>
+          <div><h3>Branch Comparison</h3><div className="sub">{label}{canViewBranchDetail ? " — click a branch for full detail" : ""}</div></div>
           <select className="field" style={{ width: "auto" }} value={sortKey} onChange={(e) => setSortKey(e.target.value as (typeof SORTS)[number]["key"])}>
             {SORTS.map((s) => <option key={s.key} value={s.key}>Sort by {s.label}</option>)}
           </select>
@@ -129,7 +129,11 @@ export default function BranchRankingPanel({ initialRows, initialLabel }: { init
               const topClass = i === 0 ? "top1" : i === 1 ? "top2" : i === 2 ? "top3" : "";
               const diffLabel = i === 0 ? "Leading" : `${r.pctDiffVsTop.toFixed(0)}% vs #1`;
               return (
-                <button className={`rank-row ${topClass}`} key={r.id} onClick={() => setOpenId(r.id)}>
+                <button
+                  className={`rank-row ${topClass}`} key={r.id}
+                  onClick={() => { if (canViewBranchDetail) setOpenId(r.id); }}
+                  style={canViewBranchDetail ? undefined : { cursor: "default" }}
+                >
                   <span className={`rank-badge ${topClass}`}>{i < 3 ? MEDAL[i] : i + 1}</span>
 
                   <span className="rank-row-name">
@@ -164,7 +168,9 @@ export default function BranchRankingPanel({ initialRows, initialLabel }: { init
         )}
       </div>
 
-      <BranchDetailDrawer branchId={openId} branchName={rows.find((r) => r.id === openId)?.name ?? ""} onClose={() => setOpenId(null)} />
+      {canViewBranchDetail && (
+        <BranchDetailDrawer branchId={openId} branchName={rows.find((r) => r.id === openId)?.name ?? ""} onClose={() => setOpenId(null)} />
+      )}
     </>
   );
 }

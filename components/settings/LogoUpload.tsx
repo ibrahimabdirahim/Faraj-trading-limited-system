@@ -39,12 +39,17 @@ export default function LogoUpload({ logo, companyName }: { logo: string; compan
     e.target.value = "";
     if (!file) return;
     if (!file.type.startsWith("image/")) { toast("Invalid file", "Please choose an image file"); return; }
-    const dataUrl = await resizeToDataUrl(file);
-    setPreview(dataUrl);
     setSaving(true);
-    const res = await updateCompanyLogo(dataUrl);
-    setSaving(false);
-    if (res.ok) { toast("Logo updated", "Shown across the sidebar and reports"); router.refresh(); }
+    try {
+      const dataUrl = await resizeToDataUrl(file);
+      setPreview(dataUrl);
+      await updateCompanyLogo(dataUrl);
+      toast("Logo updated", "Shown across the sidebar and reports"); router.refresh();
+    } catch {
+      toast("Could not update logo", "Something went wrong. Please try again.", "err");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

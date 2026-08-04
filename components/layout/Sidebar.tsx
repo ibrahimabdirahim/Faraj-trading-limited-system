@@ -15,9 +15,11 @@ const NAV: { group: string; items: { href: string; label: string; icon: string; 
     { href: "/inventory", label: "Inventory", icon: "inventory", module: "inventory" },
     { href: "/branches", label: "Branches", icon: "branch", module: "branches" },
     { href: "/suppliers", label: "Suppliers", icon: "truck", module: "suppliers" },
+    { href: "/product-distribution", label: "Product Distribution", icon: "transfer", module: "product-distribution" },
   ] },
   { group: "Finance & Insight", items: [
     { href: "/finance", label: "Finance", icon: "finance", module: "finance" },
+    { href: "/finance/expenses", label: "Expense Management", icon: "coins", module: "expense-management" },
     { href: "/reports", label: "Reports", icon: "chart", module: "reports" },
   ] },
   { group: "Administration", items: [

@@ -16,9 +16,14 @@ export default function LoginForm({ notice }: { notice?: string }) {
     e.preventDefault();
     setPending(true);
     setError(null);
-    const res = await login(identifier, password, remember);
-    setPending(false);
-    if (!res.ok) setError(res.error);
+    try {
+      const res = await login(identifier, password, remember);
+      if (!res.ok) setError(res.error);
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setPending(false);
+    }
   }
 
   return (

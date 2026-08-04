@@ -37,14 +37,19 @@ export default function OpeningBalanceForm({ existing }: { existing: Existing })
     const usd = parseNum(amountUsd);
     const cdf = parseNum(amountCdf);
     setSaving(true);
-    const input = { amountUsd: usd, amountCdf: cdf, effectiveDate, notes };
-    const res = editing ? await updateOpeningCashBalance({ id: existing.id, ...input }) : await createOpeningCashBalance(input);
-    setSaving(false);
-    if (res.ok) {
-      setOpen(false);
-      toast(editing ? "Opening balance updated" : "Opening balance set", "Available Cash has been recalculated");
-      router.refresh();
-    } else setError(res.error ?? "Could not save the opening balance.");
+    try {
+      const input = { amountUsd: usd, amountCdf: cdf, effectiveDate, notes };
+      const res = editing ? await updateOpeningCashBalance({ id: existing.id, ...input }) : await createOpeningCashBalance(input);
+      if (res.ok) {
+        setOpen(false);
+        toast(editing ? "Opening balance updated" : "Opening balance set", "Available Cash has been recalculated");
+        router.refresh();
+      } else setError(res.error ?? "Could not save the opening balance.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

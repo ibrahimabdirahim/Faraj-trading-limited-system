@@ -29,10 +29,15 @@ export default function EditUserForm({ user, branches, roles }: { user: Editable
   async function save() {
     setSaving(true);
     setError(null);
-    const res = await updateUser({ id: user.id, name: f.name, email: f.email, username: f.username, roleId: f.roleId, branchIds: assignment.branchIds, allBranches: assignment.mode === "all", active: f.active });
-    setSaving(false);
-    if (res.ok) { setOpen(false); toast("User updated", f.name); router.refresh(); }
-    else setError(res.error ?? "Could not update user.");
+    try {
+      const res = await updateUser({ id: user.id, name: f.name, email: f.email, username: f.username, roleId: f.roleId, branchIds: assignment.branchIds, allBranches: assignment.mode === "all", active: f.active });
+      if (res.ok) { setOpen(false); toast("User updated", f.name); router.refresh(); }
+      else setError(res.error ?? "Could not update user.");
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

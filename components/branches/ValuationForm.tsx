@@ -17,9 +17,14 @@ export default function ValuationForm({ branches, defaultPeriodType = "weekly", 
 
   async function save() {
     setSaving(true);
-    const res = await saveValuation({ branchId: f.branchId, periodType: f.periodType, periodEnding: f.periodEnding, valueCdf: parseNum(f.valueCdf), valueUsd: parseNum(f.valueUsd), remarks: f.remarks });
-    setSaving(false);
-    if (res.ok) { setOpen(false); toast("Inventory value saved", `${f.periodType} · week ending ${f.periodEnding}`); router.refresh(); }
+    try {
+      await saveValuation({ branchId: f.branchId, periodType: f.periodType, periodEnding: f.periodEnding, valueCdf: parseNum(f.valueCdf), valueUsd: parseNum(f.valueUsd), remarks: f.remarks });
+      setOpen(false); toast("Inventory value saved", `${f.periodType} · week ending ${f.periodEnding}`); router.refresh();
+    } catch {
+      toast("Could not save valuation", "Something went wrong. Please try again.", "err");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (

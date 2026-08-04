@@ -45,7 +45,19 @@ export type GeneratedReportRow = {
 export async function getGeneratedReport(id: string): Promise<{ table: ReportTable; generatedByName: string; generatedAt: Date; filterLabel: string } | null> {
   const row = await prisma.generatedReport.findFirst({ where: { id, deletedAt: null }, include: { generatedBy: true } });
   if (!row) return null;
-  return { table: reviveReportTable(JSON.parse(row.snapshot)), generatedByName: row.generatedBy?.name ?? "—", generatedAt: row.generatedAt, filterLabel: row.filterLabel };
+  // The snapshot is a JSON.stringify'd ReportTable with no schema/version tag — if a stored
+  // snapshot predates a ReportTable shape change, fail closed (treat as "not found", same as a
+  // missing row) rather than let a malformed object crash deep in ReportDocument/ReportPreview.
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(row.snapshot);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as ReportTable).columns) || !Array.isArray((parsed as ReportTable).rows)) {
+    return null;
+  }
+  return { table: reviveReportTable(parsed as ReportTable), generatedByName: row.generatedBy?.name ?? "—", generatedAt: row.generatedAt, filterLabel: row.filterLabel };
 }
 
 export async function listGeneratedReports(opts: {

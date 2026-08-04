@@ -54,6 +54,18 @@ export function paymentNumber(seq: number): string {
   return `#${1000 + seq}`;
 }
 
+// Human-facing Product Distribution reference ("DIST-1004") — built from the real, stable
+// `seq` autoincrement column (see Distribution.seq), same offset convention as paymentNumber.
+export function distributionNumber(seq: number): string {
+  return `DIST-${1000 + seq}`;
+}
+
+// Human-facing Expense Management reference ("EXP-1004") — same convention as
+// distributionNumber/paymentNumber, built from CompanyExpense.seq.
+export function companyExpenseNumber(seq: number): string {
+  return `EXP-${1000 + seq}`;
+}
+
 export function timeAgo(d: Date | string): string {
   const date = typeof d === "string" ? new Date(d) : d;
   const s = Math.floor((Date.now() - date.getTime()) / 1000);
