@@ -3,8 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "lsof -ti:${PORT:-3000} | xargs kill -9 2>/dev/null || true",
     "dev": "next dev",
     "build": "prisma generate --schema=database/prisma/schema.prisma && next build",
+    "prestart": "lsof -ti:${PORT:-3000} | xargs kill -9 2>/dev/null || true",
     "start": "next start",
     "lint": "eslint",
     "postinstall": "prisma generate --schema=database/prisma/schema.prisma",
