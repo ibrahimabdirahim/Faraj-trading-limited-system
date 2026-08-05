@@ -62,7 +62,7 @@ export default function ExpenseBreakdownChart({ byCategory, masked }: { byCatego
           <PieChart margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
             <Tooltip content={<ChartTooltip />} />
             <Legend layout="vertical" align="right" verticalAlign="middle" iconType="circle" iconSize={7} wrapperStyle={{ fontSize: 10, color: "var(--text-2)" }} />
-            <Pie data={slices} dataKey="value" nameKey="name" innerRadius="45%" outerRadius="80%" paddingAngle={2} strokeWidth={1.5} stroke="var(--surface)">
+            <Pie data={slices} dataKey="value" nameKey="name" outerRadius="80%" paddingAngle={2} strokeWidth={1.5} stroke="var(--surface)">
               {slices.map((s) => <Cell key={s.name} fill={s.color} />)}
             </Pie>
           </PieChart>

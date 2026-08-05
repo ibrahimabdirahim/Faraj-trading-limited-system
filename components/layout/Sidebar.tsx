@@ -5,6 +5,26 @@ import Icon from "@/components/shared/Icon";
 import { logout } from "@/app/actions";
 import type { PermissionMap, Module } from "@/lib/permissionTypes";
 
+// Segment-aware match — `path === href` or `path` starts with `href + "/"` (a plain
+// `path.startsWith(href)` would be a bare string-prefix test and wrongly match unrelated
+// sibling routes purely because their names overlap, e.g. "/reports-daily".startsWith("/reports")
+// is true even though Daily Reports and Reports are unrelated top-level pages).
+function matchesRoute(path: string, href: string): boolean {
+  return href === "/" ? path === "/" : path === href || path.startsWith(href + "/");
+}
+
+// Some nav hrefs are themselves sub-paths of another nav href (e.g. "/finance/expenses" sits
+// under "/finance" from a pure URL standpoint, even though Finance and Expense Management are
+// two separate sibling sidebar items) — every matching href is a candidate, and the LONGEST one
+// wins, so a route like "/finance/expenses/categories" highlights only Expense Management, never
+// both it and Finance. Computed once against the whole flat list of hrefs so the "only one
+// active item, ever" rule holds globally, not just within one nav group.
+function activeHref(path: string, hrefs: string[]): string | null {
+  const matches = hrefs.filter((href) => matchesRoute(path, href));
+  if (matches.length === 0) return null;
+  return matches.reduce((longest, h) => (h.length > longest.length ? h : longest));
+}
+
 const NAV: { group: string; items: { href: string; label: string; icon: string; module: Module; badgeKey?: string }[] }[] = [
   { group: "Overview", items: [
     { href: "/", label: "Dashboard", icon: "dashboard", module: "dashboard" },
@@ -31,6 +51,7 @@ const NAV: { group: string; items: { href: string; label: string; icon: string; 
 export default function Sidebar({ userName, role, pending, companyName, companyLogo, permissions }: { userName: string; role: string; pending: number; companyName: string; companyLogo: string; permissions: PermissionMap }) {
   const path = usePathname();
   const initials = userName.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+  const active = activeHref(path, NAV.flatMap((g) => g.items.map((it) => it.href)));
   return (
     <aside className="sidebar">
       <Link href="/" className="brand" title="Go to Dashboard">
@@ -44,12 +65,11 @@ export default function Sidebar({ userName, role, pending, companyName, companyL
           <div key={g.group}>
             <div className="nav-label">{g.group}</div>
             {g.items.map((it) => {
-              const active = it.href === "/" ? path === "/" : path.startsWith(it.href);
               const restricted = !permissions[it.module]?.view;
               return (
                 <Link
                   key={it.href} href={it.href}
-                  className={`nav-item ${active ? "active" : ""}`}
+                  className={`nav-item ${it.href === active ? "active" : ""}`}
                   style={restricted ? { opacity: 0.5 } : undefined}
                   title={restricted ? "Access restricted — click to see what's needed" : undefined}
                 >
