@@ -42,8 +42,9 @@ export default function LogoUpload({ logo, companyName }: { logo: string; compan
     setSaving(true);
     try {
       const dataUrl = await resizeToDataUrl(file);
+      const res = await updateCompanyLogo(dataUrl);
+      if (!res.ok) { toast("Could not update logo", res.error); return; }
       setPreview(dataUrl);
-      await updateCompanyLogo(dataUrl);
       toast("Logo updated", "Shown across the sidebar and reports"); router.refresh();
     } catch {
       toast("Could not update logo", "Something went wrong. Please try again.", "err");

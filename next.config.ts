@@ -11,8 +11,44 @@ const devOrigins = (process.env.DEV_ORIGINS ?? "")
   .map((s) => s.trim())
   .filter(Boolean);
 
+// Applies to every response (pages, API routes, static assets alike) — proxy.ts's matcher
+// deliberately excludes /api and static assets for its auth-redirect logic, but security headers
+// should cover all of them, so this is done here instead of layering more onto that matcher.
+//
+// script-src/style-src keep 'unsafe-inline': this app has no external scripts/styles/fonts (self
+// is enough for everything real), but Next.js's own RSC-hydration inline <script> tags and this
+// app's inline theme-toggle script (app/layout.tsx) both require it — a nonce-based CSP would
+// remove that need but requires wiring a nonce through proxy.ts and every layout, which isn't
+// safely verifiable without a browser in this environment, so this is the pragmatic tradeoff.
+// No HSTS: this app is documented (lib/session.ts) as deployed over plain HTTP with no TLS
+// termination in front of it on a LAN — HSTS only works over HTTPS and would be actively
+// counterproductive (or simply ignored) here.
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "object-src 'none'",
+].join("; ");
+
+const SECURITY_HEADERS = [
+  { key: "Content-Security-Policy", value: CSP },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
+];
+
 const nextConfig: NextConfig = {
   ...(devOrigins.length ? { allowedDevOrigins: devOrigins } : {}),
+  async headers() {
+    return [{ source: "/(.*)", headers: SECURITY_HEADERS }];
+  },
 };
 
 export default nextConfig;

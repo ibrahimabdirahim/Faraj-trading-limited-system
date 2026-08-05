@@ -12,7 +12,7 @@ export type EditableUser = {
   allBranches: boolean; branchIds: string[];
 };
 
-export default function EditUserForm({ user, branches, roles }: { user: EditableUser; branches: { id: string; name: string }[]; roles: { id: string; key: string; name: string }[] }) {
+export default function EditUserForm({ user, branches, roles, isSelf }: { user: EditableUser; branches: { id: string; name: string }[]; roles: { id: string; key: string; name: string }[]; isSelf?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -57,7 +57,11 @@ export default function EditUserForm({ user, branches, roles }: { user: Editable
                 <div className="fg"><label className="field-label">Email</label><input className="field" type="email" value={f.email} onChange={(e) => set("email", e.target.value)} /></div>
               </div>
               <div className="field-row">
-                <div className="fg" style={{ maxWidth: 220 }}><label className="field-label">Role</label><select className="field" value={f.roleId} onChange={(e) => set("roleId", e.target.value)}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>
+                <div className="fg" style={{ maxWidth: 220 }}>
+                  <label className="field-label">Role</label>
+                  <select className="field" value={f.roleId} disabled={isSelf} title={isSelf ? "You can't change your own role — ask another administrator." : undefined} onChange={(e) => set("roleId", e.target.value)}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select>
+                  {isSelf && <div className="t-sub" style={{ marginTop: 4 }}>You can&apos;t change your own role.</div>}
+                </div>
               </div>
               {!isAdminTier && <BranchAssignmentField branches={branches} value={assignment} onChange={setAssignment} />}
               <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 14, fontSize: 13 }}>

@@ -83,8 +83,8 @@ export default function UsersTable({ users, roles, branches, currentUserId, canC
                   <td>
                     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
                       <UserDetailModal user={detail} />
-                      {canEdit && <EditUserForm user={editable} branches={branches} roles={roles} />}
-                      {canEdit && <PermissionMatrixForm userId={u.id} userName={u.name} roleDefaults={u.roleDefaults} effective={u.effective} />}
+                      {canEdit && <EditUserForm user={editable} branches={branches} roles={roles} isSelf={u.id === currentUserId} />}
+                      {canEdit && <PermissionMatrixForm userId={u.id} userName={u.name} roleDefaults={u.roleDefaults} effective={u.effective} isSelf={u.id === currentUserId} />}
                       <UserRowActions userId={u.id} userName={u.name} locked={u.locked} active={u.active} isSelf={u.id === currentUserId} canEdit={canEdit} canDelete={canDelete} />
                     </div>
                   </td>

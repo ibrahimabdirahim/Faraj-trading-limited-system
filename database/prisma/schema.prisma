@@ -123,6 +123,7 @@ model LoginAttempt {
   success   Boolean
   reason    String   @default("")
   userAgent String   @default("")
+  ipAddress String   @default("")
   createdAt DateTime @default(now())
 
   // login() looks up by email on every attempt; getUserActivity looks up by userId ordered
@@ -715,6 +716,10 @@ model AuditLog {
   id             String   @id @default(cuid())
   userId         String?
   user           User?    @relation("AuditActor", fields: [userId], references: [id], onDelete: SetNull)
+  // The actor's role NAME at the moment of the action (not a relation to Role) — a role can be
+  // renamed or reassigned later, and an audit trail should reflect what was true when the action
+  // happened, not what's true now. Empty string when the actor has no role or is unauthenticated.
+  role           String   @default("")
   targetUserId   String?
   targetUser     User?    @relation("AuditTarget", fields: [targetUserId], references: [id], onDelete: SetNull)
   action         String
@@ -726,6 +731,11 @@ model AuditLog {
   // (logins, deletes-with-no-remaining-state, etc.) — see auditChange() in app/actions.ts.
   previousValues String?
   newValues      String?
+  // Captured from request headers (see audit()/auditChange() in app/actions.ts) — empty string
+  // when unavailable (e.g. a background/non-request context). ipAddress reads x-forwarded-for
+  // first (this app runs behind a reverse proxy in production), falling back to x-real-ip.
+  ipAddress      String   @default("")
+  userAgent      String   @default("")
   createdAt      DateTime @default(now())
 
   @@index([createdAt])

@@ -1,6 +1,7 @@
 "use server";
 import { randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
+import { headers } from "next/headers";
 import { prisma } from "@/lib/db";
 import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
@@ -34,8 +35,28 @@ async function requireUser() {
   return user;
 }
 
+// IP/user-agent are pulled from request headers, not passed in by callers — every audit() call
+// site would otherwise need its own boilerplate to fetch and thread them through. x-forwarded-for
+// is checked first (this app runs behind a reverse proxy in most real deployments; its own first
+// hop is the real client), falling back to x-real-ip, then empty when neither is present (a
+// background/non-request context, if one ever calls this).
+async function requestMeta(): Promise<{ ip: string; ua: string }> {
+  const h = await headers();
+  const forwarded = h.get("x-forwarded-for");
+  const ip = (forwarded ? forwarded.split(",")[0].trim() : "") || h.get("x-real-ip") || "";
+  return { ip, ua: h.get("user-agent") ?? "" };
+}
+
+// The actor's role NAME at the time of the action, not a live relation — an audit trail should
+// reflect what was true when the action happened even if the user's role changes later.
+async function actorRole(userId: string): Promise<string> {
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { roleRef: { select: { name: true } } } });
+  return u?.roleRef?.name ?? "";
+}
+
 async function audit(userId: string, action: string, entity: string, detail: string, targetUserId?: string, branchName?: string) {
-  await prisma.auditLog.create({ data: { userId, action, entity, detail, targetUserId, branchName } });
+  const [{ ip, ua }, role] = await Promise.all([requestMeta(), actorRole(userId)]);
+  await prisma.auditLog.create({ data: { userId, action, entity, detail, targetUserId, branchName, ipAddress: ip, userAgent: ua, role } });
 }
 
 // Same as audit(), but also records a structured before/after snapshot (JSON field:value
@@ -43,9 +64,10 @@ async function audit(userId: string, action: string, entity: string, detail: str
 // the whole point (e.g. editing a Currency Conversion). `previous: null` reads as a creation
 // (nothing existed before); both null means there's nothing meaningful to diff.
 async function auditChange(userId: string, action: string, entity: string, detail: string, previous: Record<string, unknown> | null, next: Record<string, unknown> | null) {
+  const [{ ip, ua }, role] = await Promise.all([requestMeta(), actorRole(userId)]);
   await prisma.auditLog.create({
     data: {
-      userId, action, entity, detail,
+      userId, action, entity, detail, ipAddress: ip, userAgent: ua, role,
       previousValues: previous ? JSON.stringify(previous) : null,
       newValues: next ? JSON.stringify(next) : null,
     },
@@ -76,15 +98,21 @@ export async function touchSession() {
 // resolve to the proxy's internal host/port instead of the public one, sending the browser to
 // an unreachable address. redirect() has no such problem: it's a framework-level navigation
 // signal, never an absolute URL the server has to guess at.
+// The user must be captured BEFORE destroySession() runs — it deletes the DB session row and
+// clears the cookie, so there'd be nothing left to identify the actor for the audit entry after.
 export async function logout() {
+  const user = await getCurrentUser();
   await destroySession();
+  if (user) await audit(user.id, "logout", "User", `${user.name} signed out`, user.id);
   redirect("/login");
 }
 
 // Same as logout(), but for the idle-timeout flow, which needs to tell the login page why the
 // user landed there (see app/login/page.tsx's reason= handling).
 export async function logoutWithReason(reason: string) {
+  const user = await getCurrentUser();
   await destroySession();
+  if (user) await audit(user.id, "logout", "User", `${user.name} signed out (${reason})`, user.id);
   redirect(`/login?reason=${encodeURIComponent(reason)}`);
 }
 
@@ -100,6 +128,16 @@ export type ReportInput = {
 
 export async function createDailyReport(input: ReportInput) {
   const user = await requirePermission("daily-reports", "create");
+  if ((input.cashCdf || 0) < 0 || (input.cashUsd || 0) < 0) return { ok: false, error: "Cash amounts can't be negative." };
+  const badExpenseCurrency = input.expenses.some((e) => e.description && e.amount && e.currency !== "CDF" && e.currency !== "USD");
+  if (badExpenseCurrency) return { ok: false, error: "Expense currency must be CDF or USD." };
+  const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
+  if (!branch) return { ok: false, error: "Branch not found." };
+  const receiptProductIds = [...new Set(input.receipts.filter((r) => r.productId && r.quantity > 0).map((r) => r.productId))];
+  if (receiptProductIds.length > 0) {
+    const foundCount = await prisma.product.count({ where: { id: { in: receiptProductIds } } });
+    if (foundCount !== receiptProductIds.length) return { ok: false, error: "One or more products in the receipts list were not found." };
+  }
   const date = new Date(input.date + "T00:00:00");
 
   const existing = await prisma.dailyReport.findUnique({ where: { branchId_date: { branchId: input.branchId, date } } });
@@ -163,6 +201,9 @@ export type UpdateReportInput = {
 
 export async function updateDailyReport(input: UpdateReportInput) {
   const admin = await requirePermission("daily-reports", "edit");
+  if ((input.cashCdf || 0) < 0 || (input.cashUsd || 0) < 0) return { ok: false, error: "Cash amounts can't be negative." };
+  const badExpenseCurrency = input.expenses.some((e) => e.description && e.amount && e.currency !== "CDF" && e.currency !== "USD");
+  if (badExpenseCurrency) return { ok: false, error: "Expense currency must be CDF or USD." };
   const existing = await prisma.dailyReport.findUnique({ where: { id: input.id }, include: { branch: true } });
   if (!existing) return { ok: false, error: "Report not found." };
   if (existing.deletedAt) return { ok: false, error: "This report is in the Trash — restore it first." };
@@ -228,6 +269,8 @@ export type ProductInput = { name: string; categoryId?: string; categoryName?: s
 export async function createProduct(input: ProductInput) {
   const user = await requirePermission("products", "create");
   if (!input.name.trim()) return { ok: false, error: "Product name is required." };
+  if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
+  if (input.baseCost < 0) return { ok: false, error: "Base cost can't be negative." };
   let categoryId = input.categoryId || null;
   if (!categoryId && input.categoryName) {
     const cat = await prisma.category.upsert({ where: { name: input.categoryName }, update: {}, create: { name: input.categoryName } });
@@ -247,6 +290,8 @@ export type ProductUpdateInput = ProductInput & { id: string };
 export async function updateProduct(input: ProductUpdateInput) {
   const user = await requirePermission("products", "edit");
   if (!input.name.trim()) return { ok: false, error: "Product name is required." };
+  if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
+  if (input.baseCost < 0) return { ok: false, error: "Base cost can't be negative." };
   let categoryId = input.categoryId || null;
   if (!categoryId && input.categoryName) {
     const cat = await prisma.category.upsert({ where: { name: input.categoryName }, update: {}, create: { name: input.categoryName } });
@@ -306,8 +351,15 @@ export async function updateBranch(input: BranchUpdateInput) {
   return { ok: true, id: b.id };
 }
 
+// 3M characters of base64 is a ~2.2MB decoded image — generous for a sidebar/report logo (the
+// client already downsizes to max 320px before encoding) while keeping an arbitrarily large
+// string from being written to Settings, which every page reads on every request.
+const MAX_LOGO_DATA_URL_LENGTH = 3_000_000;
+
 export async function updateCompanyLogo(logo: string) {
   const user = await requirePermission("settings", "edit");
+  if (logo && !logo.startsWith("data:image/")) return { ok: false, error: "Logo must be an image." };
+  if (logo.length > MAX_LOGO_DATA_URL_LENGTH) return { ok: false, error: "Logo image is too large." };
   await setSetting("companyLogo", logo);
   await audit(user.id, "update", "Settings", "Company logo");
   revalidatePath("/", "layout");
@@ -356,6 +408,28 @@ export async function updateUser(input: UserUpdateInput) {
   if (username.includes("@")) return { ok: false, error: "Username can't contain \"@\" — that's what the email field is for." };
   const role = await prisma.role.findUnique({ where: { id: input.roleId } });
   if (!role) return { ok: false, error: "Unknown role." };
+  const target = await prisma.user.findUnique({ where: { id: input.id }, include: { roleRef: true } });
+  if (!target) return { ok: false, error: "User not found." };
+
+  // Privilege-escalation guards — `user-management:edit` alone must never be enough to grant
+  // an admin-tier role to anyone (including the caller's own account), demote the last
+  // remaining admin-tier user out of admin-tier, or let anyone change their own role at all
+  // (mirrors the existing self-deactivation guard above; a role change is escalation-adjacent
+  // even when it's a downgrade, so it's blocked outright rather than case-by-case).
+  const roleIsChanging = target.roleId !== role.id;
+  if (roleIsChanging && input.id === admin.id) {
+    return { ok: false, error: "You can't change your own role — ask another administrator." };
+  }
+  const callerIsAdminTier = ADMIN_TIER_ROLE_KEYS.includes(admin.roleRef?.key as RoleKey);
+  if (roleIsChanging && ADMIN_TIER_ROLE_KEYS.includes(role.key as RoleKey) && !callerIsAdminTier) {
+    return { ok: false, error: "Only an administrator can grant an administrator role." };
+  }
+  const targetWasAdminTier = !!target.roleRef && ADMIN_TIER_ROLE_KEYS.includes(target.roleRef.key as RoleKey);
+  if (roleIsChanging && targetWasAdminTier && !ADMIN_TIER_ROLE_KEYS.includes(role.key as RoleKey)) {
+    const remainingAdmins = await prisma.user.count({ where: { roleRef: { key: { in: ADMIN_TIER_ROLE_KEYS } }, id: { not: target.id } } });
+    if (remainingAdmins === 0) return { ok: false, error: "Can't remove the last remaining administrator's admin role." };
+  }
+
   const dupe = await prisma.user.findUnique({ where: { email } });
   if (dupe && dupe.id !== input.id) return { ok: false, error: "A user with that email already exists." };
   const usernameDupe = await prisma.user.findUnique({ where: { username } });
@@ -417,6 +491,13 @@ export async function setUserLocked(id: string, locked: boolean, reason?: string
 export async function setUserActive(id: string, active: boolean) {
   const admin = await requirePermission("user-management", "edit");
   if (id === admin.id && !active) return { ok: false, error: "You can't deactivate your own account." };
+  if (!active) {
+    const target = await prisma.user.findUnique({ where: { id }, include: { roleRef: true } });
+    if (target?.roleRef && ADMIN_TIER_ROLE_KEYS.includes(target.roleRef.key as RoleKey)) {
+      const remainingAdmins = await prisma.user.count({ where: { roleRef: { key: { in: ADMIN_TIER_ROLE_KEYS } }, id: { not: id }, active: true, locked: false } });
+      if (remainingAdmins === 0) return { ok: false, error: "Can't deactivate the last remaining active administrator." };
+    }
+  }
   const u = await prisma.user.update({ where: { id }, data: { active } });
   if (!active) await prisma.session.deleteMany({ where: { userId: id } });
   await audit(admin.id, active ? "activate" : "deactivate", "User", u.name, u.id);
@@ -465,8 +546,18 @@ export type PermissionOverride = { module: Module; action: Action; allowed: bool
 
 export async function updateUserPermissions(userId: string, overrides: PermissionOverride[]) {
   const admin = await requirePermission("user-management", "edit");
+  // Mirrors the self-lock/self-deactivate/self-delete guards elsewhere in this file — without
+  // this, `user-management:edit` alone would let a user strip or expand their OWN permission
+  // overrides (self-lockout, or self-escalation on modules other than role itself).
+  if (userId === admin.id) return { ok: false, error: "You can't change your own permission overrides — ask another administrator." };
   const u = await prisma.user.findUnique({ where: { id: userId }, include: { roleRef: true } });
   if (!u) return { ok: false, error: "User not found." };
+  // Only an admin-tier caller may edit another admin-tier user's overrides — otherwise a caller
+  // holding just the `user-management:edit` permission could quietly strip or alter what an
+  // actual administrator can do.
+  if (u.roleRef && ADMIN_TIER_ROLE_KEYS.includes(u.roleRef.key as RoleKey) && !ADMIN_TIER_ROLE_KEYS.includes(admin.roleRef?.key as RoleKey)) {
+    return { ok: false, error: "Only an administrator can change another administrator's permissions." };
+  }
   const roleDefaults = u.roleRef ? roleDefaultMap(u.roleRef.key as RoleKey) : null;
 
   // Every (module, action) pair mentioned here either matches the role default (no override
@@ -749,6 +840,8 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
   const user = await requirePermission("suppliers", "create");
   if (!input.supplierId || !input.totalAmount) return { ok: false, error: "Supplier and amount are required." };
   if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return { ok: false, error: "Amount must be greater than zero." };
+  if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
+  if ((input.lines ?? []).some((l) => l.quantity > 0 && l.unitCost < 0)) return { ok: false, error: "Unit cost can't be negative." };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
   const lines = (input.lines ?? []).filter((l) => l.productId && l.quantity > 0);
@@ -772,6 +865,8 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
   const user = await requirePermission("suppliers", "edit");
   if (!input.supplierId || !input.totalAmount) return { ok: false, error: "Supplier and amount are required." };
   if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return { ok: false, error: "Amount must be greater than zero." };
+  if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
+  if ((input.lines ?? []).some((l) => l.quantity > 0 && l.unitCost < 0)) return { ok: false, error: "Unit cost can't be negative." };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
   const lines = (input.lines ?? []).filter((l) => l.productId && l.quantity > 0);
@@ -1394,6 +1489,7 @@ export async function generateReport(slug: string, filterState: Record<string, s
   const filters: ReportFilters = parseReportFilters(usp);
   const table = await getReportTable(slug, filters);
   const { id } = await saveGeneratedReport({ table, filters, filterLabel, userId: user.id });
+  await audit(user.id, "generate", "GeneratedReport", `${slug} report generated${filterLabel ? ` — ${filterLabel}` : ""}`, undefined, undefined);
   revalidatePath("/reports/history");
   return { ok: true as const, id, table };
 }
@@ -1409,6 +1505,7 @@ export async function deleteGeneratedReport(id: string, reason?: string) {
     return { ok: false, error: "Only Super Administrator and General Administrator can delete generated reports." };
   }
   await softDeleteGeneratedReport(id, user.id, reason || "");
+  await audit(user.id, "delete", "GeneratedReport", `Report deleted${reason ? ` — ${reason}` : ""}`, undefined, undefined);
   revalidatePath("/reports/history");
   return { ok: true as const };
 }
@@ -1456,6 +1553,9 @@ async function validateDistributionInput(input: DistributionInput) {
   const branchIds = [...new Set(lines.map((l) => l.branchId))];
   const branches = await prisma.branch.findMany({ where: { id: { in: branchIds } } });
   if (branches.length !== branchIds.length) return { error: "One or more destination branches were not found." };
+  const productIds = [...new Set(lines.map((l) => l.productId))];
+  const productCount = await prisma.product.count({ where: { id: { in: productIds } } });
+  if (productCount !== productIds.length) return { error: "One or more products were not found." };
   const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
   return { lines, warehouse, branchNameById, date: new Date(input.date + "T00:00:00") };
 }

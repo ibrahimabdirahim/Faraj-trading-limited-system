@@ -13,7 +13,7 @@ const MODULE_LABELS: Record<Module, string> = {
 };
 const ACTION_LABELS: Record<Action, string> = { view: "View", create: "Create", edit: "Edit", delete: "Delete", approve: "Approve", export: "Export", print: "Print", confirm: "Confirm" };
 
-export default function PermissionMatrixForm({ userId, userName, roleDefaults, effective }: { userId: string; userName: string; roleDefaults: PermissionMap; effective: PermissionMap }) {
+export default function PermissionMatrixForm({ userId, userName, roleDefaults, effective, isSelf }: { userId: string; userName: string; roleDefaults: PermissionMap; effective: PermissionMap; isSelf?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -38,7 +38,7 @@ export default function PermissionMatrixForm({ userId, userName, roleDefaults, e
 
   return (
     <>
-      <button className="icon-btn" title="Permissions" aria-label="Permissions" onClick={() => setOpen(true)}><Icon name="shield" size={15} /></button>
+      <button className="icon-btn" title={isSelf ? "You can't change your own permissions — ask another administrator." : "Permissions"} aria-label="Permissions" disabled={isSelf} onClick={() => setOpen(true)}><Icon name="shield" size={15} /></button>
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal" style={{ maxWidth: 720 }}>

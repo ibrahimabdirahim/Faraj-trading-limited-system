@@ -7,9 +7,19 @@ import { createSession, isDatabaseConnectionError } from "@/lib/session";
 
 const MAX_FAILED_ATTEMPTS = 10;
 
+// A fixed, valid bcrypt hash with no corresponding real password — compared against on every
+// "no such user" path so that branch takes roughly the same time as a real bad-password check
+// (which always calls bcrypt.compare). Without this, a nonexistent username returns measurably
+// faster than a wrong password for a real one, letting an attacker enumerate valid
+// usernames/emails purely from response timing even though the error text is identical.
+const DUMMY_HASH = "$2a$10$CwTycUXWue0Thq9StjUM0uJ8T.9jJ1v/1LQFzwGiZQhqOMkS4V.4a";
+
 async function recordAttempt(identifier: string, userId: string | null, success: boolean, reason: string) {
-  const ua = (await headers()).get("user-agent") ?? "";
-  await prisma.loginAttempt.create({ data: { email: identifier, userId, success, reason, userAgent: ua } });
+  const h = await headers();
+  const forwarded = h.get("x-forwarded-for");
+  const ip = (forwarded ? forwarded.split(",")[0].trim() : "") || h.get("x-real-ip") || "";
+  const ua = h.get("user-agent") ?? "";
+  await prisma.loginAttempt.create({ data: { email: identifier, userId, success, reason, userAgent: ua, ipAddress: ip } });
 }
 
 export type LoginResult = { ok: false; error: string } | { ok: true };
@@ -28,7 +38,7 @@ export async function login(identifier: string, password: string, remember: bool
       select: { id: true, passwordHash: true, locked: true, active: true, failedLoginAttempts: true },
     });
     if (!user) {
-      await recordAttempt(identifier, null, false, "no_such_user");
+      await Promise.all([bcrypt.compare(password, DUMMY_HASH), recordAttempt(identifier, null, false, "no_such_user")]);
       return { ok: false, error: "Incorrect username/email or password." };
     }
     if (user.locked) {
