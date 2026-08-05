@@ -108,24 +108,17 @@ export async function getBranchMetrics(): Promise<BranchMetric[]> {
 // Cached per-request: the dashboard page's Suspense-streamed widgets (cash cards, today's
 // summary, recent activity) each need a different slice of this same bundle and call this
 // independently — cache() means the underlying getBranchMetrics() work still only runs once.
-export const getDashboard = cache(async () => {
+// Latest 10 audit log entries, today only — feeds the Dashboard's "Recent Business Activity"
+// feed. Deliberately its own lightweight query rather than bundled with a heavier per-branch
+// computation (see getBranchMetrics), since the activity feed is the only thing that needs it.
+export const getRecentActivity = cache(async () => {
   const today = startOfToday();
-  const branchMetrics = await getBranchMetrics();
-  const submitted = branchMetrics.filter((b) => b.reportedToday).length;
-
-  const totals = branchMetrics.reduce(
-    (a, b) => ({ cashCdf: a.cashCdf + b.cashCdf, cashUsd: a.cashUsd + b.cashUsd, expCdf: a.expCdf + b.expCdf, expUsd: a.expUsd + b.expUsd, profitCdf: a.profitCdf + b.profitCdf }),
-    { cashCdf: 0, cashUsd: 0, expCdf: 0, expUsd: 0, profitCdf: 0 }
-  );
-
-  const activity = await prisma.auditLog.findMany({ where: { createdAt: { gte: today } }, orderBy: { createdAt: "desc" }, take: 30, include: { user: true } });
-
-  return { branchMetrics, submitted, totalBranches: branchMetrics.length, totals, activity };
+  return prisma.auditLog.findMany({ where: { createdAt: { gte: today } }, orderBy: { createdAt: "desc" }, take: 10, include: { user: true } });
 });
 
 // Cheap, direct counts for the dashboard hero's "Reports Submitted Today" progress bar —
-// deliberately NOT derived from getBranchMetrics()/getDashboard() (which compute a lot more
-// than these two numbers) so the hero can render before the heavier widgets below it resolve.
+// deliberately NOT derived from getBranchMetrics() (which computes a lot more than this one
+// number) so the hero can render before the heavier widgets below it resolve.
 export const getSubmittedTodayCount = cache(async (): Promise<number> => {
   const today = startOfToday();
   return prisma.dailyReport.count({ where: { date: today, deletedAt: null } });
@@ -133,6 +126,46 @@ export const getSubmittedTodayCount = cache(async (): Promise<number> => {
 
 export const getActiveBranchCount = cache(async (): Promise<number> => {
   return prisma.branch.count({ where: { type: "branch", active: true } });
+});
+
+export type LowStockAlert = {
+  productId: string; productName: string; unit: string;
+  branchId: string; branchName: string; receivedQty: number; severity: "red" | "orange";
+};
+
+// Products manually flagged status="Low" — there's no numeric reorder-threshold field on
+// Product (and no branch-level stock-depletion tracking to compute a live "on hand" figure
+// against: StockMovement's "sale" type is defined in the schema but never actually written by
+// any code path — Daily Reports record cash collected, never itemized units sold). So
+// "receivedQty" here is honestly labeled as cumulative stock ever received at that branch, not
+// current stock on hand, and severity is status-based rather than a fabricated threshold: red
+// when a flagged product has never been received anywhere (0 cumulative), orange otherwise.
+export const getLowStockProducts = cache(async (): Promise<LowStockAlert[]> => {
+  const [products, receiptTotals] = await Promise.all([
+    prisma.product.findMany({ where: { status: "Low" }, orderBy: { name: "asc" } }),
+    prisma.stockReceipt.groupBy({ by: ["productId", "branchId"], _sum: { quantity: true } }),
+  ]);
+  if (products.length === 0) return [];
+  const branches = await prisma.branch.findMany({ where: { id: { in: [...new Set(receiptTotals.map((r) => r.branchId))] } }, select: { id: true, name: true } });
+  const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
+  const receiptsByProduct = new Map<string, { branchId: string; qty: number }[]>();
+  for (const r of receiptTotals) {
+    const list = receiptsByProduct.get(r.productId) ?? [];
+    list.push({ branchId: r.branchId, qty: r._sum.quantity ?? 0 });
+    receiptsByProduct.set(r.productId, list);
+  }
+  const rows: LowStockAlert[] = [];
+  for (const p of products) {
+    const receipts = receiptsByProduct.get(p.id) ?? [];
+    if (receipts.length === 0) {
+      rows.push({ productId: p.id, productName: p.name, unit: p.unit, branchId: "", branchName: "No branch has received this yet", receivedQty: 0, severity: "red" });
+      continue;
+    }
+    for (const r of receipts) {
+      rows.push({ productId: p.id, productName: p.name, unit: p.unit, branchId: r.branchId, branchName: branchNameById.get(r.branchId) ?? "—", receivedQty: r.qty, severity: r.qty > 0 ? "orange" : "red" });
+    }
+  }
+  return rows;
 });
 
 export type DateRangePreset = "today" | "yesterday" | "week" | "month" | "lastMonth" | "year" | "custom";
@@ -272,7 +305,7 @@ export const getBranchComparison = cache(async (from: Date, to: Date): Promise<B
 // getBranchComparison already sorts descending by cash collected (CDF) and ranks accordingly,
 // so rows[0] is the period's cash leader — this just attaches how far behind (or, for the
 // leader, "0") each branch is, for the ranking panel's "percentage difference" column. Shared
-// by the dashboard's initial server-rendered load and the /api/branch-comparison route so the
+// by the dashboard's initial server-rendered load and the /api/dashboard-data route so the
 // figure is computed exactly once, the same way, everywhere it's shown.
 export function withPctDiffVsTop<T extends { revenueCdf: number }>(rows: T[]): (T & { pctDiffVsTop: number })[] {
   const topCdf = rows[0]?.revenueCdf ?? 0;
@@ -281,33 +314,13 @@ export function withPctDiffVsTop<T extends { revenueCdf: number }>(rows: T[]): (
 
 // Nulls the two cash figures on each branch-comparison row for a caller who lacks "finance"
 // view permission — used by the Dashboard's Branch Comparison panel (both the initial
-// server-rendered load and /api/branch-comparison) so a restricted user never receives the real
+// server-rendered load and /api/dashboard-data) so a restricted user never receives the real
 // numbers in the response at all; the UI renders null as a masked placeholder instead of a "0"
 // (which would misleadingly look like genuine zero revenue).
 export function maskRevenue<T extends { revenueCdf: number; revenueUsd: number }>(rows: T[]): (Omit<T, "revenueCdf" | "revenueUsd"> & { revenueCdf: number | null; revenueUsd: number | null })[] {
   return rows.map((r) => ({ ...r, revenueCdf: null, revenueUsd: null }));
 }
 
-
-export type ProductsReceivedToday = { totalQty: number; productCount: number; deliveries: number };
-
-export const getProductsReceivedToday = cache(async (): Promise<ProductsReceivedToday> => {
-  const today = startOfToday();
-  const receipts = await prisma.stockReceipt.findMany({
-    where: { date: { gte: today, lt: addDays(today, 1) }, OR: [{ reportId: null }, { report: { deletedAt: null } }] },
-    select: { id: true, quantity: true, productId: true, reportId: true },
-  });
-  return {
-    totalQty: receipts.reduce((a, r) => a + r.quantity, 0),
-    productCount: new Set(receipts.map((r) => r.productId)).size,
-    deliveries: new Set(receipts.map((r) => r.reportId ?? r.id)).size,
-  };
-});
-
-export const getTodayExpenseCount = cache(async (): Promise<number> => {
-  const today = startOfToday();
-  return prisma.expense.count({ where: { report: { date: today, deletedAt: null } } });
-});
 
 // ============================================================================
 // CASH CALCULATION SERVICE — the single, canonical source for every cash figure
@@ -336,6 +349,59 @@ export const getOverallCashCollected = cache(async (): Promise<{ cashCdf: number
   });
   return { cashCdf: agg._sum.cashCdf ?? 0, cashUsd: agg._sum.cashUsd ?? 0 };
 });
+
+// Same boundary as getOverallCashCollected (approved reports only), just scoped to an arbitrary
+// [from,to) range instead of all-time — the Dashboard's "Cash Collected" KPI, which moves with
+// the global date filter (unlike Available Cash, a running balance that never does).
+export async function getCashCollectedInRange(from: Date, to: Date): Promise<{ cashCdf: number; cashUsd: number }> {
+  const agg = await prisma.dailyReport.aggregate({
+    where: { status: "approved", deletedAt: null, date: { gte: from, lt: to } },
+    _sum: { cashCdf: true, cashUsd: true },
+  });
+  return { cashCdf: agg._sum.cashCdf ?? 0, cashUsd: agg._sum.cashUsd ?? 0 };
+}
+
+// The equivalent-length period immediately preceding [from,to) — same "compare against the
+// prior period of the same length" convention already used for each branch's trendPct in
+// getBranchComparison, applied here to whole-company KPI cards.
+export function previousPeriod(from: Date, to: Date): { from: Date; to: Date } {
+  const lengthMs = to.getTime() - from.getTime();
+  return { from: new Date(from.getTime() - lengthMs), to: from };
+}
+
+// Buckets rows with a `date` field into a 7-length array (oldest -> newest) covering
+// [start, start+7 days) — the shared grouping helper behind every KPI sparkline, so "recent
+// trend" means the same trailing calendar window everywhere on the Dashboard.
+export function bucketByDay<T extends { date: Date }>(rows: T[], start: Date, valueOf: (r: T) => number): number[] {
+  const byDay = new Map<number, number>();
+  for (const r of rows) {
+    const key = dayStart(r.date).getTime();
+    byDay.set(key, (byDay.get(key) ?? 0) + valueOf(r));
+  }
+  const series: number[] = [];
+  for (let i = 0; i < 7; i++) series.push(byDay.get(addDays(start, i).getTime()) ?? 0);
+  return series;
+}
+
+// The trailing 7 calendar days ending today (inclusive) — the one fixed window every KPI
+// sparkline reads from, independent of whatever range the main dashboard filter is set to (a
+// sparkline is a "recent history" glance, not a resample of an arbitrary custom range).
+export function trailingWeekRange(): { start: Date; end: Date } {
+  const today = startOfToday();
+  return { start: addDays(today, -6), end: addDays(today, 1) };
+}
+
+// 7-day trailing daily series of approved cash collected, per currency — the Cash Collected
+// KPI's two sparklines (CDF and USD are two separate cards with two separate trends, never
+// combined into one number — same convention as everywhere else in this app).
+export async function getCashCollectedSeries(): Promise<{ cdf: number[]; usd: number[] }> {
+  const { start, end } = trailingWeekRange();
+  const reports = await prisma.dailyReport.findMany({
+    where: { status: "approved", deletedAt: null, date: { gte: start, lt: end } },
+    select: { date: true, cashCdf: true, cashUsd: true },
+  });
+  return { cdf: bucketByDay(reports, start, (r) => r.cashCdf), usd: bucketByDay(reports, start, (r) => r.cashUsd) };
+}
 
 export type BranchDetail = {
   id: string; name: string; manager: string; color: string; notes: string;

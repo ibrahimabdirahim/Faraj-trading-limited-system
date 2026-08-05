@@ -1,4 +1,4 @@
-import { FileText, CheckCircle2, Package, Boxes, Settings2, UserCog, Building2, CircleDollarSign, Activity } from "lucide-react";
+import { FileText, CheckCircle2, Package, Boxes, Settings2, UserCog, Building2, CircleDollarSign, Activity, PackageCheck, Truck, Receipt, HandCoins } from "lucide-react";
 import { fmtTime } from "@/lib/format";
 
 type ActivityItem = { id: string; action: string; entity: string; detail: string; branchName: string | null; createdAt: Date; user: { name: string } | null };
@@ -12,6 +12,10 @@ const ENTITY_ICON: Record<string, { icon: React.ReactNode; bg: string; color: st
   User: { icon: <UserCog size={15} />, bg: "var(--faraj-blue)", color: "#fff" },
   UserPermission: { icon: <UserCog size={15} />, bg: "var(--faraj-blue)", color: "#fff" },
   Branch: { icon: <Building2 size={15} />, bg: "var(--faraj-green)", color: "#fff" },
+  GoodsReceipt: { icon: <PackageCheck size={15} />, bg: "var(--good-soft)", color: "var(--good)" },
+  Distribution: { icon: <Truck size={15} />, bg: "var(--cdf-soft)", color: "var(--cdf)" },
+  CompanyExpense: { icon: <Receipt size={15} />, bg: "var(--crit-soft)", color: "var(--crit)" },
+  SupplierPayment: { icon: <HandCoins size={15} />, bg: "var(--warn-soft)", color: "var(--warn)" },
 };
 
 function labelFor(a: ActivityItem): string {
@@ -28,6 +32,22 @@ function labelFor(a: ActivityItem): string {
       "set-password": "Password set", "change-password": "Password changed",
     };
     return map[a.action] ?? "User activity";
+  }
+  if (a.entity === "GoodsReceipt") {
+    const map: Record<string, string> = { create: "Goods received", update: "Goods receipt updated", delete: "Goods receipt deleted", approve: "Goods receipt approved", unapprove: "Goods receipt unapproved" };
+    return map[a.action] ?? "Goods receipt activity";
+  }
+  if (a.entity === "Distribution") {
+    const map: Record<string, string> = { submit: "Distribution submitted for approval", approve: "Distribution approved — stock committed", cancel: "Distribution cancelled", delete: "Distribution deleted" };
+    return map[a.action] ?? "Product distribution activity";
+  }
+  if (a.entity === "CompanyExpense") {
+    const map: Record<string, string> = { submit: "Expense submitted for approval", approve: "Expense approved", reject: "Expense rejected", unapprove: "Expense approval reversed", cancel: "Expense cancelled", delete: "Expense deleted" };
+    return map[a.action] ?? "Company expense activity";
+  }
+  if (a.entity === "SupplierPayment") {
+    const map: Record<string, string> = { create: "Supplier payment recorded", update: "Supplier payment updated", delete: "Supplier payment deleted", approve: "Supplier payment approved", unapprove: "Supplier payment unapproved" };
+    return map[a.action] ?? "Supplier payment activity";
   }
   return a.action;
 }

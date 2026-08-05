@@ -4,7 +4,7 @@
 // getAvailableCash (the single canonical source — nothing here re-derives that figure).
 import { cache } from "react";
 import { prisma } from "./db";
-import { startOfToday, addDays, getApprovedCompanyExpensesTotal } from "./metrics";
+import { startOfToday, addDays, getApprovedCompanyExpensesTotal, trailingWeekRange, bucketByDay } from "./metrics";
 
 export type ExpenseCategoryRow = {
   id: string; name: string; code: string | null; description: string;
@@ -85,6 +85,43 @@ export async function getCompanyExpenseDetail(id: string): Promise<CompanyExpens
   };
 }
 
+export type ExpenseBreakdownRow = { categoryName: string; color: string | null; cdf: number; usd: number };
+export type CompanyExpenseBreakdown = { totalCdf: number; totalUsd: number; byCategory: ExpenseBreakdownRow[] };
+
+// One query serving both the Dashboard's "Today's Expenses" KPI (totalCdf/totalUsd) and the
+// Expense Breakdown chart (byCategory) for the same [from,to) range — approved CompanyExpense
+// only, same boundary as getExpenseManagementDashboardSummary's fixed-window figures.
+export async function getCompanyExpenseBreakdown(from: Date, to: Date): Promise<CompanyExpenseBreakdown> {
+  const rows = await prisma.companyExpense.findMany({
+    where: { status: "approved", date: { gte: from, lt: to } },
+    include: { category: true },
+  });
+  const byCategoryId = new Map<string, ExpenseBreakdownRow>();
+  let totalCdf = 0, totalUsd = 0;
+  for (const r of rows) {
+    const existing = byCategoryId.get(r.categoryId) ?? { categoryName: r.category.name, color: r.category.color, cdf: 0, usd: 0 };
+    if (r.currency === "USD") { existing.usd += r.amount; totalUsd += r.amount; } else { existing.cdf += r.amount; totalCdf += r.amount; }
+    byCategoryId.set(r.categoryId, existing);
+  }
+  // CDF and USD are never summed into one figure anywhere else in this app (no stored exchange
+  // rate to do it honestly with) — ranked by CDF first, since it's this app's default/primary
+  // currency (every dual-currency stat elsewhere shows CDF before USD too), USD only as a
+  // tiebreak for categories with no CDF activity in range.
+  const byCategory = [...byCategoryId.values()].sort((a, b) => (b.cdf - a.cdf) || (b.usd - a.usd));
+  return { totalCdf, totalUsd, byCategory };
+}
+
+// 7-day trailing daily series of approved company-expense CDF totals — the Today's Expenses
+// KPI's sparkline. Mirrors getCashCollectedSeries's bucketByDay pattern in lib/metrics.ts.
+export async function getCompanyExpenseSeries(): Promise<number[]> {
+  const { start, end } = trailingWeekRange();
+  const rows = await prisma.companyExpense.findMany({
+    where: { status: "approved", date: { gte: start, lt: end } },
+    select: { date: true, amount: true, currency: true },
+  });
+  return bucketByDay(rows, start, (r) => (r.currency === "USD" ? 0 : r.amount));
+}
+
 export type ExpenseManagementDashboardSummary = {
   todayCdf: number; todayUsd: number;
   weekCdf: number; weekUsd: number;
@@ -94,8 +131,8 @@ export type ExpenseManagementDashboardSummary = {
   pendingApprovalCount: number;
 };
 
-// Today-only-style dashboard summary, matching the rest of the Dashboard's "today" figures —
-// historical rollups belong in Reports, not the Dashboard (see getDashboard's own comment).
+// Fixed today/week/month windows for the Finance page's Expense Management summary —
+// historical rollups belong in Reports, not here.
 export const getExpenseManagementDashboardSummary = cache(async (): Promise<ExpenseManagementDashboardSummary> => {
   const today = startOfToday();
   const weekStart = addDays(today, -6);

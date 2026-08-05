@@ -5,7 +5,6 @@
 // Balance, etc.).
 import { cache } from "react";
 import { prisma } from "./db";
-import { startOfToday, addDays } from "./metrics";
 
 export async function getWarehouseBranches(): Promise<{ id: string; name: string }[]> {
   return prisma.branch.findMany({ where: { type: "warehouse", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } });
@@ -249,27 +248,35 @@ export async function getProductDistributionStats(productId: string): Promise<Pr
   };
 }
 
-export type DistributionDashboardSummary = {
-  distributedTodayQty: number; receivedTodayQty: number; pendingConfirmationsCount: number; warehouseStockTotal: number;
-};
-
-// Today-only, matching the dashboard's other "today" metrics (see getDashboard in lib/metrics.ts)
-// — historical rollups belong in Reports, not the Dashboard.
-export const getDistributionDashboardSummary = cache(async (): Promise<DistributionDashboardSummary> => {
-  const today = startOfToday();
-  const tomorrow = addDays(today, 1);
-  const [sentToday, receivedToday, pendingCount, warehouses] = await Promise.all([
-    prisma.distributionLine.aggregate({ where: { distribution: { approvedAt: { gte: today, lt: tomorrow } } }, _sum: { quantitySent: true } }),
-    prisma.stockReceipt.aggregate({ where: { distributionLineId: { not: null }, date: { gte: today, lt: tomorrow } }, _sum: { quantity: true } }),
-    prisma.distribution.count({ where: { status: "approved" } }),
-    getWarehouseBranches(),
-  ]);
+// Point-in-time total stock across every warehouse branch — the Dashboard's Warehouse Stock KPI,
+// deliberately NOT date-filtered (see getWarehouseStockMap's "compute, don't store" comment above;
+// there's no historical stock-level tracking to range-query even if it were).
+export const getWarehouseStockTotal = cache(async (): Promise<number> => {
+  const warehouses = await getWarehouseBranches();
   const warehouseMaps = await Promise.all(warehouses.map((w) => getWarehouseStockMap(w.id)));
-  const warehouseStockTotal = warehouseMaps.reduce((sum, m) => sum + [...m.values()].reduce((a, v) => a + v, 0), 0);
-  return {
-    distributedTodayQty: sentToday._sum.quantitySent ?? 0,
-    receivedTodayQty: receivedToday._sum.quantity ?? 0,
-    pendingConfirmationsCount: pendingCount,
-    warehouseStockTotal,
-  };
+  return warehouseMaps.reduce((sum, m) => sum + [...m.values()].reduce((a, v) => a + v, 0), 0);
 });
+
+export type DistributionVsReceivedRow = { branchId: string; branchName: string; distributedQty: number; receivedQty: number };
+
+// Per-branch Distributed vs Received for the Dashboard's comparison chart — sums every
+// DistributionLine whose parent Distribution falls in [from,to), regardless of status (a line
+// not yet confirmed just contributes 0 to receivedQty, same convention as quantityConfirmed
+// being null everywhere else in this file).
+export async function getDistributionVsReceivedByBranch(from: Date, to: Date): Promise<DistributionVsReceivedRow[]> {
+  const [rows, branches] = await Promise.all([
+    prisma.distributionLine.groupBy({
+      by: ["destinationBranchId"],
+      where: { distribution: { date: { gte: from, lt: to } } },
+      _sum: { quantitySent: true, quantityConfirmed: true },
+    }),
+    prisma.branch.findMany({ where: { type: "branch" }, select: { id: true, name: true, sortOrder: true }, orderBy: { sortOrder: "asc" } }),
+  ]);
+  const byBranch = new Map(rows.map((r) => [r.destinationBranchId, r]));
+  return branches
+    .map((b) => {
+      const r = byBranch.get(b.id);
+      return { branchId: b.id, branchName: b.name, distributedQty: r?._sum.quantitySent ?? 0, receivedQty: r?._sum.quantityConfirmed ?? 0 };
+    })
+    .filter((r) => r.distributedQty > 0 || r.receivedQty > 0);
+}
