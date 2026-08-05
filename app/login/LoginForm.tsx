@@ -2,6 +2,7 @@
 import { useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { login } from "./actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function LoginForm({ notice }: { notice?: string }) {
   const [identifier, setIdentifier] = useState("");
@@ -19,8 +20,11 @@ export default function LoginForm({ notice }: { notice?: string }) {
     try {
       const res = await login(identifier, password, remember);
       if (!res.ok) setError(res.error);
-    } catch {
-      setError("Something went wrong. Please try again.");
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
+      console.error("Unexpected login error:", err);
+      setError("Unable to sign in. Please try again later.");
     } finally {
       setPending(false);
     }

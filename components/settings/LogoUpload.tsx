@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { updateCompanyLogo } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 function resizeToDataUrl(file: File, max = 320): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -46,7 +47,9 @@ export default function LogoUpload({ logo, companyName }: { logo: string; compan
       if (!res.ok) { toast("Could not update logo", res.error); return; }
       setPreview(dataUrl);
       toast("Logo updated", "Shown across the sidebar and reports"); router.refresh();
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not update logo", "Something went wrong. Please try again.", "err");
     } finally {
       setSaving(false);

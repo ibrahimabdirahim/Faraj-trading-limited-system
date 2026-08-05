@@ -3,6 +3,7 @@ import { useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { resetFinancialData, type CashResetScope } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const CONFIRM_PHRASE = "RESET FINANCIAL DATA";
 
@@ -72,7 +73,9 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
       );
       toast("Financial data reset", `${res.totalDeleted} item(s) affected`);
       reset();
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSubmitting(false);

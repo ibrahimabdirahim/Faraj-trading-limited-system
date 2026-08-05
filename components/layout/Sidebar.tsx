@@ -25,6 +25,17 @@ function activeHref(path: string, hrefs: string[]): string | null {
   return matches.reduce((longest, h) => (h.length > longest.length ? h : longest));
 }
 
+// The mobile drawer's open/closed state is a plain checkbox (see .mobile-nav-check in
+// app/globals.css), not React state — deliberately, since Sidebar and Topbar are separate
+// components under a Server Component layout that can't hold shared state itself. Next.js
+// preserves this layout's DOM across client-side navigations (only `children` swaps), so the
+// checkbox would otherwise stay checked after tapping a nav link on mobile — this is the one
+// bit of JS needed to close the drawer on navigate.
+function closeMobileNav() {
+  const el = document.getElementById("mobile-nav") as HTMLInputElement | null;
+  if (el) el.checked = false;
+}
+
 const NAV: { group: string; items: { href: string; label: string; icon: string; module: Module; badgeKey?: string }[] }[] = [
   { group: "Overview", items: [
     { href: "/", label: "Dashboard", icon: "dashboard", module: "dashboard" },
@@ -40,10 +51,12 @@ const NAV: { group: string; items: { href: string; label: string; icon: string; 
   { group: "Finance & Insight", items: [
     { href: "/finance", label: "Finance", icon: "finance", module: "finance" },
     { href: "/finance/expenses", label: "Expense Management", icon: "coins", module: "expense-management" },
+    { href: "/monthly-branch-profit", label: "Monthly Branch Performance", icon: "trendUp", module: "monthly-branch-profit" },
     { href: "/reports", label: "Reports", icon: "chart", module: "reports" },
   ] },
   { group: "Administration", items: [
     { href: "/users", label: "User Management", icon: "users", module: "user-management" },
+    { href: "/audit-log", label: "Audit Log", icon: "history", module: "audit-log" },
     { href: "/settings", label: "Settings", icon: "settings", module: "settings" },
   ] },
 ];
@@ -72,6 +85,7 @@ export default function Sidebar({ userName, role, pending, companyName, companyL
                   className={`nav-item ${it.href === active ? "active" : ""}`}
                   style={restricted ? { opacity: 0.5 } : undefined}
                   title={restricted ? "Access restricted — click to see what's needed" : undefined}
+                  onClick={closeMobileNav}
                 >
                   <Icon name={it.icon} className="ico" size={18} />
                   {it.label}

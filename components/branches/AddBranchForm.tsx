@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranch } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const COLORS = ["#0E7C6B", "#DC2626", "#0EA5E9", "#C77300", "#DB2777", "#7C5CE0", "#0A5D50"];
 
@@ -26,7 +27,9 @@ export default function AddBranchForm() {
         toast("Branch added", f.name);
         router.refresh();
       } else setError(res.error ?? "Could not create branch.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

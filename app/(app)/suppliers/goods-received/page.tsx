@@ -10,11 +10,12 @@ export const dynamic = "force-dynamic";
 export default async function GoodsReceivedPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Goods Received" />;
-  const [canCreate, canEdit, canDelete, canApprove] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canApprove, canExport] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "approve"),
+    hasPermission(user.id, "suppliers", "export"),
   ]);
 
   const [receipts, allSuppliers, branches, products] = await Promise.all([
@@ -48,7 +49,7 @@ export default async function GoodsReceivedPage() {
       <SupplierTabs />
       {/* Unfiltered (allSuppliers) — a receipt already tied to a since-deactivated supplier
           still needs it in its own edit dropdown. */}
-      <GoodsReceivedTable rows={rows} suppliers={allSuppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} />
+      <GoodsReceivedTable rows={rows} suppliers={allSuppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
     </>
   );
 }

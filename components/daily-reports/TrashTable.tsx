@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { restoreReport, permanentlyDeleteReport } from "@/app/actions";
 import { fmt, fmtDate, reportNumber } from "@/lib/format";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export type TrashedReportRow = {
   id: string;
@@ -30,7 +31,9 @@ function RowActions({ row }: { row: TrashedReportRow }) {
       const res = await restoreReport(row.id);
       if (res.ok) { toast("Report restored", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
       else toast("Could not restore", res.error, "err");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not restore", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);

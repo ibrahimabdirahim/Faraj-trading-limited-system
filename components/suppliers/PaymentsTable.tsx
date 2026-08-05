@@ -1,12 +1,24 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
+import EmptyState from "@/components/shared/EmptyState";
+import SearchInput from "@/components/shared/SearchInput";
+import SortableHeader from "@/components/shared/SortableHeader";
+import StatusBadge from "@/components/shared/StatusBadge";
+import Pagination from "@/components/shared/Pagination";
+import ExportToolbar from "@/components/shared/ExportToolbar";
+import RowCheckbox from "@/components/shared/RowCheckbox";
+import BulkActionsBar from "@/components/shared/BulkActionsBar";
+import { useLoadMore } from "@/lib/useLoadMore";
+import { useSortableRows } from "@/lib/useSortableRows";
+import { useRowSelection } from "@/lib/useRowSelection";
 import { deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment, getSupplierPaymentsPage } from "@/app/actions";
 import { fmt, fmtDate, paymentNumber } from "@/lib/format";
 import PaySupplierForm from "./PaySupplierForm";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export type PaymentRow = {
   id: string; seq: number; supplierId: string; supplierName: string; date: Date; amountUsd: number; amountCdf: number;
@@ -25,9 +37,12 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
   async function doApprove() {
     setBusy(true);
     try {
-      await approveSupplierPayment(row.id);
+      const res = await approveSupplierPayment(row.id);
+      if (!res.ok) { toast("Could not approve", res.error, "err"); return; }
       toast("Payment approved", `${row.supplierName} · Available Cash updated`); router.refresh();
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not approve", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);
@@ -39,7 +54,9 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
     try {
       await unapproveSupplierPayment(row.id);
       toast("Payment unapproved", `${row.supplierName} back to pending`); router.refresh();
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not unapprove", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);
@@ -80,66 +97,95 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
 }
 
 const PAGE_SIZE = 300;
+// Module-level, not inline — useSortableRows/useRowSelection depend on these staying stable.
+const SORTERS = { date: (r: PaymentRow) => r.date.getTime(), usd: (r: PaymentRow) => r.amountUsd, cdf: (r: PaymentRow) => r.amountCdf };
+const getId = (r: PaymentRow) => r.id;
 
-export default function PaymentsTable({ rows: initialRows, suppliers, branches, canApprove, canEdit, canDelete }: {
+export default function PaymentsTable({ rows: initialRows, suppliers, branches, canApprove, canEdit, canDelete, canExport }: {
   rows: PaymentRow[]; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[]; branches: { id: string; name: string }[];
-  canApprove: boolean; canEdit: boolean; canDelete: boolean;
+  canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean;
 }) {
-  const [rows, setRows] = useState(initialRows);
-  const [hasMore, setHasMore] = useState(initialRows.length >= PAGE_SIZE);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const router = useRouter();
+  const { items: rows, hasMore, loading, loadMore } = useLoadMore<PaymentRow>({
+    initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getSupplierPaymentsPage,
+  });
+  const [q, setQ] = useState("");
 
-  async function loadMore() {
-    setLoadingMore(true);
+  const filtered = useMemo(() => rows.filter((r) => (
+    !q || `${r.supplierName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(q.toLowerCase())
+  )), [rows, q]);
+
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<PaymentRow, "date" | "usd" | "cdf">(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const { selectedIds, isSelected, toggle, toggleAll, allSelected, someSelected, clear } = useRowSelection(sorted, getId);
+
+  async function bulkApprove() {
+    const targets = sorted.filter((r) => selectedIds.has(r.id) && r.status === "pending");
+    if (targets.length === 0) { toast("Nothing to approve", "None of the selected payments are pending."); return; }
     try {
-      const page = await getSupplierPaymentsPage(rows.length);
-      setRows((p) => [...p, ...page.items]);
-      setHasMore(page.hasMore);
-    } catch {
-      toast("Could not load more", "Something went wrong. Please try again.", "err");
-    } finally {
-      setLoadingMore(false);
+      const results = await Promise.all(targets.map((r) => approveSupplierPayment(r.id)));
+      const failed = results.filter((res) => !res.ok).length;
+      toast(failed === 0 ? "Payments approved" : "Some payments could not be approved", failed === 0 ? `${targets.length} payment(s) approved.` : `${targets.length - failed} succeeded, ${failed} failed — a common cause is one exceeding Available Cash once others were already deducted.`, failed === 0 ? "ok" : "err");
+      clear();
+      router.refresh();
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
+      toast("Could not approve", "Something went wrong. Please try again.", "err");
     }
   }
 
+  const exportColumns = ["Payment #", "Date", "Supplier", "USD Paid", "CDF Paid", "Method", "Reference", "Branch", "Status", "User"];
+  const exportRows = sorted.map((r) => [paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountUsd, r.amountCdf, r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName]);
+
   if (rows.length === 0) {
-    return (
-      <div className="card"><div className="empty">
-        <Icon name="coins" className="ico" size={44} stroke={1.5} />
-        <div style={{ fontWeight: 640, fontSize: 15, color: "var(--text)" }}>No payments yet</div>
-        <div style={{ margin: "4px auto 0", maxWidth: 360 }}>Pay a supplier to reduce their outstanding balance and update Available Cash.</div>
-      </div></div>
-    );
+    return <EmptyState icon="coins" title="No payments yet" description="Pay a supplier to reduce their outstanding balance and update Available Cash." />;
   }
   return (
     <>
-      <div className="card table-wrap">
-        <table>
-          <thead><tr><th>Payment #</th><th>Date</th><th>Supplier</th><th>USD Paid</th><th>CDF Paid</th><th>Method</th><th>Reference</th><th>Branch</th><th>Status</th><th>User</th><th></th></tr></thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.id}>
-                <td className="t-sub">{paymentNumber(r.seq)}</td>
-                <td className="num">{fmtDate(r.date)}</td>
-                <td className="t-name">{r.supplierName}</td>
-                <td className="num">{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>
-                <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
-                <td className="t-sub">{r.method}</td>
-                <td className="t-sub">{r.referenceNumber || "—"}</td>
-                <td className="t-sub">{r.branchName || "—"}</td>
-                <td><span className={`status ${r.status === "approved" ? "locked" : "pending"}`}><i />{r.status === "approved" ? "Approved" : "Pending"}</span></td>
-                <td className="t-sub">{r.createdByName}</td>
-                <td><RowActions row={r} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 12, flexWrap: "wrap" }}>
+        <SearchInput value={q} onChange={setQ} placeholder="Search supplier, reference, method…" width={260} />
+        {canExport && <ExportToolbar filename="supplier-payments" title="Supplier Payments" columns={exportColumns} rows={exportRows} />}
       </div>
-      {hasMore && (
-        <div style={{ textAlign: "center", marginTop: 14 }}>
-          <button className="btn" disabled={loadingMore} onClick={loadMore}>{loadingMore ? "Loading…" : "Load more"}</button>
+      <BulkActionsBar count={selectedIds.size} onClear={clear}>
+        {canApprove && <button className="btn btn-primary" onClick={bulkApprove}>Approve selected</button>}
+      </BulkActionsBar>
+      {sorted.length === 0 ? (
+        <EmptyState icon="coins" title="No payments match this search" action={<button className="btn" onClick={() => setQ("")}>Clear search</button>} />
+      ) : (
+        <div className="card table-wrap">
+          <table>
+            <thead><tr>
+              <th style={{ width: 32 }}><RowCheckbox checked={allSelected} indeterminate={someSelected} onChange={toggleAll} label="Select all" /></th>
+              <th>Payment #</th>
+              <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Supplier</th>
+              <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Method</th><th>Reference</th><th>Branch</th><th>Status</th><th>User</th><th></th>
+            </tr></thead>
+            <tbody>
+              {sorted.map((r) => (
+                <tr key={r.id}>
+                  <td><RowCheckbox checked={isSelected(r.id)} onChange={() => toggle(r.id)} label={`Select payment ${paymentNumber(r.seq)}`} /></td>
+                  <td className="t-sub">{paymentNumber(r.seq)}</td>
+                  <td className="num">{fmtDate(r.date)}</td>
+                  <td className="t-name">{r.supplierName}</td>
+                  <td className="num">{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>
+                  <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
+                  <td className="t-sub">{r.method}</td>
+                  <td className="t-sub">{r.referenceNumber || "—"}</td>
+                  <td className="t-sub">{r.branchName || "—"}</td>
+                  <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
+                  <td className="t-sub">{r.createdByName}</td>
+                  <td><RowActions row={r} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
+      <Pagination hasMore={hasMore} loading={loading} onLoadMore={loadMore} />
     </>
   );
 }

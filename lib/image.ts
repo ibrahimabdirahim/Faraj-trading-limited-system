@@ -25,3 +25,16 @@ export function resizeToDataUrl(file: File, max = 800, mimeType = "image/jpeg", 
     reader.readAsDataURL(file);
   });
 }
+
+// Plain base64 data-URL read, no compression — for file types a canvas can't resize (PDFs).
+// Used alongside resizeToDataUrl for "Supporting Document" uploads that accept images OR PDFs
+// (e.g. Monthly Branch Profit) — images still go through resizeToDataUrl for a much smaller
+// payload; only non-image files fall back to this.
+export function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = reject;
+    reader.onload = () => resolve(reader.result as string);
+    reader.readAsDataURL(file);
+  });
+}

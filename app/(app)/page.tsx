@@ -1,18 +1,20 @@
 import { Suspense } from "react";
 import {
   resolveDateRange, getRecentActivity, getOverallCashCollected, getAvailableCash,
-  getSubmittedTodayCount, getActiveBranchCount, getLowStockProducts,
+  getSubmittedTodayCount, getActiveBranchCount, getLowStockProducts, getBranchMonthlyPerformance,
 } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
-import { checkPageAccess, hasPermission } from "@/lib/permissions";
+import { checkPageAccess, hasPermission, canManageMonthlyProfit } from "@/lib/permissions";
 import { getWarehouseStockTotal } from "@/lib/distribution";
 import { getDashboardFilteredData } from "@/lib/dashboardData";
+import { getMonthlyBranchProfits, getMonthlyProfitKpis, getBranchProfitTrend } from "@/lib/branchProfit";
 import DashboardHero from "@/components/dashboard/DashboardHero";
 import DashboardFilteredSection from "@/components/dashboard/DashboardFilteredSection";
 import LowStockAlerts from "@/components/dashboard/LowStockAlerts";
 import ActivityTimeline from "@/components/dashboard/ActivityTimeline";
+import MonthlyProfitSection from "@/components/dashboard/MonthlyProfitSection";
 import AccessDenied from "@/components/shared/AccessDenied";
-import { KpiGridSkeleton, ChartSkeleton, BranchRankingSkeleton, ActivitySkeleton } from "@/components/dashboard/DashboardSkeletons";
+import { KpiGridSkeleton, ChartSkeleton, BranchRankingSkeleton, ActivitySkeleton } from "@/components/shared/LoadingSkeletons";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +57,27 @@ async function ActivitySection() {
   return <ActivityTimeline activity={activity} />;
 }
 
+// Server-fetches the current month's data up front (same default-then-client-refetch pattern as
+// FilteredDashboardSection) plus a fixed trailing-12-month trend — the section's own month/year
+// picker refetches just the KPIs/comparison via /api/monthly-profit-data on change.
+async function MonthlyProfitDashboardSection() {
+  const now = new Date();
+  const month = now.getMonth() + 1, year = now.getFullYear();
+  const [kpis, rows, trend, performanceRows] = await Promise.all([
+    getMonthlyProfitKpis(month, year),
+    getMonthlyBranchProfits(month, year),
+    getBranchProfitTrend(12),
+    getBranchMonthlyPerformance(month, year),
+  ]);
+  return (
+    <MonthlyProfitSection
+      initialMonth={month} initialYear={year} initialData={{ kpis, rows }}
+      initialPerformanceRows={performanceRows}
+      trendPeriods={trend.periods} trendSeries={trend.series}
+    />
+  );
+}
+
 // Mirrors DashboardFilteredSection's own top-level structure (filter bar + 6 KPIs + 3 charts +
 // branches table) so the loading state doesn't jump the layout once real data streams in.
 function FilteredSectionSkeleton() {
@@ -87,38 +110,51 @@ export default async function DashboardPage() {
   const dateLabel = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
   return (
-    <div className="dash-fit">
-      <div className="dash-fit-hero">
-        <DashboardHero
-          companyName={settings.companyName}
-          userName={user.name} greeting={greeting} dateLabel={dateLabel}
-          submitted={submitted} totalBranches={totalBranches}
-        />
-      </div>
-
-      <Suspense fallback={<FilteredSectionSkeleton />}>
-        <FilteredDashboardSection userId={user.id} />
-      </Suspense>
-
-      <div className="dash-fit-bottom">
-        <div className="card" style={{ padding: 10 }}>
-          <div className="card-head" style={{ padding: 0, marginBottom: 4, flex: "none" }}><div><h3 style={{ fontSize: 13 }}>Low Stock Alerts</h3></div></div>
-          <div className="dash-panel-scroll">
-            <Suspense fallback={<ActivitySkeleton />}>
-              <LowStockSection />
-            </Suspense>
-          </div>
+    <>
+      <div className="dash-fit">
+        <div className="dash-fit-hero">
+          <DashboardHero
+            companyName={settings.companyName}
+            userName={user.name} greeting={greeting} dateLabel={dateLabel}
+            submitted={submitted} totalBranches={totalBranches}
+          />
         </div>
 
-        <div className="card" style={{ padding: 10 }}>
-          <div className="card-head" style={{ padding: 0, marginBottom: 4, flex: "none" }}><div><h3 style={{ fontSize: 13 }}>Recent Business Activity</h3><div className="sub" style={{ fontSize: 10.5 }}>Latest 10</div></div></div>
-          <div className="dash-panel-scroll">
-            <Suspense fallback={<ActivitySkeleton />}>
-              <ActivitySection />
-            </Suspense>
+        <Suspense fallback={<FilteredSectionSkeleton />}>
+          <FilteredDashboardSection userId={user.id} />
+        </Suspense>
+
+        <div className="dash-fit-bottom">
+          <div className="card" style={{ padding: 10 }}>
+            <div className="card-head" style={{ padding: 0, marginBottom: 4, flex: "none" }}><div><h3 style={{ fontSize: 13 }}>Low Stock Alerts</h3></div></div>
+            <div className="dash-panel-scroll">
+              <Suspense fallback={<ActivitySkeleton />}>
+                <LowStockSection />
+              </Suspense>
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: 10 }}>
+            <div className="card-head" style={{ padding: 0, marginBottom: 4, flex: "none" }}><div><h3 style={{ fontSize: 13 }}>Recent Business Activity</h3><div className="sub" style={{ fontSize: 10.5 }}>Latest 10</div></div></div>
+            <div className="dash-panel-scroll">
+              <Suspense fallback={<ActivitySkeleton />}>
+                <ActivitySection />
+              </Suspense>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+
+      {/* Outside .dash-fit deliberately — this section has its own month/year picker, not the
+          global from/to filter above, and is allowed to add a little page scroll (see its own
+          comment in MonthlyProfitSection.tsx). Rendered only for Super Administrator/General
+          Administrator — canManageMonthlyProfit is the same hard rule the module's own
+          page/actions enforce, not a new one. */}
+      {canManageMonthlyProfit(user.roleRef?.key) && (
+        <Suspense fallback={null}>
+          <MonthlyProfitDashboardSection />
+        </Suspense>
+      )}
+    </>
   );
 }

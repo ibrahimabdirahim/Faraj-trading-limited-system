@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createOpeningCashBalance, updateOpeningCashBalance } from "@/app/actions";
 import { fmtDateInput } from "@/lib/format";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Existing = { id: string; amountUsd: number; amountCdf: number; effectiveDate: Date; notes: string } | null;
 
@@ -45,7 +46,9 @@ export default function OpeningBalanceForm({ existing }: { existing: Existing })
         toast(editing ? "Opening balance updated" : "Opening balance set", "Available Cash has been recalculated");
         router.refresh();
       } else setError(res.error ?? "Could not save the opening balance.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

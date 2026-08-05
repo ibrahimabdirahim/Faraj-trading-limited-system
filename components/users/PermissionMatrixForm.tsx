@@ -5,11 +5,13 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { updateUserPermissions } from "@/app/actions";
 import { MODULES, ACTIONS, type Module, type Action, type PermissionMap } from "@/lib/permissionTypes";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const MODULE_LABELS: Record<Module, string> = {
   "dashboard": "Dashboard", "daily-reports": "Daily Reports", "products": "Products", "inventory": "Inventory",
   "branches": "Branches", "finance": "Finance", "reports": "Reports", "suppliers": "Suppliers", "settings": "Settings", "user-management": "User Management",
   "product-distribution": "Product Distribution", "expense-management": "Expense Management",
+  "monthly-branch-profit": "Monthly Branch Profit", "audit-log": "Audit Log",
 };
 const ACTION_LABELS: Record<Action, string> = { view: "View", create: "Create", edit: "Edit", delete: "Delete", approve: "Approve", export: "Export", print: "Print", confirm: "Confirm" };
 
@@ -29,7 +31,9 @@ export default function PermissionMatrixForm({ userId, userName, roleDefaults, e
       const overrides = MODULES.flatMap((m) => ACTIONS.map((a) => ({ module: m, action: a, allowed: grid[m][a] })));
       await updateUserPermissions(userId, overrides);
       setOpen(false); toast("Permissions updated", userName); router.refresh();
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not save permissions", "Something went wrong. Please try again.", "err");
     } finally {
       setSaving(false);

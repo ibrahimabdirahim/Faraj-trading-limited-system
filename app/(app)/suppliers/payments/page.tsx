@@ -11,11 +11,12 @@ export const dynamic = "force-dynamic";
 export default async function PaymentsPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Supplier Payments" />;
-  const [canCreate, canEdit, canDelete, canApprove] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canApprove, canExport] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "approve"),
+    hasPermission(user.id, "suppliers", "export"),
   ]);
 
   const [payments, suppliers, branches] = await Promise.all([
@@ -41,7 +42,7 @@ export default async function PaymentsPage() {
       <SupplierTabs />
       {/* Unfiltered (not activeSuppliers) — a payment already tied to a since-deactivated
           supplier still needs it in its own edit dropdown. */}
-      <PaymentsTable rows={rows} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} />
+      <PaymentsTable rows={rows} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
     </>
   );
 }

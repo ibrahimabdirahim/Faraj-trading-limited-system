@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { updateUser } from "@/app/actions";
 import { ADMIN_TIER_ROLE_KEYS } from "@/lib/permissionTypes";
 import BranchAssignmentField, { type BranchAssignmentValue } from "@/components/users/BranchAssignmentField";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export type EditableUser = {
   id: string; name: string; email: string; username: string; active: boolean; roleId: string | null;
@@ -33,7 +34,9 @@ export default function EditUserForm({ user, branches, roles, isSelf }: { user: 
       const res = await updateUser({ id: user.id, name: f.name, email: f.email, username: f.username, roleId: f.roleId, branchIds: assignment.branchIds, allBranches: assignment.mode === "all", active: f.active });
       if (res.ok) { setOpen(false); toast("User updated", f.name); router.refresh(); }
       else setError(res.error ?? "Could not update user.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { toast } from "@/lib/toast";
 import { createSupplier } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Option = { id: string; name: string };
 
@@ -41,7 +42,9 @@ export default function SupplierSelect({
       } else {
         toast("Could not add supplier", res.error, "err");
       }
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not add supplier", "Something went wrong. Please try again.", "err");
     } finally {
       setCreating(false);

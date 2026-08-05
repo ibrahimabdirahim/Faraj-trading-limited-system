@@ -8,10 +8,11 @@ export const dynamic = "force-dynamic";
 export default async function UsersPage() {
   const { user: currentUser, allowed } = await checkPageAccess("user-management", "view");
   if (!allowed) return <AccessDenied module="User Management" />;
-  const [canCreate, canEdit, canDelete] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canExport] = await Promise.all([
     hasPermission(currentUser.id, "user-management", "create"),
     hasPermission(currentUser.id, "user-management", "edit"),
     hasPermission(currentUser.id, "user-management", "delete"),
+    hasPermission(currentUser.id, "user-management", "export"),
   ]);
 
   const [users, roles, branches] = await Promise.all([
@@ -43,6 +44,7 @@ export default async function UsersPage() {
       canCreate={canCreate}
       canEdit={canEdit}
       canDelete={canDelete}
+      canExport={canExport}
     />
   );
 }

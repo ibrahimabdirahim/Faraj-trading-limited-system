@@ -7,14 +7,14 @@ import Icon from "@/components/shared/Icon";
 import NewReportButton from "@/components/daily-reports/NewReportButton";
 import StockAdjustmentForm from "@/components/inventory/StockAdjustmentForm";
 import AccessDenied from "@/components/shared/AccessDenied";
+import PageHeader from "@/components/shared/PageHeader";
+import SummaryCard from "@/components/shared/SummaryCard";
+import StatusBadge from "@/components/shared/StatusBadge";
 
 const DIST_STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", completed: "Completed", cancelled: "Cancelled" };
+const DIST_STATUS_TONE = { draft: "missing", submitted: "pending", approved: "pending", completed: "approved", cancelled: "blocked" } as const;
 
 export const dynamic = "force-dynamic";
-
-function MiniStat({ label, value, color, delta }: { label: string; value: string; color: string; delta: string }) {
-  return <div className="card mini"><div className="l"><span style={{ width: 8, height: 8, borderRadius: 3, background: color, display: "inline-block" }} />{label}</div><div className="v num">{value}</div><div className="d" style={{ color: "var(--muted)" }}>{delta}</div></div>;
-}
 
 export default async function InventoryPage() {
   const { user, allowed } = await checkPageAccess("inventory", "view");
@@ -40,16 +40,25 @@ export default async function InventoryPage() {
 
   return (
     <>
-      <div className="page-head">
-        <div><div className="page-title">Inventory</div><div className="page-sub">Warehouse &amp; branch stock · valuations · movement history</div></div>
-        <div className="head-actions">{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} />}{canCreateReport && <NewReportButton label="Receive Products" />}</div>
-      </div>
+      <PageHeader
+        title="Inventory"
+        subtitle="Warehouse & branch stock · valuations · movement history"
+        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} />}{canCreateReport && <NewReportButton label="Receive Products" />}</>}
+      />
 
       <div className="grid mini-stats">
-        <MiniStat label="Total inventory value" value={totalUsd ? "$" + compact(totalUsd) : "—"} color="var(--brand)" delta="warehouse + branches" />
-        <MiniStat label="Warehouse" value={warehouse ? "$" + compact(warehouse) : "—"} color="var(--cdf)" delta="Head Office stock" />
-        <MiniStat label="Branch stock" value={branchTotal ? "$" + compact(branchTotal) : "—"} color="var(--good)" delta="6 branches" />
-        <MiniStat label="Movements logged" value={String(movements.length)} color="var(--warn)" delta="recent" />
+        <SummaryCard icon={<Icon name="finance" size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Total inventory value" compact={false}>
+          <div className="kpi-val">{totalUsd ? "$" + compact(totalUsd) : "—"}<span className="unit">warehouse + branches</span></div>
+        </SummaryCard>
+        <SummaryCard icon={<Icon name="box" size={15} />} iconBg="var(--surface-2)" iconColor="var(--cdf)" label="Warehouse" compact={false}>
+          <div className="kpi-val">{warehouse ? "$" + compact(warehouse) : "—"}<span className="unit">Head Office stock</span></div>
+        </SummaryCard>
+        <SummaryCard icon={<Icon name="branch" size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Branch stock" compact={false}>
+          <div className="kpi-val">{branchTotal ? "$" + compact(branchTotal) : "—"}<span className="unit">6 branches</span></div>
+        </SummaryCard>
+        <SummaryCard icon={<Icon name="transfer" size={15} />} iconBg="var(--warn-soft)" iconColor="var(--warn)" label="Movements logged" compact={false}>
+          <div className="kpi-val">{movements.length}<span className="unit">recent</span></div>
+        </SummaryCard>
       </div>
 
       <div className="grid" style={{ gridTemplateColumns: "1.5fr 1fr", gap: 16 }}>
@@ -86,7 +95,7 @@ export default async function InventoryPage() {
             <div className="feed-item stock" key={d.id}>
               <div className="feed-dot" />
               <div>
-                <div className="feed-txt"><b>{distributionNumber(d.seq)}</b> {d.warehouseName} → {d.branchNames.length <= 2 ? d.branchNames.join(", ") : `${d.branchNames.length} branches`} · {fmt(d.totalQtySent)} units <span className={`status ${d.status === "completed" ? "approved" : d.status === "cancelled" ? "blocked" : "pending"}`} style={{ marginLeft: 6 }}><i />{DIST_STATUS_LABEL[d.status] ?? d.status}</span></div>
+                <div className="feed-txt"><b>{distributionNumber(d.seq)}</b> {d.warehouseName} → {d.branchNames.length <= 2 ? d.branchNames.join(", ") : `${d.branchNames.length} branches`} · {fmt(d.totalQtySent)} units <span style={{ marginLeft: 6 }}><StatusBadge status={d.status} tone={DIST_STATUS_TONE[d.status as keyof typeof DIST_STATUS_TONE] ?? "missing"} label={DIST_STATUS_LABEL[d.status] ?? d.status} /></span></div>
                 <div className="feed-time">{fmtDate(d.date)}</div>
               </div>
             </div>

@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createProduct } from "@/app/actions";
 import { PRODUCT_UNITS, OTHER_UNIT } from "@/lib/units";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const EMPTY = { name: "", categoryId: "", baseCost: "", currency: "CDF", unit: "Piece" as string, customUnit: "", barcode: "", status: "Active" };
@@ -25,7 +26,9 @@ export default function AddProductForm({ categories }: { categories: { id: strin
       const res = await createProduct({ name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status });
       if (res.ok) { setOpen(false); setF({ ...EMPTY, categoryId: categories[0]?.id ?? "" }); toast("Product added", f.name); router.refresh(); }
       else toast("Could not add product", res.error, "err");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not add product", "Something went wrong. Please try again.", "err");
     } finally {
       setSaving(false);

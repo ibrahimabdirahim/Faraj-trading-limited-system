@@ -525,8 +525,24 @@ tbody tr:hover{background:var(--surface-2)}
   .login2-welcome{font-size:24px}
 }
 
+/* Mobile sidebar drawer — CSS-only (checkbox hack), no client JS state needed since Sidebar and
+   Topbar are separate components composed by a Server Component layout (app/(app)/layout.tsx)
+   that can't hold React state itself. DOM order (all direct children of <body>, ahead of .app):
+   <input id="mobile-nav" class="mobile-nav-check">, <label class="mobile-nav-backdrop">, then
+   .app (containing .sidebar). Topbar's hamburger button is a second <label htmlFor="mobile-nav">
+   inside .app that toggles the same checkbox. Below 1080px the sidebar used to just
+   `display:none` with nothing replacing it — this is that replacement. */
+.mobile-nav-check{position:absolute;opacity:0;pointer-events:none}
+.mobile-nav-btn{display:none;color:var(--text)}
+.mobile-nav-backdrop{display:none}
+
 @media (max-width:1080px){
-  .app{grid-template-columns:1fr} .sidebar{display:none}
+  .app{grid-template-columns:1fr}
+  .sidebar{display:none;position:fixed;inset:0 auto 0 0;z-index:200;width:270px;box-shadow:var(--shadow-lg)}
+  .mobile-nav-btn{display:grid;place-items:center;width:36px;height:36px;border-radius:9px}
+  .mobile-nav-btn:hover{background:var(--surface-2)}
+  .mobile-nav-check:checked ~ .mobile-nav-backdrop{display:block;position:fixed;inset:0;z-index:190;background:rgba(10,15,13,.55);backdrop-filter:blur(2px)}
+  .mobile-nav-check:checked ~ .app .sidebar{display:flex}
   .kpis,.mini-stats{grid-template-columns:repeat(2,1fr)}
   .dash{grid-template-columns:1fr} .branch-grid{grid-template-columns:1fr}
   .search{display:none} .set-grid{grid-template-columns:1fr} .exp-line{grid-template-columns:1fr 1fr 60px 30px}
@@ -636,6 +652,19 @@ tbody tr:hover{background:var(--surface-2)}
   .dash-fit-charts{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
   .dash-fit-bottom{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
   .dash-panel-scroll{max-height:340px}
+}
+
+/* ---- Monthly Branch Profit dashboard section — a separate section below the main viewport-fit
+   area (not part of .dash-fit's flex layout, see MonthlyProfitSection.tsx), so its charts get
+   their own plain grid rather than reusing .dash-fit-charts' flex-sizing (tuned for a different
+   container). Allowed to scroll the page a little further, same as any other secondary section. */
+.profit-charts-wrap{margin-top:10px; height:260px}
+.profit-charts-grid{display:grid; grid-template-columns:1fr 1fr; gap:10px; height:100%}
+.profit-charts-grid-3{grid-template-columns:1fr 1fr 1fr}
+@media (max-width:1080px){
+  .profit-charts-wrap{height:auto}
+  .profit-charts-grid{grid-template-columns:1fr; display:flex; flex-direction:column; height:auto}
+  .profit-charts-grid > *{min-height:220px}
 }
 
 /* ---- Quick actions (compact, horizontal tiles) ---- */
@@ -830,3 +859,15 @@ tbody tr:hover{background:var(--surface-2)}
   .report-charts-grid{grid-template-columns:1fr}
 }
 .skel-card{padding:18px}
+
+/* Generic app-page printing (regular pages hit via ExportToolbar's Print button — distinct from
+   the dedicated /print/* routes, which build their own full print-only document). Hides chrome
+   that only makes sense on screen; leaves cards/tables to print as-is. */
+@media print{
+  .sidebar,.topbar,.head-actions,.export-toolbar,.rank-filter-bar,.bulk-actions-bar,
+  .btn,.icon-btn,button{display:none!important}
+  .app{display:block}
+  .content{padding:0;max-width:none}
+  .card{box-shadow:none;border:1px solid #ccc;break-inside:avoid}
+  .table-wrap{overflow-x:visible}
+}

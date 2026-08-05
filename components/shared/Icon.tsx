@@ -51,6 +51,7 @@ const PATHS: Record<string, React.ReactNode> = {
   maximize: (<><path d="M8 3H5a2 2 0 0 0-2 2v3" /><path d="M16 3h3a2 2 0 0 1 2 2v3" /><path d="M8 21H5a2 2 0 0 1-2-2v-3" /><path d="M16 21h3a2 2 0 0 0 2-2v-3" /></>),
   minimize: (<><path d="M9 3v4a2 2 0 0 1-2 2H3" /><path d="M15 3v4a2 2 0 0 0 2 2h4" /><path d="M9 21v-4a2 2 0 0 0-2-2H3" /><path d="M15 21v-4a2 2 0 0 1 2-2h4" /></>),
   filter: (<path d="M22 3H2l8 9.5V19l4 2v-8.5L22 3z" />),
+  menu: (<><path d="M3 6h18M3 12h18M3 18h18" /></>),
 };
 
 export default function Icon({ name, size = 18, stroke = 2, className = "", style }: { name: string; size?: number; stroke?: number; className?: string; style?: React.CSSProperties }) {

@@ -1,6 +1,12 @@
 "use client";
-import { useMemo, useState } from "react";
-import Icon from "@/components/shared/Icon";
+import { useMemo } from "react";
+import EmptyState from "@/components/shared/EmptyState";
+import SearchInput from "@/components/shared/SearchInput";
+import StatusBadge from "@/components/shared/StatusBadge";
+import SortableHeader from "@/components/shared/SortableHeader";
+import ExportToolbar from "@/components/shared/ExportToolbar";
+import { useUrlFilters } from "@/lib/useUrlFilters";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { fmt, fmtDate, distributionNumber } from "@/lib/format";
 import DistributionRowActions, { type DistributionRow } from "./DistributionRowActions";
 
@@ -8,68 +14,87 @@ type Option = { id: string; name: string };
 type StockRow = { productId: string; productName: string; unit: string; available: number };
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", completed: "Completed", cancelled: "Cancelled" };
-const STATUS_CLASS: Record<string, string> = { draft: "missing", submitted: "pending", approved: "pending", completed: "approved", cancelled: "blocked" };
+const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "pending", completed: "approved", cancelled: "blocked" } as const;
+
+const FILTER_DEFAULTS = { q: "", status: "" };
+// Module-level, not inline — useSortableRows depends on this staying stable across renders.
+const SORTERS = { date: (r: DistributionRow) => r.date.getTime(), qty: (r: DistributionRow) => r.totalQtySent };
 
 export default function DistributionsTable({
-  rows, warehouses, branches, products, stockByWarehouse, canEdit, canApprove, canDelete,
+  rows, warehouses, branches, products, stockByWarehouse, canEdit, canApprove, canDelete, canExport,
 }: {
   rows: DistributionRow[]; warehouses: Option[]; branches: Option[]; products: { id: string; name: string; unit: string }[];
   stockByWarehouse: Record<string, StockRow[]>;
-  canEdit: boolean; canApprove: boolean; canDelete: boolean;
+  canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
 }) {
-  const [status, setStatus] = useState("");
+  const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
-  const filtered = useMemo(() => rows.filter((r) => !status || r.status === status), [rows, status]);
+  const filtered = useMemo(() => rows.filter((r) => {
+    if (status && r.status !== status) return false;
+    if (q && !`${r.warehouseName} ${r.branchNames.join(" ")} ${r.createdByName}`.toLowerCase().includes(q.toLowerCase())) return false;
+    return true;
+  }), [rows, status, q]);
+
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<DistributionRow, "date" | "qty">(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const exportColumns = ["Reference", "Date", "Warehouse", "Branch(es)", "Products", "Qty", "Status", "Created By"];
+  const exportRows = sorted.map((r) => [distributionNumber(r.seq), fmtDate(r.date), r.warehouseName, r.branchNames.join(", "), r.lineCount, r.totalQtySent, STATUS_LABEL[r.status] ?? r.status, r.createdByName]);
 
   if (rows.length === 0) {
-    return (
-      <div className="card"><div className="empty">
-        <Icon name="transfer" className="ico" size={44} stroke={1.5} />
-        <div style={{ fontWeight: 640, fontSize: 15, color: "var(--text)" }}>No distributions yet</div>
-        <div style={{ margin: "4px auto 0", maxWidth: 360 }}>Create a distribution to send warehouse stock to a branch.</div>
-      </div></div>
-    );
+    return <EmptyState icon="transfer" title="No distributions yet" description="Create a distribution to send warehouse stock to a branch." />;
   }
 
   return (
     <>
-      <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", gap: 10, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
         {["", "draft", "submitted", "approved", "completed", "cancelled"].map((s) => (
-          <button key={s || "all"} className={`btn ${status === s ? "btn-primary" : ""}`} style={{ padding: "6px 12px", fontSize: 12.5 }} onClick={() => setStatus(s)}>
+          <button key={s || "all"} className={`btn ${status === s ? "btn-primary" : ""}`} style={{ padding: "6px 12px", fontSize: 12.5 }} onClick={() => setFilter("status", s)}>
             {s ? STATUS_LABEL[s] : "All"}
           </button>
         ))}
+        <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search warehouse, branch, creator…" width={240} />
+        {canExport && sorted.length > 0 && <ExportToolbar filename="distributions" title="Product Distributions" columns={exportColumns} rows={exportRows} />}
       </div>
-      <div className="card table-wrap">
-        <table>
-          <thead><tr><th>Reference</th><th>Date</th><th>Warehouse</th><th>Branch</th><th>Products</th><th>Qty</th><th>Status</th><th>Created By</th><th></th></tr></thead>
-          <tbody>
-            {filtered.map((r) => (
-              <tr key={r.id}>
-                <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{distributionNumber(r.seq)}</td>
-                <td className="num">{fmtDate(r.date)}</td>
-                <td className="t-sub">{r.warehouseName}</td>
-                <td className="t-sub" title={r.branchNames.join(", ")}>
-                  {r.branchNames.length <= 2 ? r.branchNames.join(", ") : `${r.branchNames.slice(0, 2).join(", ")} +${r.branchNames.length - 2} more`}
-                </td>
-                <td className="t-sub">{r.lineCount} product{r.lineCount === 1 ? "" : "s"}</td>
-                <td className="num">{fmt(r.totalQtySent)}</td>
-                <td>
-                  <span className={`status ${STATUS_CLASS[r.status] ?? "missing"}`}><i />{STATUS_LABEL[r.status] ?? r.status}</span>
-                  {r.hasDiscrepancy && <span className="status blocked" style={{ marginLeft: 6 }}><i />Discrepancy</span>}
-                </td>
-                <td className="t-sub">{r.createdByName}</td>
-                <td>
-                  <DistributionRowActions
-                    row={r} warehouses={warehouses} branches={branches} products={products} stockByWarehouse={stockByWarehouse}
-                    canEdit={canEdit} canApprove={canApprove} canDelete={canDelete}
-                  />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {sorted.length === 0 ? (
+        <EmptyState icon="search" title="No distributions match these filters" />
+      ) : (
+        <div className="card table-wrap">
+          <table>
+            <thead><tr>
+              <th>Reference</th>
+              <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Warehouse</th><th>Branch</th><th>Products</th>
+              <SortableHeader label="Qty" sortKey="qty" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Status</th><th>Created By</th><th></th>
+            </tr></thead>
+            <tbody>
+              {sorted.map((r) => (
+                <tr key={r.id}>
+                  <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{distributionNumber(r.seq)}</td>
+                  <td className="num">{fmtDate(r.date)}</td>
+                  <td className="t-sub">{r.warehouseName}</td>
+                  <td className="t-sub" title={r.branchNames.join(", ")}>
+                    {r.branchNames.length <= 2 ? r.branchNames.join(", ") : `${r.branchNames.slice(0, 2).join(", ")} +${r.branchNames.length - 2} more`}
+                  </td>
+                  <td className="t-sub">{r.lineCount} product{r.lineCount === 1 ? "" : "s"}</td>
+                  <td className="num">{fmt(r.totalQtySent)}</td>
+                  <td>
+                    <StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} />
+                    {r.hasDiscrepancy && <span className="status blocked" style={{ marginLeft: 6 }}><i />Discrepancy</span>}
+                  </td>
+                  <td className="t-sub">{r.createdByName}</td>
+                  <td>
+                    <DistributionRowActions
+                      row={r} warehouses={warehouses} branches={branches} products={products} stockByWarehouse={stockByWarehouse}
+                      canEdit={canEdit} canApprove={canApprove} canDelete={canDelete}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </>
   );
 }

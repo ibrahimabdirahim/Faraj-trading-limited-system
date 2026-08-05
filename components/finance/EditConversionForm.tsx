@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { updateCurrencyConversion } from "@/app/actions";
 import { fmtDateInput, fmtDate, fmtTime } from "@/lib/format";
 import type { CurrencyConversionRow, ConversionType } from "@/lib/metrics";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const today = () => new Date().toISOString().slice(0, 10);
@@ -40,7 +41,9 @@ export default function EditConversionForm({ conversion }: { conversion: Currenc
         toast("Conversion updated", "Still pending approval");
         router.refresh();
       } else setError(res.error ?? "Could not save changes.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

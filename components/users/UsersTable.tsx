@@ -1,7 +1,15 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { timeAgo } from "@/lib/format";
 import type { PermissionMap } from "@/lib/permissionTypes";
+import PageHeader from "@/components/shared/PageHeader";
+import SearchInput from "@/components/shared/SearchInput";
+import EntityFilter from "@/components/shared/EntityFilter";
+import StatusBadge from "@/components/shared/StatusBadge";
+import SortableHeader from "@/components/shared/SortableHeader";
+import ExportToolbar from "@/components/shared/ExportToolbar";
+import { useUrlFilters } from "@/lib/useUrlFilters";
+import { useSortableRows } from "@/lib/useSortableRows";
 import AddUserForm from "@/components/users/AddUserForm";
 import EditUserForm, { type EditableUser } from "@/components/users/EditUserForm";
 import UserRowActions from "@/components/users/UserRowActions";
@@ -15,14 +23,15 @@ export type UserRow = {
   effective: PermissionMap; roleDefaults: PermissionMap;
 };
 
-export default function UsersTable({ users, roles, branches, currentUserId, canCreate, canEdit, canDelete }: {
+const FILTER_DEFAULTS = { q: "", role: "all", status: "all", branch: "all" };
+// Module-level, not inline — useSortableRows depends on this staying stable across renders.
+const SORTERS = { name: (u: UserRow) => u.name, lastLogin: (u: UserRow) => u.lastLoginAt?.getTime() ?? 0 };
+
+export default function UsersTable({ users, roles, branches, currentUserId, canCreate, canEdit, canDelete, canExport }: {
   users: UserRow[]; roles: { id: string; key: string; name: string }[]; branches: { id: string; name: string }[]; currentUserId: string;
-  canCreate: boolean; canEdit: boolean; canDelete: boolean;
+  canCreate: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean;
 }) {
-  const [q, setQ] = useState("");
-  const [roleFilter, setRoleFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [branchFilter, setBranchFilter] = useState("all");
+  const [{ q, role: roleFilter, status: statusFilter, branch: branchFilter }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => users.filter((u) => {
     if (q && !`${u.name} ${u.email} ${u.username}`.toLowerCase().includes(q.toLowerCase())) return false;
@@ -34,36 +43,42 @@ export default function UsersTable({ users, roles, branches, currentUserId, canC
     return true;
   }), [users, q, roleFilter, statusFilter, branchFilter]);
 
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<UserRow, "name" | "lastLogin">(filtered, SORTERS);
+
+  const exportColumns = ["Name", "Email", "Username", "Role", "Branch", "Status", "Last Login"];
+  const exportRows = sorted.map((u) => [
+    u.name, u.email, u.username || "—", u.roleName,
+    u.allBranches ? "All Branches" : u.branchNames.join(", ") || "—",
+    u.locked ? "Locked" : u.active ? "Active" : "Inactive",
+    u.lastLoginAt ? timeAgo(u.lastLoginAt) : "Never",
+  ]);
+
   return (
     <>
-      <div className="page-head">
-        <div><div className="page-title">User Management</div><div className="page-sub">{users.length} user{users.length === 1 ? "" : "s"} · roles, permissions and branch access</div></div>
-        <div className="head-actions">{canCreate && <AddUserForm branches={branches} roles={roles} />}</div>
-      </div>
+      <PageHeader
+        title="User Management"
+        subtitle={`${users.length} user${users.length === 1 ? "" : "s"} · roles, permissions and branch access`}
+        actions={canCreate && <AddUserForm branches={branches} roles={roles} />}
+      />
 
-      <div className="card" style={{ display: "flex", gap: 10, flexWrap: "wrap", padding: 14, marginBottom: 14 }}>
-        <input className="field" style={{ maxWidth: 240 }} placeholder="Search name or email…" value={q} onChange={(e) => setQ(e.target.value)} />
-        <select className="field" style={{ maxWidth: 200 }} value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
-          <option value="all">All roles</option>
-          {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-        </select>
-        <select className="field" style={{ maxWidth: 160 }} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-          <option value="all">All statuses</option>
-          <option value="active">Active</option>
-          <option value="inactive">Inactive</option>
-          <option value="locked">Locked</option>
-        </select>
-        <select className="field" style={{ maxWidth: 200 }} value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)}>
-          <option value="all">All branches</option>
-          {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-        </select>
+      <div className="card" style={{ display: "flex", gap: 10, flexWrap: "wrap", padding: 14, marginBottom: 14, alignItems: "center" }}>
+        <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search name or email…" width={240} />
+        <EntityFilter value={roleFilter} onChange={(v) => setFilter("role", v)} allLabel="All roles" options={roles.map((r) => ({ value: r.id, label: r.name }))} />
+        <EntityFilter value={statusFilter} onChange={(v) => setFilter("status", v)} allLabel="All statuses" options={[{ value: "active", label: "Active" }, { value: "inactive", label: "Inactive" }, { value: "locked", label: "Locked" }]} />
+        <EntityFilter value={branchFilter} onChange={(v) => setFilter("branch", v)} allLabel="All branches" options={branches.map((b) => ({ value: b.id, label: b.name }))} />
+        {canExport && sorted.length > 0 && <ExportToolbar filename="users" title="User Management" columns={exportColumns} rows={exportRows} />}
       </div>
 
       <div className="card">
         <div className="table-wrap"><table>
-          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Branch</th><th>Status</th><th>Last login</th><th></th></tr></thead>
+          <thead><tr>
+            <SortableHeader label="Name" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+            <th>Email</th><th>Role</th><th>Branch</th><th>Status</th>
+            <SortableHeader label="Last login" sortKey="lastLogin" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+            <th></th>
+          </tr></thead>
           <tbody>
-            {filtered.map((u) => {
+            {sorted.map((u) => {
               const statusLabel = u.locked ? "Locked" : u.active ? "Active" : "Inactive";
               const statusClass = u.locked ? "blocked" : u.active ? "approved" : "missing";
               const branchLabel = u.allBranches ? "All Branches" : u.branchNames.length ? u.branchNames.join(", ") : "—";
@@ -78,7 +93,7 @@ export default function UsersTable({ users, roles, branches, currentUserId, canC
                   <td className="num"><div>{u.email}</div><div className="t-sub">@{u.username || "—"}</div></td>
                   <td><span className="prod-cat">{u.roleName}</span></td>
                   <td className="dot-unit">{branchLabel}</td>
-                  <td><span className={`status ${statusClass}`}><i />{statusLabel}</span></td>
+                  <td><StatusBadge status={statusClass} tone={statusClass as "approved" | "blocked" | "missing"} label={statusLabel} /></td>
                   <td className="dot-unit">{u.lastLoginAt ? timeAgo(u.lastLoginAt) : "Never"}</td>
                   <td>
                     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>

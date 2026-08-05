@@ -26,43 +26,45 @@ model User {
   targetOfLogs AuditLog[] @relation("AuditTarget")
 
   roleId                      String
-  roleRef                     Role                 @relation(fields: [roleId], references: [id])
-  allBranches                 Boolean              @default(false)
+  roleRef                     Role                  @relation(fields: [roleId], references: [id])
+  allBranches                 Boolean               @default(false)
   branches                    UserBranch[]
   permissions                 UserPermission[]
-  locked                      Boolean              @default(false)
+  locked                      Boolean               @default(false)
   lockedAt                    DateTime?
-  lockReason                  String               @default("")
-  failedLoginAttempts         Int                  @default(0)
+  lockReason                  String                @default("")
+  failedLoginAttempts         Int                   @default(0)
   lastLoginAt                 DateTime?
   loginAttempts               LoginAttempt[]
-  reportsCreated              DailyReport[]        @relation("ReportCreatedBy")
-  reportsApproved             DailyReport[]        @relation("ReportApprovedBy")
-  reportsDeleted              DailyReport[]        @relation("ReportDeletedBy")
-  goodsReceiptsCreated        GoodsReceipt[]       @relation("GoodsReceiptCreatedBy")
-  goodsReceiptsApproved       GoodsReceipt[]       @relation("GoodsReceiptApprovedBy")
+  reportsCreated              DailyReport[]         @relation("ReportCreatedBy")
+  reportsApproved             DailyReport[]         @relation("ReportApprovedBy")
+  reportsDeleted              DailyReport[]         @relation("ReportDeletedBy")
+  goodsReceiptsCreated        GoodsReceipt[]        @relation("GoodsReceiptCreatedBy")
+  goodsReceiptsApproved       GoodsReceipt[]        @relation("GoodsReceiptApprovedBy")
   purchasesCreated            SupplierPurchase[]
   paymentsCreated             SupplierPayment[]
-  openingBalancesCreated      OpeningCashBalance[] @relation("OpeningBalanceCreatedBy")
-  openingBalancesUpdated      OpeningCashBalance[] @relation("OpeningBalanceUpdatedBy")
-  productsUpdated             Product[]            @relation("ProductUpdatedBy")
-  currencyConversionsCreated  CurrencyConversion[] @relation("ConversionCreatedBy")
-  currencyConversionsUpdated  CurrencyConversion[] @relation("ConversionUpdatedBy")
-  currencyConversionsDeleted  CurrencyConversion[] @relation("ConversionDeletedBy")
-  currencyConversionsApproved CurrencyConversion[] @relation("ConversionApprovedBy")
-  generatedReports            GeneratedReport[]    @relation("GeneratedReportGeneratedBy")
-  generatedReportsDeleted     GeneratedReport[]    @relation("GeneratedReportDeletedBy")
-  distributionsCreated        Distribution[]       @relation("DistributionCreatedBy")
-  distributionsApproved       Distribution[]       @relation("DistributionApprovedBy")
-  distributionsCancelled      Distribution[]       @relation("DistributionCancelledBy")
-  distributionLinesConfirmed  DistributionLine[]   @relation("DistributionLineConfirmedBy")
+  openingBalancesCreated      OpeningCashBalance[]  @relation("OpeningBalanceCreatedBy")
+  openingBalancesUpdated      OpeningCashBalance[]  @relation("OpeningBalanceUpdatedBy")
+  productsUpdated             Product[]             @relation("ProductUpdatedBy")
+  currencyConversionsCreated  CurrencyConversion[]  @relation("ConversionCreatedBy")
+  currencyConversionsUpdated  CurrencyConversion[]  @relation("ConversionUpdatedBy")
+  currencyConversionsDeleted  CurrencyConversion[]  @relation("ConversionDeletedBy")
+  currencyConversionsApproved CurrencyConversion[]  @relation("ConversionApprovedBy")
+  generatedReports            GeneratedReport[]     @relation("GeneratedReportGeneratedBy")
+  generatedReportsDeleted     GeneratedReport[]     @relation("GeneratedReportDeletedBy")
+  distributionsCreated        Distribution[]        @relation("DistributionCreatedBy")
+  distributionsApproved       Distribution[]        @relation("DistributionApprovedBy")
+  distributionsCancelled      Distribution[]        @relation("DistributionCancelledBy")
+  distributionLinesConfirmed  DistributionLine[]    @relation("DistributionLineConfirmedBy")
   notifications               Notification[]
-  expenseCategoriesCreated    ExpenseCategory[]    @relation("ExpenseCategoryCreatedBy")
-  expenseCategoriesUpdated    ExpenseCategory[]    @relation("ExpenseCategoryUpdatedBy")
-  companyExpensesCreated      CompanyExpense[]     @relation("CompanyExpenseCreatedBy")
-  companyExpensesApproved     CompanyExpense[]     @relation("CompanyExpenseApprovedBy")
-  companyExpensesRejected     CompanyExpense[]     @relation("CompanyExpenseRejectedBy")
-  companyExpensesCancelled    CompanyExpense[]     @relation("CompanyExpenseCancelledBy")
+  expenseCategoriesCreated    ExpenseCategory[]     @relation("ExpenseCategoryCreatedBy")
+  expenseCategoriesUpdated    ExpenseCategory[]     @relation("ExpenseCategoryUpdatedBy")
+  companyExpensesCreated      CompanyExpense[]      @relation("CompanyExpenseCreatedBy")
+  companyExpensesApproved     CompanyExpense[]      @relation("CompanyExpenseApprovedBy")
+  companyExpensesRejected     CompanyExpense[]      @relation("CompanyExpenseRejectedBy")
+  companyExpensesCancelled    CompanyExpense[]      @relation("CompanyExpenseCancelledBy")
+  monthlyProfitsCreated       MonthlyBranchProfit[] @relation("MonthlyProfitCreatedBy")
+  monthlyProfitsUpdated       MonthlyBranchProfit[] @relation("MonthlyProfitUpdatedBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -153,9 +155,10 @@ model Branch {
   movements         StockMovement[]
   goodsReceipts     GoodsReceipt[]
   supplierPayments  SupplierPayment[]
-  distributionsFrom Distribution[]       @relation("DistributionFromWarehouse")
-  distributionLines DistributionLine[]   @relation("DistributionLineToBranch")
+  distributionsFrom Distribution[]        @relation("DistributionFromWarehouse")
+  distributionLines DistributionLine[]    @relation("DistributionLineToBranch")
   companyExpenses   CompanyExpense[]
+  monthlyProfits    MonthlyBranchProfit[]
 }
 
 model Category {
@@ -179,11 +182,11 @@ model Product {
   updatedById String?
   updatedBy   User?     @relation("ProductUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
 
-  prices              BranchPrice[]
-  receipts            StockReceipt[]
-  movements           StockMovement[]
-  distributionLines   DistributionLine[]
-  purchaseLines       SupplierPurchaseLine[]
+  prices            BranchPrice[]
+  receipts          StockReceipt[]
+  movements         StockMovement[]
+  distributionLines DistributionLine[]
+  purchaseLines     SupplierPurchaseLine[]
 }
 
 // Each branch sets its own selling price per product
@@ -203,7 +206,11 @@ model BranchPrice {
 model DailyReport {
   id         String    @id @default(cuid())
   branchId   String
-  branch     Branch    @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  // Restrict, not Cascade — a branch with financial history (Daily Reports feed Cash Collected,
+  // Available Cash, and every Finance/Reports figure) must never be deletable in a way that
+  // silently erases that history. No deleteBranch action exists today, so this is currently
+  // unreachable either way — this only matters if branch deletion is ever added.
+  branch     Branch    @relation(fields: [branchId], references: [id], onDelete: Restrict)
   date       DateTime
   cashCdf    Float     @default(0)
   cashUsd    Float     @default(0)
@@ -246,7 +253,10 @@ model StockReceipt {
   distributionLineId String?
   distributionLine   DistributionLine? @relation(fields: [distributionLineId], references: [id], onDelete: SetNull)
   branchId           String
-  branch             Branch            @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  // Restrict, not Cascade — StockReceipt is part of the inventory ledger (feeds warehouse/branch
+  // stock-on-hand everywhere via the "compute, don't store" convention); a branch delete must
+  // never silently erase it. See DailyReport's branch relation for the same reasoning.
+  branch             Branch            @relation(fields: [branchId], references: [id], onDelete: Restrict)
   productId          String
   product            Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
   quantity           Float
@@ -297,7 +307,9 @@ model InventoryValuation {
 model StockMovement {
   id        String   @id @default(cuid())
   branchId  String
-  branch    Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  // Restrict, not Cascade — the inventory movement ledger; see DailyReport's branch relation for
+  // the same reasoning.
+  branch    Branch   @relation(fields: [branchId], references: [id], onDelete: Restrict)
   productId String?
   product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
   type      String // receipt | transfer | sale | adjustment
@@ -376,6 +388,7 @@ model GoodsReceipt {
   @@index([supplierId])
   @@index([branchId])
   @@index([status])
+  @@index([date])
 }
 
 // ---- Product Distribution (Main Warehouse -> Branches) ----
@@ -543,6 +556,39 @@ model CompanyExpense {
   @@index([categoryId])
   @@index([branchId])
   @@index([date])
+}
+
+// The OFFICIAL monthly branch profit figure, reported by each branch to Head Office outside
+// this system and recorded here by an Administrator — deliberately NOT computed from Daily
+// Reports/inventory (each branch sets its own selling prices, so this app has no reliable way
+// to derive a real profit figure; see getBranchComparison's separate, clearly-different
+// `profitCdf` estimate in lib/metrics.ts, which this model does not touch or replace). One
+// currency per entry (like CompanyExpense.amount/currency), never CDF+USD combined.
+model MonthlyBranchProfit {
+  id          String    @id @default(cuid())
+  branchId    String
+  // Restrict, not Cascade — a manually-entered, audited profit record; see DailyReport's branch
+  // relation for the same reasoning.
+  branch      Branch    @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  month       Int // 1-12
+  year        Int
+  amount      Float
+  currency    String // CDF | USD
+  notes       String    @default("")
+  // Base64 data URL — an image (resized/compressed via lib/image.ts's resizeToDataUrl) or a PDF
+  // (stored as-is via lib/image.ts's fileToDataUrl, no compression possible for PDFs).
+  attachment  String?
+  createdById String?
+  createdBy   User?     @relation("MonthlyProfitCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime  @default(now())
+  updatedById String?
+  updatedBy   User?     @relation("MonthlyProfitUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedAt   DateTime?
+
+  // One entry per branch per month — createMonthlyBranchProfit pre-checks this exact compound
+  // key (mirrors DailyReport's branchId_date) to reject duplicates with a friendly message.
+  @@unique([branchId, month, year])
+  @@index([year, month])
 }
 
 // The financial/invoice side of buying from a supplier — increases outstanding balance.

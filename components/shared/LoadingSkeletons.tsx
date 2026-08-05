@@ -1,6 +1,7 @@
-// Suspense fallbacks shown while the dashboard's heavier data-bearing sections stream in
-// (see app/(app)/page.tsx). Purely presentational — no data, no logic — sized to roughly
-// match the real widgets so the layout doesn't jump once they resolve.
+// Loading-skeleton primitives — was components/dashboard/DashboardSkeletons.tsx (the Dashboard's
+// only consumer originally); promoted here, app-wide, for every route group's new `loading.tsx`
+// (Phase E). Purely presentational, built on the same `.skel`/`.skel-line`/`.skel-card` CSS
+// classes the Dashboard already relies on — no new CSS needed.
 
 export function KpiGridSkeleton() {
   return (
@@ -61,6 +62,45 @@ export function ActivitySkeleton() {
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+// New: a generic table skeleton (rows x columns of skeleton cells) — every list-page
+// `loading.tsx` composes this with PageHeaderSkeleton below.
+export function TableSkeleton({ rows = 8, columns = 6 }: { rows?: number; columns?: number }) {
+  return (
+    <div className="card table-wrap">
+      <table>
+        <thead>
+          <tr>{Array.from({ length: columns }).map((_, i) => (
+            <th key={i}><div className="skel skel-line" style={{ width: 60, height: 10 }} /></th>
+          ))}</tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: rows }).map((_, r) => (
+            <tr key={r}>
+              {Array.from({ length: columns }).map((_, c) => (
+                <td key={c}><div className="skel skel-line" style={{ width: c === 0 ? "80%" : "50%" }} /></td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// New: a page-header skeleton — title/subtitle/action-button placeholders, matching
+// PageHeader's layout, for the very top of a `loading.tsx` fallback.
+export function PageHeaderSkeleton() {
+  return (
+    <div className="page-head">
+      <div>
+        <div className="skel skel-line" style={{ width: 180, height: 22 }} />
+        <div className="skel skel-line" style={{ width: 260, height: 12, marginTop: 8 }} />
+      </div>
+      <div className="head-actions"><div className="skel skel-line" style={{ width: 100, height: 34, borderRadius: 9 }} /></div>
     </div>
   );
 }

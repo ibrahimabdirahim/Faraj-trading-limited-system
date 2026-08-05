@@ -5,6 +5,7 @@ import { toast } from "@/lib/toast";
 import { getBranchDetail, updateBranchNotes } from "@/app/actions";
 import { fmt, fmtDate, fmtTime, compact, distributionNumber } from "@/lib/format";
 import type { BranchDetail } from "@/lib/metrics";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const STATUS_LABEL: Record<BranchDetail["status"], string> = { approved: "Approved · Locked", pending: "Pending review", missing: "Not reported today" };
 const DIST_STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", completed: "Completed", cancelled: "Cancelled" };
@@ -27,7 +28,9 @@ export default function BranchDetailDrawer({ branchId, branchName, onClose }: { 
         if (cancelled) return;
         setDetail(d);
         setNotes(d?.notes ?? "");
-      } catch {
+      } catch (err) {
+        if (isNextRedirectError(err)) throw err;
+        if (isStaleActionError(err)) return reloadForStaleAction();
         if (!cancelled) setLoadError("Could not load this branch's details.");
       }
     }
@@ -44,7 +47,9 @@ export default function BranchDetailDrawer({ branchId, branchName, onClose }: { 
     try {
       await updateBranchNotes(branchId, notes);
       toast("Notes saved", branchName);
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not save notes", "Something went wrong. Please try again.", "err");
     } finally {
       setSavingNotes(false);

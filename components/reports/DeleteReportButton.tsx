@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { deleteGeneratedReport } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function DeleteReportButton({ id, title }: { id: string; title: string }) {
   const router = useRouter();
@@ -22,7 +23,9 @@ export default function DeleteReportButton({ id, title }: { id: string; title: s
         toast("Report deleted", `${title} removed from Report History`);
         router.refresh();
       } else setError(res.error ?? "Could not delete this report.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setBusy(false);

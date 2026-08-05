@@ -6,11 +6,12 @@ import { prisma } from "@/lib/db";
 import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
 import { setSetting } from "@/lib/settings";
-import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
+import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, canManageMonthlyProfit, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getAvailableCash, getOverallCashCollected, type ConversionType } from "@/lib/metrics";
+import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
 import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
 import { fmt, money, distributionNumber, companyExpenseNumber } from "@/lib/format";
@@ -784,7 +785,10 @@ export async function approveGoodsReceipt(id: string) {
   const existing = await prisma.goodsReceipt.findUnique({ where: { id }, include: { supplier: true, branch: true } });
   if (!existing) return { ok: false, error: "Goods receipt not found." };
   if (existing.status === "approved") return { ok: false, error: "This goods receipt is already approved." };
-  await prisma.goodsReceipt.update({ where: { id }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
+  // Compare-and-swap on status — protects against a double-submit (double-click, or two admins
+  // approving the same receipt) racing the read-then-write gap above.
+  const claim = await prisma.goodsReceipt.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
+  if (claim.count === 0) return { ok: false, error: "This goods receipt was already approved by someone else." };
   await audit(user.id, "approve", "GoodsReceipt", `${existing.supplier.name} → ${existing.branch.name} approved — now counts toward available warehouse stock`, undefined, existing.branch.name);
   revalidateSuppliers();
   revalidatePath("/product-distribution");
@@ -844,6 +848,11 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
   if ((input.lines ?? []).some((l) => l.quantity > 0 && l.unitCost < 0)) return { ok: false, error: "Unit cost can't be negative." };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
+  if (input.goodsReceiptId) {
+    const gr = await prisma.goodsReceipt.findUnique({ where: { id: input.goodsReceiptId }, select: { supplierId: true } });
+    if (!gr) return { ok: false, error: "Linked goods receipt not found." };
+    if (gr.supplierId !== input.supplierId) return { ok: false, error: "That goods receipt belongs to a different supplier." };
+  }
   const lines = (input.lines ?? []).filter((l) => l.productId && l.quantity > 0);
   const p = await prisma.supplierPurchase.create({
     data: {
@@ -869,6 +878,11 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
   if ((input.lines ?? []).some((l) => l.quantity > 0 && l.unitCost < 0)) return { ok: false, error: "Unit cost can't be negative." };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
+  if (input.goodsReceiptId) {
+    const gr = await prisma.goodsReceipt.findUnique({ where: { id: input.goodsReceiptId }, select: { supplierId: true } });
+    if (!gr) return { ok: false, error: "Linked goods receipt not found." };
+    if (gr.supplierId !== input.supplierId) return { ok: false, error: "That goods receipt belongs to a different supplier." };
+  }
   const lines = (input.lines ?? []).filter((l) => l.productId && l.quantity > 0);
   const p = await prisma.$transaction(async (tx) => {
     await tx.supplierPurchaseLine.deleteMany({ where: { purchaseId: input.id } });
@@ -995,11 +1009,38 @@ export async function deleteSupplierPayment(id: string, password: string) {
 // the pending queue. Mirrors approveReport/unlockReport's status+locked+approvedAt pattern.
 export async function approveSupplierPayment(id: string) {
   const user = await requirePermission("suppliers", "approve");
-  const p = await prisma.supplierPayment.update({
-    where: { id },
-    data: { status: "approved", locked: true, approvedAt: new Date() },
-    include: { supplier: true },
-  });
+  const existing = await prisma.supplierPayment.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Payment not found." };
+
+  // A payment can settle both currencies at once (schema comment on SupplierPayment) — each
+  // independently checked against Available Cash before committing, same guard already applied
+  // to Company Expense approval (approveCompanyExpense). The check + status flip run inside one
+  // advisory-locked critical section (lib/txRetry.ts) so two payments approved in the same
+  // instant can't both pass the check before either commits and jointly overdraw.
+  try {
+    await withAdvisoryLock(LOCK.AVAILABLE_CASH, "global", async (tx) => {
+      const current = await tx.supplierPayment.findUnique({ where: { id } });
+      if (!current) throw new RejectedError("Payment not found.");
+      if (current.status === "approved") throw new RejectedError("This payment was already approved.");
+
+      const before = await getAvailableCash(await getOverallCashCollected());
+      if (current.amountCdf > before.cdf) {
+        throw new RejectedError(`This exceeds Available Cash — ${money(before.cdf, "CDF")} available, ${money(current.amountCdf, "CDF")} requested.`);
+      }
+      if (current.amountUsd > before.usd) {
+        throw new RejectedError(`This exceeds Available Cash — ${money(before.usd, "USD")} available, ${money(current.amountUsd, "USD")} requested.`);
+      }
+
+      const claim = await tx.supplierPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date() } });
+      if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+
+  const p = await prisma.supplierPayment.findUniqueOrThrow({ where: { id }, include: { supplier: true } });
   await audit(user.id, "approve", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
@@ -1216,7 +1257,7 @@ export async function createCurrencyConversion(input: CurrencyConversionInput) {
   // Duplicate guard — the same date + direction + amounts + rate almost certainly means the
   // same physical exchange was submitted twice (e.g. a double-click), not two genuinely
   // separate conversions.
-  const existing = await prisma.currencyConversion.findFirst({ where: { date, type: input.type, amount, convertedAmount, exchangeRate } });
+  const existing = await prisma.currencyConversion.findFirst({ where: { date, type: input.type, amount, convertedAmount, exchangeRate, deletedAt: null } });
   if (existing) return { ok: false, error: "An identical conversion for this date already exists — this looks like a duplicate entry." };
 
   const notes = input.notes || "";
@@ -1249,7 +1290,7 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
 
   // Same duplicate guard as create, excluding this record itself — editing one conversion to
   // exactly match another existing one would otherwise silently create an indistinguishable pair.
-  const duplicate = await prisma.currencyConversion.findFirst({ where: { date, type: input.type, amount, convertedAmount, exchangeRate, NOT: { id: input.id } } });
+  const duplicate = await prisma.currencyConversion.findFirst({ where: { date, type: input.type, amount, convertedAmount, exchangeRate, deletedAt: null, NOT: { id: input.id } } });
   if (duplicate) return { ok: false, error: "Another conversion already has these exact date/direction/amounts — this would be a duplicate." };
 
   const notes = input.notes || "";
@@ -1317,12 +1358,35 @@ export async function approveCurrencyConversion(id: string) {
   if (!existing) return { ok: false, error: "Conversion record not found." };
   if (existing.status === "approved") return { ok: false, error: "This conversion is already approved." };
 
-  await prisma.currencyConversion.update({
-    where: { id },
-    data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id },
-  });
   const sourceCurrency = existing.type === "CDF_TO_USD" ? "CDF" : "USD";
   const destinationCurrency = existing.type === "CDF_TO_USD" ? "USD" : "CDF";
+
+  // Same negative-balance guard already applied to Company Expense/Supplier Payment approval —
+  // converting more of the source currency than is actually available would otherwise drive
+  // that currency's Available Cash negative with no block at all. The check + status flip run
+  // inside the same advisory-locked critical section as Supplier Payment/Company Expense
+  // approval (lib/txRetry.ts) so concurrent approvals can't jointly overdraw.
+  try {
+    await withAdvisoryLock(LOCK.AVAILABLE_CASH, "global", async (tx) => {
+      const current = await tx.currencyConversion.findFirst({ where: { id, deletedAt: null } });
+      if (!current) throw new RejectedError("Conversion record not found.");
+      if (current.status === "approved") throw new RejectedError("This conversion is already approved.");
+
+      const before = await getAvailableCash(await getOverallCashCollected());
+      const beforeInSource = sourceCurrency === "USD" ? before.usd : before.cdf;
+      if (current.amount > beforeInSource) {
+        throw new RejectedError(`This exceeds Available Cash — ${money(beforeInSource, sourceCurrency)} available, ${money(current.amount, sourceCurrency)} requested.`);
+      }
+
+      const claim = await tx.currencyConversion.updateMany({ where: { id, status: { not: "approved" } }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
+      if (claim.count === 0) throw new RejectedError("This conversion was already approved by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+
   await audit(user.id, "approve", "CurrencyConversion", `${directionLabel(existing.type as ConversionType)}: ${fmt(existing.amount, 2)} ${sourceCurrency} deducted, ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} added to Available Cash`);
   revalidatePath("/finance");
   revalidatePath("/");
@@ -1639,17 +1703,31 @@ export async function approveDistribution(id: string) {
   // warehouse-scoped, not destination-scoped, so it needs no changes for this to work).
   const neededByProduct = new Map<string, number>();
   for (const l of existing.lines) neededByProduct.set(l.productId, (neededByProduct.get(l.productId) ?? 0) + l.quantitySent);
-  const stockMap = await getWarehouseStockMap(existing.warehouseBranchId);
-  for (const [productId, needed] of neededByProduct) {
-    const available = stockMap.get(productId) ?? 0;
-    if (needed > available) {
-      const product = await prisma.product.findUnique({ where: { id: productId } });
-      return { ok: false, error: `Not enough warehouse stock for ${product?.name ?? "a product"} — available: ${available}, needed: ${needed} (combined across all branches in this distribution).` };
-    }
+
+  // The stock check + status commit run inside one advisory-locked transaction (keyed per
+  // warehouse — see lib/txRetry.ts) so two admins approving different distributions against the
+  // SAME warehouse can't both pass the "needed <= available" check before either commits and
+  // jointly oversell. Re-checks status too, for the plain double-submit case.
+  try {
+    await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, existing.warehouseBranchId, async (tx) => {
+      const stockMap = await getWarehouseStockMap(existing.warehouseBranchId, tx);
+      for (const [productId, needed] of neededByProduct) {
+        const available = stockMap.get(productId) ?? 0;
+        if (needed > available) {
+          const product = await tx.product.findUnique({ where: { id: productId } });
+          throw new RejectedError(`Not enough warehouse stock for ${product?.name ?? "a product"} — available: ${available}, needed: ${needed} (combined across all branches in this distribution).`);
+        }
+      }
+      const claim = await tx.distribution.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedAt: new Date(), approvedById: user.id } });
+      if (claim.count === 0) throw new RejectedError("This distribution is no longer pending approval — it may have just been approved or cancelled.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
   }
 
   const branchNames = branchNameList(existing.lines.map((l) => l.destinationBranch.name));
-  await prisma.distribution.update({ where: { id }, data: { status: "approved", approvedAt: new Date(), approvedById: user.id } });
   await audit(user.id, "approve", "Distribution", `${distributionNumber(existing.seq)}: ${existing.warehouseBranch.name} → ${branchNames} approved — stock committed`, undefined, branchNames);
   revalidateDistribution();
 
@@ -1755,33 +1833,43 @@ export async function confirmDistributionReceipt(distributionId: string, branchI
   const now = new Date();
   let completed = false;
 
-  await prisma.$transaction(async (tx) => {
-    for (const input of lines) {
-      const line = byId.get(input.lineId)!;
-      if (input.confirmedQuantity < line.quantitySent) hasDiscrepancy = true;
+  try {
+    await prisma.$transaction(async (tx) => {
+      for (const input of lines) {
+        const line = byId.get(input.lineId)!;
+        if (input.confirmedQuantity < line.quantitySent) hasDiscrepancy = true;
 
-      await tx.distributionLine.update({ where: { id: line.id }, data: { quantityConfirmed: input.confirmedQuantity, confirmedAt: now, confirmedById: user.id, note: input.reason?.trim() || "" } });
+        // Compare-and-swap on quantityConfirmed — protects against the same line being confirmed
+        // twice concurrently (double-click, or two people submitting the same branch's
+        // confirmation at once).
+        const claim = await tx.distributionLine.updateMany({ where: { id: line.id, quantityConfirmed: null }, data: { quantityConfirmed: input.confirmedQuantity, confirmedAt: now, confirmedById: user.id, note: input.reason?.trim() || "" } });
+        if (claim.count === 0) throw new RejectedError("This distribution was already confirmed — please refresh and try again.");
 
-      if (input.confirmedQuantity > 0) {
-        await tx.stockReceipt.create({
-          data: {
-            branchId, productId: line.productId, quantity: input.confirmedQuantity,
-            supplier: existing.warehouseBranch.name, note: "Confirmed from Product Distribution", date: now,
-            distributionLineId: line.id,
-          },
-        });
-        // A pair of "transfer" movements — one leg per branch — so the Inventory page's
-        // recent-movements feed shows "+" at the destination and "−" at the warehouse.
-        await tx.stockMovement.create({ data: { branchId, productId: line.productId, type: "transfer", quantity: input.confirmedQuantity, fromName: existing.warehouseBranch.name, toName: branchName, note: "Product Distribution confirmed", date: now } });
-        await tx.stockMovement.create({ data: { branchId: existing.warehouseBranchId, productId: line.productId, type: "transfer", quantity: input.confirmedQuantity, fromName: existing.warehouseBranch.name, toName: branchName, note: "Product Distribution confirmed", date: now } });
+        if (input.confirmedQuantity > 0) {
+          await tx.stockReceipt.create({
+            data: {
+              branchId, productId: line.productId, quantity: input.confirmedQuantity,
+              supplier: existing.warehouseBranch.name, note: "Confirmed from Product Distribution", date: now,
+              distributionLineId: line.id,
+            },
+          });
+          // A pair of "transfer" movements — one leg per branch — so the Inventory page's
+          // recent-movements feed shows "+" at the destination and "−" at the warehouse.
+          await tx.stockMovement.create({ data: { branchId, productId: line.productId, type: "transfer", quantity: input.confirmedQuantity, fromName: existing.warehouseBranch.name, toName: branchName, note: "Product Distribution confirmed", date: now } });
+          await tx.stockMovement.create({ data: { branchId: existing.warehouseBranchId, productId: line.productId, type: "transfer", quantity: input.confirmedQuantity, fromName: existing.warehouseBranch.name, toName: branchName, note: "Product Distribution confirmed", date: now } });
+        }
       }
-    }
-    // Derived completion — checks ALL lines of the whole distribution (every branch), not just
-    // this branch's, since other branches may confirm independently at other times.
-    const stillPending = await tx.distributionLine.count({ where: { distributionId, quantityConfirmed: null } });
-    completed = stillPending === 0;
-    await tx.distribution.update({ where: { id: distributionId }, data: { hasDiscrepancy, ...(completed ? { status: "completed" } : {}) } });
-  });
+      // Derived completion — checks ALL lines of the whole distribution (every branch), not just
+      // this branch's, since other branches may confirm independently at other times.
+      const stillPending = await tx.distributionLine.count({ where: { distributionId, quantityConfirmed: null } });
+      completed = stillPending === 0;
+      await tx.distribution.update({ where: { id: distributionId }, data: { hasDiscrepancy, ...(completed ? { status: "completed" } : {}) } });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
 
   // One audit entry per confirmed product line — Confirmed By/Role/Date/Branch/Distribution
   // Reference/Product/Quantity Confirmed/Quantity Difference/Reason all in one readable row,
@@ -2014,13 +2102,31 @@ export async function approveCompanyExpense(id: string) {
   if (existing.status !== "submitted") return { ok: false, error: "Only submitted expenses can be approved." };
 
   const cur = existing.currency as "CDF" | "USD";
-  const before = await getAvailableCash(await getOverallCashCollected());
-  const beforeInCurrency = cur === "USD" ? before.usd : before.cdf;
-  if (existing.amount > beforeInCurrency) {
-    return { ok: false, error: `This exceeds Available Cash — ${money(beforeInCurrency, cur)} available, ${money(existing.amount, cur)} requested.` };
+  let beforeInCurrency = 0;
+  // Check + status flip run inside the same advisory-locked critical section as Supplier
+  // Payment/Currency Conversion approval (lib/txRetry.ts) so concurrent approvals can't jointly
+  // overdraw Available Cash.
+  try {
+    await withAdvisoryLock(LOCK.AVAILABLE_CASH, "global", async (tx) => {
+      const current = await tx.companyExpense.findUnique({ where: { id } });
+      if (!current) throw new RejectedError("Expense not found.");
+      if (current.status !== "submitted") throw new RejectedError("Only submitted expenses can be approved.");
+
+      const before = await getAvailableCash(await getOverallCashCollected());
+      beforeInCurrency = cur === "USD" ? before.usd : before.cdf;
+      if (current.amount > beforeInCurrency) {
+        throw new RejectedError(`This exceeds Available Cash — ${money(beforeInCurrency, cur)} available, ${money(current.amount, cur)} requested.`);
+      }
+
+      const claim = await tx.companyExpense.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
+      if (claim.count === 0) throw new RejectedError("This expense was already processed by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
   }
 
-  await prisma.companyExpense.update({ where: { id }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
   const after = await getAvailableCash(await getOverallCashCollected());
   const afterInCurrency = cur === "USD" ? after.usd : after.cdf;
   await audit(user.id, "approve", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — ${money(existing.amount, cur)} deducted · Available Cash ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`);
@@ -2088,4 +2194,163 @@ export async function deleteCompanyExpense(id: string, password: string) {
 export async function getCompanyExpenseDetailAction(id: string) {
   await requirePermission("expense-management", "view");
   return getCompanyExpenseDetailData(id);
+}
+
+// ---- Monthly Branch Profit (Administrator-recorded, official figure — never computed from
+// Daily Reports/inventory; see MonthlyBranchProfit's schema comment). Every action below checks
+// canManageMonthlyProfit() IN ADDITION to the normal requirePermission() call — a hard rule
+// restricting this module to Super Administrator + General Administrator only, unlike every
+// other admin-tier privilege in this app (which also includes IT Admin), mirroring exactly how
+// canAccessReportExport layers canExportReports on top of the regular permission check. ----
+
+function revalidateMonthlyProfit() {
+  revalidatePath("/");
+  revalidatePath("/monthly-branch-profit");
+}
+
+function monthlyProfitSnapshot(row: { branchId: string; month: number; year: number; amount: number; currency: string; notes: string }) {
+  return { branchId: row.branchId, month: row.month, year: row.year, amount: row.amount, currency: row.currency, notes: row.notes };
+}
+
+const MAX_PROFIT_IMAGE_LENGTH = 3_000_000; // ~2.2MB decoded — same cap as the company logo
+const MAX_PROFIT_PDF_LENGTH = 6_000_000; // uncompressed, so a larger cap than the resized-JPEG images elsewhere
+
+function validateProfitAttachment(attachment: string | undefined | null): { error: string } | null {
+  if (!attachment) return null;
+  if (attachment.startsWith("data:image/")) {
+    if (attachment.length > MAX_PROFIT_IMAGE_LENGTH) return { error: "Supporting image is too large." };
+    return null;
+  }
+  if (attachment.startsWith("data:application/pdf")) {
+    if (attachment.length > MAX_PROFIT_PDF_LENGTH) return { error: "Supporting PDF is too large." };
+    return null;
+  }
+  return { error: "Supporting document must be an image or a PDF." };
+}
+
+export type MonthlyBranchProfitInput = {
+  branchId: string; month: number; year: number; amount: number; currency: string;
+  notes: string; attachment?: string;
+};
+
+async function validateMonthlyBranchProfitInput(input: MonthlyBranchProfitInput) {
+  if (!input.branchId) return { error: "Branch is required." };
+  if (!Number.isInteger(input.month) || input.month < 1 || input.month > 12) return { error: "Enter a valid month." };
+  const thisYear = new Date().getFullYear();
+  if (!Number.isInteger(input.year) || input.year < thisYear - 15 || input.year > thisYear + 1) return { error: "Enter a valid year." };
+  if (!Number.isFinite(input.amount) || input.amount <= 0) return { error: "Enter a profit amount greater than zero." };
+  if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
+  const attachmentError = validateProfitAttachment(input.attachment);
+  if (attachmentError) return attachmentError;
+  const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
+  if (!branch) return { error: "Branch not found." };
+  return { branch };
+}
+
+export async function createMonthlyBranchProfit(input: MonthlyBranchProfitInput) {
+  const user = await requirePermission("monthly-branch-profit", "create");
+  if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false, error: "Only Super Administrator and General Administrator can manage Monthly Branch Profit." };
+  const v = await validateMonthlyBranchProfitInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+
+  const existing = await prisma.monthlyBranchProfit.findUnique({ where: { branchId_month_year: { branchId: input.branchId, month: input.month, year: input.year } } });
+  if (existing) return { ok: false, error: "A profit entry for this branch and month already exists — edit it instead." };
+
+  const p = await prisma.monthlyBranchProfit.create({
+    data: {
+      branchId: input.branchId, month: input.month, year: input.year, amount: input.amount, currency: input.currency,
+      notes: input.notes || "", attachment: input.attachment || null, createdById: user.id,
+    },
+  });
+  await auditChange(user.id, "create", "MonthlyBranchProfit", `${v.branch.name} ${input.month}/${input.year}: ${money(input.amount, input.currency as "CDF" | "USD")}`, null, monthlyProfitSnapshot(p));
+  revalidateMonthlyProfit();
+  return { ok: true, id: p.id };
+}
+
+export async function updateMonthlyBranchProfit(input: MonthlyBranchProfitInput & { id: string }) {
+  const user = await requirePermission("monthly-branch-profit", "edit");
+  if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false, error: "Only Super Administrator and General Administrator can manage Monthly Branch Profit." };
+  const existing = await prisma.monthlyBranchProfit.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Profit entry not found." };
+  const v = await validateMonthlyBranchProfitInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+
+  const dupe = await prisma.monthlyBranchProfit.findUnique({ where: { branchId_month_year: { branchId: input.branchId, month: input.month, year: input.year } } });
+  if (dupe && dupe.id !== input.id) return { ok: false, error: "A profit entry for this branch and month already exists." };
+
+  const p = await prisma.monthlyBranchProfit.update({
+    where: { id: input.id },
+    data: {
+      branchId: input.branchId, month: input.month, year: input.year, amount: input.amount, currency: input.currency,
+      notes: input.notes || "", attachment: input.attachment || null, updatedById: user.id, updatedAt: new Date(),
+    },
+  });
+  await auditChange(
+    user.id, "update", "MonthlyBranchProfit",
+    `${v.branch.name} ${input.month}/${input.year}: ${money(existing.amount, existing.currency as "CDF" | "USD")} → ${money(input.amount, input.currency as "CDF" | "USD")}`,
+    monthlyProfitSnapshot(existing), monthlyProfitSnapshot(p),
+  );
+  revalidateMonthlyProfit();
+  return { ok: true };
+}
+
+export async function deleteMonthlyBranchProfit(id: string, password: string) {
+  const user = await requirePermission("monthly-branch-profit", "delete");
+  if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false, error: "Only Super Administrator and General Administrator can manage Monthly Branch Profit." };
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.monthlyBranchProfit.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Profit entry not found." };
+  await prisma.monthlyBranchProfit.delete({ where: { id } });
+  await auditChange(user.id, "delete", "MonthlyBranchProfit", `${existing.branch.name} ${existing.month}/${existing.year}: ${money(existing.amount, existing.currency as "CDF" | "USD")} deleted`, monthlyProfitSnapshot(existing), null);
+  revalidateMonthlyProfit();
+  return { ok: true };
+}
+
+// ---- Audit Log ----
+export type AuditLogFilters = { search?: string; userId?: string; action?: string; entity?: string; from?: string; to?: string };
+export type AuditLogRow = {
+  id: string; actorName: string; role: string; targetUserName: string | null; action: string; entity: string;
+  detail: string; branchName: string | null; ipAddress: string; userAgent: string; createdAt: Date;
+};
+
+const AUDIT_LOG_PAGE_SIZE = 300;
+
+// Read-only, permission-gated view over the AuditLog table every write in this app already
+// populates (audit()/auditChange() in this file) — no new business logic, just exposing data
+// that has always been captured. "audit-log:view" is not granted to any role by default except
+// the admin tier and the pre-existing "auditor" role (see lib/permissionTypes.ts's dynamic
+// ALL_MODULES computation for those roles) — everyone else needs an explicit per-user grant via
+// the Permission Matrix, same as any other restricted module.
+export async function getAuditLogPage(offset: number, filters: AuditLogFilters = {}) {
+  await requirePermission("audit-log", "view");
+  const where = {
+    ...(filters.userId ? { userId: filters.userId } : {}),
+    ...(filters.action ? { action: filters.action } : {}),
+    ...(filters.entity ? { entity: filters.entity } : {}),
+    ...(filters.from || filters.to ? { createdAt: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lt: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.search ? { OR: [{ detail: { contains: filters.search, mode: "insensitive" as const } }, { entity: { contains: filters.search, mode: "insensitive" as const } }] } : {}),
+  };
+  const rows = await prisma.auditLog.findMany({
+    where, orderBy: { createdAt: "desc" }, skip: offset, take: AUDIT_LOG_PAGE_SIZE + 1,
+    include: { user: true, targetUser: true },
+  });
+  const hasMore = rows.length > AUDIT_LOG_PAGE_SIZE;
+  const items: AuditLogRow[] = rows.slice(0, AUDIT_LOG_PAGE_SIZE).map((r) => ({
+    id: r.id, actorName: r.user?.name ?? "System", role: r.role, targetUserName: r.targetUser?.name ?? null,
+    action: r.action, entity: r.entity, detail: r.detail, branchName: r.branchName, ipAddress: r.ipAddress,
+    userAgent: r.userAgent, createdAt: r.createdAt,
+  }));
+  return { items, hasMore };
+}
+
+// Distinct action/entity values already on record — populates the Audit Log page's filter
+// dropdowns with only values that actually occur, instead of a hardcoded guess-list that could
+// drift from what audit()/auditChange() actually write.
+export async function getAuditLogFilterOptions() {
+  await requirePermission("audit-log", "view");
+  const [actions, entities] = await Promise.all([
+    prisma.auditLog.findMany({ distinct: ["action"], select: { action: true }, orderBy: { action: "asc" } }),
+    prisma.auditLog.findMany({ distinct: ["entity"], select: { entity: true }, orderBy: { entity: "asc" } }),
+  ]);
+  return { actions: actions.map((a) => a.action), entities: entities.map((e) => e.entity).filter(Boolean) };
 }

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createExpenseCategory, updateExpenseCategory } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 // A curated subset of components/shared/Icon.tsx's existing names — not every icon makes
 // sense for an expense category, so this keeps the picker short and relevant rather than
@@ -34,7 +35,9 @@ export default function NewCategoryForm({ category, trigger }: { category?: Cate
         toast(editing ? "Category updated" : "Category created", f.name);
         router.refresh();
       } else setError(res.error ?? "Could not save this category.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

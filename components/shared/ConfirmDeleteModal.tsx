@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import Icon from "@/components/shared/Icon";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 // Shared by every hard-delete flow in the app (Users, Suppliers, Goods Received, Purchases,
 // Supplier Payments, permanently emptying Daily Reports Trash) — requires the acting user's
@@ -28,7 +29,9 @@ export default function ConfirmDeleteModal({
       const res = await onConfirm(password);
       if (res.ok) onSuccess();
       else setError(res.error ?? "Something went wrong.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setBusy(false);

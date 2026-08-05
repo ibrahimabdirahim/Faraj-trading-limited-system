@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { updateDailyReport, softDeleteReport, unlockReport } from "@/app/actions";
 import { fmt, fmtDate, fmtDateInput, reportNumber } from "@/lib/format";
 import type { DailyReportRow } from "./DailyReportsTable";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
@@ -36,7 +37,9 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
     try {
       await unlockReport(row.id);
       toast("Report unlocked", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh();
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not unlock", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);
@@ -53,7 +56,9 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
       });
       if (res.ok) { setEdit(false); toast("Report updated", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
       else setError(res.error ?? "Could not save changes.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setBusy(false);
@@ -66,7 +71,9 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
       const res = await softDeleteReport(row.id);
       if (res.ok) { setConfirmDelete(false); toast("Moved to Trash", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
       else setError(res.error ?? "Could not delete report.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setBusy(false);

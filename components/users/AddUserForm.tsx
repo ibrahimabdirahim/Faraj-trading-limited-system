@@ -7,6 +7,7 @@ import { createUser } from "@/app/actions";
 import { ADMIN_TIER_ROLE_KEYS } from "@/lib/permissionTypes";
 import { suggestUsername } from "@/lib/username";
 import BranchAssignmentField, { type BranchAssignmentValue } from "@/components/users/BranchAssignmentField";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function AddUserForm({ branches, roles }: { branches: { id: string; name: string }[]; roles: { id: string; key: string; name: string }[] }) {
   const router = useRouter();
@@ -36,7 +37,9 @@ export default function AddUserForm({ branches, roles }: { branches: { id: strin
         toast("Login created", `${f.name} can now sign in`);
         router.refresh();
       } else setError(res.error ?? "Could not create login.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

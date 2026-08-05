@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { createGoodsReceipt, updateGoodsReceipt } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
 import SupplierSelect from "./SupplierSelect";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
 type Branch = { id: string; name: string };
@@ -69,7 +70,9 @@ export default function RecordGoodsReceivedForm({
         toast(editing ? "Goods receipt updated" : "Goods received recorded", "Inventory updated");
         router.refresh();
       } else setError(res.error ?? "Could not record goods received.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

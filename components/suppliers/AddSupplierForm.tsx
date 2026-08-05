@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createSupplier } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const EMPTY = { name: "", company: "", contactPerson: "", phone: "", status: "Active", notes: "" };
 
@@ -26,7 +27,9 @@ export default function AddSupplierForm() {
         toast("Supplier added", f.name);
         router.refresh();
       } else setError(res.error ?? "Could not create supplier.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

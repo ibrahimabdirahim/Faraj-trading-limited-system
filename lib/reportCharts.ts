@@ -166,6 +166,31 @@ export function buildChartSpecs(table: ReportTable): ChartSeries[] {
       if (b2) specs.push(b2);
       break;
     }
+    case "profit-monthly": {
+      const b1 = breakdownFromColumns(table, col("Branch"), col("Amount"), "Monthly Profit");
+      if (b1) specs.push(b1);
+      break;
+    }
+    case "profit-branch": {
+      // groupSumTop (not a straight trend) — Month/Year are separate columns here, not one
+      // date-shaped column trendFromColumns can read, and this aggregates cleanly for either
+      // shape the table can be in: one branch across many months, or many branches at once.
+      const b1 = groupSumTop(table.rows, col("Branch"), col("Amount"), "Profit by Branch");
+      if (b1) specs.push(b1);
+      break;
+    }
+    case "profit-annual": {
+      const b1 = breakdownFromColumns(table, col("Branch"), col("Total"), "Annual Profit (CDF)");
+      if (b1) specs.push(b1);
+      break;
+    }
+    case "profit-performance": {
+      const b1 = breakdownFromColumns(table, col("Branch"), col("Cash CDF"), "Cash Collected (CDF)");
+      if (b1) specs.push(b1);
+      const b2 = breakdownFromColumns(table, col("Branch"), col("Monthly Profit"), "Monthly Profit");
+      if (b2) specs.push(b2);
+      break;
+    }
   }
 
   if (!specs.length) {

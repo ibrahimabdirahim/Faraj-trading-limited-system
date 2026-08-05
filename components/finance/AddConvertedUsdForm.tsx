@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCurrencyConversion } from "@/app/actions";
 import type { ConversionType } from "@/lib/metrics";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const today = () => new Date().toISOString().slice(0, 10);
@@ -63,7 +64,9 @@ export default function AddConvertedUsdForm() {
         toast("Currency conversion recorded", "Pending approval — Available Cash will update once approved");
         router.refresh();
       } else setError(res.error ?? "Could not save this conversion.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

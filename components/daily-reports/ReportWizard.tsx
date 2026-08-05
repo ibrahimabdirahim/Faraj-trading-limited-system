@@ -7,6 +7,7 @@ import { createDailyReport, createProduct, getPendingConfirmationsForBranchActio
 import { fmt, distributionNumber } from "@/lib/format";
 import { PRODUCT_UNITS, OTHER_UNIT } from "@/lib/units";
 import type { PendingConfirmation } from "@/lib/distribution";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string; manager: string };
 type Product = { id: string; name: string; unit: string };
@@ -44,7 +45,9 @@ function PendingDistributionCard({ dist, branchId, onConfirmed }: { dist: Pendin
       const res = await confirmDistributionReceipt(dist.distributionId, branchId, linesInput);
       if (res.ok) { toast("Distribution confirmed", `${distributionNumber(dist.seq)} · ${dist.warehouseName}`); onConfirmed(dist.distributionId); }
       else setError(res.error ?? "Could not confirm receipt.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setBusy(false);
@@ -164,7 +167,9 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
       } else {
         toast("Could not add product", res.error || "Please try again", "err");
       }
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not add product", "Something went wrong. Please try again.", "err");
     } finally {
       setCreatingProduct(false);
@@ -188,7 +193,9 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
       } else {
         toast("Could not save", res.error || "Please try again", "err");
       }
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not save", "Something went wrong. Please try again.", "err");
     } finally {
       setSaving(false);

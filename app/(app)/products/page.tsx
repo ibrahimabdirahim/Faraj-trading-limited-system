@@ -1,26 +1,23 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import ToastButton from "@/components/shared/ToastButton";
+import PageHeader from "@/components/shared/PageHeader";
+import SummaryCard from "@/components/shared/SummaryCard";
+import Icon from "@/components/shared/Icon";
 import AddProductForm from "@/components/products/AddProductForm";
 import ProductsTable from "@/components/products/ProductsTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 
 export const dynamic = "force-dynamic";
 
-function MiniStat({ label, value, color, delta }: { label: string; value: string; color: string; delta: string }) {
-  return (
-    <div className="card mini">
-      <div className="l"><span style={{ width: 8, height: 8, borderRadius: 3, background: color, display: "inline-block" }} />{label}</div>
-      <div className="v num">{value}</div><div className="d" style={{ color: "var(--muted)" }}>{delta}</div>
-    </div>
-  );
-}
-
 export default async function ProductsPage() {
   const { user, allowed } = await checkPageAccess("products", "view");
   if (!allowed) return <AccessDenied module="Products" />;
-  const canCreateProduct = await hasPermission(user.id, "products", "create");
-  const canEditProduct = await hasPermission(user.id, "products", "edit");
+  const [canCreateProduct, canEditProduct, canExport] = await Promise.all([
+    hasPermission(user.id, "products", "create"),
+    hasPermission(user.id, "products", "edit"),
+    hasPermission(user.id, "products", "export"),
+  ]);
 
   const products = await prisma.product.findMany({ orderBy: { createdAt: "desc" }, include: { category: true, updatedBy: true } });
   const categories = await prisma.category.findMany({ orderBy: { name: "asc" } });
@@ -28,20 +25,28 @@ export default async function ProductsPage() {
 
   return (
     <>
-      <div className="page-head">
-        <div><div className="page-title">Products</div><div className="page-sub">Catalogue with base cost set by Head Office · selling price per branch</div></div>
-        <div className="head-actions">
+      <PageHeader
+        title="Products"
+        subtitle="Catalogue with base cost set by Head Office · selling price per branch"
+        actions={<>
           <ToastButton title="Import Excel" label="Import Excel" icon="download" notImplemented />
-          <ToastButton title="Export" label="Export" icon="upload" notImplemented />
           {canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}
-        </div>
-      </div>
+        </>}
+      />
 
       <div className="grid mini-stats">
-        <MiniStat label="Total products" value={String(products.length)} color="var(--brand)" delta={products.length ? "in catalogue" : "None added yet"} />
-        <MiniStat label="Categories" value={String(categories.length)} color="var(--cdf)" delta="defined" />
-        <MiniStat label="Low stock" value={String(lowCount)} color="var(--warn)" delta={lowCount ? "reorder needed" : "nothing to reorder"} />
-        <MiniStat label="Base currencies" value="CDF · USD" color="var(--good)" delta="dual tracking" />
+        <SummaryCard icon={<Icon name="box" size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Total products" compact={false}>
+          <div className="kpi-val">{products.length}<span className="unit">{products.length ? "in catalogue" : "None added yet"}</span></div>
+        </SummaryCard>
+        <SummaryCard icon={<Icon name="report" size={15} />} iconBg="var(--surface-2)" iconColor="var(--cdf)" label="Categories" compact={false}>
+          <div className="kpi-val">{categories.length}<span className="unit">defined</span></div>
+        </SummaryCard>
+        <SummaryCard icon={<Icon name="alert" size={15} />} iconBg="var(--warn-soft)" iconColor="var(--warn)" label="Low stock" compact={false}>
+          <div className="kpi-val">{lowCount}<span className="unit">{lowCount ? "reorder needed" : "nothing to reorder"}</span></div>
+        </SummaryCard>
+        <SummaryCard icon={<Icon name="coins" size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Base currencies" compact={false}>
+          <div className="kpi-val" style={{ fontSize: 17 }}>CDF · USD<span className="unit">dual tracking</span></div>
+        </SummaryCard>
       </div>
 
       <ProductsTable
@@ -52,6 +57,7 @@ export default async function ProductsPage() {
         }))}
         categories={categories.map((c) => ({ id: c.id, name: c.name }))}
         canEdit={canEditProduct}
+        canExport={canExport}
       />
     </>
   );

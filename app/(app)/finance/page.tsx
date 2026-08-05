@@ -6,17 +6,15 @@ import { checkPageAccess, canManageOpeningBalance, hasPermission } from "@/lib/p
 import { compact, fmt, fmtDate } from "@/lib/format";
 import { AreaChart } from "@/components/shared/ChartPrimitives";
 import Icon from "@/components/shared/Icon";
-import ToastButton from "@/components/shared/ToastButton";
 import AccessDenied from "@/components/shared/AccessDenied";
+import PageHeader from "@/components/shared/PageHeader";
+import SummaryCard from "@/components/shared/SummaryCard";
+import ExportToolbar from "@/components/shared/ExportToolbar";
 import OpeningBalanceForm from "@/components/finance/OpeningBalanceForm";
 import AddConvertedUsdForm from "@/components/finance/AddConvertedUsdForm";
 import CurrencyConversionHistory from "@/components/finance/CurrencyConversionHistory";
 
 export const dynamic = "force-dynamic";
-
-function MiniStat({ label, value, color, delta }: { label: string; value: string; color: string; delta: string }) {
-  return <div className="card mini"><div className="l"><span style={{ width: 8, height: 8, borderRadius: 3, background: color, display: "inline-block" }} />{label}</div><div className="v num">{value}</div><div className="d" style={{ color: "var(--muted)" }}>{delta}</div></div>;
-}
 
 // The opening balance (and anything it feeds into) can legitimately be negative — an
 // outstanding liability rather than cash on hand — so every figure derived from it is colored
@@ -33,13 +31,14 @@ export default async function FinancePage() {
   const canEditConversion = await hasPermission(user.id, "finance", "edit");
   const canDeleteConversion = await hasPermission(user.id, "finance", "delete");
   const canApproveConversion = await hasPermission(user.id, "finance", "approve");
+  const canExport = await hasPermission(user.id, "finance", "export");
 
   const today = startOfToday();
 
   // last 7 days revenue + expenses — one query covering the whole week, grouped back out per
   // day below, instead of 7 sequential round-trips.
   const weekStart = addDays(today, -6);
-  const weekReports = await prisma.dailyReport.findMany({ where: { date: { gte: weekStart, lt: addDays(today, 1) }, deletedAt: null }, include: { expenses: true } });
+  const weekReports = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: weekStart, lt: addDays(today, 1) }, deletedAt: null }, include: { expenses: true } });
   const weekReportsByDay = new Map<number, typeof weekReports>();
   for (const r of weekReports) {
     const key = r.date.getTime();
@@ -59,8 +58,8 @@ export default async function FinancePage() {
   // month vs previous (by report date)
   const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
   const prevMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-  const thisMonth = await prisma.dailyReport.findMany({ where: { date: { gte: monthStart }, deletedAt: null }, include: { expenses: true } });
-  const prevMonth = await prisma.dailyReport.findMany({ where: { date: { gte: prevMonthStart, lt: monthStart }, deletedAt: null }, include: { expenses: true } });
+  const thisMonth = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: monthStart }, deletedAt: null }, include: { expenses: true } });
+  const prevMonth = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: prevMonthStart, lt: monthStart }, deletedAt: null }, include: { expenses: true } });
   const sum = (reps: typeof thisMonth) => ({ rev: reps.reduce((a, r) => a + r.cashCdf, 0), exp: reps.reduce((a, r) => a + r.expenses.filter((e) => e.currency === "CDF").reduce((s, e) => s + e.amount, 0), 0) });
   const tm = sum(thisMonth), pm = sum(prevMonth);
   const growth = (c: number, p: number) => (p ? ((c - p) / p) * 100 : c > 0 ? 100 : 0);
@@ -76,15 +75,19 @@ export default async function FinancePage() {
   const [opening, overallCash, conversions, expenseSummary] = await Promise.all([getOpeningCashBalance(), getOverallCashCollected(), getCurrencyConversionHistory(), getExpenseManagementDashboardSummary()]);
   const availableCash = await getAvailableCash(overallCash);
 
+  const exportColumns = ["Day", "Cash Collected (CDF)", "Expenses (CDF)", "Net Profit (CDF)"];
+  const exportRows = days.map((d) => [d.label, d.rev, d.exp, d.rev - d.exp]);
+
   return (
     <>
-      <div className="page-head">
-        <div><div className="page-title">Finance</div><div className="page-sub">Cash collection · profit &amp; loss · daily, weekly and monthly summaries</div></div>
-        <div className="head-actions">
+      <PageHeader
+        title="Finance"
+        subtitle="Cash collection · profit & loss · daily, weekly and monthly summaries"
+        actions={<>
           <Link href="/finance/expenses" className="btn"><Icon name="coins" className="ico" size={15} />Expense Management</Link>
-          <ToastButton title="Export financials" label="Export" icon="download" notImplemented />
-        </div>
-      </div>
+          {canExport && <ExportToolbar filename="finance-summary" title="Finance — Weekly Profit & Loss" columns={exportColumns} rows={exportRows} />}
+        </>}
+      />
 
       <div className="card" style={{ padding: 18, marginBottom: 16 }}>
         <div className="card-head" style={{ padding: 0, marginBottom: 14 }}>
@@ -124,11 +127,21 @@ export default async function FinancePage() {
       </div>
 
       <div className="grid mini-stats">
-        <MiniStat label="Cash today" value={compact(todayRev) + " CDF"} color="var(--good)" delta="all branches" />
-        <MiniStat label="Expenses today" value={compact(todayExp) + " CDF"} color="var(--warn)" delta="recorded" />
-        <MiniStat label="Net profit today" value={compact(todayRev - todayExp) + " CDF"} color="var(--brand)" delta="cash − expenses" />
-        <MiniStat label="This month" value={compact(tm.rev) + " CDF"} color="var(--cdf)" delta={`${thisMonth.length} report(s)`} />
-        <MiniStat label="Company expenses (month)" value={compact(expenseSummary.monthCdf) + " CDF"} color="var(--crit)" delta={expenseSummary.pendingApprovalCount > 0 ? `${expenseSummary.pendingApprovalCount} awaiting approval` : "nothing pending"} />
+        <SummaryCard icon={<Icon name="coins" size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Cash today" compact={false}>
+          <div className="kpi-val">{compact(todayRev)}<span className="unit">CDF · all branches</span></div>
+        </SummaryCard>
+        <SummaryCard icon={<Icon name="alert" size={15} />} iconBg="var(--warn-soft)" iconColor="var(--warn)" label="Expenses today" compact={false}>
+          <div className="kpi-val">{compact(todayExp)}<span className="unit">CDF · recorded</span></div>
+        </SummaryCard>
+        <SummaryCard icon={<Icon name="trendUp" size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Net profit today" compact={false}>
+          <div className="kpi-val">{compact(todayRev - todayExp)}<span className="unit">CDF · cash − expenses</span></div>
+        </SummaryCard>
+        <SummaryCard icon={<Icon name="chart" size={15} />} iconBg="var(--surface-2)" iconColor="var(--cdf)" label="This month" compact={false}>
+          <div className="kpi-val">{compact(tm.rev)}<span className="unit">CDF · {thisMonth.length} report(s)</span></div>
+        </SummaryCard>
+        <SummaryCard icon={<Icon name="coins" size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label="Company expenses (month)" compact={false}>
+          <div className="kpi-val">{compact(expenseSummary.monthCdf)}<span className="unit">CDF · {expenseSummary.pendingApprovalCount > 0 ? `${expenseSummary.pendingApprovalCount} awaiting approval` : "nothing pending"}</span></div>
+        </SummaryCard>
       </div>
 
       <div className="grid" style={{ gridTemplateColumns: "1.6fr 1fr", gap: 16 }}>

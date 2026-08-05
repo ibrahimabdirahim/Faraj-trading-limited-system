@@ -1,0 +1,51 @@
+import { checkPageAccess, hasPermission, canManageMonthlyProfit } from "@/lib/permissions";
+import { prisma } from "@/lib/db";
+import { getMonthlyBranchProfitList } from "@/lib/branchProfit";
+import { getBranchMonthlyPerformance } from "@/lib/metrics";
+import AccessDenied from "@/components/shared/AccessDenied";
+import PageHeader from "@/components/shared/PageHeader";
+import ProfitEntryForm from "@/components/branchProfit/ProfitEntryForm";
+import ProfitTable from "@/components/branchProfit/ProfitTable";
+import PerformanceComparisonTable from "@/components/branchProfit/PerformanceComparisonTable";
+
+export const dynamic = "force-dynamic";
+
+// Technical identifiers (permission module "monthly-branch-profit", this route, the underlying
+// Prisma model) are unchanged from the original module — only the user-facing name grew richer
+// once this page started combining the manual profit entry with real operational data below.
+export default async function MonthlyBranchProfitPage() {
+  const { user, allowed } = await checkPageAccess("monthly-branch-profit", "view");
+  // Hard rule, independent of the per-user permission matrix — Super Administrator and General
+  // Administrator ONLY, unlike every other admin-tier privilege in this app (see
+  // canManageMonthlyProfit's comment in lib/permissionTypes.ts).
+  if (!allowed || !canManageMonthlyProfit(user.roleRef?.key)) {
+    return <AccessDenied module="Monthly Branch Performance" reason="Monthly Branch Performance is restricted to Super Administrator and General Administrator." />;
+  }
+  const now = new Date();
+  const [canCreate, canEdit, canDelete, canExport, branches, rows, performanceRows] = await Promise.all([
+    hasPermission(user.id, "monthly-branch-profit", "create"),
+    hasPermission(user.id, "monthly-branch-profit", "edit"),
+    hasPermission(user.id, "monthly-branch-profit", "delete"),
+    hasPermission(user.id, "monthly-branch-profit", "export"),
+    prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    getMonthlyBranchProfitList(),
+    getBranchMonthlyPerformance(now.getMonth() + 1, now.getFullYear()),
+  ]);
+
+  return (
+    <>
+      <PageHeader
+        title="Monthly Branch Performance"
+        subtitle="The official month-end profit each branch reports to Head Office, alongside its real operational activity"
+        actions={canCreate && <ProfitEntryForm branches={branches} />}
+      />
+
+      <div style={{ marginBottom: 16 }}>
+        <PerformanceComparisonTable initialMonth={now.getMonth() + 1} initialYear={now.getFullYear()} initialRows={performanceRows} canExport={canExport} />
+      </div>
+
+      <div style={{ fontSize: 13.5, fontWeight: 630, margin: "0 0 8px" }}>All Recorded Profit Entries</div>
+      <ProfitTable rows={rows} branches={branches} canEdit={canEdit && canManageMonthlyProfit(user.roleRef?.key)} canDelete={canDelete && canManageMonthlyProfit(user.roleRef?.key)} canExport={canExport} />
+    </>
+  );
+}

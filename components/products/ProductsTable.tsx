@@ -2,6 +2,14 @@
 import { useMemo, useState } from "react";
 import { money, timeAgo } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
+import EmptyState from "@/components/shared/EmptyState";
+import SearchInput from "@/components/shared/SearchInput";
+import EntityFilter from "@/components/shared/EntityFilter";
+import StatusBadge from "@/components/shared/StatusBadge";
+import SortableHeader from "@/components/shared/SortableHeader";
+import ExportToolbar from "@/components/shared/ExportToolbar";
+import { useUrlFilters } from "@/lib/useUrlFilters";
+import { useSortableRows } from "@/lib/useSortableRows";
 import AddProductForm from "@/components/products/AddProductForm";
 import EditProductForm from "@/components/products/EditProductForm";
 import ProductDetailModal from "@/components/products/ProductDetailModal";
@@ -12,16 +20,20 @@ export type ProductRow = {
   updatedAt: Date | null; updatedByName: string | null;
 };
 
+const FILTER_DEFAULTS = { q: "", category: "all", status: "all" };
+// Module-level, not inline in the component — useSortableRows depends on this reference staying
+// stable across renders (see its own comment for why).
+const SORTERS = { name: (p: ProductRow) => p.name, baseCost: (p: ProductRow) => p.baseCost };
+
 export default function ProductsTable({
-  products, categories, canEdit,
+  products, categories, canEdit, canExport,
 }: {
   products: ProductRow[];
   categories: { id: string; name: string }[];
   canEdit: boolean;
+  canExport?: boolean;
 }) {
-  const [q, setQ] = useState("");
-  const [category, setCategory] = useState("all");
-  const [status, setStatus] = useState("all");
+  const [{ q, category, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const [viewing, setViewing] = useState<ProductRow | null>(null);
 
   const filtered = useMemo(() => products.filter((p) => {
@@ -31,17 +43,15 @@ export default function ProductsTable({
     return true;
   }), [products, q, category, status]);
 
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<ProductRow, "name" | "baseCost">(filtered, SORTERS);
+
   const active = !!(q || category !== "all" || status !== "all");
-  const reset = () => { setQ(""); setCategory("all"); setStatus("all"); };
+  const exportColumns = ["Product", "Category", "Base Cost", "Currency", "Unit", "Barcode", "Status"];
+  const exportRows = sorted.map((p) => [p.name, p.categoryName ?? "—", p.baseCost, p.currency, p.unit, p.barcode || "—", p.status]);
 
   if (products.length === 0) {
     return (
-      <div className="card"><div className="empty">
-        <Icon name="box" className="ico" size={44} stroke={1.5} />
-        <div style={{ fontWeight: 640, fontSize: 15, color: "var(--text)" }}>No products yet</div>
-        <div style={{ margin: "4px auto 16px", maxWidth: 360 }}>Head Office adds the catalogue and sets each item&apos;s base cost. Import your existing list from Excel, or add products one by one.</div>
-        <AddProductForm categories={categories} />
-      </div></div>
+      <EmptyState icon="box" title="No products yet" description="Head Office adds the catalogue and sets each item's base cost. Import your existing list from Excel, or add products one by one." action={<AddProductForm categories={categories} />} />
     );
   }
 
@@ -51,41 +61,34 @@ export default function ProductsTable({
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
           <div className="fg" style={{ minWidth: 200 }}>
             <label className="field-label">Search</label>
-            <input className="field" placeholder="Product name, barcode…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Product name, barcode…" />
           </div>
           <div className="fg" style={{ minWidth: 160 }}>
             <label className="field-label">Category</label>
-            <select className="field" value={category} onChange={(e) => setCategory(e.target.value)}>
-              <option value="all">All categories</option>
-              {categories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
-            </select>
+            <EntityFilter value={category} onChange={(v) => setFilter("category", v)} allLabel="All categories" options={categories.map((c) => ({ value: c.name, label: c.name }))} />
           </div>
           <div className="fg" style={{ minWidth: 140 }}>
             <label className="field-label">Status</label>
-            <select className="field" value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="all">Any status</option>
-              <option value="Active">Active</option>
-              <option value="Low">Low</option>
-              <option value="Inactive">Inactive</option>
-            </select>
+            <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "Active", label: "Active" }, { value: "Low", label: "Low" }, { value: "Inactive", label: "Inactive" }]} />
           </div>
-          {active && <button className="btn" onClick={reset}>Clear filters</button>}
+          {active && <button className="btn" onClick={resetFilters}>Clear filters</button>}
+          {canExport && sorted.length > 0 && <ExportToolbar filename="products" title="Products" columns={exportColumns} rows={exportRows} />}
         </div>
       </div>
 
-      {filtered.length === 0 ? (
-        <div className="card"><div className="empty">
-          <Icon name="search" className="ico" size={44} stroke={1.5} />
-          <div style={{ fontWeight: 640, fontSize: 15, color: "var(--text)" }}>No products match your filters</div>
-          <div style={{ margin: "4px auto 16px", maxWidth: 360 }}>Try a different search term or clear the filters.</div>
-          <button className="btn" onClick={reset}>Clear filters</button>
-        </div></div>
+      {sorted.length === 0 ? (
+        <EmptyState icon="search" title="No products match your filters" description="Try a different search term or clear the filters." action={<button className="btn" onClick={resetFilters}>Clear filters</button>} />
       ) : (
         <div className="card table-wrap">
           <table>
-            <thead><tr><th>Product</th><th>Category</th><th>Base cost</th><th>Unit</th><th>Barcode</th><th>Status</th><th></th></tr></thead>
+            <thead><tr>
+              <SortableHeader label="Product" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Category</th>
+              <SortableHeader label="Base cost" sortKey="baseCost" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Unit</th><th>Barcode</th><th>Status</th><th></th>
+            </tr></thead>
             <tbody>
-              {filtered.map((p) => (
+              {sorted.map((p) => (
                 <tr key={p.id}>
                   <td>
                     <div className="t-name">{p.name}</div>
@@ -95,7 +98,7 @@ export default function ProductsTable({
                   <td className="num" style={{ fontWeight: 600 }}>{money(p.baseCost, p.currency)}</td>
                   <td className="dot-unit">{p.unit}</td>
                   <td className="dot-unit num">{p.barcode || "—"}</td>
-                  <td><span className={`status ${p.status === "Active" ? "approved" : p.status === "Low" ? "pending" : "missing"}`}><i />{p.status}</span></td>
+                  <td><StatusBadge status={p.status} tone={p.status === "Active" ? "approved" : p.status === "Low" ? "pending" : "missing"} /></td>
                   <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                     <button className="icon-btn" title="View distribution details" aria-label="View distribution details" onClick={() => setViewing(p)}><Icon name="eye" size={15} /></button>
                     {canEdit && <EditProductForm product={p} categories={categories} />}

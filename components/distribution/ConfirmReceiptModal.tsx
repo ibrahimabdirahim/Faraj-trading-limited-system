@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { confirmDistributionReceipt } from "@/app/actions";
 import { fmt } from "@/lib/format";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type PendingLine = { lineId: string; productName: string; unit: string; quantitySent: number };
 
@@ -49,7 +50,9 @@ export default function ConfirmReceiptModal({
         onClose();
         router.refresh();
       } else setError(res.error ?? "Could not confirm receipt.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setBusy(false);

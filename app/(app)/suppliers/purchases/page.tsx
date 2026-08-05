@@ -12,10 +12,11 @@ export const dynamic = "force-dynamic";
 export default async function PurchasesPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Purchases" />;
-  const [canCreate, canEdit, canDelete] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canExport] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
+    hasPermission(user.id, "suppliers", "export"),
   ]);
 
   const [purchases, allSuppliers, products, goodsReceipts, balanceSupplierIds] = await Promise.all([
@@ -48,7 +49,7 @@ export default async function PurchasesPage() {
         <div className="head-actions">{canCreate && <RecordPurchaseForm suppliers={activeSuppliers} products={products} goodsReceipts={goodsReceiptOptions} />}</div>
       </div>
       <SupplierTabs />
-      <PurchasesTable rows={rows} suppliers={allSuppliers} products={products} goodsReceipts={goodsReceiptOptions} canEdit={canEdit} canDelete={canDelete} />
+      <PurchasesTable rows={rows} suppliers={allSuppliers} products={products} goodsReceipts={goodsReceiptOptions} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
     </>
   );
 }

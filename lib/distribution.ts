@@ -4,7 +4,14 @@
 // "compute, don't store" philosophy used everywhere else (Available Cash, Outstanding Supplier
 // Balance, etc.).
 import { cache } from "react";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
+
+// Accepts either the module-level PrismaClient (the default, for ordinary reads) or an
+// in-progress transaction client — used by approveDistribution (app/actions.ts) to re-check
+// stock from inside the same advisory-locked transaction that commits the approval, so the
+// check and the commit see a consistent snapshot (see lib/txRetry.ts's withAdvisoryLock).
+type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
 export async function getWarehouseBranches(): Promise<{ id: string; name: string }[]> {
   return prisma.branch.findMany({ where: { type: "warehouse", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } });
@@ -17,40 +24,56 @@ export async function getWarehouseBranches(): Promise<{ id: string; name: string
 // Distribution quantities (status "approved" or "completed" — completed still counts here since
 // that stock has physically left the warehouse) + manual StockMovement "adjustment" entries
 // (signed, see createStockAdjustment in app/actions.ts).
-export async function getWarehouseStockMap(warehouseBranchId: string): Promise<Map<string, number>> {
+// Batched form of getWarehouseStockMap — one set of queries (filtered to `branchId: { in: ... }`)
+// covering every requested warehouse, instead of one set per warehouse. Callers that need every
+// warehouse's stock (getProductDistributionStats, getWarehouseStockTotal, the Product Distribution
+// page) previously ran `warehouses.map((w) => getWarehouseStockMap(w.id))`, which is 4 queries per
+// warehouse; this is 4 queries total regardless of warehouse count.
+export async function getWarehouseStockMaps(warehouseBranchIds: string[], client: PrismaOrTx = prisma): Promise<Map<string, Map<string, number>>> {
+  const maps = new Map<string, Map<string, number>>();
+  for (const id of warehouseBranchIds) maps.set(id, new Map());
+  if (warehouseBranchIds.length === 0) return maps;
+
   const [approvedReceipts, directReceipts, committed, adjustments] = await Promise.all([
-    prisma.stockReceipt.groupBy({
-      by: ["productId"],
-      where: { branchId: warehouseBranchId, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } },
+    client.stockReceipt.groupBy({
+      by: ["branchId", "productId"],
+      where: { branchId: { in: warehouseBranchIds }, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } },
       _sum: { quantity: true },
     }),
-    prisma.stockReceipt.groupBy({
-      by: ["productId"],
-      where: { branchId: warehouseBranchId, goodsReceiptId: null },
+    client.stockReceipt.groupBy({
+      by: ["branchId", "productId"],
+      where: { branchId: { in: warehouseBranchIds }, goodsReceiptId: null },
       _sum: { quantity: true },
     }),
-    prisma.distributionLine.groupBy({
-      by: ["productId"],
-      where: { distribution: { warehouseBranchId, status: { in: ["approved", "completed"] } } },
-      _sum: { quantitySent: true },
+    // DistributionLine doesn't carry warehouseBranchId directly (it's on the parent Distribution),
+    // so this can't be a groupBy across warehouses — fetched raw and reduced in JS below instead.
+    client.distributionLine.findMany({
+      where: { distribution: { warehouseBranchId: { in: warehouseBranchIds }, status: { in: ["approved", "completed"] } } },
+      select: { productId: true, quantitySent: true, distribution: { select: { warehouseBranchId: true } } },
     }),
-    prisma.stockMovement.groupBy({
-      by: ["productId"],
-      where: { branchId: warehouseBranchId, type: "adjustment" },
+    client.stockMovement.groupBy({
+      by: ["branchId", "productId"],
+      where: { branchId: { in: warehouseBranchIds }, type: "adjustment" },
       _sum: { quantity: true },
     }),
   ]);
 
-  const map = new Map<string, number>();
-  const add = (productId: string | null, qty: number | null | undefined) => {
+  const add = (branchId: string, productId: string | null, qty: number | null | undefined) => {
     if (!productId || !qty) return;
+    const map = maps.get(branchId);
+    if (!map) return;
     map.set(productId, (map.get(productId) ?? 0) + qty);
   };
-  for (const r of approvedReceipts) add(r.productId, r._sum.quantity);
-  for (const r of directReceipts) add(r.productId, r._sum.quantity);
-  for (const r of committed) add(r.productId, r._sum.quantitySent ? -r._sum.quantitySent : 0);
-  for (const r of adjustments) add(r.productId, r._sum.quantity);
-  return map;
+  for (const r of approvedReceipts) add(r.branchId, r.productId, r._sum.quantity);
+  for (const r of directReceipts) add(r.branchId, r.productId, r._sum.quantity);
+  for (const r of committed) add(r.distribution.warehouseBranchId, r.productId, r.quantitySent ? -r.quantitySent : 0);
+  for (const r of adjustments) add(r.branchId, r.productId, r._sum.quantity);
+  return maps;
+}
+
+export async function getWarehouseStockMap(warehouseBranchId: string, client: PrismaOrTx = prisma): Promise<Map<string, number>> {
+  const maps = await getWarehouseStockMaps([warehouseBranchId], client);
+  return maps.get(warehouseBranchId) ?? new Map();
 }
 
 export type WarehouseStockRow = { productId: string; productName: string; unit: string; available: number };
@@ -63,6 +86,22 @@ export async function getWarehouseStockRows(warehouseBranchId: string): Promise<
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
   ]);
   return products.map((p) => ({ productId: p.id, productName: p.name, unit: p.unit, available: stockMap.get(p.id) ?? 0 }));
+}
+
+// Batched form of getWarehouseStockRows — one product fetch and one getWarehouseStockMaps call
+// shared across every warehouse, instead of both being repeated per warehouse (see the Product
+// Distribution page, which needs every warehouse's rows at once).
+export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: string[]): Promise<Map<string, WarehouseStockRow[]>> {
+  const [stockMaps, products] = await Promise.all([
+    getWarehouseStockMaps(warehouseBranchIds),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
+  ]);
+  const result = new Map<string, WarehouseStockRow[]>();
+  for (const id of warehouseBranchIds) {
+    const stockMap = stockMaps.get(id) ?? new Map();
+    result.set(id, products.map((p) => ({ productId: p.id, productName: p.name, unit: p.unit, available: stockMap.get(p.id) ?? 0 })));
+  }
+  return result;
 }
 
 export type DistributionListRow = {
@@ -198,8 +237,8 @@ export type ProductDistributionStats = {
 
 export async function getProductDistributionStats(productId: string): Promise<ProductDistributionStats> {
   const warehouses = await getWarehouseBranches();
-  const warehouseMaps = await Promise.all(warehouses.map((w) => getWarehouseStockMap(w.id)));
-  const warehouseBreakdown = warehouses.map((w, i) => ({ branchId: w.id, branchName: w.name, available: warehouseMaps[i].get(productId) ?? 0 }));
+  const warehouseMaps = await getWarehouseStockMaps(warehouses.map((w) => w.id));
+  const warehouseBreakdown = warehouses.map((w) => ({ branchId: w.id, branchName: w.name, available: warehouseMaps.get(w.id)?.get(productId) ?? 0 }));
   const totalWarehouseQty = warehouseBreakdown.reduce((a, w) => a + w.available, 0);
 
   const [distributedAgg, lines, branchStockRows, movementCount, branches] = await Promise.all([
@@ -253,8 +292,8 @@ export async function getProductDistributionStats(productId: string): Promise<Pr
 // there's no historical stock-level tracking to range-query even if it were).
 export const getWarehouseStockTotal = cache(async (): Promise<number> => {
   const warehouses = await getWarehouseBranches();
-  const warehouseMaps = await Promise.all(warehouses.map((w) => getWarehouseStockMap(w.id)));
-  return warehouseMaps.reduce((sum, m) => sum + [...m.values()].reduce((a, v) => a + v, 0), 0);
+  const warehouseMaps = await getWarehouseStockMaps(warehouses.map((w) => w.id));
+  return [...warehouseMaps.values()].reduce((sum, m) => sum + [...m.values()].reduce((a, v) => a + v, 0), 0);
 });
 
 export type DistributionVsReceivedRow = { branchId: string; branchName: string; distributedQty: number; receivedQty: number };

@@ -8,6 +8,7 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { submitCompanyExpense, approveCompanyExpense, rejectCompanyExpense, unapproveCompanyExpense, cancelCompanyExpense, deleteCompanyExpense } from "@/app/actions";
 import { companyExpenseNumber } from "@/lib/format";
 import NewExpenseForm from "./NewExpenseForm";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Category = { id: string; name: string };
 type Branch = { id: string; name: string };
@@ -31,7 +32,9 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
       const res = await onConfirm(reason);
       if (res.ok) onSuccess();
       else setError(res.error ?? "Something went wrong.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setBusy(false);
@@ -77,7 +80,9 @@ export default function ExpenseRowActions({
       const res = await submitCompanyExpense(row.id);
       if (res.ok) { toast("Expense submitted", "Awaiting approval"); router.refresh(); }
       else toast("Could not submit", res.error, "err");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not submit", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);
@@ -90,7 +95,9 @@ export default function ExpenseRowActions({
       const res = await approveCompanyExpense(row.id);
       if (res.ok) { toast("Expense approved", "Available Cash updated"); router.refresh(); }
       else toast("Could not approve", res.error, "err");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not approve", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);
@@ -103,7 +110,9 @@ export default function ExpenseRowActions({
       const res = await unapproveCompanyExpense(row.id);
       if (res.ok) { toast("Expense unapproved", "Amount restored to Available Cash"); router.refresh(); }
       else toast("Could not unapprove", res.error, "err");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not unapprove", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);

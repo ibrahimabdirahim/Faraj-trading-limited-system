@@ -1,7 +1,23 @@
 "use client";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
+import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
+import PageHeader from "@/components/shared/PageHeader";
+import SearchInput from "@/components/shared/SearchInput";
+import EntityFilter from "@/components/shared/EntityFilter";
+import StatusBadge from "@/components/shared/StatusBadge";
+import EmptyState from "@/components/shared/EmptyState";
+import SortableHeader from "@/components/shared/SortableHeader";
+import RowCheckbox from "@/components/shared/RowCheckbox";
+import BulkActionsBar from "@/components/shared/BulkActionsBar";
+import ExportToolbar from "@/components/shared/ExportToolbar";
+import { useUrlFilters } from "@/lib/useUrlFilters";
+import { useSortableRows } from "@/lib/useSortableRows";
+import { useRowSelection } from "@/lib/useRowSelection";
+import { approveReport } from "@/app/actions";
+import { toast } from "@/lib/toast";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import NewReportButton from "@/components/daily-reports/NewReportButton";
 import ApproveButton from "@/components/daily-reports/ApproveButton";
 import ReportRowActions from "@/components/daily-reports/ReportRowActions";
@@ -24,6 +40,18 @@ export type DailyReportRow = {
   expenses: { id: string; description: string; amount: number; currency: string }[];
 };
 
+const FILTER_DEFAULTS = { q: "", from: "", to: "", branchId: "all", status: "all" };
+// Module-level, not inline — useSortableRows/useRowSelection depend on these staying stable
+// across renders (see their own comments for why).
+const SORTERS = {
+  date: (r: DailyReportRow) => r.date.getTime(),
+  cashCdf: (r: DailyReportRow) => r.cashCdf,
+  cashUsd: (r: DailyReportRow) => r.cashUsd,
+  expenses: (r: DailyReportRow) => r.expCdf,
+  profit: (r: DailyReportRow) => r.cashCdf - r.expCdf,
+};
+const getId = (r: DailyReportRow) => r.id;
+
 export default function DailyReportsTable({
   rows, branches, canCreate, canEdit, canDelete, canExport, canApprove, missing, pendingToday, trashedCount,
 }: {
@@ -38,11 +66,8 @@ export default function DailyReportsTable({
   pendingToday: number;
   trashedCount: number;
 }) {
-  const [q, setQ] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [branchId, setBranchId] = useState("all");
-  const [status, setStatus] = useState("all");
+  const router = useRouter();
+  const [{ q, from, to, branchId, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !`${r.branchName} ${r.branchManager} ${r.createdByName}`.toLowerCase().includes(q.toLowerCase())) return false;
@@ -53,21 +78,45 @@ export default function DailyReportsTable({
     return true;
   }), [rows, q, branchId, status, from, to]);
 
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<DailyReportRow, "date" | "cashCdf" | "cashUsd" | "expenses" | "profit">(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const { selectedIds, isSelected, toggle, toggleAll, allSelected, someSelected, clear } = useRowSelection(sorted, getId);
+
+  async function bulkApprove() {
+    const targets = sorted.filter((r) => selectedIds.has(r.id) && r.status === "pending");
+    if (targets.length === 0) { toast("Nothing to approve", "None of the selected reports are pending."); return; }
+    try {
+      const results = await Promise.all(targets.map((r) => approveReport(r.id)));
+      const failed = results.filter((res) => !res.ok).length;
+      toast(failed === 0 ? "Reports approved" : "Some reports could not be approved", failed === 0 ? `${targets.length} report(s) approved.` : `${targets.length - failed} succeeded, ${failed} failed.`, failed === 0 ? "ok" : "err");
+      clear();
+      router.refresh();
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
+      toast("Could not approve", "Something went wrong. Please try again.", "err");
+    }
+  }
+
   const active = !!(q || from || to || branchId !== "all" || status !== "all");
-  const reset = () => { setQ(""); setFrom(""); setTo(""); setBranchId("all"); setStatus("all"); };
+
+  const exportColumns = ["Report #", "Date", "Branch", "Manager", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Profit CDF", "Status", "Created By"];
+  const exportRows = sorted.map((r) => [
+    reportNumber(r.branchName, r.date), fmtDate(r.date), r.branchName, r.branchManager,
+    r.cashCdf, r.cashUsd, r.expCdf, r.expUsd, r.cashCdf - r.expCdf, r.status, r.createdByName,
+  ]);
 
   return (
     <>
-      <div className="page-head">
-        <div><div className="page-title">Daily Reports</div><div className="page-sub">Every evening&apos;s branch report — transcribed from WhatsApp into the system</div></div>
-        <div className="head-actions">
-          <Link href="/reports-daily/trash" className="btn">
-            <Icon name="trash" className="ico" size={15} />Trash{trashedCount > 0 ? ` (${trashedCount})` : ""}
-          </Link>
-          {canExport && <Link href="/reports" className="btn"><Icon name="download" className="ico" size={15} />Export</Link>}
+      <PageHeader
+        title="Daily Reports"
+        subtitle="Every evening's branch report — transcribed from WhatsApp into the system"
+        actions={<>
+          <Link href="/reports-daily/trash" className="btn"><Icon name="trash" className="ico" size={15} />Trash{trashedCount > 0 ? ` (${trashedCount})` : ""}</Link>
+          {canExport && <Link href="/reports" className="btn"><Icon name="download" className="ico" size={15} />Full Reports</Link>}
           {canCreate && <NewReportButton />}
-        </div>
-      </div>
+        </>}
+      />
 
       {(missing > 0 || pendingToday > 0) && (
         <div className="notice"><Icon name="info" className="ico" size={18} />
@@ -76,57 +125,62 @@ export default function DailyReportsTable({
 
       <div className="card" style={{ padding: 16, marginBottom: 16 }}>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
-          <div className="fg" style={{ minWidth: 180 }}>
+          <div className="fg" style={{ minWidth: 220 }}>
             <label className="field-label">Search</label>
-            <input className="field" placeholder="Branch, manager, creator…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Branch, manager, creator…" />
           </div>
           <div className="fg" style={{ minWidth: 140 }}>
             <label className="field-label">Start date</label>
-            <input type="date" className="field" value={from} onChange={(e) => setFrom(e.target.value)} />
+            <input type="date" className="field" value={from} onChange={(e) => setFilter("from", e.target.value)} />
           </div>
           <div className="fg" style={{ minWidth: 140 }}>
             <label className="field-label">End date</label>
-            <input type="date" className="field" value={to} onChange={(e) => setTo(e.target.value)} />
+            <input type="date" className="field" value={to} onChange={(e) => setFilter("to", e.target.value)} />
           </div>
           <div className="fg" style={{ minWidth: 160 }}>
             <label className="field-label">Branch</label>
-            <select className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
-              <option value="all">All branches</option>
-              {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-            </select>
+            <EntityFilter value={branchId} onChange={(v) => setFilter("branchId", v)} allLabel="All branches" options={branches.map((b) => ({ value: b.id, label: b.name }))} />
           </div>
           <div className="fg" style={{ minWidth: 140 }}>
             <label className="field-label">Status</label>
-            <select className="field" value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="all">Any status</option>
-              <option value="approved">Approved</option>
-              <option value="pending">Pending</option>
-            </select>
+            <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "approved", label: "Approved" }, { value: "pending", label: "Pending" }]} />
           </div>
-          {active && <button className="btn" onClick={reset}><Icon name="x" size={14} className="ico" />Reset filters</button>}
+          {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
+          {canExport && sorted.length > 0 && <ExportToolbar filename="daily-reports" title="Daily Reports" columns={exportColumns} rows={exportRows} />}
         </div>
       </div>
 
-      {filtered.length === 0 ? (
-        <div className="card"><div className="empty">
-          <Icon name="report" className="ico" size={44} stroke={1.5} />
-          <div style={{ fontWeight: 640, fontSize: 15, color: "var(--text)" }}>{rows.length === 0 ? "No reports yet" : "No reports match these filters"}</div>
-          <div style={{ margin: "4px auto 16px", maxWidth: 360 }}>
-            {rows.length === 0 ? "As branches send their evening WhatsApp reports, enter them here. Each one updates the dashboard, inventory and branch scores automatically." : "Try widening the date range or clearing a filter."}
-          </div>
-          {rows.length === 0 ? (canCreate && <NewReportButton label="Enter first report" />) : <button className="btn" onClick={reset}>Reset filters</button>}
-        </div></div>
+      <BulkActionsBar count={selectedIds.size} onClear={clear}>
+        {canApprove && <button className="btn btn-primary" onClick={bulkApprove}>Approve selected</button>}
+      </BulkActionsBar>
+
+      {sorted.length === 0 ? (
+        <EmptyState
+          icon="report"
+          title={rows.length === 0 ? "No reports yet" : "No reports match these filters"}
+          description={rows.length === 0 ? "As branches send their evening WhatsApp reports, enter them here. Each one updates the dashboard, inventory and branch scores automatically." : "Try widening the date range or clearing a filter."}
+          action={rows.length === 0 ? (canCreate && <NewReportButton label="Enter first report" />) : <button className="btn" onClick={resetFilters}>Reset filters</button>}
+        />
       ) : (
         <div className="card table-wrap">
           <table>
             <thead><tr>
-              <th>Report #</th><th>Date</th><th>Branch</th><th>Cash CDF</th><th>Cash USD</th><th>Expenses</th><th>Profit</th><th>Status</th><th>Created By</th><th></th>
+              <th style={{ width: 32 }}><RowCheckbox checked={allSelected} indeterminate={someSelected} onChange={toggleAll} label="Select all" /></th>
+              <th>Report #</th>
+              <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Branch</th>
+              <SortableHeader label="Cash CDF" sortKey="cashCdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <SortableHeader label="Cash USD" sortKey="cashUsd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <SortableHeader label="Expenses" sortKey="expenses" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <SortableHeader label="Profit" sortKey="profit" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Status</th><th>Created By</th><th></th>
             </tr></thead>
             <tbody>
-              {filtered.map((r) => {
+              {sorted.map((r) => {
                 const profit = r.cashCdf - r.expCdf;
                 return (
                   <tr key={r.id}>
+                    <td><RowCheckbox checked={isSelected(r.id)} onChange={() => toggle(r.id)} label={`Select ${r.branchName} report`} /></td>
                     <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{reportNumber(r.branchName, r.date)}</td>
                     <td className="num">{fmtDate(r.date)}</td>
                     <td><div className="t-name">{r.branchName}</div><div className="t-sub">{r.branchManager}</div></td>
@@ -134,7 +188,7 @@ export default function DailyReportsTable({
                     <td className="num">{r.cashUsd ? "$" + fmt(r.cashUsd) : "—"}</td>
                     <td className="num">{r.expCdf ? fmt(r.expCdf) + " FC" : "—"}{r.expUsd ? " + $" + fmt(r.expUsd) : ""}</td>
                     <td className="num" style={{ color: profit < 0 ? "var(--crit)" : undefined }}>{fmt(profit)} FC</td>
-                    <td><span className={`status ${r.status === "approved" ? "locked" : "pending"}`}><i />{r.status === "approved" ? "Approved · Locked" : "Pending review"}</span></td>
+                    <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved · Locked" : "Pending review"} /></td>
                     <td className="t-sub">{r.createdByName}</td>
                     <td>
                       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end", alignItems: "center" }}>

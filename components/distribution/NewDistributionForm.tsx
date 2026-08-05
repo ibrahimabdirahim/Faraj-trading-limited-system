@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createDistribution, updateDistribution } from "@/app/actions";
 import { fmt } from "@/lib/format";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Option = { id: string; name: string };
 type StockRow = { productId: string; productName: string; unit: string; available: number };
@@ -150,7 +151,9 @@ export default function NewDistributionForm({
         toast(editing ? "Distribution updated" : "Distribution created as draft", "Submit it for approval when ready");
         router.refresh();
       } else setError(res.error ?? "Could not save this distribution.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

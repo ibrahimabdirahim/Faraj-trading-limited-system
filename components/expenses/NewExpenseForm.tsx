@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCompanyExpense, updateCompanyExpense, getCompanyExpenseDetailAction } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Category = { id: string; name: string };
 type Branch = { id: string; name: string };
@@ -44,7 +45,9 @@ export default function NewExpenseForm({
           paymentMethod: d.paymentMethod, receiptImage: d.receiptImage ?? "", notes: d.notes,
         });
         setLoaded(true);
-      } catch {
+      } catch (err) {
+        if (isNextRedirectError(err)) throw err;
+        if (isStaleActionError(err)) return reloadForStaleAction();
         if (!cancelled) setLoadError("Could not load this expense.");
       }
     }
@@ -80,7 +83,9 @@ export default function NewExpenseForm({
         toast(editing ? "Expense updated" : "Expense created as draft", "Submit it for approval when ready");
         router.refresh();
       } else setError(res.error ?? "Could not save this expense.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

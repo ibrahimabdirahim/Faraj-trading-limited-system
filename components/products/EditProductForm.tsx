@@ -7,6 +7,7 @@ import { updateProduct } from "@/app/actions";
 import { PRODUCT_UNITS, OTHER_UNIT } from "@/lib/units";
 import { fmtDate, fmtTime } from "@/lib/format";
 import type { ProductRow } from "./ProductsTable";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
@@ -38,7 +39,9 @@ export default function EditProductForm({ product, categories }: { product: Prod
       const res = await updateProduct({ id: product.id, name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status });
       if (res.ok) { setOpen(false); toast("Product updated", f.name); router.refresh(); }
       else setError(res.error ?? "Could not save changes.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

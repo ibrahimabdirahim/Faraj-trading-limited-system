@@ -208,6 +208,7 @@ export default function Topbar({ userName, role, unreadNotifications, canCreateR
 
   return (
     <header className="topbar">
+      <label htmlFor="mobile-nav" className="mobile-nav-btn" aria-label="Open navigation menu"><Icon name="menu" size={20} /></label>
       <GlobalSearch />
       <div className="top-actions">
         <NotificationBell initialUnread={unreadNotifications} />

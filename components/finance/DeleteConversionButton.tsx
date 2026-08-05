@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { deleteCurrencyConversion } from "@/app/actions";
 import { money } from "@/lib/format";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function DeleteConversionButton({ id, amount, currency }: { id: string; amount: number; currency: "CDF" | "USD" }) {
   const router = useRouter();
@@ -23,7 +24,9 @@ export default function DeleteConversionButton({ id, amount, currency }: { id: s
         toast("Conversion deleted", "This pending conversion never affected Available Cash");
         router.refresh();
       } else setError(res.error ?? "Could not delete this conversion.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setBusy(false);

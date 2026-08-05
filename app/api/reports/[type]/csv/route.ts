@@ -5,8 +5,13 @@ import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 
 // Quotes a CSV field only when it needs it (contains a comma, quote, or newline) — RFC 4180.
+// Also neutralizes CSV/formula injection (CWE-1236): a cell starting with =, +, -, or @ is
+// auto-executed as a formula the instant the file is opened in Excel/Sheets, and these rows can
+// carry user-entered text (branch names, notes, supplier data). A leading single quote is the
+// standard mitigation both Excel and Sheets render as literal text.
 function csvField(val: string | number): string {
-  const s = String(val);
+  let s = String(val);
+  if (/^[=+\-@]/.test(s)) s = `'${s}`;
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

@@ -4,9 +4,17 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
+import EmptyState from "@/components/shared/EmptyState";
+import SearchInput from "@/components/shared/SearchInput";
+import EntityFilter from "@/components/shared/EntityFilter";
+import StatusBadge from "@/components/shared/StatusBadge";
+import { useUrlFilters } from "@/lib/useUrlFilters";
 import { archiveExpenseCategory, reactivateExpenseCategory, deleteExpenseCategory } from "@/app/actions";
 import { fmtDate } from "@/lib/format";
 import NewCategoryForm from "./NewCategoryForm";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+
+const FILTER_DEFAULTS = { q: "", status: "all" };
 
 export type CategoryRow = {
   id: string; name: string; code: string | null; description: string; icon: string | null; color: string | null;
@@ -23,7 +31,9 @@ function RowActions({ row, canEdit, canDelete }: { row: CategoryRow; canEdit: bo
     try {
       await archiveExpenseCategory(row.id);
       toast("Category archived", row.name); router.refresh();
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not archive", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);
@@ -34,7 +44,9 @@ function RowActions({ row, canEdit, canDelete }: { row: CategoryRow; canEdit: bo
     try {
       await reactivateExpenseCategory(row.id);
       toast("Category reactivated", row.name); router.refresh();
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not reactivate", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);
@@ -64,8 +76,7 @@ function RowActions({ row, canEdit, canDelete }: { row: CategoryRow; canEdit: bo
 }
 
 export default function CategoriesTable({ categories, canEdit, canDelete }: { categories: CategoryRow[]; canEdit: boolean; canDelete: boolean }) {
-  const [q, setQ] = useState("");
-  const [status, setStatus] = useState("all");
+  const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => categories.filter((c) => {
     if (q && !c.name.toLowerCase().includes(q.toLowerCase())) return false;
@@ -74,13 +85,7 @@ export default function CategoriesTable({ categories, canEdit, canDelete }: { ca
   }), [categories, q, status]);
 
   if (categories.length === 0) {
-    return (
-      <div className="card"><div className="empty">
-        <Icon name="coins" className="ico" size={44} stroke={1.5} />
-        <div style={{ fontWeight: 640, fontSize: 15, color: "var(--text)" }}>No categories yet</div>
-        <div style={{ margin: "4px auto 0", maxWidth: 360 }}>Create categories like Rent, Salaries, and Utilities to organize Head Office expenses.</div>
-      </div></div>
-    );
+    return <EmptyState icon="coins" title="No categories yet" description="Create categories like Rent, Salaries, and Utilities to organize Head Office expenses." />;
   }
 
   return (
@@ -89,15 +94,11 @@ export default function CategoriesTable({ categories, canEdit, canDelete }: { ca
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
           <div className="fg" style={{ minWidth: 200 }}>
             <label className="field-label">Search</label>
-            <input className="field" placeholder="Category name…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Category name…" />
           </div>
           <div className="fg" style={{ minWidth: 140 }}>
             <label className="field-label">Status</label>
-            <select className="field" value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="all">Any status</option>
-              <option value="Active">Active</option>
-              <option value="Inactive">Inactive</option>
-            </select>
+            <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "Active", label: "Active" }, { value: "Inactive", label: "Inactive" }]} />
           </div>
         </div>
       </div>
@@ -115,7 +116,7 @@ export default function CategoriesTable({ categories, canEdit, canDelete }: { ca
                 </td>
                 <td className="t-sub">{c.code || "—"}</td>
                 <td className="t-sub">{c.description || "—"}</td>
-                <td><span className={`status ${c.status === "Active" ? "approved" : "missing"}`}><i />{c.status}</span></td>
+                <td><StatusBadge status={c.status} tone={c.status === "Active" ? "approved" : "missing"} /></td>
                 <td className="num">{c.expenseCount}</td>
                 <td className="t-sub">{c.createdByName}</td>
                 <td className="num">{fmtDate(c.createdAt)}</td>

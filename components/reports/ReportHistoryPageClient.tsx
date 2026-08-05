@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { fmtDate, fmtTime } from "@/lib/format";
 import { downloadReport, printReportUrl } from "@/lib/reportClient";
+import PageHeader from "@/components/shared/PageHeader";
 import DeleteReportButton from "./DeleteReportButton";
 
 type Row = { id: string; slug: string; title: string; documentNo: string; filterLabel: string; generatedAt: string; generatedByName: string };
@@ -61,12 +62,11 @@ export default function ReportHistoryPageClient({
 
   return (
     <>
-      <div className="page-head">
-        <div><div className="page-title">All Reports</div><div className="page-sub">Every report ever generated — reopen, re-download, re-print, or remove it</div></div>
-        <div className="head-actions">
-          <Link href="/reports" className="btn"><Icon name="report" className="ico" size={15} />Back to Reports</Link>
-        </div>
-      </div>
+      <PageHeader
+        title="All Reports"
+        subtitle="Every report ever generated — reopen, re-download, re-print, or remove it"
+        actions={<Link href="/reports" className="btn"><Icon name="report" className="ico" size={15} />Back to Reports</Link>}
+      />
 
       <div className="card" style={{ padding: 16, marginBottom: 16 }}>
         <div className="rh-filter-bar">

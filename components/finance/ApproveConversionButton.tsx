@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { approveCurrencyConversion } from "@/app/actions";
 import { money } from "@/lib/format";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function ApproveConversionButton({
   id, sourceAmount, sourceCurrency, destAmount, destCurrency,
@@ -22,7 +23,9 @@ export default function ApproveConversionButton({
         toast("Conversion approved", `${money(sourceAmount, sourceCurrency)} deducted, ${money(destAmount, destCurrency)} added to Available Cash`);
         router.refresh();
       } else toast("Could not approve", res.error ?? "Please try again.", "err");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not approve", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);

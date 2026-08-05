@@ -38,15 +38,21 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   }
 
   return (
-    <div className="app">
-      <Sidebar userName={user.name} role={user.roleRef.name} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} />
-      <div className="main">
-        <Topbar userName={user.name} role={user.roleRef.name} unreadNotifications={unreadNotifications} canCreateReport={permissions["daily-reports"].create} />
-        <div className="content">{children}</div>
+    <>
+      {/* Mobile sidebar drawer toggle — see the .mobile-nav-* rules in app/globals.css for why
+          this lives here (a plain checkbox, not React state) and Topbar's hamburger button. */}
+      <input type="checkbox" id="mobile-nav" className="mobile-nav-check" aria-hidden="true" />
+      <label htmlFor="mobile-nav" className="mobile-nav-backdrop" aria-hidden="true" />
+      <div className="app">
+        <Sidebar userName={user.name} role={user.roleRef.name} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} />
+        <div className="main">
+          <Topbar userName={user.name} role={user.roleRef.name} unreadNotifications={unreadNotifications} canCreateReport={permissions["daily-reports"].create} />
+          <div className="content">{children}</div>
+        </div>
+        <ToastHost />
+        <ReportWizard branches={branches} />
+        <IdleTimeoutMonitor />
       </div>
-      <ToastHost />
-      <ReportWizard branches={branches} />
-      <IdleTimeoutMonitor />
-    </div>
+    </>
   );
 }

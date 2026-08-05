@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { setUserLocked, setUserActive, resetUserPassword, setUserPassword, deleteUser } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function UserRowActions({ userId, userName, locked, active, isSelf, canEdit, canDelete }: {
   userId: string; userName: string; locked: boolean; active: boolean; isSelf: boolean; canEdit: boolean; canDelete: boolean;
@@ -25,7 +26,9 @@ export default function UserRowActions({ userId, userName, locked, active, isSel
       const res = await setUserLocked(userId, !locked, reason);
       if (res.ok) { toast(locked ? "Account unlocked" : "Account locked", userName); router.refresh(); }
       else toast("Couldn't update account", res.error ?? "", "err");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Couldn't update account", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);
@@ -38,7 +41,9 @@ export default function UserRowActions({ userId, userName, locked, active, isSel
       const res = await setUserActive(userId, !active);
       if (res.ok) { toast(active ? "Account deactivated" : "Account activated", userName); router.refresh(); }
       else toast("Couldn't update account", res.error ?? "");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Couldn't update account", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);
@@ -50,7 +55,9 @@ export default function UserRowActions({ userId, userName, locked, active, isSel
     try {
       const res = await resetUserPassword(userId);
       setPasswordStep(null); setRevealPassword(res.tempPassword);
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not generate password", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);
@@ -67,7 +74,9 @@ export default function UserRowActions({ userId, userName, locked, active, isSel
         setPasswordStep(null); setNewPassword(""); setConfirmPassword("");
         toast("Password set", `${userName}'s password was updated`);
       } else setError(res.error ?? "Could not set password.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setBusy(false);

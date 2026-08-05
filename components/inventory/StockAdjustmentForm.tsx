@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createStockAdjustment } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
 type Product = { id: string; name: string };
@@ -37,7 +38,9 @@ export default function StockAdjustmentForm({ branches, products }: { branches: 
         toast("Stock adjustment recorded", "Inventory updated");
         router.refresh();
       } else setError(res.error ?? "Could not record this adjustment.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

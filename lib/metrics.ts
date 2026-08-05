@@ -1,5 +1,7 @@
 import { cache } from "react";
 import { prisma } from "./db";
+import { getMonthlyBranchProfits } from "./branchProfit";
+import { getDistributionVsReceivedByBranch } from "./distribution";
 
 export function startOfToday(): Date {
   const n = new Date();
@@ -213,6 +215,11 @@ export type BranchComparisonRow = {
   progressPct: number; // relative to the top branch, for progress bars
   performanceScore: number; // 0-100 — reported-on-time + relative revenue, for the ranking panel
   badges: ComparisonBadge[];
+  // The OFFICIAL, manually-entered Monthly Branch Profit (see MonthlyBranchProfit) for this
+  // exact period — null whenever [from,to) isn't a single clean calendar month (e.g. "This
+  // Week"/"Custom Range" presets) or the branch hasn't reported yet, never a derived estimate
+  // like profitCdf above (a completely different, unrelated figure).
+  monthlyProfit: { amount: number; currency: string } | null;
 };
 
 async function branchRevenueBetween(branchId: string, from: Date, to: Date) {
@@ -231,19 +238,33 @@ function sumRevenueAndExpenses(reports: { cashCdf: number; cashUsd: number; expe
 // Ranked branch performance for a date range — the dashboard always calls this with
 // today's range only (trend is automatically "vs the same-length period immediately
 // before", i.e. vs yesterday when the range is one day).
+// [from,to) represents exactly one calendar month when `from` is the 1st and `to` is the 1st of
+// the following month — true for the "This Month"/"Last Month" dashboard presets, false for
+// "Today"/"This Week"/"This Year"/any custom range, which have no single matching
+// MonthlyBranchProfit period to look up.
+function asWholeMonth(from: Date, to: Date): { month: number; year: number } | null {
+  if (from.getDate() !== 1) return null;
+  const expectedTo = new Date(from.getFullYear(), from.getMonth() + 1, 1);
+  if (to.getTime() !== expectedTo.getTime()) return null;
+  return { month: from.getMonth() + 1, year: from.getFullYear() };
+}
+
 export const getBranchComparison = cache(async (from: Date, to: Date): Promise<BranchComparisonRow[]> => {
   const branches = await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" } });
   const branchIds = branches.map((b) => b.id);
   const periodLenMs = to.getTime() - from.getTime();
   const prevFrom = new Date(from.getTime() - periodLenMs);
+  const wholeMonth = asWholeMonth(from, to);
 
   // The current and previous comparison windows are adjacent, so one query spanning
   // [prevFrom, to) covers both — replacing what used to be 2 report queries + 1 receipt
   // query + 1 "latest report" query PER BRANCH with 2 queries total, regardless of branch count.
-  const [allReports, allReceipts] = await Promise.all([
+  const [allReports, allReceipts, monthlyProfits] = await Promise.all([
     prisma.dailyReport.findMany({ where: { branchId: { in: branchIds }, date: { gte: prevFrom, lt: to }, deletedAt: null }, include: { expenses: true } }),
     prisma.stockReceipt.findMany({ where: { branchId: { in: branchIds }, date: { gte: from, lt: to } }, select: { branchId: true, productId: true, quantity: true } }),
+    wholeMonth ? getMonthlyBranchProfits(wholeMonth.month, wholeMonth.year) : Promise.resolve(null),
   ]);
+  const monthlyProfitByBranch = new Map((monthlyProfits ?? []).map((r) => [r.branchId, r]));
 
   const reportsByBranch = new Map<string, typeof allReports>();
   for (const r of allReports) {
@@ -260,8 +281,12 @@ export const getBranchComparison = cache(async (from: Date, to: Date): Promise<B
     const branchReports = reportsByBranch.get(b.id) ?? [];
     const curReports = branchReports.filter((r) => r.date >= from && r.date < to);
     const prevReports = branchReports.filter((r) => r.date >= prevFrom && r.date < from);
-    const cur = sumRevenueAndExpenses(curReports);
-    const prev = sumRevenueAndExpenses(prevReports);
+    // Revenue/expense sums count only approved reports — same "confirmed money" boundary as
+    // getOverallCashCollected/getCashCollectedInRange everywhere else in this file. curReports/
+    // prevReports themselves stay unfiltered (any status) because reportsSubmitted and
+    // lastReportStatus below need to see pending reports too — only the money sums are gated.
+    const cur = sumRevenueAndExpenses(curReports.filter((r) => r.status === "approved"));
+    const prev = sumRevenueAndExpenses(prevReports.filter((r) => r.status === "approved"));
     const branchReceipts = receiptsByBranch.get(b.id) ?? [];
     const report = curReports.length ? curReports.reduce((latest, r) => (r.date > latest.date ? r : latest)) : null;
 
@@ -278,6 +303,10 @@ export const getBranchComparison = cache(async (from: Date, to: Date): Promise<B
       lastReportStatus: report ? (report.status === "approved" ? "approved" : "pending") : "missing",
       reportCreatedAt: report?.createdAt ?? null,
       trendPct, progressPct: 0, performanceScore: 0, badges: [],
+      monthlyProfit: (() => {
+        const mp = monthlyProfitByBranch.get(b.id);
+        return mp?.amount != null && mp.currency ? { amount: mp.amount, currency: mp.currency } : null;
+      })(),
     };
   });
 
@@ -301,6 +330,51 @@ export const getBranchComparison = cache(async (from: Date, to: Date): Promise<B
 
   return rows;
 });
+
+export type BranchMonthlyPerformanceRow = {
+  branchId: string; branchName: string; branchColor: string;
+  cashCdf: number; cashUsd: number;
+  expenseCdf: number; expenseUsd: number;
+  productsReceivedQty: number; productsDistributedQty: number;
+  reportsSubmitted: number; expectedReports: number; completionPct: number;
+  monthlyProfit: { amount: number; currency: string } | null;
+  performanceScore: number; trendPct: number;
+};
+
+// Connects the manually-entered Monthly Branch Profit with the operational data this app
+// already tracks — Daily Reports (cash, expenses), Product Distribution, and reports-submitted
+// counts — for one calendar month, across every active branch. Almost entirely composition, not
+// new queries: getBranchComparison(monthStart, monthEnd) already returns revenueCdf/Usd,
+// expenseCdf/Usd, productsReceivedQty, reportsSubmitted, performanceScore, trendPct, AND
+// monthlyProfit (that last field only populates for a whole-calendar-month range — see
+// asWholeMonth above — which this call always is). The only genuinely new piece merged in here
+// is productsDistributedQty, from the same getDistributionVsReceivedByBranch already used by the
+// Dashboard's Distributed-vs-Received chart. Profit itself is never computed — only read back
+// from what an Administrator already entered.
+export async function getBranchMonthlyPerformance(month: number, year: number): Promise<BranchMonthlyPerformanceRow[]> {
+  const from = new Date(year, month - 1, 1);
+  const to = new Date(year, month, 1);
+  const expectedReports = new Date(year, month, 0).getDate(); // days in month
+
+  const [comparisonRows, distributionRows] = await Promise.all([
+    getBranchComparison(from, to),
+    getDistributionVsReceivedByBranch(from, to),
+  ]);
+  // getDistributionVsReceivedByBranch filters out branches with zero distribution activity that
+  // month — a missing map entry here correctly means 0 distributed, not a query gap.
+  const distributedByBranch = new Map(distributionRows.map((r) => [r.branchId, r.distributedQty]));
+
+  return comparisonRows.map((r) => ({
+    branchId: r.id, branchName: r.name, branchColor: r.color,
+    cashCdf: r.revenueCdf, cashUsd: r.revenueUsd,
+    expenseCdf: r.expenseCdf, expenseUsd: r.expenseUsd,
+    productsReceivedQty: r.productsReceivedQty, productsDistributedQty: distributedByBranch.get(r.id) ?? 0,
+    reportsSubmitted: r.reportsSubmitted, expectedReports,
+    completionPct: expectedReports ? Math.round((r.reportsSubmitted / expectedReports) * 100) : 0,
+    monthlyProfit: r.monthlyProfit,
+    performanceScore: r.performanceScore, trendPct: r.trendPct,
+  }));
+}
 
 // getBranchComparison already sorts descending by cash collected (CDF) and ranks accordingly,
 // so rows[0] is the period's cash leader — this just attaches how far behind (or, for the

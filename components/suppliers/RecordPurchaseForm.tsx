@@ -7,6 +7,7 @@ import { createSupplierPurchase, updateSupplierPurchase } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
 import { fmt } from "@/lib/format";
 import SupplierSelect from "./SupplierSelect";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
 type Product = { id: string; name: string; unit: string };
@@ -83,7 +84,9 @@ export default function RecordPurchaseForm({ suppliers, products, goodsReceipts,
         toast(editing ? "Purchase updated" : "Purchase recorded", invoiceNumber || undefined);
         router.refresh();
       } else setError(res.error ?? "Could not save purchase.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

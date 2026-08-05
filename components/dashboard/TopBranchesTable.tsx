@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { compact, fmt, MASKED_AMOUNT } from "@/lib/format";
+import { compact, fmt, money, MASKED_AMOUNT } from "@/lib/format";
 import type { BranchComparisonRow } from "@/lib/metrics";
 import BranchDetailDrawer from "./BranchDetailDrawer";
 
@@ -13,13 +13,31 @@ function scoreColor(score: number): string {
   return "var(--crit)";
 }
 
+// CDF and USD are never blended into one figure elsewhere in this app (no stored exchange
+// rate) — ranked by CDF amount first, USD only as a tiebreak for branches with no CDF entry,
+// same convention as getCompanyExpenseBreakdown's category ranking in lib/expenses.ts. Branches
+// with no entry this period (monthlyProfit: null) sink to the bottom, not to the top as "0".
+function profitSortValue(r: Row): [number, number] {
+  if (!r.monthlyProfit) return [-Infinity, -Infinity];
+  return r.monthlyProfit.currency === "USD" ? [0, r.monthlyProfit.amount] : [r.monthlyProfit.amount, 0];
+}
+
 // Real ranking table (Rank / Branch / Cash Collected / Products Received / Performance % /
-// Trend) — "Products Received" rather than "sold": this app has no units-sold tracking at the
-// branch level (Daily Reports record cash collected only), so productsReceivedQty (already
-// computed in getBranchComparison) is the closest real number, not a fabricated one.
+// Trend / Monthly Profit) — "Products Received" rather than "sold": this app has no units-sold
+// tracking at the branch level (Daily Reports record cash collected only), so
+// productsReceivedQty (already computed in getBranchComparison) is the closest real number, not
+// a fabricated one. Monthly Profit is the OFFICIAL, manually-entered figure (see
+// MonthlyBranchProfit) — only populated when the dashboard's filter resolves to a single
+// calendar month; "—" otherwise or when a branch hasn't reported yet.
 export default function TopBranchesTable({ rows, label, canViewBranchDetail }: { rows: Row[]; label: string; canViewBranchDetail: boolean }) {
   const [openId, setOpenId] = useState<string | null>(null);
-  const ranked = [...rows].sort((a, b) => b.performanceScore - a.performanceScore);
+  const [sortBy, setSortBy] = useState<"performance" | "profit">("performance");
+  const hasAnyProfit = rows.some((r) => r.monthlyProfit);
+  const ranked = [...rows].sort((a, b) => (
+    sortBy === "profit"
+      ? (profitSortValue(b)[0] - profitSortValue(a)[0]) || (profitSortValue(b)[1] - profitSortValue(a)[1])
+      : b.performanceScore - a.performanceScore
+  ));
 
   return (
     <>
@@ -35,7 +53,16 @@ export default function TopBranchesTable({ rows, label, canViewBranchDetail }: {
             <table className="dash-table">
               <thead>
                 <tr>
-                  <th>#</th><th>Branch</th><th>Cash</th><th>Received</th><th>Perf.</th><th>Trend</th>
+                  <th>#</th><th>Branch</th><th>Cash</th><th>Received</th>
+                  <th style={{ cursor: "pointer" }} title="Click to rank by performance score" onClick={() => setSortBy("performance")}>
+                    Perf.{sortBy === "performance" && " ▾"}
+                  </th>
+                  <th>Trend</th>
+                  {hasAnyProfit && (
+                    <th style={{ cursor: "pointer" }} title="Click to rank by Monthly Profit" onClick={() => setSortBy("profit")}>
+                      Monthly Profit{sortBy === "profit" && " ▾"}
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -61,6 +88,9 @@ export default function TopBranchesTable({ rows, label, canViewBranchDetail }: {
                       <td className="num" style={{ color: trendUp ? "var(--good)" : "var(--crit)" }}>
                         {trendUp ? "▲" : "▼"} {Math.abs(r.trendPct).toFixed(0)}%
                       </td>
+                      {hasAnyProfit && (
+                        <td className="num">{r.monthlyProfit ? money(r.monthlyProfit.amount, r.monthlyProfit.currency as "CDF" | "USD") : "—"}</td>
+                      )}
                     </tr>
                   );
                 })}

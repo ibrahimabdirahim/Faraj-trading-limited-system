@@ -7,6 +7,8 @@ import Icon from "@/components/shared/Icon";
 import ValuationForm from "@/components/branches/ValuationForm";
 import EditBranchForm from "@/components/branches/EditBranchForm";
 import AccessDenied from "@/components/shared/AccessDenied";
+import PageHeader from "@/components/shared/PageHeader";
+import StatusBadge from "@/components/shared/StatusBadge";
 
 export const dynamic = "force-dynamic";
 
@@ -35,10 +37,11 @@ export default async function BranchesPage() {
 
   return (
     <>
-      <div className="page-head">
-        <div><div className="page-title">Branches</div><div className="page-sub">{metrics.length} active locations · ranked by today&apos;s performance score</div></div>
-        <div className="head-actions">{canCreateValuation && <ValuationForm branches={branches} />}</div>
-      </div>
+      <PageHeader
+        title="Branches"
+        subtitle={`${metrics.length} active locations · ranked by today's performance score`}
+        actions={canCreateValuation && <ValuationForm branches={branches} />}
+      />
 
       <div className="grid branch-grid">
         {metrics.map((b) => {
@@ -62,7 +65,7 @@ export default async function BranchesPage() {
                   <div className="health-ring" style={{ "--p": b.score, "--hc": b.health } as React.CSSProperties}><b>{b.score}</b></div>
                   <div className="health-lab"><b>{b.score >= 85 ? "Excellent" : b.score >= 65 ? "Healthy" : "At risk"}</b>Last report {b.lastReport ? fmtDate(b.lastReport) : "—"}</div>
                 </div>
-                <span className={`status ${b.status === "approved" ? "approved" : b.status === "pending" ? "pending" : "missing"}`}><i />{b.status === "approved" ? "Reported" : b.status === "pending" ? "Pending" : "Late"}</span>
+                <StatusBadge status={b.status} tone={b.status === "approved" ? "approved" : b.status === "pending" ? "pending" : "missing"} label={b.status === "approved" ? "Reported" : b.status === "pending" ? "Pending" : "Late"} />
               </div>
             </div>
           );

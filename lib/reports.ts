@@ -1,7 +1,8 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, startOfToday, dayStart, addDays, type ConversionType, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getBranchMonthlyPerformance, startOfToday, dayStart, addDays, type ConversionType, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { fmt, fmtDate, money, reportNumber, companyExpenseNumber } from "./format";
-import { canExportReports } from "./permissionTypes";
+import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 
 export type ReportMeta = { slug: string; title: string; subtitle: string; color: string };
@@ -24,6 +25,10 @@ export const REPORTS: ReportMeta[] = [
   { slug: "outstanding-balance", title: "Outstanding balance report", subtitle: "What's owed, per supplier", color: "var(--brand)" },
   { slug: "distribution", title: "Distribution report", subtitle: "Stock sent from warehouse to branches", color: "var(--cdf)" },
   { slug: "company-expense", title: "Expense management report", subtitle: "Head Office & company expenses", color: "var(--crit)" },
+  { slug: "profit-monthly", title: "Monthly Profit Report", subtitle: "Official month-end profit, per branch", color: "var(--good)" },
+  { slug: "profit-branch", title: "Branch Profit Report", subtitle: "One branch's profit history over time", color: "var(--brand)" },
+  { slug: "profit-annual", title: "Annual Profit Summary", subtitle: "Every branch, every month, one year", color: "var(--cdf)" },
+  { slug: "profit-performance", title: "Monthly Branch Performance Report", subtitle: "Cash, expenses, distribution & profit, combined", color: "var(--crit)" },
 ];
 
 export function reportMeta(slug: string): ReportMeta {
@@ -40,8 +45,11 @@ export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "
 // the export-gate carve-out in each app/api/reports/[type]/*/route.ts and app/print/[type]/page.tsx,
 // which checks this module's own "export" permission instead of the hardcoded admin-tier-only
 // canExportReports() rule every other slug still uses.
-export function reportRequiredModule(slug: string): "suppliers" | "reports" | "expense-management" {
+export const MONTHLY_PROFIT_REPORT_SLUGS = ["profit-monthly", "profit-branch", "profit-annual", "profit-performance"];
+
+export function reportRequiredModule(slug: string): "suppliers" | "reports" | "expense-management" | "monthly-branch-profit" {
   if (slug === "company-expense") return "expense-management";
+  if (MONTHLY_PROFIT_REPORT_SLUGS.includes(slug)) return "monthly-branch-profit";
   return SUPPLIER_REPORT_SLUGS.includes(slug) ? "suppliers" : "reports";
 }
 
@@ -53,6 +61,11 @@ export function reportRequiredModule(slug: string): "suppliers" | "reports" | "e
 // app/print/[type]/page.tsx calls this instead of canExportReports() directly.
 export async function canAccessReportExport(slug: string, userId: string, roleKey: string | null | undefined): Promise<boolean> {
   if (slug === "company-expense") return hasPermission(userId, "expense-management", "export");
+  // Monthly Branch Profit reports use the SAME hard, Super Administrator/General Administrator-
+  // only rule as the module itself (canManageMonthlyProfit) — deliberately narrower than the
+  // broader admin-tier canExportReports() every other report slug uses (which also includes IT
+  // Admin), since this figure is Head Office's official record.
+  if (MONTHLY_PROFIT_REPORT_SLUGS.includes(slug)) return canManageMonthlyProfit(roleKey);
   return canExportReports(roleKey);
 }
 
@@ -136,9 +149,13 @@ export type BranchStatement = {
   openingCdf: number; openingUsd: number;
   cashCollectedCdf: number; cashCollectedUsd: number;
   expenses: StatementSection; expensesCdf: number; expensesUsd: number;
-  // Supplier Payments made at this branch on this day, presented as the merged-in Supplier
+  // Supplier Payments tagged to this branch on this day, presented as the merged-in Supplier
   // Report section — see buildBranchStatement for why this can only ever be payments (not
-  // purchase invoices, which the schema never ties to a branch).
+  // purchase invoices, which the schema never ties to a branch). Shown for context only:
+  // paymentsCdf/paymentsUsd is NEVER folded into this branch's own closingCdf/closingUsd — a
+  // branch's own cash never pays a supplier, that cash always comes from Head Office's central
+  // Available Cash (same "company-wide movement, not attributable to one branch" treatment as
+  // conversionsCdf/conversionsUsd below).
   supplierReport: StatementSection; paymentsCdf: number; paymentsUsd: number;
   goodsReceived: StatementSection;
   productsReceivedQty: number; // sum of quantities across every goods-received line this day
@@ -473,6 +490,132 @@ async function profitTable(filters: ReportFilters): Promise<ReportTableBase> {
   return { slug: "profit", title: "Profit Report", subtitle: `Margins & net profit — ${rangeLabel(from, to)}`, generatedAt: new Date(), columns, rows: tableRows, totals, numericCols: [0, 2, 3, 4], resolvedFrom: from, resolvedTo: to };
 }
 
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+// Derives which (month, year) a Monthly-Profit-family report should show from the shared
+// from/to filter (Branch/Month/Year/Custom Range all resolve through the same ReportToolbar as
+// every other report, per the module's design decision) — `from`'s own month/year when a range
+// was picked, defaulting to the current month otherwise, same fallback style as monthlyTable.
+function resolveProfitPeriod(filters: ReportFilters): { month: number; year: number; label: string } {
+  const d = filters.from ?? new Date();
+  return { month: d.getMonth() + 1, year: d.getFullYear(), label: `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}` };
+}
+
+// One row per branch for one resolved period — includes branches that haven't reported yet
+// (Amount/Currency blank, Notes says so) rather than silently omitting them, same left-join
+// shape getMonthlyBranchProfits already returns.
+async function profitMonthlyTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { month, year, label } = resolveProfitPeriod(filters);
+  let rows = await getMonthlyBranchProfits(month, year);
+  if (filters.branchId) rows = rows.filter((r) => r.branchId === filters.branchId);
+  if (filters.currency) rows = rows.filter((r) => r.currency === filters.currency || r.currency === null);
+
+  const columns = ["Branch", "Amount", "Currency", "Notes"];
+  const tableRows = rows.map((r) => [r.branchName, r.amount ?? 0, r.currency ?? "—", r.amount == null ? "Not yet reported" : (r.notes || "")]);
+  const totalsByCurrency: Record<string, number> = {};
+  for (const r of rows) if (r.currency && r.amount != null) totalsByCurrency[r.currency] = (totalsByCurrency[r.currency] ?? 0) + r.amount;
+  const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
+  const from = new Date(year, month - 1, 1), to = new Date(year, month, 1);
+  return {
+    slug: "profit-monthly", title: "Monthly Profit Report", subtitle: `Official month-end profit — ${label}`,
+    generatedAt: new Date(), columns, rows: tableRows, totals: ["Total", totalsLabel, "", ""], numericCols: [1],
+    resolvedFrom: from, resolvedTo: to,
+  };
+}
+
+// One row per (branch, month) — a single branch's profit history when the Branch filter is
+// set, or every branch's entries across the resolved year otherwise. Purchase/Payment-style
+// single-currency-per-row shape (a totals-by-currency label, not a CDF/USD column pair), since a
+// branch reports in one currency at a time — see the comment above purchaseTable.
+async function profitBranchTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const year = filters.from?.getFullYear();
+  let rows = await getMonthlyBranchProfitList({ branchId: filters.branchId, year });
+  if (filters.currency) rows = rows.filter((r) => r.currency === filters.currency);
+  rows = [...rows].sort((a, b) => (a.year - b.year) || (a.month - b.month) || a.branchName.localeCompare(b.branchName));
+
+  const columns = ["Branch", "Month", "Year", "Amount", "Currency", "Notes"];
+  const tableRows = rows.map((r) => [r.branchName, MONTH_NAMES[r.month - 1], r.year, r.amount, r.currency, r.notes || ""]);
+  const totalsByCurrency: Record<string, number> = {};
+  for (const r of rows) totalsByCurrency[r.currency] = (totalsByCurrency[r.currency] ?? 0) + r.amount;
+  const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
+  const subtitle = `${filters.branchId ? "Profit history" : "All branches"}${year ? ` — ${year}` : ""}`;
+  return {
+    slug: "profit-branch", title: "Branch Profit Report", subtitle,
+    generatedAt: new Date(), columns, rows: tableRows, totals: ["", "", "Total", totalsLabel, "", ""], numericCols: [3],
+  };
+}
+
+// One row per branch, one column per calendar month, for the resolved year — literally an
+// "Annual Profit Summary" grid. CDF amounts only: a 12-column grid has no honest way to show a
+// branch that reported in USD one month and CDF the next in the same cell, so USD entries are
+// omitted here (noted in the subtitle) — same reasoning as the dashboard's CDF-only bar/line
+// charts (BranchProfitChart/ProfitTrendChart).
+async function profitAnnualTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const year = filters.from?.getFullYear() ?? new Date().getFullYear();
+  const rows = await getMonthlyBranchProfitList({ branchId: filters.branchId, year });
+  const branchNames = filters.branchId
+    ? [...new Set(rows.map((r) => r.branchName))]
+    : (await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { name: true } })).map((b) => b.name);
+
+  const byBranchMonth = new Map<string, Map<number, number>>();
+  for (const r of rows) {
+    if (r.currency !== "CDF") continue;
+    const m = byBranchMonth.get(r.branchName) ?? new Map<number, number>();
+    m.set(r.month, r.amount);
+    byBranchMonth.set(r.branchName, m);
+  }
+
+  const columns = ["Branch", ...MONTH_NAMES.map((m) => m.slice(0, 3)), "Total"];
+  const tableRows = branchNames.map((name) => {
+    const m = byBranchMonth.get(name) ?? new Map<number, number>();
+    const monthly = MONTH_NAMES.map((_, i) => m.get(i + 1) ?? 0);
+    return [name, ...monthly, monthly.reduce((a, b) => a + b, 0)];
+  });
+  const totals: (string | number)[] = ["Total"];
+  for (let col = 1; col <= 13; col++) totals.push(tableRows.reduce((a, r) => a + (Number(r[col]) || 0), 0));
+  return {
+    slug: "profit-annual", title: "Annual Profit Summary", subtitle: `CDF profit by month — ${year}`,
+    generatedAt: new Date(), columns, rows: tableRows, totals, numericCols: Array.from({ length: 13 }, (_, i) => i + 1),
+  };
+}
+
+// The consolidated "executive summary" report — one row per branch, combining every
+// automatically-calculated operational figure (cash, expenses, products received/distributed,
+// reports submitted) with the manually-entered Monthly Profit and the Administrator's own notes,
+// for one resolved calendar month. Reuses getBranchMonthlyPerformance directly (the same
+// composing function behind the Dashboard's Cash-vs-Profit chart and the module page's Branch
+// Performance Comparison table) plus a small merge-in of each branch's notes from
+// getMonthlyBranchProfits, since notes aren't part of that shared performance shape.
+async function profitPerformanceTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { month, year, label } = resolveProfitPeriod(filters);
+  const [allRows, profitRows] = await Promise.all([
+    getBranchMonthlyPerformance(month, year),
+    getMonthlyBranchProfits(month, year),
+  ]);
+  const rows = filters.branchId ? allRows.filter((r) => r.branchId === filters.branchId) : allRows;
+  const notesByBranch = new Map(profitRows.map((r) => [r.branchId, r.notes]));
+
+  const columns = [
+    "Branch", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD",
+    "Products Received", "Products Distributed", "Monthly Profit", "Currency",
+    "Performance Score", "Trend %", "Notes",
+  ];
+  const tableRows = rows.map((r) => [
+    r.branchName, r.cashCdf, r.cashUsd, r.expenseCdf, r.expenseUsd,
+    r.productsReceivedQty, r.productsDistributedQty,
+    r.monthlyProfit?.amount ?? 0, r.monthlyProfit?.currency ?? "—",
+    r.performanceScore, Math.round(r.trendPct * 10) / 10, notesByBranch.get(r.branchId) || "",
+  ]);
+  const totals: (string | number)[] = ["Total"];
+  for (const i of [1, 2, 3, 4, 5, 6, 7]) totals.push(tableRows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
+  totals.push("", "", "", "");
+  return {
+    slug: "profit-performance", title: "Monthly Branch Performance Report", subtitle: `Cash, expenses, distribution & profit — ${label}`,
+    generatedAt: new Date(), columns, rows: tableRows, totals, numericCols: [1, 2, 3, 4, 5, 6, 7, 9, 10],
+    resolvedFrom: new Date(year, month - 1, 1), resolvedTo: new Date(year, month, 1),
+  };
+}
+
 // Purchase/Payment rows are each in a single currency (not a CDF+USD pair per row), so they
 // don't fit applyCurrencyFilter's column-substring convention — narrow by currency at the
 // query level instead, which is the correct shape for this kind of raw transaction ledger.
@@ -751,21 +894,23 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
 // A branch's running cash balance strictly BEFORE the given date — the "Opening Balance" a
 // single day's statement carries forward. This is a NEW, separate metric from
 // getAvailableCash (which is a single company-wide figure, never per-branch): it sums every
-// APPROVED day's cash collected for this one branch, minus that day's expenses, minus every
-// APPROVED supplier payment recorded against this branch, across all history before `asOf`.
-// Only approved money counts, matching the "confirmed money" convention used everywhere else
-// in this file (getReportSummaryMetrics, getAvailableCash, etc.).
+// APPROVED day's cash collected for this one branch, minus that day's expenses, across all
+// history before `asOf`. Only approved money counts, matching the "confirmed money" convention
+// used everywhere else in this file (getReportSummaryMetrics, getAvailableCash, etc.).
+// Supplier Payments are deliberately NOT subtracted here even when tagged with this branchId —
+// a payment's branchId records which branch's supplier relationship it relates to, but the cash
+// itself is always disbursed from Head Office's central Available Cash (getAvailableCash already
+// deducts every approved SupplierPayment company-wide, via getSupplierPaymentsTotal), never from
+// a branch's own collected cash. Branches never pay suppliers — see buildBranchStatement's
+// cashSummary for the same "shown for context, excluded from this branch's own total" treatment
+// already used for Currency Conversions.
 async function branchRunningBalanceBefore(branchId: string, asOf: Date): Promise<{ cdf: number; usd: number }> {
-  const [reports, payments] = await Promise.all([
-    prisma.dailyReport.findMany({ where: { branchId, status: "approved", deletedAt: null, date: { lt: asOf } }, include: { expenses: true } }),
-    prisma.supplierPayment.findMany({ where: { branchId, status: "approved", date: { lt: asOf } }, select: { amountCdf: true, amountUsd: true } }),
-  ]);
+  const reports = await prisma.dailyReport.findMany({ where: { branchId, status: "approved", deletedAt: null, date: { lt: asOf } }, include: { expenses: true } });
   let cdf = 0, usd = 0;
   for (const r of reports) {
     cdf += r.cashCdf; usd += r.cashUsd;
     for (const e of r.expenses) { if (e.currency === "USD") usd -= e.amount; else cdf -= e.amount; }
   }
-  for (const p of payments) { cdf -= p.amountCdf; usd -= p.amountUsd; }
   return { cdf, usd };
 }
 
@@ -796,7 +941,10 @@ async function buildBranchStatement(branchId: string, from: Date, to: Date): Pro
   const payCdf = dayPayments.reduce((a, p) => a + p.amountCdf, 0);
   const payUsd = dayPayments.reduce((a, p) => a + p.amountUsd, 0);
   const cashCdf = report?.cashCdf ?? 0, cashUsd = report?.cashUsd ?? 0;
-  const netCdf = cashCdf - expCdf - payCdf, netUsd = cashUsd - expUsd - payUsd;
+  // Supplier Payments never come out of this branch's own cash (see branchRunningBalanceBefore's
+  // comment) — excluded from the branch's own net/closing balance, same treatment as Currency
+  // Conversions below.
+  const netCdf = cashCdf - expCdf, netUsd = cashUsd - expUsd;
   const closingCdf = opening.cdf + netCdf, closingUsd = opening.usd + netUsd;
 
   // Category isn't a stored field on Expense — derived the same way the standalone Expense
@@ -847,10 +995,12 @@ async function buildBranchStatement(branchId: string, from: Date, to: Date): Pro
       ["Opening Balance", opening.cdf, opening.usd],
       ["Cash Collected", cashCdf, cashUsd],
       ["Expenses", -expCdf, -expUsd],
-      ["Supplier Payments", -payCdf, -payUsd],
-      // Shown for context only — company-wide, not attributable to this one branch, so it is
-      // deliberately NOT included in the Closing Balance total below (see BranchStatement's
-      // conversionsCdf/conversionsUsd doc comment for why).
+      // Both shown for context only — Supplier Payments are always disbursed from Head Office's
+      // central cash (never this branch's own collected cash) and Currency Conversions are
+      // company-wide — neither is attributable to this one branch, so neither is included in the
+      // Closing Balance total below (see BranchStatement's conversionsCdf/conversionsUsd doc
+      // comment, and branchRunningBalanceBefore's comment, for why).
+      ["Supplier Payments (not in total)", -payCdf, -payUsd],
       ["Currency Conversions (not in total)", conversionImpact.cdf, conversionImpact.usd],
     ],
     totals: ["Closing Balance", closingCdf, closingUsd],
@@ -943,6 +1093,10 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}):
     case "outstanding-balance": table = await outstandingBalanceTable(filters); break;
     case "distribution": table = await distributionTable(filters); break;
     case "company-expense": table = await companyExpenseTable(filters); break;
+    case "profit-monthly": table = await profitMonthlyTable(filters); break;
+    case "profit-branch": table = await profitBranchTable(filters); break;
+    case "profit-annual": table = await profitAnnualTable(filters); break;
+    case "profit-performance": table = await profitPerformanceTable(filters); break;
     default: table = await dailyTable(filters);
   }
   const summaryFilters: ReportFilters = { ...filters, from: table.resolvedFrom ?? filters.from, to: table.resolvedTo ?? filters.to };
@@ -984,6 +1138,9 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}):
   // purchaseTable/paymentTable) — running them through applyCurrencyFilter too would strip a
   // "Paid USD"/"Paid CDF"-style column purely because its header contains the currency code,
   // even though paymentTable deliberately keeps both amounts on a row that has either.
-  if (slug === "purchase" || slug === "payment") return full;
+  // Same reasoning as purchase/payment above — profit-monthly/profit-branch already narrow by
+  // currency themselves (single-currency-per-row data), and profit-annual has no CDF/USD column
+  // pair to strip in the first place (it's CDF-only by design).
+  if (slug === "purchase" || slug === "payment" || MONTHLY_PROFIT_REPORT_SLUGS.includes(slug)) return full;
   return applyCurrencyFilter(full, filters.currency);
 }

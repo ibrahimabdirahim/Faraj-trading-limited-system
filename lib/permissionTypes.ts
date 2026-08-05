@@ -5,7 +5,7 @@
 export const MODULES = [
   "dashboard", "daily-reports", "products", "inventory",
   "branches", "finance", "reports", "suppliers", "settings", "user-management",
-  "product-distribution", "expense-management",
+  "product-distribution", "expense-management", "monthly-branch-profit", "audit-log",
 ] as const;
 export type Module = (typeof MODULES)[number];
 
@@ -33,6 +33,19 @@ export const REPORT_EXPORT_ROLE_KEYS: RoleKey[] = ["super_admin", "general_admin
 
 export function canExportReports(roleKey: string | null | undefined): boolean {
   return !!roleKey && (REPORT_EXPORT_ROLE_KEYS as string[]).includes(roleKey);
+}
+
+// Monthly Branch Profit is entered manually by Head Office and treated as the company's
+// official branch-profit figure — deliberately restricted to Super Administrator and General
+// Administrator ONLY, unlike every other admin-tier privilege in this app (which also includes
+// IT Admin via ADMIN_TIER_ROLE_KEYS). A hard rule, independent of the per-user permission
+// matrix, same pattern as canExportReports/canManageOpeningBalance above — checked in addition
+// to the normal requirePermission("monthly-branch-profit", ...) call at every page/action for
+// this module, not instead of it.
+export const MONTHLY_PROFIT_ROLE_KEYS: RoleKey[] = ["super_admin", "general_admin"];
+
+export function canManageMonthlyProfit(roleKey: string | null | undefined): boolean {
+  return !!roleKey && (MONTHLY_PROFIT_ROLE_KEYS as string[]).includes(roleKey);
 }
 
 // The company's Opening Cash Balance is a foundational figure feeding every Available Cash

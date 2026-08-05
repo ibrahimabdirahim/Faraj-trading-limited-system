@@ -4,11 +4,11 @@ import dynamic from "next/dynamic";
 import { Coins, DollarSign, PiggyBank, Warehouse, ClipboardList, Clock, Receipt } from "lucide-react";
 import { fmt, fmtDateInput, MASKED_AMOUNT } from "@/lib/format";
 import type { BranchComparisonRow, DateRangePreset } from "@/lib/metrics";
-import StatCard from "./StatCard";
+import StatCard from "@/components/shared/SummaryCard";
 import DualCurrencyStat from "./DualCurrencyStat";
 import KpiCard, { compareLabel } from "./KpiCard";
 import TopBranchesTable from "./TopBranchesTable";
-import { ChartsRowSkeleton } from "./DashboardSkeletons";
+import { ChartsRowSkeleton } from "@/components/shared/LoadingSkeletons";
 
 // The 3 recharts-based charts are the heaviest dependency on this page — lazy-loaded (no SSR)
 // behind ONE dynamic import of the combined DashboardCharts component (not 3 separate dynamic

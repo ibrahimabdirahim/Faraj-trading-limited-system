@@ -1,5 +1,5 @@
 import { Spark } from "@/components/shared/ChartPrimitives";
-import StatCard from "./StatCard";
+import StatCard from "@/components/shared/SummaryCard";
 import type { DateRangePreset } from "@/lib/metrics";
 
 // "vs Yesterday" is only literally true when the dashboard's global filter is "Today" — every

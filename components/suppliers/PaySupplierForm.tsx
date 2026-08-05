@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { createSupplierPayment, updateSupplierPayment } from "@/app/actions";
 import { fmt } from "@/lib/format";
 import SupplierSelect from "./SupplierSelect";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type SupplierOption = { id: string; name: string; balanceCdf: number; balanceUsd: number };
 type BranchOption = { id: string; name: string };
@@ -58,7 +59,9 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
         toast(editing ? "Payment updated" : "Payment recorded", selectedSupplier?.name);
         router.refresh();
       } else setError(res.error ?? "Could not save payment.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

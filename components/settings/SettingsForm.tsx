@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { updateSettings } from "@/app/actions";
 import { toast } from "@/lib/toast";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
@@ -25,7 +26,9 @@ export default function SettingsForm({ initial }: { initial: { companyName: stri
         fxRate: String(parseNum(f.fxRate)), primaryCurrency: f.primaryCurrency, rounding: f.rounding,
       });
       toast("Settings saved", "Currency & company updated"); router.refresh();
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not save settings", "Something went wrong. Please try again.", "err");
     } finally {
       setSaving(false);

@@ -7,6 +7,7 @@ import { generateReport } from "@/app/actions";
 import ReportToolbar, { EMPTY_FILTERS, type ReportMetaLite } from "./ReportToolbar";
 import ReportPreview, { type ReportPreviewData } from "./ReportPreview";
 import type { ReportFilterState } from "@/lib/reportClient";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function ReportWorkspaceClient({
   reports, branches, suppliers, canExport, defaultSlug,
@@ -50,7 +51,9 @@ export default function ReportWorkspaceClient({
       setPreviewData(body);
       setFilterLabel(label);
       toast("Report generated", `${meta?.title ?? "Report"} saved to Report History`);
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not generate report", "A network error occurred. Please try again.", "err");
     } finally {
       setGenerating(false);

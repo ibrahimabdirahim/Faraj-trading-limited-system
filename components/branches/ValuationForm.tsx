@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { saveValuation } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const today = () => new Date().toISOString().slice(0, 10);
@@ -20,7 +21,9 @@ export default function ValuationForm({ branches, defaultPeriodType = "weekly", 
     try {
       await saveValuation({ branchId: f.branchId, periodType: f.periodType, periodEnding: f.periodEnding, valueCdf: parseNum(f.valueCdf), valueUsd: parseNum(f.valueUsd), remarks: f.remarks });
       setOpen(false); toast("Inventory value saved", `${f.periodType} · week ending ${f.periodEnding}`); router.refresh();
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not save valuation", "Something went wrong. Please try again.", "err");
     } finally {
       setSaving(false);

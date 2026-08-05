@@ -8,6 +8,7 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { submitDistribution, approveDistribution, cancelDistribution, deleteDistribution } from "@/app/actions";
 import { distributionNumber } from "@/lib/format";
 import NewDistributionForm from "./NewDistributionForm";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Option = { id: string; name: string };
 type StockRow = { productId: string; productName: string; unit: string; available: number };
@@ -37,7 +38,9 @@ function CancelModal({ row, onClose, onSuccess }: { row: DistributionRow; onClos
       const res = await cancelDistribution(row.id, reason);
       if (res.ok) onSuccess();
       else setError(res.error ?? "Could not cancel this distribution.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setBusy(false);
@@ -83,7 +86,9 @@ export default function DistributionRowActions({
       const res = await submitDistribution(row.id);
       if (res.ok) { toast("Distribution submitted", "Awaiting approval"); router.refresh(); }
       else toast("Could not submit", res.error, "err");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not submit", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);
@@ -96,7 +101,9 @@ export default function DistributionRowActions({
       const res = await approveDistribution(row.id);
       if (res.ok) { toast("Distribution approved", `${branchNameList(row.branchNames)} has been notified`); router.refresh(); }
       else toast("Could not approve", res.error, "err");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not approve", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);

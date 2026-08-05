@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { approveReport } from "@/app/actions";
 import { toast } from "@/lib/toast";
 import Icon from "@/components/shared/Icon";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function ApproveButton({ id, name }: { id: string; name: string }) {
   const router = useRouter();
@@ -15,7 +16,9 @@ export default function ApproveButton({ id, name }: { id: string; name: string }
     try {
       await approveReport(id);
       setConfirm(false); toast("Report approved", `${name} locked`); router.refresh();
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       toast("Could not approve", "Something went wrong. Please try again.", "err");
     } finally {
       setBusy(false);

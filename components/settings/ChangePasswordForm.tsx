@@ -3,6 +3,7 @@ import { useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { changeOwnPassword } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function ChangePasswordForm() {
   const [currentPassword, setCurrentPassword] = useState("");
@@ -21,7 +22,9 @@ export default function ChangePasswordForm() {
         setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
         toast("Password changed", "Use your new password next time you sign in");
       } else setError(res.error ?? "Could not change password.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);

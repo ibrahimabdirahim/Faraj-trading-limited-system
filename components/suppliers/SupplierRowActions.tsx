@@ -7,6 +7,7 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { updateSupplier, deleteSupplier } from "@/app/actions";
 import SupplierDetailModal from "./SupplierDetailModal";
 import type { SupplierBalance } from "@/lib/metrics";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function SupplierRowActions({ supplier, canEdit, canDelete }: { supplier: SupplierBalance; canEdit: boolean; canDelete: boolean }) {
   const router = useRouter();
@@ -24,7 +25,9 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete }: { s
       const res = await updateSupplier({ id: supplier.id, ...f });
       if (res.ok) { setEdit(false); toast("Supplier updated", f.name); router.refresh(); }
       else setError(res.error ?? "Could not update supplier.");
-    } catch {
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
       setError("Something went wrong. Please try again.");
     } finally {
       setBusy(false);
