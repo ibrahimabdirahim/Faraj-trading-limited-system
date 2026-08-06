@@ -46,6 +46,14 @@ async function verifyOwnPassword(user: { passwordHash: string }, password: strin
 }
 const WRONG_PASSWORD_ERROR = "Password is incorrect.";
 
+// Available Cash is allowed to go negative — no approval (Supplier Payment, Company Expense,
+// Currency Conversion) is ever blocked for exceeding it. This is the one place that flags it
+// afterward, in the audit trail, so a negative-causing transaction is still fully visible
+// without having stopped it. Appended to an audit detail string, not a standalone message.
+function negativeBalanceNote(...balancesAffected: number[]): string {
+  return balancesAffected.some((n) => n < 0) ? " — Resulted in Negative Cash Balance" : "";
+}
+
 // Called by IdleTimeoutMonitor whenever it detects real user activity — refreshes the
 // session's lastActivityAt (via getCurrentUser's side effect) and reports whether the
 // session is still alive, so the client can react immediately if it already timed out.
@@ -994,24 +1002,16 @@ export async function approveSupplierPayment(id: string) {
   const existing = await prisma.supplierPayment.findUnique({ where: { id } });
   if (!existing) return { ok: false, error: "Payment not found." };
 
-  // A payment can settle both currencies at once (schema comment on SupplierPayment) — each
-  // independently checked against Available Cash before committing, same guard already applied
-  // to Company Expense approval (approveCompanyExpense). The check + status flip run inside one
-  // advisory-locked critical section (lib/txRetry.ts) so two payments approved in the same
-  // instant can't both pass the check before either commits and jointly overdraw.
+  // A payment can settle both currencies at once (schema comment on SupplierPayment). Faraj
+  // Trading Limited allows Available Cash to go negative — a payment is never blocked for
+  // exceeding it (see the Negative Balance business rule) — so the only thing this critical
+  // section still guards is the double-approval race: the status-gated updateMany is what
+  // actually prevents two concurrent approvals from both succeeding, not a balance check.
   try {
     await withAdvisoryLock(LOCK.AVAILABLE_CASH, "global", async (tx) => {
       const current = await tx.supplierPayment.findUnique({ where: { id } });
       if (!current) throw new RejectedError("Payment not found.");
       if (current.status === "approved") throw new RejectedError("This payment was already approved.");
-
-      const before = await getAvailableCash(await getOverallCashCollected());
-      if (current.amountCdf > before.cdf) {
-        throw new RejectedError(`This exceeds Available Cash — ${money(before.cdf, "CDF")} available, ${money(current.amountCdf, "CDF")} requested.`);
-      }
-      if (current.amountUsd > before.usd) {
-        throw new RejectedError(`This exceeds Available Cash — ${money(before.usd, "USD")} available, ${money(current.amountUsd, "USD")} requested.`);
-      }
 
       const claim = await tx.supplierPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
@@ -1023,7 +1023,8 @@ export async function approveSupplierPayment(id: string) {
   }
 
   const p = await prisma.supplierPayment.findUniqueOrThrow({ where: { id }, include: { supplier: true } });
-  await audit(user.id, "approve", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}`);
+  const after = await getAvailableCash(await getOverallCashCollected());
+  await audit(user.id, "approve", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}${negativeBalanceNote(after.cdf, after.usd)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };
@@ -1335,21 +1336,14 @@ export async function approveCurrencyConversion(id: string) {
   if (!existing) return { ok: false, error: "Conversion record not found." };
   if (existing.status === "approved") return { ok: false, error: "This conversion is already approved." };
 
-  // Same negative-balance guard already applied to Company Expense/Supplier Payment approval —
-  // exchanging more CDF than is actually available would otherwise drive Available CDF Cash
-  // negative with no block at all. The check + status flip run inside the same advisory-locked
-  // critical section as Supplier Payment/Company Expense approval (lib/txRetry.ts) so concurrent
-  // approvals can't jointly overdraw.
+  // Faraj Trading Limited allows Available CDF Cash to go negative — an exchange is never
+  // blocked for exceeding it (see the Negative Balance business rule) — so this critical section
+  // only guards the double-approval race via the status-gated updateMany below, not a balance check.
   try {
     await withAdvisoryLock(LOCK.AVAILABLE_CASH, "global", async (tx) => {
       const current = await tx.currencyConversion.findFirst({ where: { id, deletedAt: null } });
       if (!current) throw new RejectedError("Conversion record not found.");
       if (current.status === "approved") throw new RejectedError("This conversion is already approved.");
-
-      const before = await getAvailableCash(await getOverallCashCollected());
-      if (current.amount > before.cdf) {
-        throw new RejectedError(`This exceeds Available CDF Cash — ${money(before.cdf, "CDF")} available, ${money(current.amount, "CDF")} requested.`);
-      }
 
       const claim = await tx.currencyConversion.updateMany({ where: { id, status: { not: "approved" } }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
       if (claim.count === 0) throw new RejectedError("This conversion was already approved by someone else.");
@@ -1360,7 +1354,8 @@ export async function approveCurrencyConversion(id: string) {
     return { ok: false, error: "Something went wrong. Please try again." };
   }
 
-  await audit(user.id, "approve", "CurrencyConversion", `CDF → USD: ${fmt(existing.amount, 2)} CDF deducted, ${fmt(existing.convertedAmount, 2)} USD added to Available Cash`);
+  const after = await getAvailableCash(await getOverallCashCollected());
+  await audit(user.id, "approve", "CurrencyConversion", `CDF → USD: ${fmt(existing.amount, 2)} CDF deducted, ${fmt(existing.convertedAmount, 2)} USD added to Available Cash${negativeBalanceNote(after.cdf, after.usd)}`);
   revalidatePath("/finance");
   revalidatePath("/");
   return { ok: true };
@@ -2068,9 +2063,9 @@ export async function submitCompanyExpense(id: string) {
   return { ok: true };
 }
 
-// The real cash-commitment point — re-validates against CURRENT Available Cash right before
-// approving (mirrors approveDistribution's warehouse-stock re-check). Records before/after
-// Available Cash in the audit detail, per the module's audit requirement.
+// The real cash-commitment point — never blocked by insufficient Available Cash (it's allowed
+// to go negative), but still records the before/after Available Cash in the audit detail, per
+// the module's audit requirement.
 export async function approveCompanyExpense(id: string) {
   const user = await requirePermission("expense-management", "approve");
   const existing = await prisma.companyExpense.findUnique({ where: { id }, include: { category: true } });
@@ -2078,10 +2073,11 @@ export async function approveCompanyExpense(id: string) {
   if (existing.status !== "submitted") return { ok: false, error: "Only submitted expenses can be approved." };
 
   const cur = existing.currency as "CDF" | "USD";
+  // Faraj Trading Limited allows Available Cash to go negative — an expense is never blocked
+  // for exceeding it (see the Negative Balance business rule) — so this critical section only
+  // guards the double-approval race via the status-gated updateMany below, not a balance check.
+  // beforeInCurrency is still captured for the audit trail's before/after figures, not for a check.
   let beforeInCurrency = 0;
-  // Check + status flip run inside the same advisory-locked critical section as Supplier
-  // Payment/Currency Conversion approval (lib/txRetry.ts) so concurrent approvals can't jointly
-  // overdraw Available Cash.
   try {
     await withAdvisoryLock(LOCK.AVAILABLE_CASH, "global", async (tx) => {
       const current = await tx.companyExpense.findUnique({ where: { id } });
@@ -2090,9 +2086,6 @@ export async function approveCompanyExpense(id: string) {
 
       const before = await getAvailableCash(await getOverallCashCollected());
       beforeInCurrency = cur === "USD" ? before.usd : before.cdf;
-      if (current.amount > beforeInCurrency) {
-        throw new RejectedError(`This exceeds Available Cash — ${money(beforeInCurrency, cur)} available, ${money(current.amount, cur)} requested.`);
-      }
 
       const claim = await tx.companyExpense.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This expense was already processed by someone else.");
@@ -2105,7 +2098,7 @@ export async function approveCompanyExpense(id: string) {
 
   const after = await getAvailableCash(await getOverallCashCollected());
   const afterInCurrency = cur === "USD" ? after.usd : after.cdf;
-  await audit(user.id, "approve", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — ${money(existing.amount, cur)} deducted · Available Cash ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`);
+  await audit(user.id, "approve", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — ${money(existing.amount, cur)} deducted · Available Cash ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}${negativeBalanceNote(afterInCurrency)}`);
   revalidateExpenseManagement();
   return { ok: true };
 }

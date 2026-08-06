@@ -10,6 +10,7 @@ import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import SummaryCard from "@/components/shared/SummaryCard";
 import ExportToolbar from "@/components/shared/ExportToolbar";
+import NegativeBalanceBadge from "@/components/shared/NegativeBalanceBadge";
 import OpeningBalanceForm from "@/components/finance/OpeningBalanceForm";
 import AddConvertedUsdForm from "@/components/finance/AddConvertedUsdForm";
 import CurrencyConversionHistory from "@/components/finance/CurrencyConversionHistory";
@@ -107,11 +108,15 @@ export default async function FinancePage() {
           </div>
           <div>
             <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Available Cash (CDF)</div>
-            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4, color: signColor(availableCash.cdf) }}>{fmt(availableCash.cdf)} CDF</div>
+            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4, color: signColor(availableCash.cdf) }}>
+              {fmt(availableCash.cdf)} CDF{availableCash.cdf < 0 && <NegativeBalanceBadge />}
+            </div>
           </div>
           <div>
             <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Available Cash (USD)</div>
-            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4, color: signColor(availableCash.usd) }}>${fmt(availableCash.usd, 2)}</div>
+            <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4, color: signColor(availableCash.usd) }}>
+              ${fmt(availableCash.usd, 2)}{availableCash.usd < 0 && <NegativeBalanceBadge />}
+            </div>
           </div>
           {opening && (
             <div>
@@ -123,6 +128,15 @@ export default async function FinancePage() {
         </div>
         {!opening && !canManageOpening && (
           <div style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 10 }}>No opening balance has been set yet. Ask an Administrator to set one.</div>
+        )}
+        {(availableCash.cdf < 0 || availableCash.usd < 0) && (
+          <div className="notice" style={{ background: "var(--crit-soft)", borderColor: "var(--crit)", marginTop: 14, marginBottom: 0, alignItems: "flex-start" }}>
+            <Icon name="alert" className="ico" size={18} style={{ color: "var(--crit)" }} />
+            <div>
+              <div style={{ fontWeight: 650, color: "var(--crit)" }}>Cash balance is negative.</div>
+              <div style={{ marginTop: 2 }}>Increase collections. Reduce expenses. Review pending payments.</div>
+            </div>
+          </div>
         )}
       </div>
 
