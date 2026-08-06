@@ -98,7 +98,11 @@ input,select,textarea{font-family:inherit}
 .nav-item.active{background:linear-gradient(120deg,var(--brand),var(--brand-2));color:#fff;font-weight:620;
   box-shadow:0 6px 18px -6px var(--brand)}
 .nav-item.active .ico{color:#fff}
-.nav-item .ico{width:18px;height:18px;flex:none;color:var(--muted);transition:.14s}
+/* Each nav icon carries its own accent color via the --nav-icon-color custom property (set
+   inline per item in Sidebar.tsx) — falls back to --muted for anything that doesn't set one
+   (e.g. no icon assigned). The .active rule above still wins when active (higher specificity),
+   so the icon goes white against the highlighted gradient background same as before. */
+.nav-item .ico{width:18px;height:18px;flex:none;color:var(--nav-icon-color, var(--muted));transition:color .14s,transform .14s}
 .nav-badge{margin-left:auto;font-size:11px;font-weight:700;background:var(--crit);color:#fff;
   min-width:18px;height:18px;padding:0 5px;border-radius:9px;display:grid;place-items:center}
 .sidebar-foot{margin-top:auto;border-top:1px solid var(--border);padding-top:14px;display:flex;align-items:center;gap:6px}

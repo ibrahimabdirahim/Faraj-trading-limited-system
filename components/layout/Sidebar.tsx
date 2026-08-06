@@ -1,6 +1,11 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import {
+  LayoutDashboard, ClipboardList, Package, Boxes, Building2, Handshake, Truck,
+  Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon,
+  type LucideIcon,
+} from "lucide-react";
 import Icon from "@/components/shared/Icon";
 import { logout } from "@/app/actions";
 import type { PermissionMap, Module } from "@/lib/permissionTypes";
@@ -36,28 +41,32 @@ function closeMobileNav() {
   if (el) el.checked = false;
 }
 
-const NAV: { group: string; items: { href: string; label: string; icon?: string; module: Module; badgeKey?: string }[] }[] = [
+// Each item's `color` is one of this app's existing semantic tokens (app/globals.css) — never a
+// new one-off hex value — so the sidebar's accent palette stays the same one used for KPI icons,
+// status badges, etc. elsewhere. `--crit` (red) is deliberately never used decoratively here: it
+// means "blocked/danger" everywhere else in the app, and none of these modules is that.
+const NAV: { group: string; items: { href: string; label: string; icon?: LucideIcon; color?: string; module: Module; badgeKey?: string }[] }[] = [
   { group: "Overview", items: [
-    { href: "/", label: "Dashboard", icon: "dashboard", module: "dashboard" },
-    { href: "/reports-daily", label: "Daily Reports", icon: "report", module: "daily-reports", badgeKey: "pending" },
+    { href: "/", label: "Dashboard", icon: LayoutDashboard, color: "var(--brand)", module: "dashboard" },
+    { href: "/reports-daily", label: "Daily Reports", icon: ClipboardList, color: "var(--info)", module: "daily-reports", badgeKey: "pending" },
   ] },
   { group: "Operations", items: [
-    { href: "/products", label: "Products", icon: "box", module: "products" },
-    { href: "/inventory", label: "Inventory", icon: "inventory", module: "inventory" },
-    { href: "/branches", label: "Branches", icon: "branch", module: "branches" },
-    { href: "/suppliers", label: "Suppliers", icon: "truck", module: "suppliers" },
-    { href: "/product-distribution", label: "Product Distribution", icon: "transfer", module: "product-distribution" },
+    { href: "/products", label: "Products", icon: Package, color: "var(--cdf)", module: "products" },
+    { href: "/inventory", label: "Inventory", icon: Boxes, color: "var(--warn)", module: "inventory" },
+    { href: "/branches", label: "Branches", icon: Building2, color: "var(--info)", module: "branches" },
+    { href: "/suppliers", label: "Suppliers", icon: Handshake, color: "var(--good)", module: "suppliers" },
+    { href: "/product-distribution", label: "Product Distribution", icon: Truck, color: "var(--brand)", module: "product-distribution" },
   ] },
   { group: "Finance & Insight", items: [
-    { href: "/finance", label: "Finance", icon: "finance", module: "finance" },
-    { href: "/finance/expenses", label: "Expense Management", icon: "coins", module: "expense-management" },
-    { href: "/monthly-branch-profit", label: "📊 Branch Performance", module: "monthly-branch-profit" },
-    { href: "/reports", label: "Reports", icon: "chart", module: "reports" },
+    { href: "/finance", label: "Finance", icon: Wallet, color: "var(--good)", module: "finance" },
+    { href: "/finance/expenses", label: "Expense Management", icon: Receipt, color: "var(--warn)", module: "expense-management" },
+    { href: "/monthly-branch-profit", label: "Branch Performance", icon: BarChart3, color: "var(--cdf)", module: "monthly-branch-profit" },
+    { href: "/reports", label: "Reports", icon: FileBarChart, color: "var(--info)", module: "reports" },
   ] },
   { group: "Administration", items: [
-    { href: "/users", label: "User Management", icon: "users", module: "user-management" },
-    { href: "/audit-log", label: "Audit Log", icon: "history", module: "audit-log" },
-    { href: "/settings", label: "Settings", icon: "settings", module: "settings" },
+    { href: "/users", label: "User Management", icon: Users, color: "var(--brand)", module: "user-management" },
+    { href: "/audit-log", label: "Audit Log", icon: History, color: "var(--warn)", module: "audit-log" },
+    { href: "/settings", label: "Settings", icon: SettingsIcon, color: "var(--muted)", module: "settings" },
   ] },
 ];
 
@@ -87,7 +96,7 @@ export default function Sidebar({ userName, role, pending, companyName, companyL
                   title={restricted ? "Access restricted — click to see what's needed" : undefined}
                   onClick={closeMobileNav}
                 >
-                  {it.icon && <Icon name={it.icon} className="ico" size={18} />}
+                  {it.icon && <it.icon className="ico" size={18} strokeWidth={2} style={it.color ? ({ "--nav-icon-color": it.color } as React.CSSProperties) : undefined} />}
                   {it.label}
                   {restricted && <Icon name="lock" size={12} style={{ marginLeft: "auto" }} />}
                   {!restricted && it.badgeKey === "pending" && pending > 0 && <span className="nav-badge">{pending}</span>}
