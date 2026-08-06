@@ -6,6 +6,7 @@ import { getSettings, type AppSettings } from "@/lib/settings";
 import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, type ReportTable, type StatementSection } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
+import { audit } from "@/lib/audit";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
 import { buildExecutiveSummary } from "@/lib/reportSummaryText";
@@ -354,6 +355,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const band = hexToRgb(DOC_THEME.bandFill);
   const muted = hexToRgb(DOC_THEME.muted);
   const bs = table.branchStatement;
+
+  await audit(user.id, "export", "Report", `Exported ${meta.title} as PDF`);
 
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();

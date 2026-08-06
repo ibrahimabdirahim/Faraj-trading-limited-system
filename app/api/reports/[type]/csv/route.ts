@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/session";
 import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
+import { audit } from "@/lib/audit";
 
 // Quotes a CSV field only when it needs it (contains a comma, quote, or newline) — RFC 4180.
 // Also neutralizes CSV/formula injection (CWE-1236): a cell starting with =, +, -, or @ is
@@ -52,6 +53,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   if (table.totals) lines.push(toCsvRow(table.totals));
   const csv = lines.join("\r\n") + "\r\n";
 
+  await audit(user.id, "export", "Report", `Exported ${meta.title} as CSV`);
   const filename = `${meta.slug}-report-${new Date().toISOString().slice(0, 10)}.csv`;
   return new NextResponse(csv, {
     headers: {

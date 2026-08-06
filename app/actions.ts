@@ -1,7 +1,6 @@
 "use server";
 import { randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
-import { headers } from "next/headers";
 import { prisma } from "@/lib/db";
 import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
@@ -16,6 +15,7 @@ import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmati
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
 import { fmt, money, distributionNumber, companyExpenseNumber } from "@/lib/format";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
+import { audit, auditChange } from "@/lib/audit";
 import { revalidatePath } from "next/cache";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
@@ -34,45 +34,6 @@ async function requireUser() {
   }
   if (!user) redirect("/login");
   return user;
-}
-
-// IP/user-agent are pulled from request headers, not passed in by callers — every audit() call
-// site would otherwise need its own boilerplate to fetch and thread them through. x-forwarded-for
-// is checked first (this app runs behind a reverse proxy in most real deployments; its own first
-// hop is the real client), falling back to x-real-ip, then empty when neither is present (a
-// background/non-request context, if one ever calls this).
-async function requestMeta(): Promise<{ ip: string; ua: string }> {
-  const h = await headers();
-  const forwarded = h.get("x-forwarded-for");
-  const ip = (forwarded ? forwarded.split(",")[0].trim() : "") || h.get("x-real-ip") || "";
-  return { ip, ua: h.get("user-agent") ?? "" };
-}
-
-// The actor's role NAME at the time of the action, not a live relation — an audit trail should
-// reflect what was true when the action happened even if the user's role changes later.
-async function actorRole(userId: string): Promise<string> {
-  const u = await prisma.user.findUnique({ where: { id: userId }, select: { roleRef: { select: { name: true } } } });
-  return u?.roleRef?.name ?? "";
-}
-
-async function audit(userId: string, action: string, entity: string, detail: string, targetUserId?: string, branchName?: string) {
-  const [{ ip, ua }, role] = await Promise.all([requestMeta(), actorRole(userId)]);
-  await prisma.auditLog.create({ data: { userId, action, entity, detail, targetUserId, branchName, ipAddress: ip, userAgent: ua, role } });
-}
-
-// Same as audit(), but also records a structured before/after snapshot (JSON field:value
-// maps) rather than only the free-text summary — for actions where "what exactly changed" is
-// the whole point (e.g. editing a Currency Conversion). `previous: null` reads as a creation
-// (nothing existed before); both null means there's nothing meaningful to diff.
-async function auditChange(userId: string, action: string, entity: string, detail: string, previous: Record<string, unknown> | null, next: Record<string, unknown> | null) {
-  const [{ ip, ua }, role] = await Promise.all([requestMeta(), actorRole(userId)]);
-  await prisma.auditLog.create({
-    data: {
-      userId, action, entity, detail, ipAddress: ip, userAgent: ua, role,
-      previousValues: previous ? JSON.stringify(previous) : null,
-      newValues: next ? JSON.stringify(next) : null,
-    },
-  });
 }
 
 // Every hard-delete action re-verifies the ACTING user's own password before proceeding —
@@ -179,8 +140,14 @@ export async function approveReport(id: string) {
   const user = await requirePermission("daily-reports", "approve");
   const r = await prisma.dailyReport.update({ where: { id }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id }, include: { branch: true } });
   await audit(user.id, "approve", "DailyReport", `${r.branch.name}`, undefined, r.branch.name);
+  // Approval is the exact moment this report's cash starts counting toward Available Cash
+  // (getAvailableCash/getOverallCashCollected filter on status: "approved") and toward branch
+  // performance comparisons — /finance, /branches, and /monthly-branch-profit all read that.
   revalidatePath("/");
   revalidatePath("/reports-daily");
+  revalidatePath("/finance");
+  revalidatePath("/branches");
+  revalidatePath("/monthly-branch-profit");
   return { ok: true };
 }
 
@@ -190,8 +157,13 @@ export async function unlockReport(id: string) {
   const admin = await requirePermission("daily-reports", "edit");
   const r = await prisma.dailyReport.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null }, include: { branch: true } });
   await audit(admin.id, "unlock", "DailyReport", r.branch.name, undefined, r.branch.name);
+  // Mirrors approveReport — unlocking pulls the report's cash back OUT of Available Cash and
+  // branch performance comparisons just as surely as approving put it in.
   revalidatePath("/");
   revalidatePath("/reports-daily");
+  revalidatePath("/finance");
+  revalidatePath("/branches");
+  revalidatePath("/monthly-branch-profit");
   return { ok: true };
 }
 
@@ -221,9 +193,11 @@ export async function updateDailyReport(input: UpdateReportInput) {
     });
   });
   await audit(admin.id, "update", "DailyReport", existing.branch.name, undefined, existing.branch.name);
+  // getBranchMetrics (lib/metrics.ts) reads today's report cash/expense/status live for /branches.
   revalidatePath("/");
   revalidatePath("/reports-daily");
   revalidatePath("/finance");
+  revalidatePath("/branches");
   return { ok: true };
 }
 
@@ -237,6 +211,7 @@ export async function softDeleteReport(id: string) {
   revalidatePath("/");
   revalidatePath("/reports-daily");
   revalidatePath("/reports-daily/trash");
+  revalidatePath("/branches");
   return { ok: true };
 }
 
@@ -249,6 +224,7 @@ export async function restoreReport(id: string) {
   revalidatePath("/");
   revalidatePath("/reports-daily");
   revalidatePath("/reports-daily/trash");
+  revalidatePath("/branches");
   return { ok: true };
 }
 
@@ -279,7 +255,11 @@ export async function createProduct(input: ProductInput) {
   }
   const p = await prisma.product.create({ data: { name: input.name, categoryId, baseCost: input.baseCost || 0, currency: input.currency || "CDF", unit: input.unit || "Unit", barcode: input.barcode || null, status: input.status || "Active" } });
   await audit(user.id, "create", "Product", input.name);
+  // /inventory's Stock Adjustment form and /product-distribution's New Distribution form both
+  // query prisma.product.findMany directly for their product dropdowns.
   revalidatePath("/products");
+  revalidatePath("/inventory");
+  revalidatePath("/product-distribution");
   return { ok: true, id: p.id };
 }
 
@@ -308,6 +288,8 @@ export async function updateProduct(input: ProductUpdateInput) {
   });
   await audit(user.id, "update", "Product", input.name);
   revalidatePath("/products");
+  revalidatePath("/inventory");
+  revalidatePath("/product-distribution");
   return { ok: true };
 }
 
@@ -1582,6 +1564,9 @@ function revalidateDistribution() {
   revalidatePath("/inventory");
   revalidatePath("/products");
   revalidatePath("/reports-daily");
+  // getBranchMonthlyPerformance's productsDistributedQty (lib/metrics.ts) is rendered on
+  // /monthly-branch-profit, so any change to distributed quantities must reach it too.
+  revalidatePath("/monthly-branch-profit");
 }
 
 function distributionSnapshot(row: { warehouseBranchId: string; date: Date; note: string; lines: { productId: string; destinationBranchId: string; quantitySent: number }[] }) {
@@ -1914,6 +1899,9 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
     data: { branchId: input.branchId, productId: input.productId, type: "adjustment", quantity: input.quantity, fromName: "Manual Adjustment", toName: branch.name, note: input.note || "", date: new Date() },
   });
   await audit(user.id, "create", "StockMovement", `Adjustment: ${input.quantity > 0 ? "+" : ""}${input.quantity} ${product.name} at ${branch.name}${input.note ? ` — ${input.note}` : ""}`, undefined, branch.name);
+  // getWarehouseStockMaps folds "adjustment" movements into warehouse stock, which feeds the
+  // Dashboard's Warehouse Stock KPI.
+  revalidatePath("/");
   revalidatePath("/inventory");
   revalidatePath("/product-distribution");
   return { ok: true };

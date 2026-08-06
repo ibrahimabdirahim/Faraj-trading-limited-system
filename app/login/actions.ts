@@ -1,9 +1,9 @@
 "use server";
 import bcrypt from "bcryptjs";
 import { redirect } from "next/navigation";
-import { headers } from "next/headers";
 import { prisma } from "@/lib/db";
 import { createSession, isDatabaseConnectionError } from "@/lib/session";
+import { requestMeta, audit } from "@/lib/audit";
 
 const MAX_FAILED_ATTEMPTS = 10;
 
@@ -14,11 +14,11 @@ const MAX_FAILED_ATTEMPTS = 10;
 // usernames/emails purely from response timing even though the error text is identical.
 const DUMMY_HASH = "$2a$10$CwTycUXWue0Thq9StjUM0uJ8T.9jJ1v/1LQFzwGiZQhqOMkS4V.4a";
 
+// Every attempt (success/fail/reason) lands in LoginAttempt regardless of outcome — this is the
+// security/lockout telemetry table, distinct from AuditLog's "successful business actions" trail
+// (see login()'s own success branch below, which additionally calls audit()).
 async function recordAttempt(identifier: string, userId: string | null, success: boolean, reason: string) {
-  const h = await headers();
-  const forwarded = h.get("x-forwarded-for");
-  const ip = (forwarded ? forwarded.split(",")[0].trim() : "") || h.get("x-real-ip") || "";
-  const ua = h.get("user-agent") ?? "";
+  const { ip, ua } = await requestMeta();
   await prisma.loginAttempt.create({ data: { email: identifier, userId, success, reason, userAgent: ua, ipAddress: ip } });
 }
 
@@ -69,12 +69,13 @@ export async function login(identifier: string, password: string, remember: bool
     }
 
     // Authenticated. The success-bookkeeping writes (resetting the failed-attempt counter,
-    // logging the attempt, creating the session) are all independent of one another — run them
-    // concurrently so the redirect fires as soon as the slowest one finishes, not after all three
-    // in sequence.
+    // logging the attempt, recording it in the general AuditLog trail, creating the session) are
+    // all independent of one another — run them concurrently so the redirect fires as soon as the
+    // slowest one finishes, not after all four in sequence.
     await Promise.all([
       prisma.user.update({ where: { id: user.id }, data: { failedLoginAttempts: 0, lastLoginAt: new Date() } }),
       recordAttempt(identifier, user.id, true, "password_ok"),
+      audit(user.id, "login", "User", "Signed in"),
       createSession(user.id, remember),
     ]);
   } catch (err) {

@@ -5,6 +5,7 @@ import { getSettings } from "@/lib/settings";
 import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, type StatementSection } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
+import { audit } from "@/lib/audit";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
 import { buildExecutiveSummary } from "@/lib/reportSummaryText";
@@ -227,6 +228,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const brand = docColor(meta.color);
   const sec = table.supplierSection;
   const bs = table.branchStatement;
+
+  await audit(user.id, "export", "Report", `Exported ${meta.title} as Excel`);
 
   const wb = new ExcelJS.Workbook();
   wb.creator = settings.companyName;

@@ -4,6 +4,7 @@ import autoTable from "jspdf-autotable";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { DOC_THEME } from "@/lib/docTheme";
+import { audit } from "@/lib/audit";
 
 // Generic "export whatever a table is currently showing" endpoint — the counterpart to the
 // Reports module's per-report-type CSV/Excel/PDF routes (app/api/reports/[type]/*), for plain
@@ -46,6 +47,8 @@ export async function POST(req: Request) {
   if (rows.length > 20000) {
     return NextResponse.json({ error: "Too many rows to export at once (max 20,000)." }, { status: 400 });
   }
+
+  await audit(user.id, "export", "Table", `Exported "${body.title || filename}" as ${format.toUpperCase()} (${rows.length} rows)`);
 
   if (format === "csv") {
     const lines = [columns.map(csvField).join(","), ...rows.map((r) => r.map(csvField).join(","))];
