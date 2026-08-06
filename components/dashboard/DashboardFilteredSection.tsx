@@ -3,7 +3,7 @@ import { useState } from "react";
 import dynamic from "next/dynamic";
 import { Coins, DollarSign, PiggyBank, Warehouse, ClipboardList, Clock, Receipt } from "lucide-react";
 import { fmt, fmtDateInput, MASKED_AMOUNT } from "@/lib/format";
-import type { BranchComparisonRow, DateRangePreset } from "@/lib/metrics";
+import type { BranchComparisonRow, DateRangePreset, SupplierPaymentSummary } from "@/lib/metrics";
 import StatCard from "@/components/shared/SummaryCard";
 import DualCurrencyStat from "./DualCurrencyStat";
 import KpiCard, { compareLabel } from "./KpiCard";
@@ -17,7 +17,6 @@ import { ChartsRowSkeleton } from "@/components/shared/LoadingSkeletons";
 const DashboardCharts = dynamic(() => import("./DashboardCharts"), { ssr: false, loading: () => <ChartsRowSkeleton /> });
 
 type BranchRow = Omit<BranchComparisonRow, "revenueCdf" | "revenueUsd"> & { revenueCdf: number | null; revenueUsd: number | null; pctDiffVsTop: number };
-type DistributionRow = { branchId: string; branchName: string; distributedQty: number; receivedQty: number };
 type ExpenseCategoryRow = { categoryName: string; color: string | null; cdf: number; usd: number };
 
 export type DashboardFilteredData = {
@@ -30,7 +29,6 @@ export type DashboardFilteredData = {
   };
   missingReportsCount: number; missingReportsPrevious: number; missingReportsDeltaPct: number;
   pendingDistributionsCount: number; pendingDistributionsPrevious: number; pendingDistributionsDeltaPct: number;
-  distributionVsReceived: DistributionRow[];
   expenseBreakdown: { totalCdf: number | null; totalUsd: number | null; previousCdf: number | null; deltaPct: number | null; series: number[] | null; byCategory: ExpenseCategoryRow[] | null };
 };
 
@@ -52,11 +50,13 @@ const today = () => fmtDateInput(new Date());
 // comment — Available Cash is a running total, not a per-range figure).
 export default function DashboardFilteredSection({
   initialData, initialPreset, availableCash, warehouseStockTotal, lowStockCount, canViewBranchDetail,
+  supplierPaymentSummary, supplierMasked,
 }: {
   initialData: DashboardFilteredData; initialPreset: DateRangePreset;
   availableCash: { cdf: number | null; usd: number | null };
   warehouseStockTotal: number; lowStockCount: number;
   canViewBranchDetail: boolean;
+  supplierPaymentSummary: SupplierPaymentSummary | null; supplierMasked: boolean;
 }) {
   const [preset, setPreset] = useState<DateRangePreset>(initialPreset);
   const [customMode, setCustomMode] = useState<"single" | "range" | null>(null);
@@ -182,7 +182,8 @@ export default function DashboardFilteredSection({
       <DashboardCharts
         branchRows={data.branchComparison.map((r) => ({ branchId: r.id, branchName: r.name, color: r.color, revenueCdf: r.revenueCdf }))}
         financeMasked={financeMasked}
-        distributionRows={data.distributionVsReceived}
+        supplierPaymentSummary={supplierPaymentSummary}
+        supplierMasked={supplierMasked}
         expenseByCategory={data.expenseBreakdown.byCategory}
         expenseMasked={expensesMasked}
       />

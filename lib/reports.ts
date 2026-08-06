@@ -739,7 +739,17 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
     companyExpenseNumber(e.seq), fmtDate(e.date), e.category.name, e.description, e.vendorName || "—",
     e.branch?.name ?? "Head Office", e.currency, e.amount, e.paymentMethod, e.createdBy?.name ?? "—", e.status,
   ]);
-  const totals = ["Total", "", "", "", "", "", "", expenses.reduce((a, e) => a + e.amount, 0), "", "", ""];
+  // "Total" is always approved-only, regardless of which status filter is currently narrowing
+  // the visible row list — same "Total (approved)" convention paymentTable already uses, so this
+  // figure agrees with the Dashboard/Finance/Available Cash (all approved-only) instead of
+  // silently blending in draft/submitted/rejected/cancelled amounts whenever no status filter is
+  // picked. Split by currency (like purchaseTable's totalsByCurrency) rather than summed into one
+  // number — CDF and USD are never blended together anywhere else in this app.
+  const approved = expenses.filter((e) => e.status === "approved");
+  const totalsByCurrency: Record<string, number> = {};
+  for (const e of approved) totalsByCurrency[e.currency] = (totalsByCurrency[e.currency] ?? 0) + e.amount;
+  const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
+  const totals = ["Total (approved)", "", "", "", "", "", "", totalsLabel, "", "", ""];
   return {
     slug: "company-expense", title: "Expense Management Report",
     subtitle: `Head Office & company expenses — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,

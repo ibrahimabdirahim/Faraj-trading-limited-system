@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import {
   resolveDateRange, getRecentActivity, getOverallCashCollected, getAvailableCash,
   getSubmittedTodayCount, getActiveBranchCount, getLowStockProducts, getBranchMonthlyPerformance,
+  getSupplierPaymentSummary,
 } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
 import { checkPageAccess, hasPermission, canManageMonthlyProfit } from "@/lib/permissions";
@@ -26,16 +27,20 @@ export const dynamic = "force-dynamic";
 // direct children of .dash-fit — required for their flex/grid sizing to apply (see globals.css).
 async function FilteredDashboardSection({ userId }: { userId: string }) {
   const { from, to, label } = resolveDateRange("today");
-  const [data, overallCash, warehouseStockTotal, lowStockProducts, canViewBranchDetail, canViewFinance] = await Promise.all([
+  const [data, overallCash, warehouseStockTotal, lowStockProducts, canViewBranchDetail, canViewFinance, canViewSuppliers] = await Promise.all([
     getDashboardFilteredData(userId, from, to, label),
     getOverallCashCollected(),
     getWarehouseStockTotal(),
     getLowStockProducts(),
     hasPermission(userId, "branches", "view"),
     hasPermission(userId, "finance", "view"),
+    hasPermission(userId, "suppliers", "view"),
   ]);
   const availableCashRaw = await getAvailableCash(overallCash);
   const availableCash = canViewFinance ? availableCashRaw : { cdf: null, usd: null };
+  // Point-in-time, like Available Cash/Warehouse Stock above — never refetched when the
+  // Dashboard's date-range filter changes (see DashboardFilteredSection's own comment on why).
+  const supplierPaymentSummary = canViewSuppliers ? await getSupplierPaymentSummary() : null;
 
   return (
     <DashboardFilteredSection
@@ -43,6 +48,7 @@ async function FilteredDashboardSection({ userId }: { userId: string }) {
       availableCash={availableCash} warehouseStockTotal={warehouseStockTotal}
       lowStockCount={lowStockProducts.length}
       canViewBranchDetail={canViewBranchDetail}
+      supplierPaymentSummary={supplierPaymentSummary} supplierMasked={!canViewSuppliers}
     />
   );
 }

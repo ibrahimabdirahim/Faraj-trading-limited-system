@@ -1,10 +1,10 @@
 "use client";
 import BranchCashChart from "./BranchCashChart";
-import DistributionComparisonChart from "./DistributionComparisonChart";
+import SupplierPaymentSummaryWidget from "./SupplierPaymentSummaryWidget";
 import ExpenseBreakdownChart from "./ExpenseBreakdownChart";
+import type { SupplierPaymentSummary } from "@/lib/metrics";
 
 type BranchRow = { branchId: string; branchName: string; color: string; revenueCdf: number | null };
-type DistributionRow = { branchId: string; branchName: string; distributedQty: number; receivedQty: number };
 type ExpenseCategoryRow = { categoryName: string; color: string | null; cdf: number; usd: number };
 
 // One combined default export — DashboardFilteredSection dynamic-imports THIS single component
@@ -12,18 +12,20 @@ type ExpenseCategoryRow = { categoryName: string; color: string | null; cdf: num
 // recharts they depend on, land in a single chunk instead of 3 near-duplicate ones (each
 // independently bundling the full recharts dependency graph — confirmed via a production build
 // before this file existed: 3 separate dynamic imports produced 3 ~325KB chunks each containing
-// its own copy of recharts, vs. one shared chunk here).
+// its own copy of recharts, vs. one shared chunk here). SupplierPaymentSummaryWidget doesn't use
+// recharts itself (it's a plain table), but stays in this same combined bundle/slot for layout
+// consistency with its 2 siblings.
 export default function DashboardCharts({
-  branchRows, financeMasked, distributionRows, expenseByCategory, expenseMasked,
+  branchRows, financeMasked, supplierPaymentSummary, supplierMasked, expenseByCategory, expenseMasked,
 }: {
   branchRows: BranchRow[]; financeMasked: boolean;
-  distributionRows: DistributionRow[];
+  supplierPaymentSummary: SupplierPaymentSummary | null; supplierMasked: boolean;
   expenseByCategory: ExpenseCategoryRow[] | null; expenseMasked: boolean;
 }) {
   return (
     <div className="dash-fit-charts">
       <BranchCashChart rows={branchRows} masked={financeMasked} />
-      <DistributionComparisonChart rows={distributionRows} />
+      <SupplierPaymentSummaryWidget data={supplierPaymentSummary} masked={supplierMasked} />
       <ExpenseBreakdownChart byCategory={expenseByCategory} masked={expenseMasked} />
     </div>
   );

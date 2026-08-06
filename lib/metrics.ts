@@ -588,6 +588,106 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
   });
 }
 
+// The single categorization rule behind the Dashboard's Supplier Payment Summary widget AND the
+// Suppliers page's payment-status filter — defined once here so the two can never disagree
+// about which bucket a given supplier falls into (clicking a widget row opens that exact
+// supplier; the filter lets a user browse a whole bucket the same way).
+// "Paid" = no outstanding balance in either currency. "Unpaid" = has a balance and has never
+// paid anything (ever, all-time — paidCdf/paidUsd are running totals). "Partial" = everything
+// else (has an outstanding balance but has paid something toward it in the past).
+export type SupplierPaymentStatus = "paid" | "partial" | "unpaid";
+
+export function supplierPaymentStatus(s: Pick<SupplierBalance, "balanceCdf" | "balanceUsd" | "paidCdf" | "paidUsd">): SupplierPaymentStatus {
+  if (s.balanceCdf <= 0 && s.balanceUsd <= 0) return "paid";
+  if (s.paidCdf <= 0 && s.paidUsd <= 0) return "unpaid";
+  return "partial";
+}
+
+export type SupplierPaymentSummaryRow = {
+  id: string; name: string;
+  totalPurchaseCdf: number; totalPurchaseUsd: number;
+  totalPaidCdf: number; totalPaidUsd: number;
+  balanceCdf: number; balanceUsd: number;
+  status: SupplierPaymentStatus;
+  purchaseCount: number;
+  lastPurchaseAt: Date | null;
+  lastPaymentAt: Date | null;
+  // Average days between a purchase and the supplier's next approved payment on/after it —
+  // payments are never allocated to a specific invoice (see SupplierPurchase's schema comment),
+  // so this is a supplier-level approximation of "how long this supplier typically takes to pay
+  // after buying," not a per-invoice figure. Null when there's no payment to pair against any
+  // purchase yet.
+  avgPaymentDays: number | null;
+};
+
+export type SupplierPaymentSummary = {
+  totalSuppliers: number;
+  paidCount: number; partialCount: number; unpaidCount: number;
+  totalOutstandingCdf: number; totalOutstandingUsd: number;
+  totalPaidCdf: number; totalPaidUsd: number;
+  // The 5 suppliers with the largest outstanding balance, descending — not filtered to only
+  // suppliers who owe something, matching how every other "Top N" ranking in this app (e.g.
+  // TopBranchesTable) ranks the full set rather than silently returning fewer than N rows.
+  topOutstanding: SupplierPaymentSummaryRow[];
+};
+
+function averagePaymentDays(purchaseDates: Date[], paymentDates: Date[]): number | null {
+  const sortedPurchases = [...purchaseDates].sort((a, b) => a.getTime() - b.getTime());
+  const gaps: number[] = [];
+  for (const paymentDate of paymentDates) {
+    let mostRecentPurchase: Date | null = null;
+    for (const pd of sortedPurchases) {
+      if (pd.getTime() <= paymentDate.getTime()) mostRecentPurchase = pd; else break;
+    }
+    if (mostRecentPurchase) gaps.push((paymentDate.getTime() - mostRecentPurchase.getTime()) / 86_400_000);
+  }
+  return gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : null;
+}
+
+// Point-in-time supplier payment-health snapshot for the Dashboard's Supplier Payment Summary
+// widget — same "running balance, never a per-date-range figure" treatment as Available
+// Cash/Warehouse Stock (see DashboardFilteredSection's comment), so it's fetched once per page
+// load, not refetched when the Dashboard's date-range filter changes. Queries purchases/payments
+// directly (rather than delegating to getSuppliersWithBalances) since the widget needs the raw
+// per-purchase/per-payment dates for purchaseCount/lastPaymentAt/avgPaymentDays, not just the
+// aggregated balance that function returns.
+export async function getSupplierPaymentSummary(): Promise<SupplierPaymentSummary> {
+  const suppliers = await prisma.supplier.findMany({ include: { purchases: true, payments: true } });
+
+  const rows: SupplierPaymentSummaryRow[] = suppliers.map((s) => {
+    const purchased = sumByCurrency(s.purchases);
+    const approvedPayments = s.payments.filter((p) => p.status === "approved");
+    const paid = sumPayments(approvedPayments);
+    const balanceCdf = purchased.cdf - paid.cdf, balanceUsd = purchased.usd - paid.usd;
+    return {
+      id: s.id, name: s.name,
+      totalPurchaseCdf: purchased.cdf, totalPurchaseUsd: purchased.usd,
+      totalPaidCdf: paid.cdf, totalPaidUsd: paid.usd,
+      balanceCdf, balanceUsd,
+      status: supplierPaymentStatus({ balanceCdf, balanceUsd, paidCdf: paid.cdf, paidUsd: paid.usd }),
+      purchaseCount: s.purchases.length,
+      lastPurchaseAt: s.purchases.reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null),
+      lastPaymentAt: approvedPayments.reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null),
+      avgPaymentDays: averagePaymentDays(s.purchases.map((p) => p.date), approvedPayments.map((p) => p.date)),
+    };
+  });
+
+  let paidCount = 0, partialCount = 0, unpaidCount = 0, totalOutstandingCdf = 0, totalOutstandingUsd = 0, totalPaidCdf = 0, totalPaidUsd = 0;
+  for (const r of rows) {
+    if (r.status === "paid") paidCount++;
+    else if (r.status === "partial") partialCount++;
+    else unpaidCount++;
+    if (r.balanceCdf > 0) totalOutstandingCdf += r.balanceCdf;
+    if (r.balanceUsd > 0) totalOutstandingUsd += r.balanceUsd;
+    totalPaidCdf += r.totalPaidCdf;
+    totalPaidUsd += r.totalPaidUsd;
+  }
+
+  const topOutstanding = [...rows].sort((a, b) => (b.balanceCdf - a.balanceCdf) || (b.balanceUsd - a.balanceUsd)).slice(0, 5);
+
+  return { totalSuppliers: rows.length, paidCount, partialCount, unpaidCount, totalOutstandingCdf, totalOutstandingUsd, totalPaidCdf, totalPaidUsd, topOutstanding };
+}
+
 // Lightweight sibling of getSuppliersWithBalances for callers that only need to know WHICH
 // suppliers currently have an outstanding balance (e.g. the Purchases list's overdue badge) —
 // aggregates in the database instead of loading every purchase/payment row into memory, so it

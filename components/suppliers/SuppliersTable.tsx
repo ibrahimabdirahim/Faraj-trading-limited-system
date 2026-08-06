@@ -11,25 +11,32 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import AddSupplierForm from "./AddSupplierForm";
 import SupplierRowActions from "./SupplierRowActions";
-import type { SupplierBalance } from "@/lib/metrics";
+import { supplierPaymentStatus, type SupplierBalance, type SupplierPaymentStatus } from "@/lib/metrics";
 
-const FILTER_DEFAULTS = { q: "", status: "all" };
+const FILTER_DEFAULTS = { q: "", status: "all", paymentStatus: "all" };
 // Module-level, not inline — useSortableRows depends on this staying stable across renders.
 const SORTERS = { name: (s: SupplierBalance) => s.name, balance: (s: SupplierBalance) => s.balanceCdf };
+// Same tone vocabulary the Dashboard's Supplier Overview chart uses for its slice colors
+// (approved=--good, pending=--warn, blocked=--crit) — clicking a slice links here with a
+// matching paymentStatus, so the badge a supplier gets in this table is the same color as the
+// slice it came from.
+const PAYMENT_TONE: Record<SupplierPaymentStatus, "approved" | "pending" | "blocked"> = { paid: "approved", partial: "pending", unpaid: "blocked" };
+const PAYMENT_LABEL: Record<SupplierPaymentStatus, string> = { paid: "Paid", partial: "Partially Paid", unpaid: "Unpaid" };
 
 export default function SuppliersTable({ suppliers, canCreate, canEdit, canDelete, canExport }: { suppliers: SupplierBalance[]; canCreate: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean }) {
-  const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
+  const [{ q, status, paymentStatus }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => suppliers.filter((s) => {
     if (q && !`${s.name} ${s.company} ${s.contactPerson}`.toLowerCase().includes(q.toLowerCase())) return false;
     if (status !== "all" && s.status !== status) return false;
+    if (paymentStatus !== "all" && supplierPaymentStatus(s) !== paymentStatus) return false;
     return true;
-  }), [suppliers, q, status]);
+  }), [suppliers, q, status, paymentStatus]);
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<SupplierBalance, "name" | "balance">(filtered, SORTERS);
 
-  const exportColumns = ["Supplier", "Company", "Contact", "Phone", "Status", "Outstanding CDF", "Outstanding USD", "Last Purchase"];
-  const exportRows = sorted.map((s) => [s.name, s.company || "—", s.contactPerson || "—", s.phone || "—", s.status, s.balanceCdf, s.balanceUsd, s.lastPurchaseAt ? fmtDate(s.lastPurchaseAt) : "—"]);
+  const exportColumns = ["Supplier", "Company", "Contact", "Phone", "Status", "Payment Status", "Outstanding CDF", "Outstanding USD", "Last Purchase"];
+  const exportRows = sorted.map((s) => [s.name, s.company || "—", s.contactPerson || "—", s.phone || "—", s.status, PAYMENT_LABEL[supplierPaymentStatus(s)], s.balanceCdf, s.balanceUsd, s.lastPurchaseAt ? fmtDate(s.lastPurchaseAt) : "—"]);
 
   return (
     <>
@@ -42,6 +49,10 @@ export default function SuppliersTable({ suppliers, canCreate, canEdit, canDelet
           <div className="fg" style={{ minWidth: 140 }}>
             <label className="field-label">Status</label>
             <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "Active", label: "Active" }, { value: "Inactive", label: "Inactive" }]} />
+          </div>
+          <div className="fg" style={{ minWidth: 160 }}>
+            <label className="field-label">Payment Status</label>
+            <EntityFilter value={paymentStatus} onChange={(v) => setFilter("paymentStatus", v)} allLabel="Any payment status" options={[{ value: "paid", label: "Paid" }, { value: "partial", label: "Partially Paid" }, { value: "unpaid", label: "Unpaid" }]} />
           </div>
           {canExport && sorted.length > 0 && <ExportToolbar filename="suppliers" title="Suppliers" columns={exportColumns} rows={exportRows} />}
         </div>
@@ -59,23 +70,27 @@ export default function SuppliersTable({ suppliers, canCreate, canEdit, canDelet
           <table>
             <thead><tr>
               <SortableHeader label="Supplier" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Company</th><th>Contact</th><th>Phone</th><th>Status</th>
+              <th>Company</th><th>Contact</th><th>Phone</th><th>Status</th><th>Payment</th>
               <SortableHeader label="Outstanding Balance" sortKey="balance" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Last Purchase</th><th></th>
             </tr></thead>
             <tbody>
-              {sorted.map((s) => (
+              {sorted.map((s) => {
+                const payment = supplierPaymentStatus(s);
+                return (
                 <tr key={s.id}>
                   <td className="t-name">{s.name}</td>
                   <td className="t-sub">{s.company || "—"}</td>
                   <td className="t-sub">{s.contactPerson || "—"}</td>
                   <td className="t-sub">{s.phone || "—"}</td>
                   <td><StatusBadge status={s.status} tone={s.status === "Active" ? "approved" : "missing"} /></td>
+                  <td><StatusBadge status={payment} tone={PAYMENT_TONE[payment]} label={PAYMENT_LABEL[payment]} /></td>
                   <td className="num">{fmt(s.balanceCdf)} FC{s.balanceUsd ? ` · $${fmt(s.balanceUsd)}` : ""}</td>
                   <td className="num">{s.lastPurchaseAt ? fmtDate(s.lastPurchaseAt) : "—"}</td>
                   <td><SupplierRowActions supplier={s} canEdit={canEdit} canDelete={canDelete} /></td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

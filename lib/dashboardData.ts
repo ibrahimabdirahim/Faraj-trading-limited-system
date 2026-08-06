@@ -5,7 +5,7 @@ import {
   getBranchComparison, getCashCollectedInRange, getCashCollectedSeries, getMissingReportsSummary,
   withPctDiffVsTop, maskRevenue, previousPeriod,
 } from "./metrics";
-import { getDistributions, getDistributionVsReceivedByBranch } from "./distribution";
+import { getDistributions } from "./distribution";
 import { getCompanyExpenseBreakdown, getCompanyExpenseSeries } from "./expenses";
 import { hasPermission } from "./permissions";
 
@@ -22,7 +22,7 @@ export async function getDashboardFilteredData(userId: string, from: Date, to: D
     branchRows, cashCollected, cashCollectedPrev, cashCollectedSeries,
     missing, missingPrev,
     pendingDistributions, pendingDistributionsPrev,
-    distributionVsReceived, expenseBreakdown, expenseBreakdownPrev, expenseSeries,
+    expenseBreakdown, expenseBreakdownPrev, expenseSeries,
     canViewFinance, canViewExpenses,
   ] = await Promise.all([
     getBranchComparison(from, to),
@@ -33,7 +33,6 @@ export async function getDashboardFilteredData(userId: string, from: Date, to: D
     getMissingReportsSummary(prev.from, prev.to),
     getDistributions({ status: "approved", from, to }),
     getDistributions({ status: "approved", from: prev.from, to: prev.to }),
-    getDistributionVsReceivedByBranch(from, to),
     getCompanyExpenseBreakdown(from, to),
     getCompanyExpenseBreakdown(prev.from, prev.to),
     getCompanyExpenseSeries(),
@@ -61,7 +60,6 @@ export async function getDashboardFilteredData(userId: string, from: Date, to: D
     pendingDistributionsCount: pendingDistributions.length,
     pendingDistributionsPrevious: pendingDistributionsPrev.length,
     pendingDistributionsDeltaPct: deltaPct(pendingDistributions.length, pendingDistributionsPrev.length),
-    distributionVsReceived,
     expenseBreakdown: canViewExpenses
       ? { totalCdf: expenseBreakdown.totalCdf, totalUsd: expenseBreakdown.totalUsd, previousCdf: expenseBreakdownPrev.totalCdf, deltaPct: deltaPct(expenseBreakdown.totalCdf, expenseBreakdownPrev.totalCdf), series: expenseSeries, byCategory: expenseBreakdown.byCategory }
       : { totalCdf: null, totalUsd: null, previousCdf: null, deltaPct: null, series: null, byCategory: null },
