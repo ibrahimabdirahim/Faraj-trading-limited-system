@@ -816,30 +816,32 @@ export const getOpeningCashBalance = cache(async (): Promise<OpeningBalance | nu
   };
 });
 
-export type ConversionType = "CDF_TO_USD" | "USD_TO_CDF";
+// Currency Exchange only ever runs one direction — Available CDF Cash is always the source,
+// Available USD Cash always the destination, matching how the business actually exchanges money
+// (physically taking CDF to a bureau de change and coming back with USD). A single-value literal
+// rather than a plain string so any leftover "USD_TO_CDF" comparison elsewhere would fail to
+// type-check instead of silently compiling.
+export type ConversionType = "CDF_TO_USD";
 
-// Gross amount RECEIVED via recorded conversions, per destination currency — optionally scoped
-// to a date range. This is purely informational (used by report summaries to show "how much
-// was converted this period") and is deliberately NOT the figure that feeds Available Cash —
-// see getCurrencyConversionCashImpact below for that. A conversion only counts once it's been
-// approved (see approveCurrencyConversion in app/actions.ts) — a pending conversion sits in the
-// History table but does not yet affect anything, same convention as DailyReport/SupplierPayment.
-export async function getCurrencyConversionsTotal(from?: Date, to?: Date): Promise<{ cdf: number; usd: number }> {
+// Gross USD received via recorded conversions — optionally scoped to a date range. Purely
+// informational (used by report summaries to show "how much was converted this period") and is
+// deliberately NOT the figure that feeds Available Cash — see getCurrencyConversionCashImpact
+// below for that. A conversion only counts once it's been approved (see
+// approveCurrencyConversion in app/actions.ts) — a pending conversion sits in the History table
+// but does not yet affect anything, same convention as DailyReport/SupplierPayment.
+export async function getCurrencyConversionsTotal(from?: Date, to?: Date): Promise<{ usd: number }> {
   const dateWhere = from && to ? { date: { gte: from, lt: to } } : {};
-  const [cdfAgg, usdAgg] = await Promise.all([
-    prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "USD_TO_CDF", status: "approved", deletedAt: null }, _sum: { convertedAmount: true } }),
-    prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "CDF_TO_USD", status: "approved", deletedAt: null }, _sum: { convertedAmount: true } }),
-  ]);
-  return { cdf: cdfAgg._sum.convertedAmount ?? 0, usd: usdAgg._sum.convertedAmount ?? 0 };
+  const agg = await prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "CDF_TO_USD", status: "approved", deletedAt: null }, _sum: { convertedAmount: true } });
+  return { usd: agg._sum.convertedAmount ?? 0 };
 }
 
 // The NET effect every approved conversion has on Available Cash — a real currency exchange:
-// the entered amount leaves the source currency and the converted amount arrives in the
-// destination currency, exactly like handing CDF to a bureau de change and walking out with
-// USD. All-time only (Available Cash is never scoped to a date range). A pending conversion
-// contributes nothing to either side until approved; deleting/unapproving an approved one
-// reverses cleanly since this is recomputed live from whatever rows are currently approved and
-// not soft-deleted — no separate "reversal" bookkeeping needed.
+// the entered CDF amount leaves Available CDF Cash and the converted amount arrives in Available
+// USD Cash, exactly like handing CDF to a bureau de change and walking out with USD. All-time
+// only (Available Cash is never scoped to a date range). A pending conversion contributes
+// nothing to either side until approved; deleting/unapproving an approved one reverses cleanly
+// since this is recomputed live from whatever rows are currently approved and not soft-deleted —
+// no separate "reversal" bookkeeping needed.
 //
 // Optionally scoped to a date range (used by the Daily Report's Executive Summary to show
 // "Currency Conversions" for just that one day) — with no range, this is the all-time figure
@@ -847,17 +849,10 @@ export async function getCurrencyConversionsTotal(from?: Date, to?: Date): Promi
 // date-scoped call here is always company-wide, never per-branch.
 export async function getCurrencyConversionCashImpact(from?: Date, to?: Date): Promise<{ cdf: number; usd: number }> {
   const dateWhere = from && to ? { date: { gte: from, lt: to } } : {};
-  const [cdfToUsd, usdToCdf] = await Promise.all([
-    prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "CDF_TO_USD", status: "approved", deletedAt: null }, _sum: { amount: true, convertedAmount: true } }),
-    prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "USD_TO_CDF", status: "approved", deletedAt: null }, _sum: { amount: true, convertedAmount: true } }),
-  ]);
-  const cdfSpentOnUsd = cdfToUsd._sum.amount ?? 0;
-  const usdReceivedFromCdf = cdfToUsd._sum.convertedAmount ?? 0;
-  const usdSpentOnCdf = usdToCdf._sum.amount ?? 0;
-  const cdfReceivedFromUsd = usdToCdf._sum.convertedAmount ?? 0;
+  const agg = await prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "CDF_TO_USD", status: "approved", deletedAt: null }, _sum: { amount: true, convertedAmount: true } });
   return {
-    cdf: cdfReceivedFromUsd - cdfSpentOnUsd,
-    usd: usdReceivedFromCdf - usdSpentOnCdf,
+    cdf: -(agg._sum.amount ?? 0),
+    usd: agg._sum.convertedAmount ?? 0,
   };
 }
 

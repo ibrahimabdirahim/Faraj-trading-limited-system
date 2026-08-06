@@ -181,7 +181,6 @@ export default function ReportDocument({ table, settings, meta, userName, viewer
     ["Total Expenses", summaryPair(s.totalExpensesCdf, s.totalExpensesUsd)],
     ["Total Supplier Payments", summaryPair(s.totalSupplierPaymentsCdf, s.totalSupplierPaymentsUsd)],
     ["Converted CDF → USD", s.totalConvertedToUsd ? `$${fmt(s.totalConvertedToUsd, 2)}` : "—"],
-    ["Converted USD → CDF", s.totalConvertedToCdf ? `${fmt(Math.round(s.totalConvertedToCdf))} CDF` : "—"],
     ["Net Cash Position", summaryPair(s.netCashPositionCdf, s.netCashPositionUsd)],
     ["Transactions", String(s.transactionCount)],
     ["Branches Included", String(s.branchCount)],

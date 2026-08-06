@@ -1188,41 +1188,39 @@ export async function updateOpeningCashBalance(input: OpeningCashBalanceInput & 
 
 // ============================================================================
 // CURRENCY CONVERSION — a manual record of a physical currency exchange done outside the
-// system, in either direction (CDF→USD or USD→CDF). Never automatic, never a percentage of
-// "remaining" balance — the user decides the exact amount converted. Once approved, a
-// conversion deducts the entered amount from the source currency and adds the converted amount
-// to the destination currency in Available Cash — exactly like a real currency exchange (see
-// getCurrencyConversionCashImpact/getAvailableCash in lib/metrics.ts). Pending (not yet
-// approved) conversions affect neither currency. Editing is allowed while pending (to correct a
-// typo after the fact) but every edit is fully audited — see updateCurrencyConversion — with
-// the complete before/after snapshot, not just a summary line.
+// system. Faraj Trading Limited only ever exchanges CDF → USD (Available CDF Cash is always the
+// source, Available USD Cash always the destination) — there is no reverse direction anywhere
+// in this module. Never automatic, never a percentage of "remaining" balance — the user decides
+// the exact amount converted. Once approved, a conversion deducts the entered amount from
+// Available CDF Cash and adds the converted amount to Available USD Cash — exactly like a real
+// currency exchange (see getCurrencyConversionCashImpact/getAvailableCash in lib/metrics.ts).
+// Pending (not yet approved) conversions affect neither currency. Editing is allowed while
+// pending (to correct a typo after the fact) but every edit is fully audited — see
+// updateCurrencyConversion — with the complete before/after snapshot, not just a summary line.
 // ============================================================================
 
-export type CurrencyConversionInput = { date: string; type: ConversionType; amount: number; exchangeRate: number; convertedAmount: number; notes: string };
+export type CurrencyConversionInput = { date: string; amount: number; exchangeRate: number; convertedAmount: number; notes: string };
 
 const CONVERSION_RATE_TOLERANCE = 0.10; // 10% — generous enough for real bureau-de-change fees/rounding
-
-function directionLabel(type: ConversionType): string {
-  return type === "CDF_TO_USD" ? "CDF → USD" : "USD → CDF";
-}
+const CONVERSION_TYPE: ConversionType = "CDF_TO_USD";
 
 // Rejects two distinct kinds of bad data: amounts that aren't positive numbers, and an
 // amount/rate/convertedAmount combination that's mathematically inconsistent (e.g. a stray
-// digit on one field) — checked against the expected converted amount for this direction,
+// digit on one field) — checked against the expected converted amount (CDF ÷ rate = USD),
 // within a tolerance that still allows for real exchange fees.
-function validateConversionAmounts(type: ConversionType, amount: number, exchangeRate: number, convertedAmount: number): string | null {
+function validateConversionAmounts(amount: number, exchangeRate: number, convertedAmount: number): string | null {
   if (!Number.isFinite(amount) || amount <= 0) return "Enter the amount to convert.";
   if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) return "Enter the exchange rate used.";
   if (!Number.isFinite(convertedAmount) || convertedAmount <= 0) return "Enter the converted amount.";
-  const expected = type === "CDF_TO_USD" ? amount / exchangeRate : amount * exchangeRate;
+  const expected = amount / exchangeRate;
   if (Math.abs(convertedAmount - expected) / expected > CONVERSION_RATE_TOLERANCE) {
     return `This doesn't add up — converting ${fmt(amount)} at that rate should give about ${fmt(expected, 2)}, not ${fmt(convertedAmount, 2)}. Double-check the figures.`;
   }
   return null;
 }
 
-function conversionSnapshot(row: { date: Date; type: string; amount: number; exchangeRate: number; convertedAmount: number; notes: string }) {
-  return { date: row.date.toISOString().slice(0, 10), type: row.type, amount: row.amount, exchangeRate: row.exchangeRate, convertedAmount: row.convertedAmount, notes: row.notes };
+function conversionSnapshot(row: { date: Date; amount: number; exchangeRate: number; convertedAmount: number; notes: string }) {
+  return { date: row.date.toISOString().slice(0, 10), type: CONVERSION_TYPE, amount: row.amount, exchangeRate: row.exchangeRate, convertedAmount: row.convertedAmount, notes: row.notes };
 }
 
 export async function createCurrencyConversion(input: CurrencyConversionInput) {
@@ -1231,25 +1229,24 @@ export async function createCurrencyConversion(input: CurrencyConversionInput) {
   const amount = Number(input.amount);
   const exchangeRate = Number(input.exchangeRate);
   const convertedAmount = Number(input.convertedAmount);
-  const amountError = validateConversionAmounts(input.type, amount, exchangeRate, convertedAmount);
+  const amountError = validateConversionAmounts(amount, exchangeRate, convertedAmount);
   if (amountError) return { ok: false, error: amountError };
   if (!input.date) return { ok: false, error: "Conversion date is required." };
   const date = new Date(input.date + "T00:00:00");
 
-  // Duplicate guard — the same date + direction + amounts + rate almost certainly means the
-  // same physical exchange was submitted twice (e.g. a double-click), not two genuinely
-  // separate conversions.
-  const existing = await prisma.currencyConversion.findFirst({ where: { date, type: input.type, amount, convertedAmount, exchangeRate, deletedAt: null } });
+  // Duplicate guard — the same date + amounts + rate almost certainly means the same physical
+  // exchange was submitted twice (e.g. a double-click), not two genuinely separate conversions.
+  const existing = await prisma.currencyConversion.findFirst({ where: { date, type: CONVERSION_TYPE, amount, convertedAmount, exchangeRate, deletedAt: null } });
   if (existing) return { ok: false, error: "An identical conversion for this date already exists — this looks like a duplicate entry." };
 
   const notes = input.notes || "";
   const row = await prisma.currencyConversion.create({
-    data: { date, type: input.type, amount, exchangeRate, convertedAmount, notes, createdById: user.id, status: "pending" },
+    data: { date, type: CONVERSION_TYPE, amount, exchangeRate, convertedAmount, notes, createdById: user.id, status: "pending" },
   });
   await auditChange(
     user.id, "create", "CurrencyConversion",
-    `${directionLabel(input.type)}: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate} (pending approval)`,
-    null, conversionSnapshot({ date, type: input.type, amount, exchangeRate, convertedAmount, notes }),
+    `CDF → USD: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate} (pending approval)`,
+    null, conversionSnapshot({ date, amount, exchangeRate, convertedAmount, notes }),
   );
   revalidatePath("/finance");
   revalidatePath("/");
@@ -1265,26 +1262,26 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
   const amount = Number(input.amount);
   const exchangeRate = Number(input.exchangeRate);
   const convertedAmount = Number(input.convertedAmount);
-  const amountError = validateConversionAmounts(input.type, amount, exchangeRate, convertedAmount);
+  const amountError = validateConversionAmounts(amount, exchangeRate, convertedAmount);
   if (amountError) return { ok: false, error: amountError };
   if (!input.date) return { ok: false, error: "Conversion date is required." };
   const date = new Date(input.date + "T00:00:00");
 
   // Same duplicate guard as create, excluding this record itself — editing one conversion to
   // exactly match another existing one would otherwise silently create an indistinguishable pair.
-  const duplicate = await prisma.currencyConversion.findFirst({ where: { date, type: input.type, amount, convertedAmount, exchangeRate, deletedAt: null, NOT: { id: input.id } } });
-  if (duplicate) return { ok: false, error: "Another conversion already has these exact date/direction/amounts — this would be a duplicate." };
+  const duplicate = await prisma.currencyConversion.findFirst({ where: { date, type: CONVERSION_TYPE, amount, convertedAmount, exchangeRate, deletedAt: null, NOT: { id: input.id } } });
+  if (duplicate) return { ok: false, error: "Another conversion already has these exact date/amounts — this would be a duplicate." };
 
   const notes = input.notes || "";
   await prisma.currencyConversion.update({
     where: { id: input.id },
-    data: { date, type: input.type, amount, exchangeRate, convertedAmount, notes, updatedById: user.id, updatedAt: new Date() },
+    data: { date, type: CONVERSION_TYPE, amount, exchangeRate, convertedAmount, notes, updatedById: user.id, updatedAt: new Date() },
   });
   await auditChange(
     user.id, "update", "CurrencyConversion",
-    `${directionLabel(input.type)}: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate}`,
+    `CDF → USD: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate}`,
     conversionSnapshot(existing),
-    conversionSnapshot({ date, type: input.type, amount, exchangeRate, convertedAmount, notes }),
+    conversionSnapshot({ date, amount, exchangeRate, convertedAmount, notes }),
   );
   revalidatePath("/finance");
   revalidatePath("/");
@@ -1309,18 +1306,16 @@ export async function deleteCurrencyConversion(id: string, reason?: string) {
     where: { id },
     data: { deletedAt: new Date(), deletedById: user.id, deletionReason },
   });
-  const sourceCurrency = existing.type === "CDF_TO_USD" ? "CDF" : "USD";
-  const destinationCurrency = existing.type === "CDF_TO_USD" ? "USD" : "CDF";
   // A pending (never-approved) conversion never touched Available Cash in the first place —
   // the detail message should say so rather than implying money that was never moved is being
   // "restored."
   const impactNote = existing.status === "approved"
-    ? `${fmt(existing.amount, 2)} ${sourceCurrency} restored, ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} removed from Available Cash`
+    ? `${fmt(existing.amount, 2)} CDF restored, ${fmt(existing.convertedAmount, 2)} USD removed from Available Cash`
     : `was still pending approval — no impact on Available Cash`;
   await auditChange(
     user.id, "delete", "CurrencyConversion",
     `Deleted conversion ${id} — ${impactNote}${deletionReason ? ` · Reason: ${deletionReason}` : ""}`,
-    { ...conversionSnapshot(existing), recordId: id, amountRestored: existing.status === "approved" ? existing.amount : 0, currencyRestored: sourceCurrency, amountRemoved: existing.status === "approved" ? existing.convertedAmount : 0, currencyRemoved: destinationCurrency, deletionReason },
+    { ...conversionSnapshot(existing), recordId: id, amountRestored: existing.status === "approved" ? existing.amount : 0, currencyRestored: "CDF", amountRemoved: existing.status === "approved" ? existing.convertedAmount : 0, currencyRemoved: "USD", deletionReason },
     null,
   );
   revalidatePath("/finance");
@@ -1331,23 +1326,20 @@ export async function deleteCurrencyConversion(id: string, reason?: string) {
 // Gated by "finance:approve" — a hard business rule ROLE_DEFAULTS only grants to admin-tier
 // roles by default (see lib/permissionTypes.ts), same slot Daily Reports/Supplier Payments use
 // on their own modules. Approving locks the record (edits/deletes require unapproving first)
-// and is the moment it starts affecting Available Cash — deducting its entered amount from the
-// source currency and adding the converted amount to the destination currency, exactly like a
-// real currency exchange. See getCurrencyConversionCashImpact in lib/metrics.ts.
+// and is the moment it starts affecting Available Cash — deducting its entered amount from
+// Available CDF Cash and adding the converted amount to Available USD Cash, exactly like a real
+// currency exchange. See getCurrencyConversionCashImpact in lib/metrics.ts.
 export async function approveCurrencyConversion(id: string) {
   const user = await requirePermission("finance", "approve");
   const existing = await prisma.currencyConversion.findFirst({ where: { id, deletedAt: null } });
   if (!existing) return { ok: false, error: "Conversion record not found." };
   if (existing.status === "approved") return { ok: false, error: "This conversion is already approved." };
 
-  const sourceCurrency = existing.type === "CDF_TO_USD" ? "CDF" : "USD";
-  const destinationCurrency = existing.type === "CDF_TO_USD" ? "USD" : "CDF";
-
   // Same negative-balance guard already applied to Company Expense/Supplier Payment approval —
-  // converting more of the source currency than is actually available would otherwise drive
-  // that currency's Available Cash negative with no block at all. The check + status flip run
-  // inside the same advisory-locked critical section as Supplier Payment/Company Expense
-  // approval (lib/txRetry.ts) so concurrent approvals can't jointly overdraw.
+  // exchanging more CDF than is actually available would otherwise drive Available CDF Cash
+  // negative with no block at all. The check + status flip run inside the same advisory-locked
+  // critical section as Supplier Payment/Company Expense approval (lib/txRetry.ts) so concurrent
+  // approvals can't jointly overdraw.
   try {
     await withAdvisoryLock(LOCK.AVAILABLE_CASH, "global", async (tx) => {
       const current = await tx.currencyConversion.findFirst({ where: { id, deletedAt: null } });
@@ -1355,9 +1347,8 @@ export async function approveCurrencyConversion(id: string) {
       if (current.status === "approved") throw new RejectedError("This conversion is already approved.");
 
       const before = await getAvailableCash(await getOverallCashCollected());
-      const beforeInSource = sourceCurrency === "USD" ? before.usd : before.cdf;
-      if (current.amount > beforeInSource) {
-        throw new RejectedError(`This exceeds Available Cash — ${money(beforeInSource, sourceCurrency)} available, ${money(current.amount, sourceCurrency)} requested.`);
+      if (current.amount > before.cdf) {
+        throw new RejectedError(`This exceeds Available CDF Cash — ${money(before.cdf, "CDF")} available, ${money(current.amount, "CDF")} requested.`);
       }
 
       const claim = await tx.currencyConversion.updateMany({ where: { id, status: { not: "approved" } }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
@@ -1369,7 +1360,7 @@ export async function approveCurrencyConversion(id: string) {
     return { ok: false, error: "Something went wrong. Please try again." };
   }
 
-  await audit(user.id, "approve", "CurrencyConversion", `${directionLabel(existing.type as ConversionType)}: ${fmt(existing.amount, 2)} ${sourceCurrency} deducted, ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} added to Available Cash`);
+  await audit(user.id, "approve", "CurrencyConversion", `CDF → USD: ${fmt(existing.amount, 2)} CDF deducted, ${fmt(existing.convertedAmount, 2)} USD added to Available Cash`);
   revalidatePath("/finance");
   revalidatePath("/");
   return { ok: true };
@@ -1378,8 +1369,7 @@ export async function approveCurrencyConversion(id: string) {
 // Reverses approveCurrencyConversion — gated by "finance:edit" (not "finance:approve"), same
 // asymmetry as Supplier Payments' unapprove: reopening a record for correction is a lower bar
 // than approving one in the first place. Immediately reverses both sides of the conversion's
-// effect on Available Cash (source-currency deduction and destination-currency addition) until
-// it's re-approved.
+// effect on Available Cash (CDF restored, USD removed) until it's re-approved.
 export async function unapproveCurrencyConversion(id: string) {
   const user = await requirePermission("finance", "edit");
   const existing = await prisma.currencyConversion.findFirst({ where: { id, deletedAt: null } });
@@ -1390,9 +1380,7 @@ export async function unapproveCurrencyConversion(id: string) {
     where: { id },
     data: { status: "pending", locked: false, approvedAt: null, approvedById: null },
   });
-  const sourceCurrency = existing.type === "CDF_TO_USD" ? "CDF" : "USD";
-  const destinationCurrency = existing.type === "CDF_TO_USD" ? "USD" : "CDF";
-  await audit(user.id, "unapprove", "CurrencyConversion", `${directionLabel(existing.type as ConversionType)}: ${fmt(existing.amount, 2)} ${sourceCurrency} restored, ${fmt(existing.convertedAmount, 2)} ${destinationCurrency} removed pending re-approval`);
+  await audit(user.id, "unapprove", "CurrencyConversion", `CDF → USD: ${fmt(existing.amount, 2)} CDF restored, ${fmt(existing.convertedAmount, 2)} USD removed pending re-approval`);
   revalidatePath("/finance");
   revalidatePath("/");
   return { ok: true };

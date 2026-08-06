@@ -710,18 +710,23 @@ model OpeningCashBalance {
   updatedAt     DateTime @updatedAt
 }
 
-// Manual record of a physical currency exchange done outside the system, in either direction
-// (CDF->USD or USD->CDF) — the user decides the exact amount converted; this is never
-// automatic. Once approved, it deducts the entered amount from the source currency and adds
-// the converted amount to the destination currency in Available Cash, exactly like a real
-// currency exchange. See getCurrencyConversionCashImpact/getAvailableCash in lib/metrics.ts.
+// Manual record of a physical currency exchange done outside the system — always CDF -> USD
+// (Available CDF Cash is always the source, Available USD Cash always the destination; Faraj
+// Trading Limited has no reverse exchange) — the user decides the exact amount converted; this
+// is never automatic. Once approved, it deducts the entered amount from Available CDF Cash and
+// adds the converted amount to Available USD Cash, exactly like a real currency exchange. See
+// getCurrencyConversionCashImpact/getAvailableCash in lib/metrics.ts.
+//
+// `type` is kept as a String column (always "CDF_TO_USD" in application code — see
+// ConversionType in lib/metrics.ts) rather than dropped, to avoid an unnecessary schema
+// migration for what is a pure application-logic restriction, not a data-shape change.
 model CurrencyConversion {
   id              String    @id @default(cuid())
   date            DateTime
-  type            String // "CDF_TO_USD" | "USD_TO_CDF" — which currency is the source, which is the destination
-  amount          Float // source amount, in the source currency implied by type
-  exchangeRate    Float // always CDF per 1 USD, regardless of direction
-  convertedAmount Float // destination amount, in the destination currency implied by type
+  type            String // always "CDF_TO_USD" — see ConversionType in lib/metrics.ts
+  amount          Float // CDF amount deducted from Available CDF Cash
+  exchangeRate    Float // CDF per 1 USD
+  convertedAmount Float // USD amount credited to Available USD Cash
   notes           String    @default("")
   createdById     String?
   createdBy       User?     @relation("ConversionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)

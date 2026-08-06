@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getBranchMonthlyPerformance, startOfToday, dayStart, addDays, type ConversionType, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getBranchMonthlyPerformance, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { fmt, fmtDate, money, reportNumber, companyExpenseNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
@@ -104,7 +104,7 @@ export type ReportSummary = {
   totalAvailableCashCdf: number; totalAvailableCashUsd: number;
   totalExpensesCdf: number; totalExpensesUsd: number;
   totalSupplierPaymentsCdf: number; totalSupplierPaymentsUsd: number;
-  totalConvertedToCdf: number; totalConvertedToUsd: number; // manual currency conversions (see CurrencyConversion)
+  totalConvertedToUsd: number; // manual CDF → USD currency conversions (see CurrencyConversion) — the only direction the module supports
   netCashPositionCdf: number; netCashPositionUsd: number;
   transactionCount: number; branchCount: number;
   // Report submission counts across this report's own date range — optional because they're
@@ -266,7 +266,7 @@ async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSu
     totalAvailableCashCdf: availableCash.cdf, totalAvailableCashUsd: availableCash.usd,
     totalExpensesCdf: expCdf, totalExpensesUsd: expUsd,
     totalSupplierPaymentsCdf: paymentsCdf, totalSupplierPaymentsUsd: paymentsUsd,
-    totalConvertedToCdf: conversions.cdf, totalConvertedToUsd: conversions.usd,
+    totalConvertedToUsd: conversions.usd,
     netCashPositionCdf: revenueCdf - expCdf - paymentsCdf, netCashPositionUsd: revenueUsd - expUsd - paymentsUsd,
     transactionCount, branchCount: branchIds.size,
   };
@@ -820,10 +820,6 @@ function shortRef(prefix: string, id: string): string {
   return `${prefix}-${id.slice(-8).toUpperCase()}`;
 }
 
-function directionLabel(type: ConversionType): string {
-  return type === "CDF_TO_USD" ? "CDF → USD" : "USD → CDF";
-}
-
 // Paid/Partially Paid/Unpaid reflects the supplier's overall (all-time, live) payment
 // standing — the same balanceCdf/balanceUsd/paidCdf/paidUsd figures the Suppliers module
 // itself shows — not a per-invoice allocation, since purchases and payments aren't linked
@@ -993,7 +989,7 @@ async function buildBranchStatement(branchId: string, from: Date, to: Date): Pro
   const conversions: StatementSection = {
     title: "Currency Conversion Summary",
     columns: ["Conversion Type", "Exchange Rate", "Amount Converted", "User", "Date"],
-    rows: conversionRows.map((c) => [directionLabel(c.type as ConversionType), c.exchangeRate, money(c.convertedAmount, c.type === "CDF_TO_USD" ? "USD" : "CDF"), c.createdBy?.name ?? "—", fmtDate(c.date)]),
+    rows: conversionRows.map((c) => ["CDF → USD", c.exchangeRate, money(c.convertedAmount, "USD"), c.createdBy?.name ?? "—", fmtDate(c.date)]),
     totals: ["Total", "", `${fmt(conversionImpact.cdf, conversionImpact.cdf % 1 === 0 ? 0 : 2)} CDF · ${fmt(conversionImpact.usd, conversionImpact.usd % 1 === 0 ? 0 : 2)} USD (net)`, "", ""],
     numericCols: [1],
   };
