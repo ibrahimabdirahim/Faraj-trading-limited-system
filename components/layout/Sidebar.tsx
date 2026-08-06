@@ -36,7 +36,7 @@ function closeMobileNav() {
   if (el) el.checked = false;
 }
 
-const NAV: { group: string; items: { href: string; label: string; icon: string; module: Module; badgeKey?: string }[] }[] = [
+const NAV: { group: string; items: { href: string; label: string; icon?: string; module: Module; badgeKey?: string }[] }[] = [
   { group: "Overview", items: [
     { href: "/", label: "Dashboard", icon: "dashboard", module: "dashboard" },
     { href: "/reports-daily", label: "Daily Reports", icon: "report", module: "daily-reports", badgeKey: "pending" },
@@ -51,7 +51,7 @@ const NAV: { group: string; items: { href: string; label: string; icon: string; 
   { group: "Finance & Insight", items: [
     { href: "/finance", label: "Finance", icon: "finance", module: "finance" },
     { href: "/finance/expenses", label: "Expense Management", icon: "coins", module: "expense-management" },
-    { href: "/monthly-branch-profit", label: "Monthly Branch Performance", icon: "trendUp", module: "monthly-branch-profit" },
+    { href: "/monthly-branch-profit", label: "📊 Branch Performance", module: "monthly-branch-profit" },
     { href: "/reports", label: "Reports", icon: "chart", module: "reports" },
   ] },
   { group: "Administration", items: [
@@ -87,7 +87,7 @@ export default function Sidebar({ userName, role, pending, companyName, companyL
                   title={restricted ? "Access restricted — click to see what's needed" : undefined}
                   onClick={closeMobileNav}
                 >
-                  <Icon name={it.icon} className="ico" size={18} />
+                  {it.icon && <Icon name={it.icon} className="ico" size={18} />}
                   {it.label}
                   {restricted && <Icon name="lock" size={12} style={{ marginLeft: "auto" }} />}
                   {!restricted && it.badgeKey === "pending" && pending > 0 && <span className="nav-badge">{pending}</span>}
