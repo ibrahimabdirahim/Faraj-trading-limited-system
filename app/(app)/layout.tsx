@@ -23,14 +23,20 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     user = await getCurrentUser();
     if (!user) redirect("/login");
 
-    settings = await getSettings();
-    permissions = await getEffectivePermissions(user.id);
-    branches = await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } });
-
+    // This layout wraps every authenticated page, so these 5 reads run on every single
+    // navigation — none depends on another's result (reportsToday and branches.length are only
+    // combined afterward, for `pending`), so they run concurrently instead of as 5 sequential
+    // round trips, which is what made even the very first page after login feel slow.
     const today = startOfToday();
-    const reportsToday = await prisma.dailyReport.count({ where: { date: today, deletedAt: null } });
+    let reportsToday: number;
+    [settings, permissions, branches, reportsToday, unreadNotifications] = await Promise.all([
+      getSettings(),
+      getEffectivePermissions(user.id),
+      prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
+      prisma.dailyReport.count({ where: { date: today, deletedAt: null } }),
+      getUnreadCount(user.id),
+    ]);
     pending = Math.max(0, branches.length - reportsToday);
-    unreadNotifications = await getUnreadCount(user.id);
   } catch (err) {
     if (!isDatabaseConnectionError(err)) throw err;
     await destroySession();

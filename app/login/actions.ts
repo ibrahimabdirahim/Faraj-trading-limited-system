@@ -68,16 +68,21 @@ export async function login(identifier: string, password: string, remember: bool
       return { ok: false, error: willLock ? "Too many failed attempts — this account is now locked. Contact your administrator." : "Incorrect username/email or password." };
     }
 
-    // Authenticated. The success-bookkeeping writes (resetting the failed-attempt counter,
-    // logging the attempt, recording it in the general AuditLog trail, creating the session) are
-    // all independent of one another — run them concurrently so the redirect fires as soon as the
-    // slowest one finishes, not after all four in sequence.
+    // Authenticated. The failed-attempt-counter reset, attempt log, and session creation are all
+    // required before the redirect (the session cookie must exist, and the counters must be
+    // consistent, before the browser lands on an authenticated page) — run them concurrently so
+    // the redirect fires as soon as the slowest one finishes, not after all three in sequence.
     await Promise.all([
       prisma.user.update({ where: { id: user.id }, data: { failedLoginAttempts: 0, lastLoginAt: new Date() } }),
       recordAttempt(identifier, user.id, true, "password_ok"),
-      audit(user.id, "login", "User", "Signed in"),
       createSession(user.id, remember),
     ]);
+    // The AuditLog entry is NOT awaited here, deliberately — audit()'s own role lookup
+    // (actorRole) is a second, sequential DB round trip on top of the write itself, and unlike
+    // the three writes above, nothing downstream needs it to exist before the user sees the
+    // dashboard. Fired off in the background instead of on the critical login path; errors are
+    // swallowed since a missed audit row isn't worth failing (or slowing) a successful login over.
+    void audit(user.id, "login", "User", "Signed in").catch(() => {});
   } catch (err) {
     if (!isDatabaseConnectionError(err)) throw err;
     // Never surface the raw Prisma message (connection strings, internals) to the user.
