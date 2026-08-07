@@ -312,6 +312,22 @@ export async function updateSettings(input: Record<string, string>) {
 
 export type BranchInput = { name: string; manager: string; color: string; type: string };
 
+// A branch's name/existence feeds every page with its own live branch dropdown/filter, not just
+// /branches itself — Daily Reports (filing form), Product Distribution (destination list),
+// Monthly Branch Profit (entry picker), Reports (branch filter), and User Management
+// (branch-assignment picker) all run their own prisma.branch.findMany() rather than reading
+// through this layout's own list.
+function revalidateBranches() {
+  revalidatePath("/");
+  revalidatePath("/branches");
+  revalidatePath("/settings");
+  revalidatePath("/reports-daily");
+  revalidatePath("/product-distribution");
+  revalidatePath("/monthly-branch-profit");
+  revalidatePath("/reports");
+  revalidatePath("/users");
+}
+
 export async function createBranch(input: BranchInput) {
   const user = await requirePermission("branches", "create");
   if (!input.name.trim()) return { ok: false, error: "Branch name is required." };
@@ -320,9 +336,7 @@ export async function createBranch(input: BranchInput) {
     data: { name: input.name.trim(), manager: input.manager.trim(), color: input.color || "#0E7C6B", type: input.type || "branch", sortOrder: (max._max.sortOrder ?? 0) + 1 },
   });
   await audit(user.id, "create", "Branch", b.name);
-  revalidatePath("/");
-  revalidatePath("/branches");
-  revalidatePath("/settings");
+  revalidateBranches();
   return { ok: true, id: b.id };
 }
 
@@ -336,9 +350,7 @@ export async function updateBranch(input: BranchUpdateInput) {
     data: { name: input.name.trim(), manager: input.manager.trim(), color: input.color || "#0E7C6B", type: input.type || "branch" },
   });
   await audit(user.id, "update", "Branch", b.name);
-  revalidatePath("/");
-  revalidatePath("/branches");
-  revalidatePath("/settings");
+  revalidateBranches();
   return { ok: true, id: b.id };
 }
 
@@ -1548,6 +1560,11 @@ export async function resetFinancialData(input: {
   revalidatePath("/suppliers/payments");
   revalidatePath("/suppliers/reports");
   revalidatePath("/settings");
+  // getBranchMetrics (/branches) and getBranchMonthlyPerformance (/monthly-branch-profit) both
+  // read DailyReport directly for their own per-branch figures — deleting reports here needs to
+  // reach them too, not just the Daily Reports/Finance/Reports pages above.
+  revalidatePath("/branches");
+  revalidatePath("/monthly-branch-profit");
 
   return {
     ok: true, deletedReports: reportsCount, deletedExpenses: expensesCount, deletedPayments: paymentsCount,
