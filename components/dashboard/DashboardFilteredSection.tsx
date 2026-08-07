@@ -185,6 +185,7 @@ export default function DashboardFilteredSection({
         supplierPaymentSummary={supplierPaymentSummary}
         supplierMasked={supplierMasked}
         expenseByCategory={data.expenseBreakdown.byCategory}
+        expenseTotalCdf={data.expenseBreakdown.totalCdf ?? 0} expenseTotalUsd={data.expenseBreakdown.totalUsd ?? 0}
         expenseMasked={expensesMasked}
       />
 

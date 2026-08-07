@@ -16,17 +16,17 @@ type ExpenseCategoryRow = { categoryName: string; color: string | null; cdf: num
 // recharts itself (it's a plain table), but stays in this same combined bundle/slot for layout
 // consistency with its 2 siblings.
 export default function DashboardCharts({
-  branchRows, financeMasked, supplierPaymentSummary, supplierMasked, expenseByCategory, expenseMasked,
+  branchRows, financeMasked, supplierPaymentSummary, supplierMasked, expenseByCategory, expenseTotalCdf, expenseTotalUsd, expenseMasked,
 }: {
   branchRows: BranchRow[]; financeMasked: boolean;
   supplierPaymentSummary: SupplierPaymentSummary | null; supplierMasked: boolean;
-  expenseByCategory: ExpenseCategoryRow[] | null; expenseMasked: boolean;
+  expenseByCategory: ExpenseCategoryRow[] | null; expenseTotalCdf: number; expenseTotalUsd: number; expenseMasked: boolean;
 }) {
   return (
     <div className="dash-fit-charts">
       <BranchCashChart rows={branchRows} masked={financeMasked} />
       <SupplierPaymentSummaryWidget data={supplierPaymentSummary} masked={supplierMasked} />
-      <ExpenseBreakdownChart byCategory={expenseByCategory} masked={expenseMasked} />
+      <ExpenseBreakdownChart byCategory={expenseByCategory} totalCdf={expenseTotalCdf} totalUsd={expenseTotalUsd} masked={expenseMasked} />
     </div>
   );
 }
