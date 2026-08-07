@@ -1,13 +1,21 @@
 // Derives a small, curated set of chart specs directly from an already-computed ReportTable (and
-// its optional branchPerformance section) — no new queries, works across all 15 report types.
-// Two chart kinds only: a single-hue "trend" line or a single-hue "breakdown" bar. Deliberately
-// no multi-series/grouped/donut chart type — several combinations of this app's existing color
-// tokens (e.g. --good vs --crit) aren't reliably distinguishable, so every chart here stays
-// single-series and relies on hue alone for exactly one metric at a time.
+// its optional branchPerformance section) — no new queries, works across all report types.
+// Four chart kinds: a single-hue "trend" line, a single-hue "breakdown" bar, a "donut" (share of
+// a total by category), and a "grouped" bar (two related metrics side by side per category).
+// Donut slices are capped at the validated 3-hue set (see app/globals.css's --chart-1/2/3 and
+// ExpenseBreakdownChart.tsx) plus a muted "Other" — a pie has no adjacent-only ordering (any two
+// slices can sit next to each other), so it only gets the slots proven safe under an *all-pairs*
+// CVD comparison, never the full 8-hue categorical set. Grouped bars use two fixed, per-spec
+// colors (chosen by the caller from the validated category-color table), not a cycled palette.
 import type { ReportTable } from "./reports";
 
-export type ChartPoint = { name: string; value: number };
-export type ChartSeries = { kind: "trend" | "breakdown"; metricLabel: string; data: ChartPoint[] };
+export type ChartPoint = { name: string; value: number; color?: string };
+export type GroupedPoint = { name: string; a: number; b: number };
+export type ChartSeries =
+  | { kind: "trend"; metricLabel: string; data: ChartPoint[] }
+  | { kind: "breakdown"; metricLabel: string; data: ChartPoint[] }
+  | { kind: "donut"; metricLabel: string; data: ChartPoint[] }
+  | { kind: "grouped"; metricLabel: string; seriesLabels: [string, string]; seriesColors: [string, string]; data: GroupedPoint[] };
 
 // Matches fmtDate's "01 Jan 2026" output — the shape every date column in lib/reports.ts uses.
 const DATE_RE = /^\d{2}\s[A-Za-z]{3}\s\d{4}$/;
@@ -56,6 +64,67 @@ function groupSumTop(rows: (string | number)[][], nameCol: number, valueCol: num
   return data.length ? { kind: "breakdown", metricLabel, data } : null;
 }
 
+// Aggregates raw transaction-level rows by a grouping column into TWO summed value columns at
+// once (e.g. Sent vs Confirmed per Branch) — the two-value sibling of groupSumTop, for "grouped"
+// specs built from per-transaction rows rather than one-row-per-entity tables.
+function groupedSumTop(rows: (string | number)[][], nameCol: number, aCol: number, bCol: number, metricLabel: string, seriesLabels: [string, string], seriesColors: [string, string], n = 8): ChartSeries | null {
+  if (nameCol < 0 || aCol < 0 || bCol < 0) return null;
+  const totals = new Map<string, { a: number; b: number }>();
+  for (const r of rows) {
+    const name = String(r[nameCol]);
+    const cur = totals.get(name) ?? { a: 0, b: 0 };
+    cur.a += Number(r[aCol]) || 0;
+    cur.b += Number(r[bCol]) || 0;
+    totals.set(name, cur);
+  }
+  const data = [...totals.entries()]
+    .map(([name, v]) => ({ name, ...v }))
+    .filter((d) => d.a !== 0 || d.b !== 0)
+    .sort((a, b) => (b.a + b.b) - (a.a + a.b))
+    .slice(0, n);
+  return data.length ? { kind: "grouped", metricLabel, seriesLabels, seriesColors, data } : null;
+}
+
+// One-row-per-entity sibling of groupedSumTop — reads two value columns directly off the table
+// instead of aggregating transaction rows.
+function groupedFromColumns(table: ReportTable, nameCol: number, aCol: number, bCol: number, metricLabel: string, seriesLabels: [string, string], seriesColors: [string, string], n = 8): ChartSeries | null {
+  if (nameCol < 0 || aCol < 0 || bCol < 0) return null;
+  const data = table.rows
+    .map((r) => ({ name: String(r[nameCol]), a: Number(r[aCol]) || 0, b: Number(r[bCol]) || 0 }))
+    .filter((d) => d.a !== 0 || d.b !== 0)
+    .slice(0, n);
+  return data.length ? { kind: "grouped", metricLabel, seriesLabels, seriesColors, data } : null;
+}
+
+// Validated 3-hue set for donut slices (see ExpenseBreakdownChart.tsx) — every categorical
+// breakdown-by-share chart in Reports folds into the top 3 + a muted "Other", never more.
+const DONUT_SLOTS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)"];
+const DONUT_OTHER = "var(--muted)";
+
+function donutFromEntries(entries: { name: string; value: number }[], metricLabel: string): ChartSeries | null {
+  const sorted = entries.filter((d) => d.value > 0).sort((a, b) => b.value - a.value);
+  if (!sorted.length) return null;
+  const data: ChartPoint[] = sorted.slice(0, 3).map((d, i) => ({ ...d, color: DONUT_SLOTS[i] }));
+  const otherTotal = sorted.slice(3).reduce((a, d) => a + d.value, 0);
+  if (otherTotal > 0) data.push({ name: "Other", value: otherTotal, color: DONUT_OTHER });
+  return { kind: "donut", metricLabel, data };
+}
+
+function donutFromColumns(table: ReportTable, nameCol: number, valueCol: number, metricLabel: string): ChartSeries | null {
+  if (nameCol < 0 || valueCol < 0) return null;
+  return donutFromEntries(table.rows.map((r) => ({ name: String(r[nameCol]), value: Number(r[valueCol]) || 0 })), metricLabel);
+}
+
+function donutGroupSum(rows: (string | number)[][], nameCol: number, valueCol: number, metricLabel: string): ChartSeries | null {
+  if (nameCol < 0 || valueCol < 0) return null;
+  const totals = new Map<string, number>();
+  for (const r of rows) {
+    const name = String(r[nameCol]);
+    totals.set(name, (totals.get(name) ?? 0) + (Number(r[valueCol]) || 0));
+  }
+  return donutFromEntries([...totals.entries()].map(([name, value]) => ({ name, value })), metricLabel);
+}
+
 // The original generic picker (trend if the first column is date-shaped, else a breakdown of
 // the top 8 rows by the first meaningful numeric column) — kept as a fallback so a report type
 // with no curated rule of its own never regresses to zero charts.
@@ -101,16 +170,34 @@ export function buildChartSpecs(table: ReportTable): ChartSeries[] {
       if (b3) specs.push(b3);
       break;
     }
-    case "branch": case "profit": {
+    // Branch Comparison flagship. branchTable()'s "Revenue CDF" column is
+    // sumRevenueAndExpenses()'s sum of each branch's own DailyReport.cashCdf (lib/metrics.ts) —
+    // the same field BranchStatement's "Cash Collected" stat card shows for a single branch/day —
+    // so "Revenue" and "Cash Collected" are the same number under this app's own terminology,
+    // not two separate figures. Charts (and Phase 3's KPI cards) use the "Cash Collected" label.
+    case "branch": {
+      const d1 = donutFromColumns(table, col("Branch"), col("Revenue CDF"), "Cash Collected by Branch (CDF)");
+      if (d1) specs.push(d1);
+      const g1 = groupedFromColumns(table, col("Branch"), col("Revenue CDF"), col("Expenses CDF"), "Cash Collected vs Expenses (CDF)", ["Cash Collected", "Expenses"], ["var(--chart-1)", "var(--chart-8)"]);
+      if (g1) specs.push(g1);
+      const b1 = breakdownFromColumns(table, col("Branch"), col("Profit CDF"), "Profit by Branch (CDF)");
+      if (b1) specs.push(b1);
+      break;
+    }
+    case "profit": {
       const b1 = breakdownFromColumns(table, col("Branch"), col("Profit CDF"), "Profit CDF");
       if (b1) specs.push(b1);
       const b2 = branchPerformanceScoreSpec(table);
       if (b2) specs.push(b2);
       break;
     }
+    // expenseTable() only has Category/CDF/USD — no Branch or date-of-month columns, so "by
+    // branch" / "monthly trend" (from the spec's per-report chart list) aren't buildable here
+    // without fabricating data; company-expense (a different, uncategorized slug) already has a
+    // real per-branch breakdown for its own report type.
     case "expense": {
-      const b1 = breakdownFromColumns(table, col("Category"), col("CDF"), "Expenses (CDF)");
-      if (b1) specs.push(b1);
+      const d1 = donutFromColumns(table, col("Category"), col("CDF"), "Expenses by Category (CDF)");
+      if (d1) specs.push(d1);
       const usdIdx = col("USD");
       if (usdIdx !== -1 && table.rows.some((r) => Number(r[usdIdx]) > 0)) {
         const b2 = breakdownFromColumns(table, col("Category"), usdIdx, "Expenses (USD)");
@@ -121,8 +208,10 @@ export function buildChartSpecs(table: ReportTable): ChartSeries[] {
     case "cash": {
       const t1 = trendFromColumns(table, 0, col("Balance CDF"), "Cash Balance (CDF)");
       if (t1) specs.push(t1);
-      const b1 = groupSumTop(table.rows, col("Type"), col("Out CDF"), "Cash Out by Type (CDF)");
-      if (b1) specs.push(b1);
+      const d1 = donutGroupSum(table.rows, col("Type"), col("Out CDF"), "Cash Out by Type (CDF)");
+      if (d1) specs.push(d1);
+      const g1 = groupedSumTop(table.rows, col("Type"), col("Out CDF"), col("Out USD"), "Cash Out — CDF vs USD", ["CDF", "USD"], ["var(--chart-1)", "var(--chart-3)"]);
+      if (g1) specs.push(g1);
       break;
     }
     case "purchase": {
@@ -141,22 +230,34 @@ export function buildChartSpecs(table: ReportTable): ChartSeries[] {
       break;
     }
     case "outstanding-balance": {
-      const b1 = breakdownFromColumns(table, col("Supplier"), col("Outstanding CDF"), "Outstanding Balance (CDF)");
-      if (b1) specs.push(b1);
+      const d1 = donutFromColumns(table, col("Supplier"), col("Outstanding CDF"), "Outstanding Balance by Supplier (CDF)");
+      if (d1) specs.push(d1);
+      const g1 = groupedFromColumns(table, col("Supplier"), col("Purchases CDF"), col("Payments CDF"), "Purchases vs Payments (CDF)", ["Purchases", "Payments"], ["var(--chart-1)", "var(--chart-6)"]);
+      if (g1) specs.push(g1);
+      const usdIdx = col("Outstanding USD");
+      if (usdIdx !== -1 && table.rows.some((r) => Number(r[usdIdx]) > 0)) {
+        const b1 = breakdownFromColumns(table, col("Supplier"), usdIdx, "Outstanding Balance (USD)");
+        if (b1) specs.push(b1);
+      }
       break;
     }
+    // inventoryTable() only has Branch/Weekly/Monthly valuation columns — no Product or
+    // Warehouse dimension, so "stock value by product" / "warehouse vs branch" (from the spec's
+    // per-report chart list) aren't buildable here without fabricating data.
     case "inventory": {
-      const b1 = breakdownFromColumns(table, col("Branch"), col("Weekly USD"), "Weekly Valuation (USD)");
-      const b2 = breakdownFromColumns(table, col("Branch"), col("Monthly USD"), "Monthly Valuation (USD)");
-      if (b1) specs.push(b1);
-      if (b2) specs.push(b2);
+      const g1 = groupedFromColumns(table, col("Branch"), col("Weekly USD"), col("Monthly USD"), "Weekly vs Monthly Valuation (USD)", ["Weekly", "Monthly"], ["var(--chart-1)", "var(--chart-3)"]);
+      if (g1) specs.push(g1);
+      const d1 = donutFromColumns(table, col("Branch"), col("Monthly USD"), "Monthly Valuation by Branch (USD)");
+      if (d1) specs.push(d1);
       break;
     }
     case "distribution": {
-      const b1 = groupSumTop(table.rows, col("Branch"), col("Sent"), "Quantity Distributed by Branch");
+      const d1 = donutGroupSum(table.rows, col("Branch"), col("Sent"), "Quantity Distributed by Branch");
+      if (d1) specs.push(d1);
+      const g1 = groupedSumTop(table.rows, col("Branch"), col("Sent"), col("Confirmed"), "Sent vs Confirmed by Branch", ["Sent", "Confirmed"], ["var(--chart-1)", "var(--chart-6)"]);
+      if (g1) specs.push(g1);
+      const b1 = groupSumTop(table.rows, col("Product"), col("Sent"), "Quantity Distributed by Product");
       if (b1) specs.push(b1);
-      const b2 = groupSumTop(table.rows, col("Product"), col("Sent"), "Quantity Distributed by Product");
-      if (b2) specs.push(b2);
       break;
     }
     case "company-expense": {
@@ -166,9 +267,11 @@ export function buildChartSpecs(table: ReportTable): ChartSeries[] {
       if (b2) specs.push(b2);
       break;
     }
+    // profitMonthlyTable() only has Branch/Amount/Currency/Notes — no Revenue/COGS/Gross Profit
+    // breakdown (from the spec's per-report chart list) exists on this table.
     case "profit-monthly": {
-      const b1 = breakdownFromColumns(table, col("Branch"), col("Amount"), "Monthly Profit");
-      if (b1) specs.push(b1);
+      const d1 = donutFromColumns(table, col("Branch"), col("Amount"), "Monthly Profit by Branch");
+      if (d1) specs.push(d1);
       break;
     }
     case "profit-branch": {

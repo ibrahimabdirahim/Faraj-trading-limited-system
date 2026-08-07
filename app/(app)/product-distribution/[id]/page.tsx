@@ -55,6 +55,12 @@ export default async function DistributionDetailPage({ params }: { params: Promi
           <div><div className="field-label">Branches</div><div style={{ fontWeight: 650 }}>{d.totalBranches}</div></div>
           <div><div className="field-label">Products</div><div style={{ fontWeight: 650 }}>{d.totalProducts}</div></div>
           <div><div className="field-label">Total Quantity</div><div style={{ fontWeight: 650 }}>{fmt(d.totalQtySent)}</div></div>
+          <div><div className="field-label">Total Stock Value</div><div style={{ fontWeight: 650 }}>
+            {d.totalStockValueCdf ? `${fmt(d.totalStockValueCdf)} CDF` : ""}
+            {d.totalStockValueCdf && d.totalStockValueUsd ? " · " : ""}
+            {d.totalStockValueUsd ? `$${fmt(d.totalStockValueUsd, 2)}` : ""}
+            {!d.totalStockValueCdf && !d.totalStockValueUsd ? "0 CDF" : ""}
+          </div></div>
           <div><div className="field-label">Created By</div><div style={{ fontWeight: 650 }}>{d.createdByName}</div></div>
           <div><div className="field-label">Created</div><div style={{ fontWeight: 650 }}>{fmtDate(d.createdAt)} {fmtTime(d.createdAt)}</div></div>
           {d.approvedByName && <div><div className="field-label">Approved By</div><div style={{ fontWeight: 650 }}>{d.approvedByName}</div></div>}
@@ -71,7 +77,7 @@ export default async function DistributionDetailPage({ params }: { params: Promi
 
       <div className="card table-wrap">
         <table>
-          <thead><tr><th>Branch</th><th>Product</th><th>Sent</th><th>Confirmed</th><th>Note</th></tr></thead>
+          <thead><tr><th>Branch</th><th>Product</th><th>Sent</th><th>Confirmed</th><th className="num">Unit Cost</th><th className="num">Stock Value</th><th>Note</th></tr></thead>
           <tbody>
             {d.lines.map((l) => (
               <tr key={l.id}>
@@ -79,6 +85,8 @@ export default async function DistributionDetailPage({ params }: { params: Promi
                 <td className="t-name">{l.productName}</td>
                 <td className="num">{fmt(l.quantitySent)} {l.unit}</td>
                 <td className="num">{l.quantityConfirmed === null ? "—" : `${fmt(l.quantityConfirmed)} ${l.unit}`}</td>
+                <td className="num">{fmt(l.unitCost)} {l.unitCostCurrency}</td>
+                <td className="num">{fmt(l.stockValue)} {l.unitCostCurrency}</td>
                 <td className="t-sub">{l.note || "—"}</td>
               </tr>
             ))}

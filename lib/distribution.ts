@@ -76,16 +76,25 @@ export async function getWarehouseStockMap(warehouseBranchId: string, client: Pr
   return maps.get(warehouseBranchId) ?? new Map();
 }
 
-export type WarehouseStockRow = { productId: string; productName: string; unit: string; available: number };
+// unitCost/costCurrency are Product.baseCost/currency, live — this is a CURRENT-STATE view
+// (what's on hand right now, valued at today's catalog cost), unlike a Distribution record's own
+// unitCost/unitCostCurrency, which is a snapshot of what the cost was at the moment that specific
+// transfer happened (see the schema comment on DistributionLine.unitCost). Deliberately no
+// selling-price field on this type at all — this is the Warehouse Manager's view, and the
+// Warehouse Manager must never see branch selling prices (see getBranchStockRows for that).
+export type WarehouseStockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
 
 // The above joined with Product — powers the create-distribution form's "available: N" hint
 // per line and the Inventory page's per-warehouse breakdown.
 export async function getWarehouseStockRows(warehouseBranchId: string): Promise<WarehouseStockRow[]> {
   const [stockMap, products] = await Promise.all([
     getWarehouseStockMap(warehouseBranchId),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true } }),
   ]);
-  return products.map((p) => ({ productId: p.id, productName: p.name, unit: p.unit, available: stockMap.get(p.id) ?? 0 }));
+  return products.map((p) => {
+    const available = stockMap.get(p.id) ?? 0;
+    return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost: p.baseCost, costCurrency: p.currency, stockValue: available * p.baseCost };
+  });
 }
 
 // Batched form of getWarehouseStockRows — one product fetch and one getWarehouseStockMaps call
@@ -94,14 +103,85 @@ export async function getWarehouseStockRows(warehouseBranchId: string): Promise<
 export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: string[]): Promise<Map<string, WarehouseStockRow[]>> {
   const [stockMaps, products] = await Promise.all([
     getWarehouseStockMaps(warehouseBranchIds),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true } }),
   ]);
   const result = new Map<string, WarehouseStockRow[]>();
   for (const id of warehouseBranchIds) {
     const stockMap = stockMaps.get(id) ?? new Map();
-    result.set(id, products.map((p) => ({ productId: p.id, productName: p.name, unit: p.unit, available: stockMap.get(p.id) ?? 0 })));
+    result.set(id, products.map((p) => {
+      const available = stockMap.get(p.id) ?? 0;
+      return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost: p.baseCost, costCurrency: p.currency, stockValue: available * p.baseCost };
+    }));
   }
   return result;
+}
+
+// Live current-state stock for ONE regular branch (not a warehouse) — quantity is the same
+// cumulative-received figure getProductDistributionStats.currentBranchStock already establishes
+// as this app's meaning of "branch stock" (every StockReceipt ever recorded there, from any
+// source, since there's no sell-through/depletion tracking anywhere in this app), plus manual
+// StockMovement "adjustment" entries, same as warehouse stock. unitCost/costCurrency are live
+// Product.baseCost/currency (current catalog cost, not a historical snapshot — see
+// WarehouseStockRow's comment for why). sellingPrice/priceCurrency come from BranchPrice, null
+// until the Branch Manager sets one for that product — this is the ONE stock view in the app that
+// includes selling price, and it must only ever be called from Branch Manager/Admin-facing code,
+// never from the Warehouse Manager's Product Distribution flow.
+export type BranchStockRow = {
+  productId: string; productName: string; unit: string; quantity: number;
+  unitCost: number; costCurrency: string; stockValue: number;
+  sellingPrice: number | null; priceCurrency: string | null;
+};
+
+// Batched form — one set of queries (filtered to `branchId: { in: ... }`) covering every
+// requested branch, instead of one set per branch (see getWarehouseStockMaps' identical reasoning).
+export async function getBranchStockRowsForBranches(branchIds: string[]): Promise<Map<string, BranchStockRow[]>> {
+  const result = new Map<string, BranchStockRow[]>();
+  for (const id of branchIds) result.set(id, []);
+  if (branchIds.length === 0) return result;
+
+  const [receipts, adjustments, products, prices] = await Promise.all([
+    prisma.stockReceipt.groupBy({ by: ["branchId", "productId"], where: { branchId: { in: branchIds } }, _sum: { quantity: true } }),
+    prisma.stockMovement.groupBy({ by: ["branchId", "productId"], where: { branchId: { in: branchIds }, type: "adjustment" }, _sum: { quantity: true } }),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true } }),
+    prisma.branchPrice.findMany({ where: { branchId: { in: branchIds } } }),
+  ]);
+
+  const qtyByBranch = new Map<string, Map<string, number>>();
+  const add = (branchId: string, productId: string | null, qty: number | null | undefined) => {
+    if (!productId || !qty) return;
+    const map = qtyByBranch.get(branchId) ?? new Map<string, number>();
+    map.set(productId, (map.get(productId) ?? 0) + qty);
+    qtyByBranch.set(branchId, map);
+  };
+  for (const r of receipts) add(r.branchId, r.productId, r._sum.quantity);
+  for (const a of adjustments) add(a.branchId, a.productId, a._sum.quantity);
+
+  const priceByBranch = new Map<string, Map<string, { sellingPrice: number; currency: string }>>();
+  for (const p of prices) {
+    const map = priceByBranch.get(p.branchId) ?? new Map();
+    map.set(p.productId, { sellingPrice: p.sellingPrice, currency: p.currency });
+    priceByBranch.set(p.branchId, map);
+  }
+
+  for (const branchId of branchIds) {
+    const qtyByProduct = qtyByBranch.get(branchId) ?? new Map();
+    const priceByProduct = priceByBranch.get(branchId) ?? new Map();
+    result.set(branchId, products.map((p) => {
+      const quantity = qtyByProduct.get(p.id) ?? 0;
+      const price = priceByProduct.get(p.id);
+      return {
+        productId: p.id, productName: p.name, unit: p.unit, quantity,
+        unitCost: p.baseCost, costCurrency: p.currency, stockValue: quantity * p.baseCost,
+        sellingPrice: price?.sellingPrice ?? null, priceCurrency: price?.currency ?? null,
+      };
+    }));
+  }
+  return result;
+}
+
+export async function getBranchStockRows(branchId: string): Promise<BranchStockRow[]> {
+  const rows = await getBranchStockRowsForBranches([branchId]);
+  return rows.get(branchId) ?? [];
 }
 
 export type DistributionListRow = {
@@ -109,7 +189,10 @@ export type DistributionListRow = {
   warehouseBranchId: string; warehouseName: string; branchIds: string[]; branchNames: string[];
   status: string; hasDiscrepancy: boolean; note: string;
   lineCount: number; totalQtySent: number; createdByName: string;
-  lines: { productId: string; branchId: string; quantitySent: number }[];
+  // Dual-currency, like every other money total in this app — a distribution's lines could in
+  // principle span products costed in different currencies (CDF and USD never blended).
+  totalStockValueCdf: number; totalStockValueUsd: number;
+  lines: { productId: string; branchId: string; quantitySent: number; unitCost: number; unitCostCurrency: string }[];
 };
 
 export async function getDistributions(filters: { status?: string; branchId?: string; from?: Date; to?: Date } = {}): Promise<DistributionListRow[]> {
@@ -125,13 +208,19 @@ export async function getDistributions(filters: { status?: string; branchId?: st
   return rows.map((d) => {
     const branchById = new Map(d.lines.map((l) => [l.destinationBranchId, l.destinationBranch.name]));
     const branchIds = [...branchById.keys()];
+    let totalStockValueCdf = 0, totalStockValueUsd = 0;
+    for (const l of d.lines) {
+      if (l.unitCostCurrency === "USD") totalStockValueUsd += l.quantitySent * l.unitCost;
+      else totalStockValueCdf += l.quantitySent * l.unitCost;
+    }
     return {
       id: d.id, seq: d.seq, date: d.date,
       warehouseBranchId: d.warehouseBranchId, warehouseName: d.warehouseBranch.name,
       branchIds, branchNames: branchIds.map((id) => branchById.get(id)!).sort((a, b) => a.localeCompare(b)),
       status: d.status, hasDiscrepancy: d.hasDiscrepancy, note: d.note, lineCount: d.lines.length,
       totalQtySent: d.lines.reduce((a, l) => a + l.quantitySent, 0), createdByName: d.createdBy?.name ?? "—",
-      lines: d.lines.map((l) => ({ productId: l.productId, branchId: l.destinationBranchId, quantitySent: l.quantitySent })),
+      totalStockValueCdf, totalStockValueUsd,
+      lines: d.lines.map((l) => ({ productId: l.productId, branchId: l.destinationBranchId, quantitySent: l.quantitySent, unitCost: l.unitCost, unitCostCurrency: l.unitCostCurrency })),
     };
   });
 }
@@ -140,7 +229,8 @@ export type DistributionDetail = {
   id: string; seq: number; date: Date; status: string; note: string; hasDiscrepancy: boolean;
   warehouse: { id: string; name: string };
   totalBranches: number; totalProducts: number; totalQtySent: number;
-  lines: { id: string; productId: string; productName: string; unit: string; branchId: string; branchName: string; quantitySent: number; quantityConfirmed: number | null; confirmedByName: string | null; confirmedAt: Date | null; note: string }[];
+  totalStockValueCdf: number; totalStockValueUsd: number;
+  lines: { id: string; productId: string; productName: string; unit: string; branchId: string; branchName: string; quantitySent: number; quantityConfirmed: number | null; confirmedByName: string | null; confirmedAt: Date | null; note: string; unitCost: number; unitCostCurrency: string; stockValue: number }[];
   branchBreakdown: { branchId: string; branchName: string; lineCount: number; totalQtySent: number; totalQtyConfirmed: number; allConfirmed: boolean; confirmedByName: string | null; confirmedAt: Date | null }[];
   createdByName: string; createdAt: Date;
   submittedAt: Date | null;
@@ -177,16 +267,24 @@ export async function getDistributionDetail(id: string): Promise<DistributionDet
     };
   }).sort((a, b) => a.branchName.localeCompare(b.branchName));
 
+  let totalStockValueCdf = 0, totalStockValueUsd = 0;
+  for (const l of d.lines) {
+    if (l.unitCostCurrency === "USD") totalStockValueUsd += l.quantitySent * l.unitCost;
+    else totalStockValueCdf += l.quantitySent * l.unitCost;
+  }
+
   return {
     id: d.id, seq: d.seq, date: d.date, status: d.status, note: d.note, hasDiscrepancy: d.hasDiscrepancy,
     warehouse: { id: d.warehouseBranch.id, name: d.warehouseBranch.name },
     totalBranches: byBranch.size, totalProducts: new Set(d.lines.map((l) => l.productId)).size,
     totalQtySent: d.lines.reduce((a, l) => a + l.quantitySent, 0),
+    totalStockValueCdf, totalStockValueUsd,
     lines: d.lines.map((l) => ({
       id: l.id, productId: l.productId, productName: l.product.name, unit: l.product.unit,
       branchId: l.destinationBranchId, branchName: l.destinationBranch.name,
       quantitySent: l.quantitySent, quantityConfirmed: l.quantityConfirmed,
       confirmedByName: l.confirmedBy?.name ?? null, confirmedAt: l.confirmedAt, note: l.note,
+      unitCost: l.unitCost, unitCostCurrency: l.unitCostCurrency, stockValue: l.quantitySent * l.unitCost,
     })),
     branchBreakdown,
     createdByName: d.createdBy?.name ?? "—", createdAt: d.createdAt,

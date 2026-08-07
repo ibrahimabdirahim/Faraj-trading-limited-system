@@ -6,17 +6,19 @@ import { toast } from "@/lib/toast";
 import { generateReport } from "@/app/actions";
 import ReportToolbar, { EMPTY_FILTERS, type ReportMetaLite } from "./ReportToolbar";
 import ReportPreview, { type ReportPreviewData } from "./ReportPreview";
+import ReportsCenter, { type RecentReportRow } from "./ReportsCenter";
 import type { ReportFilterState } from "@/lib/reportClient";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function ReportWorkspaceClient({
-  reports, branches, suppliers, canExport, defaultSlug,
+  reports, branches, suppliers, canExport, defaultSlug, recentReports,
 }: {
   reports: ReportMetaLite[];
   branches: { id: string; name: string }[];
   suppliers: { id: string; name: string }[];
   canExport: boolean;
   defaultSlug?: string;
+  recentReports: RecentReportRow[];
 }) {
   const [slug, setSlug] = useState(defaultSlug ?? reports[0]?.slug ?? "daily");
   const [filters, setFilters] = useState<ReportFilterState>(EMPTY_FILTERS);
@@ -69,6 +71,8 @@ export default function ReportWorkspaceClient({
         </div>
       </div>
 
+      <ReportsCenter reports={reports} selectedSlug={slug} onSelect={onSlugChange} recentReports={recentReports} />
+
       <ReportToolbar
         reports={reports}
         branches={branches}
@@ -79,7 +83,6 @@ export default function ReportWorkspaceClient({
         filters={filters}
         onFiltersChange={setFilters}
         slug={slug}
-        onSlugChange={onSlugChange}
         onGenerate={handleGenerate}
       />
 

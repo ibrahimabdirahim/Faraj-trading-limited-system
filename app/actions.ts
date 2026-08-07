@@ -1622,11 +1622,11 @@ function revalidateDistribution() {
   revalidatePath("/monthly-branch-profit");
 }
 
-function distributionSnapshot(row: { warehouseBranchId: string; date: Date; note: string; lines: { productId: string; destinationBranchId: string; quantitySent: number }[] }) {
+function distributionSnapshot(row: { warehouseBranchId: string; date: Date; note: string; lines: { productId: string; destinationBranchId: string; quantitySent: number; unitCost: number; unitCostCurrency: string }[] }) {
   return {
     warehouseBranchId: row.warehouseBranchId,
     date: row.date.toISOString().slice(0, 10), note: row.note,
-    lines: row.lines.map((l) => ({ productId: l.productId, destinationBranchId: l.destinationBranchId, quantitySent: l.quantitySent })),
+    lines: row.lines.map((l) => ({ productId: l.productId, destinationBranchId: l.destinationBranchId, quantitySent: l.quantitySent, unitCost: l.unitCost, unitCostCurrency: l.unitCostCurrency })),
   };
 }
 
@@ -1656,10 +1656,14 @@ async function validateDistributionInput(input: DistributionInput) {
   const branches = await prisma.branch.findMany({ where: { id: { in: branchIds } } });
   if (branches.length !== branchIds.length) return { error: "One or more destination branches were not found." };
   const productIds = [...new Set(lines.map((l) => l.productId))];
-  const productCount = await prisma.product.count({ where: { id: { in: productIds } } });
-  if (productCount !== productIds.length) return { error: "One or more products were not found." };
+  const products = await prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, baseCost: true, currency: true } });
+  if (products.length !== productIds.length) return { error: "One or more products were not found." };
   const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
-  return { lines, warehouse, branchNameById, date: new Date(input.date + "T00:00:00") };
+  // Every line's unitCost/unitCostCurrency is snapshotted from the product's CURRENT baseCost
+  // right here, at draft-save time — see the schema comment on DistributionLine.unitCost for why
+  // this isn't a live lookup at read time.
+  const productById = new Map(products.map((p) => [p.id, p]));
+  return { lines, warehouse, branchNameById, productById, date: new Date(input.date + "T00:00:00") };
 }
 
 // Distinct destination-branch names referenced by a set of lines, alphabetical, capped for
@@ -1678,7 +1682,12 @@ export async function createDistribution(input: DistributionInput) {
   const d = await prisma.distribution.create({
     data: {
       warehouseBranchId: input.warehouseBranchId, date: v.date, note: input.note || "", createdById: user.id,
-      lines: { create: v.lines.map((l) => ({ productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity })) },
+      lines: {
+        create: v.lines.map((l) => ({
+          productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity,
+          unitCost: v.productById.get(l.productId)?.baseCost ?? 0, unitCostCurrency: v.productById.get(l.productId)?.currency ?? "CDF",
+        })),
+      },
     },
     include: { lines: true },
   });
@@ -1703,7 +1712,12 @@ export async function updateDistribution(input: DistributionInput & { id: string
       where: { id: input.id },
       data: {
         warehouseBranchId: input.warehouseBranchId, date: v.date, note: input.note || "",
-        lines: { create: v.lines.map((l) => ({ productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity })) },
+        lines: {
+          create: v.lines.map((l) => ({
+            productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity,
+            unitCost: v.productById.get(l.productId)?.baseCost ?? 0, unitCostCurrency: v.productById.get(l.productId)?.currency ?? "CDF",
+          })),
+        },
       },
       include: { lines: true },
     });
@@ -1957,6 +1971,50 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
   revalidatePath("/");
   revalidatePath("/inventory");
   revalidatePath("/product-distribution");
+  return { ok: true };
+}
+
+// ---- Branch Selling Prices ----
+// Strictly separate from Product Distribution's Unit Cost/Stock Value: the warehouse-to-branch
+// transfer is an inventory movement valued at cost, never at what a branch chooses to sell for.
+// Each branch sets its own selling price per product (BranchPrice, unique on
+// [branchId, productId], upserted here) — the Warehouse Manager (inventory_officer) has no grant
+// on the "branch-pricing" module at all (see ROLE_DEFAULTS in lib/permissionTypes.ts), and a
+// Branch Manager can only ever touch their OWN branch's prices, enforced the same way
+// confirmDistributionReceipt already scopes branch access: allBranches or admin-tier bypasses,
+// otherwise a UserBranch membership row is required.
+export type BranchPriceInput = { branchId: string; productId: string; sellingPrice: number; currency: string };
+
+export async function setBranchPrice(input: BranchPriceInput) {
+  const user = await requirePermission("branch-pricing", "edit");
+  if (!input.branchId || !input.productId) return { ok: false, error: "Branch and product are required." };
+  if (!Number.isFinite(input.sellingPrice) || input.sellingPrice < 0) return { ok: false, error: "Selling price can't be negative." };
+  if (input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
+
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
+  if (!user.allBranches && !isAdminTier) {
+    const membership = await prisma.userBranch.findFirst({ where: { userId: user.id, branchId: input.branchId } });
+    if (!membership) return { ok: false, error: "You are not assigned to this branch." };
+  }
+
+  const [branch, product] = await Promise.all([
+    prisma.branch.findUnique({ where: { id: input.branchId } }),
+    prisma.product.findUnique({ where: { id: input.productId } }),
+  ]);
+  if (!branch || !product) return { ok: false, error: "Branch or product not found." };
+
+  const existing = await prisma.branchPrice.findUnique({ where: { branchId_productId: { branchId: input.branchId, productId: input.productId } } });
+  const price = await prisma.branchPrice.upsert({
+    where: { branchId_productId: { branchId: input.branchId, productId: input.productId } },
+    create: { branchId: input.branchId, productId: input.productId, sellingPrice: input.sellingPrice, currency: input.currency },
+    update: { sellingPrice: input.sellingPrice, currency: input.currency },
+  });
+  await auditChange(
+    user.id, existing ? "update" : "create", "BranchPrice", `${branch.name} · ${product.name}: ${money(input.sellingPrice, input.currency as "CDF" | "USD")}`,
+    existing ? { sellingPrice: existing.sellingPrice, currency: existing.currency } : null,
+    { sellingPrice: price.sellingPrice, currency: price.currency },
+  );
+  revalidatePath("/inventory");
   return { ok: true };
 }
 

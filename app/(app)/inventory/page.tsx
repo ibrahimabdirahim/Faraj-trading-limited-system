@@ -1,11 +1,13 @@
 import { prisma } from "@/lib/db";
 import { getBranchMetrics } from "@/lib/metrics";
-import { getDistributions } from "@/lib/distribution";
-import { checkPageAccess, hasPermission } from "@/lib/permissions";
+import { getDistributions, getWarehouseBranches, getWarehouseStockRowsForWarehouses, getBranchStockRowsForBranches } from "@/lib/distribution";
+import { checkPageAccess, hasPermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
 import { compact, fmt, fmtDate, timeAgo, distributionNumber } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import NewReportButton from "@/components/daily-reports/NewReportButton";
 import StockAdjustmentForm from "@/components/inventory/StockAdjustmentForm";
+import WarehouseStockTable from "@/components/inventory/WarehouseStockTable";
+import BranchStockTable from "@/components/inventory/BranchStockTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import SummaryCard from "@/components/shared/SummaryCard";
@@ -21,15 +23,42 @@ export default async function InventoryPage() {
   if (!allowed) return <AccessDenied module="Inventory" />;
   const canCreateReport = await hasPermission(user.id, "daily-reports", "create");
   const canAdjustStock = await hasPermission(user.id, "inventory", "edit");
+  // Selling price is a strictly separate permission from inventory itself — see the module
+  // comment on setBranchPrice in app/actions.ts. canViewBranchPricing gates the column entirely
+  // (e.g. the Warehouse Manager role has no grant on this module at all); canEditBranchPricing
+  // further narrows to WHICH branches, resolved into editableBranchIds below.
+  const [canViewBranchPricing, canEditBranchPricing] = await Promise.all([
+    hasPermission(user.id, "branch-pricing", "view"),
+    hasPermission(user.id, "branch-pricing", "edit"),
+  ]);
 
-  const [metrics, valuations, movements, recentDistributions, allBranches, allProducts] = await Promise.all([
+  const [metrics, valuations, movements, recentDistributions, allBranches, allProducts, warehouses, regularBranches] = await Promise.all([
     getBranchMetrics(),
     prisma.inventoryValuation.findMany({ orderBy: { periodEnding: "desc" } }),
     prisma.stockMovement.findMany({ orderBy: { date: "desc" }, take: 12, include: { product: true, branch: true } }),
     getDistributions(),
     prisma.branch.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    getWarehouseBranches(),
+    prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
+
+  const [warehouseStockMap, branchStockMap] = await Promise.all([
+    getWarehouseStockRowsForWarehouses(warehouses.map((w) => w.id)),
+    getBranchStockRowsForBranches(regularBranches.map((b) => b.id)),
+  ]);
+  const warehouseStockByWarehouse = Object.fromEntries(warehouses.map((w) => [w.id, warehouseStockMap.get(w.id) ?? []]));
+  const branchStockByBranch = Object.fromEntries(regularBranches.map((b) => [b.id, branchStockMap.get(b.id) ?? []]));
+
+  // Same own-branch scoping as confirmDistributionReceipt/the distribution detail page: an
+  // admin-tier role or allBranches can edit any branch's prices; everyone else, only branches
+  // they're individually assigned to (via UserBranch).
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
+  const editableBranchIds = !canEditBranchPricing
+    ? []
+    : user.allBranches || isAdminTier
+      ? regularBranches.map((b) => b.id)
+      : (await prisma.userBranch.findMany({ where: { userId: user.id }, select: { branchId: true } })).map((b) => b.branchId);
 
   const latestMonthly: Record<string, number> = {};
   let warehouse = 0;
@@ -61,7 +90,12 @@ export default async function InventoryPage() {
         </SummaryCard>
       </div>
 
-      <div className="grid" style={{ gridTemplateColumns: "1.5fr 1fr", gap: 16 }}>
+      <div style={{ marginTop: 16 }}><WarehouseStockTable warehouses={warehouses} stockByWarehouse={warehouseStockByWarehouse} /></div>
+      <div style={{ marginTop: 16 }}>
+        <BranchStockTable branches={regularBranches} stockByBranch={branchStockByBranch} canViewPricing={canViewBranchPricing} editableBranchIds={editableBranchIds} />
+      </div>
+
+      <div className="grid" style={{ gridTemplateColumns: "1.5fr 1fr", gap: 16, marginTop: 16 }}>
         <div className="card">
           <div className="card-head"><div><h3>Stock value by branch</h3><div className="sub">Latest monthly valuation — USD</div></div></div>
           <div style={{ padding: "8px 18px 18px" }}>

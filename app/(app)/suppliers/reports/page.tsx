@@ -13,11 +13,21 @@ export const dynamic = "force-dynamic";
 export default async function SupplierReportsPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Supplier Reports" />;
-  const [suppliers, branches] = await Promise.all([
+  const reports = REPORTS.filter((r) => SUPPLIER_REPORT_SLUGS.includes(r.slug));
+  const [suppliers, branches, recentReportRows] = await Promise.all([
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    prisma.generatedReport.findMany({
+      where: { generatedById: user.id, deletedAt: null, slug: { in: SUPPLIER_REPORT_SLUGS } },
+      orderBy: { generatedAt: "desc" }, take: 5,
+      select: { id: true, slug: true, title: true, generatedAt: true },
+    }),
   ]);
-  const reports = REPORTS.filter((r) => SUPPLIER_REPORT_SLUGS.includes(r.slug));
 
-  return <ReportWorkspaceClient reports={reports} suppliers={suppliers} branches={branches} canExport={canExportReports(user.roleRef?.key)} defaultSlug={reports[0]?.slug} />;
+  return (
+    <ReportWorkspaceClient
+      reports={reports} suppliers={suppliers} branches={branches}
+      canExport={canExportReports(user.roleRef?.key)} defaultSlug={reports[0]?.slug} recentReports={recentReportRows}
+    />
+  );
 }

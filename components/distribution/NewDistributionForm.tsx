@@ -8,7 +8,10 @@ import { fmt } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Option = { id: string; name: string };
-type StockRow = { productId: string; productName: string; unit: string; available: number };
+// unitCost/costCurrency/stockValue mirror lib/distribution.ts's WarehouseStockRow — this is the
+// Warehouse Manager's view, so there is deliberately no selling-price field anywhere on this type
+// or in this form (see the module comment on setBranchPrice in app/actions.ts).
+type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
 type Row = { branchIds: string[]; productId: string; quantity: string };
 type EditingDistribution = {
   id: string; warehouseBranchId: string; date: string; note: string;
@@ -92,6 +95,11 @@ export default function NewDistributionForm({
     return new Map(stockRows.map((r) => [r.productId, r.available]));
   }, [stockByWarehouse, warehouseBranchId]);
 
+  const costByProduct = useMemo(() => {
+    const stockRows = stockByWarehouse[warehouseBranchId] ?? [];
+    return new Map(stockRows.map((r) => [r.productId, { unitCost: r.unitCost, currency: r.costCurrency }]));
+  }, [stockByWarehouse, warehouseBranchId]);
+
   // A row sends its quantity to EACH selected branch, so it draws (quantity × branch count)
   // from the warehouse. Remaining stock for a row = warehouse availability for that product
   // minus every OTHER row's draw on the same product — counts down live as the same product is
@@ -105,12 +113,20 @@ export default function NewDistributionForm({
 
   const totals = useMemo(() => {
     const valid = rows.filter((r) => r.branchIds.length > 0 && r.productId && parseNum(r.quantity) > 0);
+    let stockValueCdf = 0, stockValueUsd = 0;
+    for (const r of valid) {
+      const cost = costByProduct.get(r.productId);
+      if (!cost) continue;
+      const value = parseNum(r.quantity) * r.branchIds.length * cost.unitCost;
+      if (cost.currency === "USD") stockValueUsd += value; else stockValueCdf += value;
+    }
     return {
       branches: new Set(valid.flatMap((r) => r.branchIds)).size,
       products: new Set(valid.map((r) => r.productId)).size,
       quantity: valid.reduce((a, r) => a + parseNum(r.quantity) * r.branchIds.length, 0),
+      stockValueCdf, stockValueUsd,
     };
-  }, [rows]);
+  }, [rows, costByProduct]);
 
   function reset() {
     setWarehouseBranchId(warehouses[0]?.id ?? ""); setDate(today()); setNote("");
@@ -198,8 +214,10 @@ export default function NewDistributionForm({
                         <tr>
                           <th style={{ minWidth: 180 }}>Branch(es)</th>
                           <th style={{ minWidth: 160 }}>Product</th>
-                          <th className="num" style={{ minWidth: 100 }}>Available</th>
-                          <th className="num" style={{ minWidth: 100 }}>Quantity</th>
+                          <th className="num" style={{ minWidth: 90 }}>Available</th>
+                          <th className="num" style={{ minWidth: 100 }}>Send Qty</th>
+                          <th className="num" style={{ minWidth: 100 }}>Unit Cost</th>
+                          <th className="num" style={{ minWidth: 110 }}>Stock Value</th>
                           <th></th>
                         </tr>
                       </thead>
@@ -208,6 +226,7 @@ export default function NewDistributionForm({
                           const remaining = remainingFor(i, r.productId);
                           const drawn = parseNum(r.quantity) * r.branchIds.length;
                           const over = remaining !== null && drawn > remaining;
+                          const cost = costByProduct.get(r.productId);
                           return (
                             <tr key={i}>
                               <td>
@@ -228,6 +247,12 @@ export default function NewDistributionForm({
                                   <div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 2 }}>× {r.branchIds.length} branches = {fmt(drawn)}</div>
                                 )}
                               </td>
+                              <td className="num" style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                                {cost ? `${fmt(cost.unitCost)} ${cost.currency}` : "—"}
+                              </td>
+                              <td className="num" style={{ fontSize: 12.5, fontWeight: 640 }}>
+                                {cost && drawn > 0 ? `${fmt(drawn * cost.unitCost)} ${cost.currency}` : "—"}
+                              </td>
                               <td>
                                 <button className="rm-line" onClick={() => setRows((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
                               </td>
@@ -243,6 +268,12 @@ export default function NewDistributionForm({
                     <span>Total branches: <b style={{ color: "var(--text)" }}>{totals.branches}</b></span>
                     <span>Total products: <b style={{ color: "var(--text)" }}>{totals.products}</b></span>
                     <span>Total quantity: <b style={{ color: "var(--text)" }}>{fmt(totals.quantity)}</b></span>
+                    <span>Total stock value: <b style={{ color: "var(--text)" }}>
+                      {totals.stockValueCdf ? `${fmt(totals.stockValueCdf)} CDF` : ""}
+                      {totals.stockValueCdf && totals.stockValueUsd ? " · " : ""}
+                      {totals.stockValueUsd ? `$${fmt(totals.stockValueUsd, 2)}` : ""}
+                      {!totals.stockValueCdf && !totals.stockValueUsd ? "0 CDF" : ""}
+                    </b></span>
                   </div>
                 </div>
               )}

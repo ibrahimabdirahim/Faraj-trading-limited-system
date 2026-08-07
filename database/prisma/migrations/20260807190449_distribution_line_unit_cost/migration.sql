@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "DistributionLine" ADD COLUMN     "unitCost" DOUBLE PRECISION NOT NULL DEFAULT 0,
+ADD COLUMN     "unitCostCurrency" TEXT NOT NULL DEFAULT 'CDF';

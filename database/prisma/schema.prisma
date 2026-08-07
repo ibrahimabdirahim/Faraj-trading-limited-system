@@ -444,6 +444,14 @@ model DistributionLine {
   destinationBranchId String
   destinationBranch   Branch       @relation("DistributionLineToBranch", fields: [destinationBranchId], references: [id], onDelete: Cascade)
   quantitySent        Float
+  // Snapshotted from Product.baseCost/currency at the moment this line is created (see
+  // createDistribution/updateDistribution in app/actions.ts) — same convention as
+  // SupplierPurchaseLine.unitCost. Deliberately NOT a live lookup: this is a warehouse-to-branch
+  // inventory TRANSFER record, and its Stock Value must stay accurate forever even if the
+  // product's catalog cost changes later. Current-state views (Warehouse Stock, Branch Stock)
+  // use live Product.baseCost instead — see lib/distribution.ts.
+  unitCost         Float  @default(0)
+  unitCostCurrency String @default("CDF")
   // Null until this line's destination branch confirms. May be less than quantitySent (partial —
   // sets the parent Distribution's hasDiscrepancy) or 0 (rejected). The un-confirmed remainder is
   // NOT automatically returned to warehouse stock — an admin reconciles it manually via a

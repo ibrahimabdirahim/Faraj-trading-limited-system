@@ -33,9 +33,9 @@ export default function ReportExportActions({ slug, id, title, canExport }: { sl
 
   return (
     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-      <button className="btn" disabled={busy === "pdf"} onClick={() => handle("pdf")}><Icon name="download" size={13} className="ico" />{busy === "pdf" ? "…" : "PDF"}</button>
-      <button className="btn" disabled={busy === "excel"} onClick={() => handle("excel")}><Icon name="download" size={13} className="ico" />{busy === "excel" ? "…" : "Excel"}</button>
-      <button className="btn" disabled={busy === "csv"} onClick={() => handle("csv")}><Icon name="download" size={13} className="ico" />{busy === "csv" ? "…" : "CSV"}</button>
+      <button className="btn btn-export" style={{ "--export-accent": "var(--chart-8)" } as React.CSSProperties} disabled={busy === "pdf"} onClick={() => handle("pdf")}><Icon name="download" size={13} className="ico" />{busy === "pdf" ? "…" : "PDF"}</button>
+      <button className="btn btn-export" style={{ "--export-accent": "var(--chart-6)" } as React.CSSProperties} disabled={busy === "excel"} onClick={() => handle("excel")}><Icon name="download" size={13} className="ico" />{busy === "excel" ? "…" : "Excel"}</button>
+      <button className="btn btn-export" style={{ "--export-accent": "var(--chart-1)" } as React.CSSProperties} disabled={busy === "csv"} onClick={() => handle("csv")}><Icon name="download" size={13} className="ico" />{busy === "csv" ? "…" : "CSV"}</button>
       <a className="btn" href={printReportUrl(slug, { historyId: id })} target="_blank" rel="noreferrer"><Icon name="printer" size={13} className="ico" />Print</a>
       <button className="btn" onClick={() => shareReport(id, title)}><Icon name="share" size={13} className="ico" />Share</button>
       <button className="btn" disabled title="Coming soon"><Icon name="mail" size={13} className="ico" />Email Report</button>

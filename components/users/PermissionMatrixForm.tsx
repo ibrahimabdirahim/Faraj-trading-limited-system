@@ -12,6 +12,7 @@ const MODULE_LABELS: Record<Module, string> = {
   "branches": "Branches", "finance": "Finance", "reports": "Reports", "suppliers": "Suppliers", "settings": "Settings", "user-management": "User Management",
   "product-distribution": "Product Distribution", "expense-management": "Expense Management",
   "monthly-branch-profit": "Monthly Branch Profit", "audit-log": "Audit Log",
+  "branch-pricing": "Branch Selling Prices",
 };
 const ACTION_LABELS: Record<Action, string> = { view: "View", create: "Create", edit: "Edit", delete: "Delete", approve: "Approve", export: "Export", print: "Print", confirm: "Confirm" };
 

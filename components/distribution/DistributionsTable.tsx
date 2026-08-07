@@ -11,7 +11,7 @@ import { fmt, fmtDate, distributionNumber } from "@/lib/format";
 import DistributionRowActions, { type DistributionRow } from "./DistributionRowActions";
 
 type Option = { id: string; name: string };
-type StockRow = { productId: string; productName: string; unit: string; available: number };
+type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", completed: "Completed", cancelled: "Cancelled" };
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "pending", completed: "approved", cancelled: "blocked" } as const;
@@ -19,6 +19,15 @@ const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "pending
 const FILTER_DEFAULTS = { q: "", status: "" };
 // Module-level, not inline — useSortableRows depends on this staying stable across renders.
 const SORTERS = { date: (r: DistributionRow) => r.date.getTime(), qty: (r: DistributionRow) => r.totalQtySent };
+
+// Same "CDF · $USD, both only if both present" join used everywhere else money totals mix
+// currencies — never blended into one number.
+function stockValueLabel(cdf: number, usd: number): string {
+  const parts: string[] = [];
+  if (cdf) parts.push(`${fmt(cdf)} CDF`);
+  if (usd) parts.push(`$${fmt(usd, 2)}`);
+  return parts.join(" · ") || "0 CDF";
+}
 
 export default function DistributionsTable({
   rows, warehouses, branches, products, stockByWarehouse, canEdit, canApprove, canDelete, canExport,
@@ -37,8 +46,8 @@ export default function DistributionsTable({
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<DistributionRow, "date" | "qty">(filtered, SORTERS, { key: "date", dir: "desc" });
 
-  const exportColumns = ["Reference", "Date", "Warehouse", "Branch(es)", "Products", "Qty", "Status", "Created By"];
-  const exportRows = sorted.map((r) => [distributionNumber(r.seq), fmtDate(r.date), r.warehouseName, r.branchNames.join(", "), r.lineCount, r.totalQtySent, STATUS_LABEL[r.status] ?? r.status, r.createdByName]);
+  const exportColumns = ["Reference", "Date", "Warehouse", "Branch(es)", "Products", "Qty", "Stock Value (CDF)", "Stock Value (USD)", "Status", "Created By"];
+  const exportRows = sorted.map((r) => [distributionNumber(r.seq), fmtDate(r.date), r.warehouseName, r.branchNames.join(", "), r.lineCount, r.totalQtySent, r.totalStockValueCdf, r.totalStockValueUsd, STATUS_LABEL[r.status] ?? r.status, r.createdByName]);
 
   if (rows.length === 0) {
     return <EmptyState icon="transfer" title="No distributions yet" description="Create a distribution to send warehouse stock to a branch." />;
@@ -65,6 +74,7 @@ export default function DistributionsTable({
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Warehouse</th><th>Branch</th><th>Products</th>
               <SortableHeader label="Qty" sortKey="qty" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th className="num">Stock Value</th>
               <th>Status</th><th>Created By</th><th></th>
             </tr></thead>
             <tbody>
@@ -78,6 +88,7 @@ export default function DistributionsTable({
                   </td>
                   <td className="t-sub">{r.lineCount} product{r.lineCount === 1 ? "" : "s"}</td>
                   <td className="num">{fmt(r.totalQtySent)}</td>
+                  <td className="num">{stockValueLabel(r.totalStockValueCdf, r.totalStockValueUsd)}</td>
                   <td>
                     <StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} />
                     {r.hasDiscrepancy && <span className="status blocked" style={{ marginLeft: 6 }}><i />Discrepancy</span>}

@@ -23,9 +23,22 @@ export default async function ReportsPage() {
     reports = reports.filter((r) => !MONTHLY_PROFIT_REPORT_SLUGS.includes(r.slug));
   }
 
-  const [branches, suppliers] = await Promise.all([
+  const [branches, suppliers, recentReportRows] = await Promise.all([
     prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    // Reports Center's "Recent Reports" strip — this user's own last 5 generated reports, not
+    // company-wide (that's the separate /reports/history page). Same GeneratedReport model, no
+    // new schema.
+    prisma.generatedReport.findMany({
+      where: { generatedById: user.id, deletedAt: null },
+      orderBy: { generatedAt: "desc" }, take: 5,
+      select: { id: true, slug: true, title: true, generatedAt: true },
+    }),
   ]);
-  return <ReportWorkspaceClient reports={reports} branches={branches} suppliers={suppliers} canExport={canExportReports(user.roleRef?.key)} />;
+  return (
+    <ReportWorkspaceClient
+      reports={reports} branches={branches} suppliers={suppliers}
+      canExport={canExportReports(user.roleRef?.key)} recentReports={recentReportRows}
+    />
+  );
 }

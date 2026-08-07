@@ -11,14 +11,15 @@ import NewDistributionForm from "./NewDistributionForm";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Option = { id: string; name: string };
-type StockRow = { productId: string; productName: string; unit: string; available: number };
+type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
 
 export type DistributionRow = {
   id: string; seq: number; date: Date;
   warehouseBranchId: string; warehouseName: string; branchIds: string[]; branchNames: string[];
   status: string; hasDiscrepancy: boolean; note: string;
   lineCount: number; totalQtySent: number; createdByName: string;
-  lines: { productId: string; branchId: string; quantitySent: number }[];
+  totalStockValueCdf: number; totalStockValueUsd: number;
+  lines: { productId: string; branchId: string; quantitySent: number; unitCost: number; unitCostCurrency: string }[];
 };
 
 // Up to 2 names joined, then "+N more" — matches the server-side branchNameList in app/actions.ts.

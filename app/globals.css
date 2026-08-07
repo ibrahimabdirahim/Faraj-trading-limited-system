@@ -10,11 +10,18 @@
   --cdf:#7C5CE0; --cdf-soft:#EEE9FB;
   --usd:#0E7C6B; --usd-soft:#E2F1ED;
   --info:#1478B4; --info-soft:#E4F1F8;
-  /* Dashboard chart categorical series — deliberately separate from the UI accent tokens above
-     (--brand/--good/--warn/--crit are reserved for status meaning, not chart series identity;
-     see the dataviz skill's categorical-palette validation). Same 3 hues in both themes, each
-     independently validated against this app's light and dark chart surfaces. */
-  --chart-1:#2a78d6; --chart-2:#eb6834; --chart-3:#1baf7a;
+  /* Chart categorical series — deliberately separate from the UI accent tokens above
+     (--brand/--good/--warn/--crit are reserved for status meaning, not chart series/category
+     identity; see the dataviz skill's categorical-palette validation). All 8 slots validated
+     together, in this exact order (the ordering itself is the CVD-safety mechanism — never
+     reorder), against this app's actual light (#FFFFFF) and dark (#101A2E) surfaces: worst
+     adjacent CVD ΔE 9.1 light / 8.4 dark, worst adjacent normal-vision ΔE 19.6 light / 19.3
+     dark — both clear the ≥8/≥15 targets. Slots 3/4/5 (aqua/yellow/magenta) sit below 3:1
+     contrast on the light surface — always pair with a visible label, never color alone
+     (already this app's convention). Reports' category-color system (see
+     lib/reportCategories.ts) maps its 7 named colors onto slots 1-4 and 6-8; slot 5 (magenta)
+     is reserved, unused for now. */
+  --chart-1:#2a78d6; --chart-2:#eb6834; --chart-3:#1baf7a; --chart-4:#eda100; --chart-5:#e87ba4; --chart-6:#008300; --chart-7:#4a3aa7; --chart-8:#e34948;
   /* Faraj Trading Ltd. logo palette — green-to-blue wordmark ring, silver accent band.
      Fixed brand constants (not theme-dependent) used by the dashboard hero/branding. */
   --faraj-green:#12A454; --faraj-green-deep:#0A6B3C;
@@ -36,7 +43,7 @@
     --crit:#F87171; --crit-soft:#2A1414; --cdf:#A78BFA; --cdf-soft:#1C1830;
     --usd:#22D3A0; --usd-soft:#0F2A24;
     --info:#5EB3E8; --info-soft:#132A3D;
-    --chart-1:#3987e5; --chart-2:#d95926; --chart-3:#199e70;
+    --chart-1:#3987e5; --chart-2:#d95926; --chart-3:#199e70; --chart-4:#c98500; --chart-5:#d55181; --chart-6:#008300; --chart-7:#9085e9; --chart-8:#e66767;
     --shadow:0 1px 2px rgba(0,0,0,.45), 0 8px 28px -10px rgba(0,0,0,.6);
     --shadow-lg:0 16px 60px -14px rgba(0,0,0,.75);
   }
@@ -50,7 +57,7 @@
   --crit:#F87171; --crit-soft:#2A1414; --cdf:#A78BFA; --cdf-soft:#1C1830;
   --usd:#22D3A0; --usd-soft:#0F2A24;
   --info:#5EB3E8; --info-soft:#132A3D;
-  --chart-1:#3987e5; --chart-2:#d95926; --chart-3:#199e70;
+  --chart-1:#3987e5; --chart-2:#d95926; --chart-3:#199e70; --chart-4:#c98500; --chart-5:#d55181; --chart-6:#008300; --chart-7:#9085e9; --chart-8:#e66767;
   --shadow:0 1px 2px rgba(0,0,0,.45), 0 8px 28px -10px rgba(0,0,0,.6);
   --shadow-lg:0 16px 60px -14px rgba(0,0,0,.75);
 }
@@ -63,7 +70,7 @@
   --crit:#DC2626; --crit-soft:#FBE7E7; --cdf:#7C5CE0; --cdf-soft:#EEE9FB;
   --usd:#0E7C6B; --usd-soft:#E2F1ED;
   --info:#1478B4; --info-soft:#E4F1F8;
-  --chart-1:#2a78d6; --chart-2:#eb6834; --chart-3:#1baf7a;
+  --chart-1:#2a78d6; --chart-2:#eb6834; --chart-3:#1baf7a; --chart-4:#eda100; --chart-5:#e87ba4; --chart-6:#008300; --chart-7:#4a3aa7; --chart-8:#e34948;
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0}
@@ -168,6 +175,12 @@ input,select,textarea{font-family:inherit}
 .btn-primary{background:linear-gradient(120deg,var(--brand),var(--brand-2));background-size:160% 160%;background-position:0% 50%;
   border-color:transparent;color:#fff;box-shadow:0 4px 16px -4px var(--brand);transition:background-position .3s ease,transform .16s ease,box-shadow .16s ease}
 .btn-primary:hover{background-position:100% 50%;box-shadow:0 6px 20px -4px var(--brand-2);transform:translateY(-1px)}
+
+/* Report export bar (PDF/Excel/CSV) — the file-type color communicates which format this is,
+   a tinted border + icon/text, never a full color fill; Print stays plain .btn (no file format
+   to distinguish). --export-accent is set inline per button. */
+.btn-export{border-color:color-mix(in srgb, var(--export-accent) 35%, var(--border));color:var(--export-accent)}
+.btn-export:hover{background:color-mix(in srgb, var(--export-accent) 12%, var(--surface));border-color:var(--export-accent);color:var(--export-accent)}
 .btn:disabled{opacity:.6;cursor:not-allowed}
 
 .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);box-shadow:var(--shadow)}
@@ -600,6 +613,26 @@ tbody tr:hover{background:var(--surface-2)}
 .kpi-v2-trend.down{background:var(--crit-soft);color:var(--crit)}
 .kpi-v2-trend.flat{background:var(--surface-2);color:var(--muted)}
 
+/* ---- Report flagship KPI cards (Branch Comparison / Supplier Report) — small colored icon,
+   label, large value, small supporting line; color communicates which metric this is (cash/
+   expense/profit/margin), never a whole-card wash. Accent comes in as a CSS var per-instance. */
+.report-kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.report-kpi-card{display:flex;gap:10px;align-items:flex-start;background:var(--surface);
+  border:1px solid var(--border);border-radius:10px;padding:14px 16px}
+.report-kpi-ico{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;flex:none}
+.report-kpi-body{min-width:0}
+.report-kpi-label{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.report-kpi-value{font-size:18px;font-weight:800;color:var(--text);margin-top:3px;font-variant-numeric:tabular-nums}
+.report-kpi-sub{font-size:11px;color:var(--muted);margin-top:1px}
+@media (max-width:900px){ .report-kpi-grid{grid-template-columns:1fr 1fr} }
+@media (max-width:560px){ .report-kpi-grid{grid-template-columns:1fr} }
+
+/* Reuses .rank-badge's gold/silver/bronze gradient (see the Branch Performance widget) and
+   .rank-row-progress's bar, just sized down to fit inside a table cell. */
+.rank-badge.report-rank-badge{width:26px;height:26px;border-radius:8px;font-size:11px}
+.report-perf-cell{display:flex;align-items:center;gap:7px;min-width:110px}
+.report-perf-cell .rank-row-progress{flex:1}
+
 /* ---- Dual-currency KPI cards (Available Cash / Today's Expenses) — plain white, no background
    color: each currency is just a bold value with a small muted unit tag, stacked vertically.
    Cash Collected itself is split into two separate single-currency KpiCard instances instead
@@ -802,6 +835,40 @@ tbody tr:hover{background:var(--surface-2)}
 .report-type-opt b{font-size:13px;font-weight:620;color:var(--text)}
 .report-type-opt span{font-size:11.5px;color:var(--muted)}
 .report-type-empty{padding:14px 10px;font-size:12.5px;color:var(--muted);text-align:center}
+
+/* Reports Center — the categorized report picker (replaces the old searchable combobox above).
+   --report-accent is set inline per-card from lib/reportCategories.ts's accent mapping. */
+.reports-center{margin-bottom:18px}
+.reports-center-recent{padding:0 18px 14px}
+.reports-center-recent-label{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:700;
+  text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin-bottom:8px}
+.reports-center-recent-list{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
+.reports-center-recent-item{flex:none;display:flex;flex-direction:column;gap:2px;text-align:left;
+  min-width:160px;padding:8px 12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border);cursor:pointer}
+.reports-center-recent-item:hover{border-color:var(--cdf)}
+.reports-center-recent-item b{font-size:12px;color:var(--text)}
+.reports-center-recent-item span{font-size:10.5px;color:var(--muted)}
+
+.reports-center-section{padding:0 18px 16px}
+.reports-center-section-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;
+  color:var(--muted);margin-bottom:10px}
+.reports-center-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+
+.report-card{display:flex;align-items:flex-start;gap:10px;text-align:left;padding:12px 14px;
+  border-radius:12px;background:var(--surface);border:1px solid var(--border);cursor:pointer;
+  transition:border-color .14s,transform .14s,box-shadow .14s}
+.report-card:hover{transform:translateY(-1px);box-shadow:var(--shadow);border-color:var(--report-accent,var(--border-strong))}
+.report-card.sel{border-color:var(--report-accent,var(--cdf));box-shadow:0 0 0 1px var(--report-accent,var(--cdf)) inset}
+.report-card-ico{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;flex:none}
+.report-card-ico.sm{width:28px;height:28px;border-radius:8px}
+.report-card-body{display:flex;flex-direction:column;gap:1px;min-width:0}
+.report-card-body b{font-size:12.5px;font-weight:640;color:var(--text)}
+.report-card-body span{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.reports-center-collapsed{display:flex;align-items:center;gap:12px;padding:12px 16px;margin-bottom:18px}
+.reports-center-collapsed-body{display:flex;flex-direction:column;gap:1px;flex:1;min-width:0}
+.reports-center-collapsed-body b{font-size:13px;color:var(--text)}
+.reports-center-collapsed-body span{font-size:11px;color:var(--muted)}
 
 .report-preview{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);
   box-shadow:var(--shadow);overflow:hidden;animation:report-fade-in .22s ease}

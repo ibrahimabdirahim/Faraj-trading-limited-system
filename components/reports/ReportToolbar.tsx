@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { fmtDateInput } from "@/lib/format";
 import type { DateRangePreset } from "@/lib/metrics";
@@ -43,7 +43,7 @@ function presetRange(preset: DateRangePreset, customFrom?: string, customTo?: st
 }
 
 export default function ReportToolbar({
-  reports, branches, suppliers, canExport, generating, current, filters, onFiltersChange, slug, onSlugChange, onGenerate,
+  reports, branches, suppliers, canExport, generating, current, filters, onFiltersChange, slug, onGenerate,
 }: {
   reports: ReportMetaLite[];
   branches: { id: string; name: string }[];
@@ -54,20 +54,11 @@ export default function ReportToolbar({
   filters: ReportFilterState;
   onFiltersChange: (f: ReportFilterState) => void;
   slug: string;
-  onSlugChange: (slug: string) => void;
   onGenerate: (filterLabel: string) => void;
 }) {
-  const [typeQuery, setTypeQuery] = useState("");
-  const [typeOpen, setTypeOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
-  const typeBoxRef = useRef<HTMLDivElement>(null);
 
   const selected = reports.find((r) => r.slug === slug) ?? reports[0];
-  const filteredReports = useMemo(() => {
-    const q = typeQuery.trim().toLowerCase();
-    if (!q) return reports;
-    return reports.filter((r) => r.title.toLowerCase().includes(q) || r.subtitle.toLowerCase().includes(q));
-  }, [reports, typeQuery]);
 
   // Derived (not stored) — whichever preset's range happens to match the current from/to, so
   // the highlighted button never drifts out of sync with the actual filter values (e.g. after
@@ -101,28 +92,9 @@ export default function ReportToolbar({
   return (
     <div className="card report-toolbar" style={{ padding: 18 }}>
       <div className="report-toolbar-row">
-        <div className="report-type-select" ref={typeBoxRef}>
+        <div className="fg" style={{ minWidth: 200 }}>
           <label className="field-label">Report Type</label>
-          <input
-            className="field report-type-input"
-            placeholder="Search report type…"
-            value={typeOpen ? typeQuery : selected?.title ?? ""}
-            onFocus={() => { setTypeOpen(true); setTypeQuery(""); }}
-            onBlur={() => setTimeout(() => setTypeOpen(false), 120)}
-            onChange={(e) => setTypeQuery(e.target.value)}
-          />
-          {typeOpen && (
-            <div className="report-type-menu">
-              {filteredReports.length === 0 ? (
-                <div className="report-type-empty">No report type matches “{typeQuery}”.</div>
-              ) : filteredReports.map((r) => (
-                <div key={r.slug} className={`report-type-opt ${r.slug === slug ? "hi" : ""}`} onMouseDown={() => { onSlugChange(r.slug); setTypeOpen(false); setTypeQuery(""); }}>
-                  <b>{r.title}</b>
-                  <span>{r.subtitle}</span>
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="field" style={{ display: "flex", alignItems: "center", color: "var(--text)", fontWeight: 620, cursor: "default" }}>{selected?.title ?? "—"}</div>
         </div>
 
         <div className="fg" style={{ minWidth: 170 }}>

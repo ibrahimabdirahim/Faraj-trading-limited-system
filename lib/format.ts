@@ -18,6 +18,10 @@ export function money(n: number, currency: "CDF" | "USD"): string {
   return fmt(Math.round(n)) + " FC";
 }
 
+export function pct(n: number, digits = 1): string {
+  return `${fmt(n, digits)}%`;
+}
+
 // short form: 1.24M, 3.5B, 940K
 export function compact(n: number): string {
   const a = Math.abs(n);
