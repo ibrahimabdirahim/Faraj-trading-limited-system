@@ -9,7 +9,7 @@ import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, canMa
 import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
-import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getAvailableCash, getOverallCashCollected, type ConversionType } from "@/lib/metrics";
+import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, type ConversionType } from "@/lib/metrics";
 import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
 import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
@@ -905,25 +905,54 @@ export async function deleteSupplierPurchase(id: string, password: string) {
 
 export type SupplierPaymentInput = {
   supplierId: string; date: string; amountUsd: number; amountCdf: number;
+  // false (default): amountUsd settles Balance USD directly, unconverted — today's original
+  // behavior. true: amountUsd is converted via exchangeRate and settles Balance CDF instead —
+  // the mixed-currency settlement feature (see schema comment on SupplierPayment.usdSettlesCdf).
+  usdSettlesCdf: boolean; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; branchId?: string;
 };
 
-// Shared audit-log phrasing — shows only the currencies actually present on the payment
-// (never a "0" for the one that wasn't used), and never combines/converts the two.
-function describePaymentAmounts(amountUsd: number, amountCdf: number): string {
+// Shared audit-log phrasing — shows only the currencies actually present on the payment (never
+// a "0" for the one that wasn't used). When usdSettlesCdf, also shows the rate and the converted
+// CDF value the USD portion produced, so the audit trail is self-contained without needing to
+// cross-reference the raw amount/rate fields.
+function describePaymentAmounts(amountUsd: number, amountCdf: number, usdSettlesCdf = false, exchangeRate: number | null = null): string {
   const parts: string[] = [];
-  if (amountUsd > 0) parts.push(`$${amountUsd}`);
+  if (amountUsd > 0) {
+    parts.push(usdSettlesCdf && exchangeRate ? `$${amountUsd} @ ${exchangeRate} FC/$ → ${fmt(amountUsd * exchangeRate)} CDF` : `$${amountUsd}`);
+  }
   if (amountCdf > 0) parts.push(`${amountCdf} CDF`);
-  return parts.join(" · ") || "0";
+  return parts.join(" + ") || "0";
 }
 
 // A payment must have at least one currency amount greater than zero, and neither may be
 // negative — enforced here rather than relying on the form, since these are also the rules
-// for any future API/import path into the same table.
-function validatePaymentAmounts(amountUsd: number, amountCdf: number): string | null {
+// for any future API/import path into the same table. An exchange rate is required exactly
+// when the USD portion is being converted toward Balance CDF (see SupplierPaymentInput).
+function validatePaymentAmounts(amountUsd: number, amountCdf: number, usdSettlesCdf: boolean, exchangeRate: number): string | null {
   if (!Number.isFinite(amountUsd) || !Number.isFinite(amountCdf)) return "Enter valid amounts.";
   if (amountUsd < 0 || amountCdf < 0) return "Amounts cannot be negative.";
   if (amountUsd <= 0 && amountCdf <= 0) return "Enter a USD amount, a CDF amount, or both — at least one must be greater than zero.";
+  if (usdSettlesCdf && amountUsd > 0 && (!Number.isFinite(exchangeRate) || exchangeRate <= 0)) return "Enter the exchange rate used to convert the USD payment into CDF.";
+  return null;
+}
+
+// A payment may never settle more than the supplier actually owes, in either currency — this is
+// a debt-sufficiency check (can't pay off more than exists), distinct from and unrelated to the
+// Available Cash negative-balance rule (which deliberately allows the COMPANY's cash to go
+// negative — see approveCompanyExpense/approveCurrencyConversion). Best-effort here (not
+// lock-protected — the balance can shift before approval); the authoritative re-check happens
+// inside approveSupplierPayment's advisory lock, using the same math.
+function checkNotOverpaying(balance: { balanceCdf: number; balanceUsd: number }, amountUsd: number, amountCdf: number, usdSettlesCdf: boolean, exchangeRate: number): string | null {
+  if (usdSettlesCdf) {
+    const cdfPortion = amountCdf + amountUsd * exchangeRate;
+    if (cdfPortion > balance.balanceCdf) {
+      return `This exceeds the outstanding balance — ${money(balance.balanceCdf, "CDF")} owed, ${money(cdfPortion, "CDF")} requested.`;
+    }
+  } else {
+    if (amountCdf > balance.balanceCdf) return `This exceeds the outstanding CDF balance — ${money(balance.balanceCdf, "CDF")} owed, ${money(amountCdf, "CDF")} requested.`;
+    if (amountUsd > balance.balanceUsd) return `This exceeds the outstanding USD balance — ${money(balance.balanceUsd, "USD")} owed, ${money(amountUsd, "USD")} requested.`;
+  }
   return null;
 }
 
@@ -931,19 +960,24 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
   const user = await requirePermission("suppliers", "create");
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
+  const usdSettlesCdf = !!input.usdSettlesCdf;
+  const exchangeRate = usdSettlesCdf ? Number(input.exchangeRate) || 0 : null;
   if (!input.supplierId) return { ok: false, error: "Supplier is required." };
-  const amountError = validatePaymentAmounts(amountUsd, amountCdf);
+  const amountError = validatePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0);
   if (amountError) return { ok: false, error: amountError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
+  const balance = await getSupplierBalanceOnly(input.supplierId);
+  const overpayError = checkNotOverpaying(balance, amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0);
+  if (overpayError) return { ok: false, error: overpayError };
   const p = await prisma.supplierPayment.create({
     data: {
-      supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf,
+      supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate,
       method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "",
       branchId: input.branchId || null, createdById: user.id,
     },
   });
-  await audit(user.id, "create", "SupplierPayment", `${supplier.name} · ${describePaymentAmounts(amountUsd, amountCdf)}`);
+  await audit(user.id, "create", "SupplierPayment", `${supplier.name} · ${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
 
@@ -951,7 +985,7 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
   await notifyUsers(admins, {
     type: "supplier-payment-pending",
     title: `Payment awaiting approval — ${supplier.name}`,
-    body: `${describePaymentAmounts(amountUsd, amountCdf)} recorded, not yet deducted from Available Cash.`,
+    body: `${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate)} recorded, not yet deducted from Available Cash.`,
     href: "/suppliers/payments",
   });
   return { ok: true, id: p.id };
@@ -963,19 +997,24 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
+  const usdSettlesCdf = !!input.usdSettlesCdf;
+  const exchangeRate = usdSettlesCdf ? Number(input.exchangeRate) || 0 : null;
   if (!input.supplierId) return { ok: false, error: "Supplier is required." };
-  const amountError = validatePaymentAmounts(amountUsd, amountCdf);
+  const amountError = validatePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0);
   if (amountError) return { ok: false, error: amountError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
   const existing = await prisma.supplierPayment.findUnique({ where: { id: input.id } });
   if (existing?.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
+  const balance = await getSupplierBalanceOnly(input.supplierId);
+  const overpayError = checkNotOverpaying(balance, amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0);
+  if (overpayError) return { ok: false, error: overpayError };
   const p = await prisma.supplierPayment.update({
     where: { id: input.id },
-    data: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null },
+    data: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null },
     include: { supplier: true },
   });
-  await audit(user.id, "update", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}`);
+  await audit(user.id, "update", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true, id: p.id };
@@ -988,30 +1027,38 @@ export async function deleteSupplierPayment(id: string, password: string) {
   if (!p) return { ok: false, error: "Payment not found." };
   if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
   await prisma.supplierPayment.delete({ where: { id } });
-  await audit(user.id, "delete", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}`);
+  await audit(user.id, "delete", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };
 }
 
-// Approving a payment is what actually deducts it from Available Cash / Outstanding Balance
-// (see getSupplierPaymentsTotal / getSuppliersWithBalances) — recording one only puts it in
-// the pending queue. Mirrors approveReport/unlockReport's status+locked+approvedAt pattern.
+// Approving a payment is what actually deducts it from Available Cash and settles the
+// supplier's Outstanding Balance (see getSupplierPaymentsTotal / getSuppliersWithBalances) —
+// recording one only puts it in the pending queue. Mirrors approveReport/unlockReport's
+// status+locked+approvedAt pattern.
 export async function approveSupplierPayment(id: string) {
   const user = await requirePermission("suppliers", "approve");
   const existing = await prisma.supplierPayment.findUnique({ where: { id } });
   if (!existing) return { ok: false, error: "Payment not found." };
 
-  // A payment can settle both currencies at once (schema comment on SupplierPayment). Faraj
-  // Trading Limited allows Available Cash to go negative — a payment is never blocked for
-  // exceeding it (see the Negative Balance business rule) — so the only thing this critical
-  // section still guards is the double-approval race: the status-gated updateMany is what
-  // actually prevents two concurrent approvals from both succeeding, not a balance check.
+  // Locked per-SUPPLIER (not the global Available Cash lock) — a supplier's outstanding balance
+  // is its own concurrency domain, so approving payments to two different suppliers at the same
+  // instant never blocks each other (see LOCK.SUPPLIER_BALANCE in lib/txRetry.ts). Available
+  // Cash itself is never checked/blocked here (see the Negative Balance business rule) — this
+  // section's real job is (a) the double-approval race and (b) the debt-sufficiency guard,
+  // re-run against a fresh read so two payments approved in the same instant can't jointly
+  // overpay the same supplier.
+  let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
   try {
-    await withAdvisoryLock(LOCK.AVAILABLE_CASH, "global", async (tx) => {
+    await withAdvisoryLock(LOCK.SUPPLIER_BALANCE, existing.supplierId, async (tx) => {
       const current = await tx.supplierPayment.findUnique({ where: { id } });
       if (!current) throw new RejectedError("Payment not found.");
       if (current.status === "approved") throw new RejectedError("This payment was already approved.");
+
+      balanceBefore = await getSupplierBalanceOnly(current.supplierId, tx);
+      const overpayError = checkNotOverpaying(balanceBefore, current.amountUsd, current.amountCdf, current.usdSettlesCdf, current.exchangeRate ?? 0);
+      if (overpayError) throw new RejectedError(overpayError);
 
       const claim = await tx.supplierPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
@@ -1023,8 +1070,14 @@ export async function approveSupplierPayment(id: string) {
   }
 
   const p = await prisma.supplierPayment.findUniqueOrThrow({ where: { id }, include: { supplier: true } });
-  const after = await getAvailableCash(await getOverallCashCollected());
-  await audit(user.id, "approve", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}${negativeBalanceNote(after.cdf, after.usd)}`);
+  const [balanceAfter, availableCashAfter] = await Promise.all([
+    getSupplierBalanceOnly(p.supplierId),
+    getAvailableCash(await getOverallCashCollected()),
+  ]);
+  await audit(
+    user.id, "approve", "SupplierPayment",
+    `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate)} · Outstanding CDF: ${money(balanceBefore.balanceCdf, "CDF")} → ${money(balanceAfter.balanceCdf, "CDF")}${negativeBalanceNote(availableCashAfter.cdf, availableCashAfter.usd)}`,
+  );
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };
@@ -1037,7 +1090,7 @@ export async function unapproveSupplierPayment(id: string) {
     data: { status: "pending", locked: false, approvedAt: null },
     include: { supplier: true },
   });
-  await audit(user.id, "unapprove", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf)}`);
+  await audit(user.id, "unapprove", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };
@@ -1083,7 +1136,7 @@ export async function getSupplierPaymentsPage(offset: number) {
   const hasMore = payments.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = payments.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((p) => ({
     id: p.id, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date,
-    amountUsd: p.amountUsd, amountCdf: p.amountCdf,
+    amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, exchangeRate: p.exchangeRate,
     method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,
   }));

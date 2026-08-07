@@ -12,6 +12,7 @@ type SupplierOption = { id: string; name: string; balanceCdf: number; balanceUsd
 type BranchOption = { id: string; name: string };
 type Payment = {
   id: string; supplierId: string; date: string; amountUsd: number; amountCdf: number;
+  usdSettlesCdf: boolean; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; branchId: string | null;
 };
 
@@ -31,15 +32,24 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
   const [date, setDate] = useState(payment?.date ?? today());
   const [amountUsd, setAmountUsd] = useState(payment?.amountUsd ? String(payment.amountUsd) : "");
   const [amountCdf, setAmountCdf] = useState(payment?.amountCdf ? String(payment.amountCdf) : "");
+  // Whether the USD amount above converts into CDF and settles Balance CDF, instead of settling
+  // Balance USD directly — the mixed-currency settlement feature. Only meaningful once a USD
+  // amount is entered.
+  const [usdSettlesCdf, setUsdSettlesCdf] = useState(payment?.usdSettlesCdf ?? false);
+  const [exchangeRate, setExchangeRate] = useState(payment?.exchangeRate ? String(payment.exchangeRate) : "");
   const [branchId, setBranchId] = useState(payment?.branchId ?? "");
   const [method, setMethod] = useState(payment?.method ?? "Cash");
   const [referenceNumber, setReferenceNumber] = useState(payment?.referenceNumber ?? "");
   const [notes, setNotes] = useState(payment?.notes ?? "");
 
   const selectedSupplier = useMemo(() => suppliers.find((s) => s.id === supplierId), [suppliers, supplierId]);
+  const usdVal = parseNum(amountUsd), cdfVal = parseNum(amountCdf), rateVal = parseNum(exchangeRate);
+  const convertedCdf = usdSettlesCdf && usdVal > 0 && rateVal > 0 ? usdVal * rateVal : 0;
+  const totalSettlingCdf = cdfVal + convertedCdf;
 
   function reset() {
-    setSupplierId(suppliers[0]?.id ?? ""); setDate(today()); setAmountUsd(""); setAmountCdf(""); setBranchId("");
+    setSupplierId(suppliers[0]?.id ?? ""); setDate(today()); setAmountUsd(""); setAmountCdf("");
+    setUsdSettlesCdf(false); setExchangeRate(""); setBranchId("");
     setMethod("Cash"); setReferenceNumber(""); setNotes("");
   }
 
@@ -49,9 +59,14 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
     const cdf = parseNum(amountCdf);
     if (!supplierId) { setError("Supplier is required."); return; }
     if (usd <= 0 && cdf <= 0) { setError("Enter a USD amount, a CDF amount, or both — at least one must be greater than zero."); return; }
+    if (usdSettlesCdf && usd > 0 && rateVal <= 0) { setError("Enter the exchange rate used to convert the USD payment into CDF."); return; }
     setSaving(true);
     try {
-      const input = { supplierId, date, amountUsd: usd, amountCdf: cdf, method, referenceNumber, notes, branchId: branchId || undefined };
+      const input = {
+        supplierId, date, amountUsd: usd, amountCdf: cdf,
+        usdSettlesCdf: usdSettlesCdf && usd > 0, exchangeRate: usdSettlesCdf && usd > 0 ? rateVal : null,
+        method, referenceNumber, notes, branchId: branchId || undefined,
+      };
       const res = editing ? await updateSupplierPayment({ id: payment.id, ...input }) : await createSupplierPayment(input);
       if (res.ok) {
         setOpen(false);
@@ -97,12 +112,40 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
                 AMOUNT PAID — enter USD, CDF, or both in the same payment
               </div>
-              <div className="field-row" style={{ marginBottom: 16 }}>
+              <div className="field-row" style={{ marginBottom: usdVal > 0 ? 10 : 16 }}>
                 <div className="fg"><label className="field-label">Amount Paid (USD)</label>
                   <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
                 <div className="fg"><label className="field-label">Amount Paid (CDF)</label>
                   <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
               </div>
+
+              {usdVal > 0 && (
+                <div style={{ marginBottom: 16 }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, marginBottom: usdSettlesCdf ? 10 : 0, cursor: "pointer" }}>
+                    <input type="checkbox" checked={usdSettlesCdf} onChange={(e) => setUsdSettlesCdf(e.target.checked)} />
+                    Convert this USD toward the outstanding CDF balance instead of Balance USD
+                  </label>
+                  {usdSettlesCdf && (
+                    <div className="field-row" style={{ marginTop: 4 }}>
+                      <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
+                        <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 3000" /></div></div>
+                      <div className="fg"><label className="field-label">Converted Amount (CDF)</label>
+                        <div className="cur-input" style={{ opacity: 0.75 }}><span className="pre">FC</span><input className="num" value={convertedCdf ? fmt(convertedCdf) : "0"} readOnly disabled /></div></div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(cdfVal > 0 || convertedCdf > 0) && (
+                <div className="notice" style={{ margin: "0 0 16px", background: "var(--good-soft)", borderColor: "var(--good)" }}>
+                  <Icon name="info" className="ico" size={18} style={{ color: "var(--good)" }} />
+                  <div>
+                    Settling <b>{fmt(totalSettlingCdf)} CDF</b> of the outstanding balance
+                    {cdfVal > 0 && convertedCdf > 0 ? ` (${fmt(cdfVal)} CDF + ${fmt(convertedCdf)} CDF converted from $${fmt(usdVal, 2)})` : ""}.
+                  </div>
+                </div>
+              )}
+
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment method</label>
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>

@@ -659,12 +659,29 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
   if (filters.currency === "USD") payments = payments.filter((p) => p.amountUsd > 0);
   if (filters.currency === "CDF") payments = payments.filter((p) => p.amountCdf > 0);
 
-  const columns = ["Date", "Supplier", "Branch", "Paid USD", "Paid CDF", "Method", "Reference", "Status", "Recorded By"];
-  const rows = payments.map((p) => [fmtDate(p.date), p.supplier.name, p.branch?.name ?? "—", p.amountUsd, p.amountCdf, p.method, p.referenceNumber || "—", p.status, p.createdBy?.name ?? "—"]);
+  // USD Converted / Total Settled CDF are only meaningful for usdSettlesCdf payments — the
+  // mixed-currency settlement feature (see schema comment on SupplierPayment.usdSettlesCdf).
+  // Blank ("—") for a plain USD-settles-Balance-USD payment, matching how every other unused
+  // figure in this app's reports is shown rather than a misleading 0.
+  const columns = ["Date", "Supplier", "Branch", "Paid USD", "Paid CDF", "Exchange Rate", "USD Converted to CDF", "Total Settled CDF", "Method", "Reference", "Status", "Recorded By"];
+  const rows = payments.map((p) => {
+    const convertedCdf = p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0;
+    return [
+      fmtDate(p.date), p.supplier.name, p.branch?.name ?? "—", p.amountUsd, p.amountCdf,
+      p.usdSettlesCdf ? (p.exchangeRate ?? 0) : "—", p.usdSettlesCdf ? convertedCdf : "—", p.usdSettlesCdf ? p.amountCdf + convertedCdf : "—",
+      p.method, p.referenceNumber || "—", p.status, p.createdBy?.name ?? "—",
+    ];
+  });
   const approved = payments.filter((p) => p.status === "approved");
   const totalUsd = approved.reduce((a, p) => a + p.amountUsd, 0);
   const totalCdf = approved.reduce((a, p) => a + p.amountCdf, 0);
-  return { slug: "payment", title: "Payment Report", subtitle: `Supplier payments — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`, generatedAt: new Date(), columns, rows, totals: ["Total (approved)", "", "", totalUsd, totalCdf, "", "", "", ""], numericCols: [3, 4] };
+  const totalConvertedCdf = approved.reduce((a, p) => a + (p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0), 0);
+  return {
+    slug: "payment", title: "Payment Report", subtitle: `Supplier payments — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,
+    generatedAt: new Date(), columns, rows,
+    totals: ["Total (approved)", "", "", totalUsd, totalCdf, "", totalConvertedCdf, totalCdf + totalConvertedCdf, "", "", "", ""],
+    numericCols: [3, 4, 5, 6, 7],
+  };
 }
 
 async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBase> {
@@ -861,7 +878,7 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     if (!grnBySupplierDay.has(key)) grnBySupplierDay.set(key, shortRef("GR", g.id));
   }
 
-  const columns = ["Supplier Name", "Invoice Number", "Purchase Reference", "Goods Received Reference", "Amount Paid (USD)", "Amount Paid (CDF)", "Outstanding Balance (USD)", "Outstanding Balance (CDF)", "Payment Method", "Payment Date", "Status", "Notes"];
+  const columns = ["Supplier Name", "Invoice Number", "Purchase Reference", "Goods Received Reference", "Amount Paid (USD)", "Amount Paid (CDF)", "USD Converted to CDF", "Outstanding Balance (USD)", "Outstanding Balance (CDF)", "Payment Method", "Payment Date", "Status", "Notes"];
   const rows: (string | number)[][] = [];
   const suppliersIncluded = new Set<string>();
   const zeroBal = { balanceCdf: 0, balanceUsd: 0, paidCdf: 0, paidUsd: 0 };
@@ -870,18 +887,20 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     suppliersIncluded.add(p.supplierId);
     const bal = balanceBySupplier.get(p.supplierId) ?? zeroBal;
     const grn = grnBySupplierDay.get(`${p.supplierId}-${p.date.toDateString()}`) ?? "—";
-    rows.push([p.supplier.name, p.invoiceNumber || "—", shortRef("PR", p.id), grn, 0, 0, bal.balanceUsd, bal.balanceCdf, "—", "—", supplierStatus(bal), p.notes || "—"]);
+    rows.push([p.supplier.name, p.invoiceNumber || "—", shortRef("PR", p.id), grn, 0, 0, "—", bal.balanceUsd, bal.balanceCdf, "—", "—", supplierStatus(bal), p.notes || "—"]);
   }
   for (const pay of payments) {
     suppliersIncluded.add(pay.supplierId);
     const bal = balanceBySupplier.get(pay.supplierId) ?? zeroBal;
-    rows.push([pay.supplier.name, "—", "—", "—", pay.amountUsd, pay.amountCdf, bal.balanceUsd, bal.balanceCdf, pay.method, fmtDate(pay.date), supplierStatus(bal), pay.notes || "—"]);
+    const convertedCdf = pay.usdSettlesCdf ? pay.amountUsd * (pay.exchangeRate ?? 0) : 0;
+    rows.push([pay.supplier.name, "—", "—", "—", pay.amountUsd, pay.amountCdf, pay.usdSettlesCdf ? convertedCdf : "—", bal.balanceUsd, bal.balanceCdf, pay.method, fmtDate(pay.date), supplierStatus(bal), pay.notes || "—"]);
   }
   // Purchases were pushed before payments — stable sort keeps that sub-order within each supplier.
   rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
 
   const totalPaidUsd = payments.reduce((a, p) => a + p.amountUsd, 0);
   const totalPaidCdf = payments.reduce((a, p) => a + p.amountCdf, 0);
+  const totalConvertedCdf = payments.reduce((a, p) => a + (p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0), 0);
   let totalOutstandingUsd = 0, totalOutstandingCdf = 0;
   for (const id of suppliersIncluded) {
     const bal = balanceBySupplier.get(id);
@@ -892,8 +911,8 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     title: "Supplier Report",
     columns,
     rows,
-    totals: ["Total", "", "", "", totalPaidUsd, totalPaidCdf, totalOutstandingUsd, totalOutstandingCdf, "", "", "", ""],
-    numericCols: [4, 5, 6, 7],
+    totals: ["Total", "", "", "", totalPaidUsd, totalPaidCdf, totalConvertedCdf, totalOutstandingUsd, totalOutstandingCdf, "", "", "", ""],
+    numericCols: [4, 5, 6, 7, 8],
   };
 }
 
@@ -967,12 +986,13 @@ async function buildBranchStatement(branchId: string, from: Date, to: Date): Pro
   const zeroBal = { balanceCdf: 0, balanceUsd: 0, paidCdf: 0, paidUsd: 0 };
   const supplierReport: StatementSection = {
     title: "Supplier Report",
-    columns: ["Supplier Name", "Invoice/Reference", "Amount Paid (CDF)", "Amount Paid (USD)", "Outstanding Balance", "Payment Status", "Notes"],
+    columns: ["Supplier Name", "Invoice/Reference", "Amount Paid (CDF)", "Amount Paid (USD)", "USD Converted to CDF", "Outstanding Balance", "Payment Status", "Notes"],
     rows: dayPayments.map((p) => {
       const bal = balanceBySupplier.get(p.supplierId) ?? zeroBal;
-      return [p.supplier.name, p.referenceNumber || "—", p.amountCdf, p.amountUsd, `${fmt(bal.balanceCdf)} CDF · $${fmt(bal.balanceUsd, 2)}`, supplierStatus(bal), p.notes || "—"];
+      const convertedCdf = p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0;
+      return [p.supplier.name, p.referenceNumber || "—", p.amountCdf, p.amountUsd, p.usdSettlesCdf ? convertedCdf : "—", `${fmt(bal.balanceCdf)} CDF · $${fmt(bal.balanceUsd, 2)}`, supplierStatus(bal), p.notes || "—"];
     }),
-    totals: ["Total", "", payCdf, payUsd, "", "", ""],
+    totals: ["Total", "", payCdf, payUsd, "", "", "", ""],
     numericCols: [2, 3],
   };
 

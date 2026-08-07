@@ -32,6 +32,11 @@ export const LOCK = {
   // lock sidesteps that entirely and the critical sections here are short.
   WAREHOUSE_STOCK: 2, // objId = hashtext(warehouseBranchId) — per-warehouse, not global, so
   // approvals against different warehouses never block each other.
+  SUPPLIER_BALANCE: 3, // objId = hashtext(supplierId) — per-supplier, not global. Guards
+  // approveSupplierPayment's read-check-write against that ONE supplier's outstanding balance;
+  // unlike Available Cash (one shared company-wide pool), two suppliers' balances never
+  // interact, so payments to different suppliers approved at the same instant never block
+  // each other.
 } as const;
 
 export async function withAdvisoryLock<T>(

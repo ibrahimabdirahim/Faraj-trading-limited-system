@@ -22,6 +22,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 export type PaymentRow = {
   id: string; seq: number; supplierId: string; supplierName: string; date: Date; amountUsd: number; amountCdf: number;
+  usdSettlesCdf: boolean; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; createdByName: string; status: string; locked: boolean;
   branchId: string | null; branchName: string | null;
 };
@@ -75,8 +76,9 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
               suppliers={suppliers} branches={branches}
               payment={{
                 id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10),
-                amountUsd: row.amountUsd, amountCdf: row.amountCdf, method: row.method,
-                referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId,
+                amountUsd: row.amountUsd, amountCdf: row.amountCdf,
+                usdSettlesCdf: row.usdSettlesCdf, exchangeRate: row.exchangeRate,
+                method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId,
               }}
             />
           )}
@@ -135,8 +137,12 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
     }
   }
 
-  const exportColumns = ["Payment #", "Date", "Supplier", "USD Paid", "CDF Paid", "Method", "Reference", "Branch", "Status", "User"];
-  const exportRows = sorted.map((r) => [paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountUsd, r.amountCdf, r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName]);
+  const exportColumns = ["Payment #", "Date", "Supplier", "USD Paid", "CDF Paid", "Exchange Rate", "USD Converted to CDF", "Method", "Reference", "Branch", "Status", "User"];
+  const exportRows = sorted.map((r) => [
+    paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountUsd, r.amountCdf,
+    r.usdSettlesCdf ? (r.exchangeRate ?? 0) : "—", r.usdSettlesCdf ? r.amountUsd * (r.exchangeRate ?? 0) : "—",
+    r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName,
+  ]);
 
   if (rows.length === 0) {
     return <EmptyState icon="coins" title="No payments yet" description="Pay a supplier to reduce their outstanding balance and update Available Cash." />;
@@ -171,7 +177,12 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
                   <td className="t-sub">{paymentNumber(r.seq)}</td>
                   <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-name">{r.supplierName}</td>
-                  <td className="num">{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>
+                  <td className="num">
+                    {r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}
+                    {r.usdSettlesCdf && r.amountUsd > 0 && (
+                      <div style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ {fmt(r.amountUsd * (r.exchangeRate ?? 0))} CDF</div>
+                    )}
+                  </td>
                   <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
                   <td className="t-sub">{r.method}</td>
                   <td className="t-sub">{r.referenceNumber || "—"}</td>

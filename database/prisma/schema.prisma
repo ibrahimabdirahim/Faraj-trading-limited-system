@@ -657,10 +657,22 @@ model SupplierPayment {
   supplier        Supplier  @relation(fields: [supplierId], references: [id], onDelete: Cascade)
   date            DateTime
   // A single payment can settle both currencies at once (e.g. $250 + 650,000 CDF in one
-  // transaction) — each is independent and never converted/merged into the other; either can
-  // be zero but not both (enforced in createSupplierPayment/updateSupplierPayment).
+  // transaction) — either can be zero but not both (enforced in
+  // createSupplierPayment/updateSupplierPayment). What amountUsd settles depends on
+  // usdSettlesCdf below.
   amountUsd       Float     @default(0)
   amountCdf       Float     @default(0)
+  // false (default — every existing row before this field was added): amountUsd settles the
+  // supplier's own Balance USD directly, unconverted — purchases and payments in USD were
+  // always independent of the CDF side. true: amountUsd is a USD *cash* payment being converted
+  // (via exchangeRate) and applied toward Balance CDF instead — the mixed-currency settlement
+  // feature, for suppliers whose debt is recorded in CDF but who are being paid partly in USD
+  // cash. The two modes are mutually exclusive per payment; never both directions in one row.
+  usdSettlesCdf   Boolean   @default(false)
+  // CDF per 1 USD, required only when usdSettlesCdf && amountUsd > 0. Stored (not just entered
+  // and discarded) so reports/audit can always show exactly what rate converted this specific
+  // payment's USD portion, even if the company's rate changes later.
+  exchangeRate    Float?
   method          String    @default("Cash") // Cash | Bank Transfer | Mobile Money | Cheque | Other
   referenceNumber String    @default("")
   notes           String    @default("")

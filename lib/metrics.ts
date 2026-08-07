@@ -1,7 +1,10 @@
 import { cache } from "react";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { getMonthlyBranchProfits } from "./branchProfit";
 import { getDistributionVsReceivedByBranch } from "./distribution";
+
+type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
 export function startOfToday(): Date {
   const n = new Date();
@@ -556,9 +559,31 @@ function sumByCurrency(rows: { amount?: number; totalAmount?: number; currency: 
 // SupplierPayment rows carry both currencies at once (see schema comment) rather than a single
 // amount+currency pair, so they sum differently from purchases/expenses above — each payment's
 // two fields are independent and simply added into their own running total, never converted.
+// This is the raw cash total (what actually left Available CDF/USD Cash) — used for Available
+// Cash accounting (getSupplierPaymentsTotal), which never cares which of the supplier's own
+// balances a payment was meant to settle. For THAT, see settleSupplierPayments below.
 function sumPayments(rows: { amountCdf: number; amountUsd: number }[]): { cdf: number; usd: number } {
   let cdf = 0, usd = 0;
   for (const r of rows) { cdf += r.amountCdf; usd += r.amountUsd; }
+  return { cdf, usd };
+}
+
+// How much of a supplier's OWN Balance CDF / Balance USD a set of payments settled — distinct
+// from sumPayments above (which just totals cash out, regardless of which balance it paid down).
+// Per payment: usdSettlesCdf false (default — every payment before this field existed) settles
+// each currency against its own balance, unconverted, exactly like sumPayments. usdSettlesCdf
+// true converts the USD portion via that payment's own stored exchangeRate and applies the
+// result to Balance CDF instead — Balance USD is untouched by that payment.
+function settleSupplierPayments(rows: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; exchangeRate: number | null }[]): { cdf: number; usd: number } {
+  let cdf = 0, usd = 0;
+  for (const r of rows) {
+    if (r.usdSettlesCdf) {
+      cdf += r.amountCdf + r.amountUsd * (r.exchangeRate ?? 0);
+    } else {
+      cdf += r.amountCdf;
+      usd += r.amountUsd;
+    }
+  }
   return { cdf, usd };
 }
 
@@ -575,9 +600,7 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
   return suppliers.map((s) => {
     const purchased = sumByCurrency(s.purchases);
     // Only approved payments reduce the balance — a pending payment doesn't count until approved.
-    // Each currency is reduced independently — a payment's CDF portion never offsets the USD
-    // balance or vice versa.
-    const paid = sumPayments(s.payments.filter((p) => p.status === "approved"));
+    const paid = settleSupplierPayments(s.payments.filter((p) => p.status === "approved"));
     const lastPurchase = s.purchases.reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null);
     return {
       id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
@@ -586,6 +609,22 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
       lastPurchaseAt: lastPurchase,
     };
   });
+}
+
+// Lean, single-supplier version of getSuppliersWithBalances — fetches only the
+// currency/status/amount columns needed for the balance math, not the full purchase-line/goods-
+// receipt detail getSupplierDetail loads. Used by createSupplierPayment/updateSupplierPayment
+// (a friendly, best-effort overpayment check at entry time) and approveSupplierPayment (the
+// authoritative check, re-read inside its advisory lock via the `client` param — see
+// LOCK.SUPPLIER_BALANCE in lib/txRetry.ts) and for that same function's audit before/after.
+export async function getSupplierBalanceOnly(supplierId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
+  const [purchases, payments] = await Promise.all([
+    client.supplierPurchase.findMany({ where: { supplierId }, select: { totalAmount: true, currency: true } }),
+    client.supplierPayment.findMany({ where: { supplierId, status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, exchangeRate: true } }),
+  ]);
+  const purchased = sumByCurrency(purchases);
+  const paid = settleSupplierPayments(payments);
+  return { balanceCdf: purchased.cdf - paid.cdf, balanceUsd: purchased.usd - paid.usd };
 }
 
 // The single categorization rule behind the Dashboard's Supplier Payment Summary widget AND the
@@ -657,7 +696,7 @@ export async function getSupplierPaymentSummary(): Promise<SupplierPaymentSummar
   const rows: SupplierPaymentSummaryRow[] = suppliers.map((s) => {
     const purchased = sumByCurrency(s.purchases);
     const approvedPayments = s.payments.filter((p) => p.status === "approved");
-    const paid = sumPayments(approvedPayments);
+    const paid = settleSupplierPayments(approvedPayments);
     const balanceCdf = purchased.cdf - paid.cdf, balanceUsd = purchased.usd - paid.usd;
     return {
       id: s.id, name: s.name,
@@ -724,7 +763,7 @@ export type SupplierDetail = {
     linkedGoodsReceipt: { id: string; date: Date; branchName: string } | null;
     lines: { productName: string; quantity: number; unitCost: number; lineTotal: number }[];
   }[];
-  payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
+  payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; usdSettlesCdf: boolean; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
   goodsReceipts: {
     id: string; date: Date; branchName: string; note: string; status: string; hasAttachment: boolean;
     linkedPurchaseIds: string[];
@@ -744,7 +783,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
   if (!s) return null;
   const purchased = sumByCurrency(s.purchases);
   // Only approved payments reduce the balance — pending ones still show in history below.
-  const paid = sumPayments(s.payments.filter((p) => p.status === "approved"));
+  const paid = settleSupplierPayments(s.payments.filter((p) => p.status === "approved"));
   return {
     id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
     balanceCdf: purchased.cdf - paid.cdf, balanceUsd: purchased.usd - paid.usd,
@@ -754,7 +793,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
       linkedGoodsReceipt: p.goodsReceipt ? { id: p.goodsReceipt.id, date: p.goodsReceipt.date, branchName: p.goodsReceipt.branch.name } : null,
       lines: p.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
     })),
-    payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
+    payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
     goodsReceipts: s.goodsReceipts.map((g) => ({
       id: g.id, date: g.date, branchName: g.branch.name, note: g.note, status: g.status, hasAttachment: !!g.attachment,
       linkedPurchaseIds: g.purchases.map((p) => p.id),
