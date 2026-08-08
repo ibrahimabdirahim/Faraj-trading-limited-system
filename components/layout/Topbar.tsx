@@ -66,7 +66,7 @@ function NotificationBell({ initialUnread }: { initialUnread: number }) {
         <Icon name="bell" size={18} />
       </button>
       {open && (
-        <div className="search-results" style={{ right: 0, left: "auto", width: 340 }}>
+        <div className="search-results" style={{ right: 0, left: "auto", width: "min(340px, 90vw)" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", borderBottom: "1px solid var(--border)" }}>
             <span style={{ fontSize: 12.5, fontWeight: 650 }}>Notifications</span>
             {unread > 0 && <button className="btn" style={{ padding: "3px 8px", fontSize: 11 }} onClick={onMarkAllRead}>Mark all read</button>}

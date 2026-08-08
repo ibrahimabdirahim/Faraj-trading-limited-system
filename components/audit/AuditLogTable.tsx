@@ -127,7 +127,7 @@ export default function AuditLogTable({
                   <td className="t-sub">{r.role || "—"}</td>
                   <td><StatusBadge status={r.action} tone={ACTION_TONE[r.action] ?? "missing"} label={r.action.charAt(0).toUpperCase() + r.action.slice(1)} /></td>
                   <td className="t-sub">{r.entity || "—"}</td>
-                  <td className="t-sub" style={{ maxWidth: 360 }}>{r.detail}</td>
+                  <td className="t-sub audit-detail-cell">{r.detail}</td>
                   <td className="t-sub">{r.branchName || "—"}</td>
                   <td className="t-sub" style={{ fontFamily: "var(--mono)", fontSize: 11 }}>{r.ipAddress || "—"}</td>
                 </tr>

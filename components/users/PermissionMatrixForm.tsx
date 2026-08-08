@@ -51,7 +51,7 @@ export default function PermissionMatrixForm({ userId, userName, roleDefaults, e
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <p style={{ fontSize: 12.5, color: "var(--muted)", margin: "0 0 10px" }}>Checked cells that differ from the role&apos;s default are saved as a per-user override. Unchecked back to the default removes the override.</p>
-              <div className="table-wrap"><table>
+              <div className="table-wrap perm-matrix-wrap"><table>
                 <thead><tr>
                   <th>Module</th>
                   {ACTIONS.map((a) => <th key={a} style={{ textAlign: "center" }}>{ACTION_LABELS[a]}</th>)}
