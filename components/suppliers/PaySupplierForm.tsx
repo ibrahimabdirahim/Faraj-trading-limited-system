@@ -113,10 +113,10 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
                 AMOUNT PAID — enter USD, CDF, or both in the same payment
               </div>
               <div className="field-row" style={{ marginBottom: usdVal > 0 ? 10 : 16 }}>
-                <div className="fg"><label className="field-label">Amount Paid (USD)</label>
-                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
                 <div className="fg"><label className="field-label">Amount Paid (CDF)</label>
                   <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
+                <div className="fg"><label className="field-label">Amount Paid (USD)</label>
+                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
               </div>
 
               {usdVal > 0 && (

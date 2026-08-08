@@ -116,7 +116,7 @@ export async function globalSearch(rawQuery: string, userId: string): Promise<Se
         take: TAKE,
       }).then((rows) => rows.map((p) => ({
         module: "Supplier Payments", id: p.id,
-        title: `${p.supplier.name} — ${[p.amountUsd > 0 ? `$${p.amountUsd}` : null, p.amountCdf > 0 ? `${p.amountCdf} CDF` : null].filter(Boolean).join(" · ")}`,
+        title: `${p.supplier.name} — ${[p.amountCdf > 0 ? `${p.amountCdf} CDF` : null, p.amountUsd > 0 ? `$${p.amountUsd}` : null].filter(Boolean).join(" · ")}`,
         subtitle: [p.method, p.referenceNumber].filter(Boolean).join(" · "),
         createdAt: p.createdAt, status: p.status, href: "/suppliers/payments",
         rank: rankOf(p.supplier.name, keywords, p.createdAt),

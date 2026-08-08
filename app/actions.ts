@@ -930,10 +930,10 @@ export type SupplierPaymentInput = {
 // cross-reference the raw amount/rate fields.
 function describePaymentAmounts(amountUsd: number, amountCdf: number, usdSettlesCdf = false, exchangeRate: number | null = null): string {
   const parts: string[] = [];
+  if (amountCdf > 0) parts.push(`${amountCdf} CDF`);
   if (amountUsd > 0) {
     parts.push(usdSettlesCdf && exchangeRate ? `$${amountUsd} @ ${exchangeRate} FC/$ → ${fmt(amountUsd * exchangeRate)} CDF` : `$${amountUsd}`);
   }
-  if (amountCdf > 0) parts.push(`${amountCdf} CDF`);
   return parts.join(" + ") || "0";
 }
 

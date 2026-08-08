@@ -86,13 +86,13 @@ export default function SupplierDetailModal({ supplierId, onClose }: { supplierI
                         {" "}<span className={`status ${p.status === "approved" ? "locked" : "pending"}`} style={{ marginLeft: 6 }}><i />{p.status === "approved" ? "Approved" : "Pending"}</span>
                       </span>
                       <span className="rv num" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+                        {p.amountCdf > 0 && <span>{fmt(p.amountCdf)} FC</span>}
                         {p.amountUsd > 0 && (
                           <span>
                             ${fmt(p.amountUsd, 2)}
                             {p.usdSettlesCdf && <span style={{ color: "var(--muted)", fontWeight: 500 }}> → {fmt(p.amountUsd * (p.exchangeRate ?? 0))} FC</span>}
                           </span>
                         )}
-                        {p.amountCdf > 0 && <span>{fmt(p.amountCdf)} FC</span>}
                       </span>
                     </div>
                   ))}

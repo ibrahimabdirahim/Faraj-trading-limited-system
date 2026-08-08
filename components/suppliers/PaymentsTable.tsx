@@ -137,9 +137,9 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
     }
   }
 
-  const exportColumns = ["Payment #", "Date", "Supplier", "USD Paid", "CDF Paid", "Exchange Rate", "USD Converted to CDF", "Method", "Reference", "Branch", "Status", "User"];
+  const exportColumns = ["Payment #", "Date", "Supplier", "CDF Paid", "USD Paid", "Exchange Rate", "USD Converted to CDF", "Method", "Reference", "Branch", "Status", "User"];
   const exportRows = sorted.map((r) => [
-    paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountUsd, r.amountCdf,
+    paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountCdf, r.amountUsd,
     r.usdSettlesCdf ? (r.exchangeRate ?? 0) : "—", r.usdSettlesCdf ? r.amountUsd * (r.exchangeRate ?? 0) : "—",
     r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName,
   ]);
@@ -166,8 +166,8 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
               <th>Payment #</th>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Supplier</th>
-              <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Method</th><th>Reference</th><th>Branch</th><th>Status</th><th>User</th><th></th>
             </tr></thead>
             <tbody>
@@ -177,13 +177,13 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
                   <td className="t-sub">{paymentNumber(r.seq)}</td>
                   <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-name">{r.supplierName}</td>
+                  <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
                   <td className="num">
                     {r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}
                     {r.usdSettlesCdf && r.amountUsd > 0 && (
                       <div style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ {fmt(r.amountUsd * (r.exchangeRate ?? 0))} CDF</div>
                     )}
                   </td>
-                  <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
                   <td className="t-sub">{r.method}</td>
                   <td className="t-sub">{r.referenceNumber || "—"}</td>
                   <td className="t-sub">{r.branchName || "—"}</td>
