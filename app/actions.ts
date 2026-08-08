@@ -385,6 +385,13 @@ export async function createUser(input: UserInput) {
   if (usernameTaken) return { ok: false, error: "That username is already taken." };
   const role = await prisma.role.findUnique({ where: { id: input.roleId } });
   if (!role) return { ok: false, error: "Unknown role." };
+  // Same privilege-escalation guard as updateUser's role-change path — "user-management:create"
+  // alone must never be enough to mint a brand-new admin-tier account. Without this, granting a
+  // lower-tier user that one permission (e.g. "let this Branch Manager add new Branch Managers")
+  // would silently also let them create a new Super Administrator.
+  if (ADMIN_TIER_ROLE_KEYS.includes(role.key as RoleKey) && !ADMIN_TIER_ROLE_KEYS.includes(admin.roleRef?.key as RoleKey)) {
+    return { ok: false, error: "Only an administrator can grant an administrator role." };
+  }
   const passwordHash = await bcrypt.hash(input.password, 10);
   const allBranches = ADMIN_TIER_ROLE_KEYS.includes(role.key as RoleKey) || input.allBranches;
   const u = await prisma.user.create({
