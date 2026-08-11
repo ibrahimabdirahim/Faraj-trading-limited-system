@@ -2,7 +2,6 @@ import { DOC_THEME, docColor } from "@/lib/docTheme";
 import type { AppSettings } from "@/lib/settings";
 import type { ReportMeta, ReportTable, StatementSection } from "@/lib/reports";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
-import { buildExecutiveSummary } from "@/lib/reportSummaryText";
 import { buildChartSpecs } from "@/lib/reportCharts";
 import ReportCharts from "./ReportCharts";
 
@@ -30,6 +29,13 @@ const TONE: Record<string, { bg: string; fg: string }> = {
 function cellText(val: string | number, isNumeric: boolean): string {
   if (isNumeric && typeof val === "number") return fmt(val);
   return String(val);
+}
+
+// Totals row's own label ("Total", "Total (approved)", ...) reads stronger in all-caps — a
+// display-only transform, the underlying ReportTable.totals string is never modified.
+function totalsCellText(val: string | number, ci: number, isNumeric: boolean): string {
+  if (ci === 0 && typeof val === "string") return val.toUpperCase();
+  return cellText(val, isNumeric);
 }
 
 function summaryPair(cdf: number, usd: number): string {
@@ -92,67 +98,13 @@ function SectionTable({ section, brand }: { section: StatementSection; brand: st
             <tr>
               {section.totals.map((val, ci) => (
                 <td key={ci} style={{ padding: "9px 10px", textAlign: section.numericCols.includes(ci) ? "right" : "left", background: "#E2F1ED", color: DOC_THEME.brandDark, fontWeight: 700, borderTop: `2px solid ${brand}` }}>
-                  {cellText(val, section.numericCols.includes(ci))}
+                  {totalsCellText(val, ci, section.numericCols.includes(ci))}
                 </td>
               ))}
             </tr>
           </tfoot>
         </table>
       )}
-    </div>
-  );
-}
-
-// Executive Summary (narrative) + Key Statistics (the same figures every report already
-// carries) — placed at the very end of the document, after the detailed table/statement and
-// any supplier section/signatures, so every export (PDF/Excel/print) closes on the same
-// professional summary regardless of report type.
-function ExecSummaryBlock({ table, summaryRows }: { table: ReportDocumentTable; summaryRows: [string, string][] }) {
-  return (
-    <>
-      <div style={{ marginTop: 22 }}>
-        <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6, color: DOC_THEME.brandDark }}>Executive Summary</div>
-        <div style={{ border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "12px 14px", fontSize: 12, lineHeight: 1.6, color: DOC_THEME.text }}>
-          {buildExecutiveSummary(table)}
-        </div>
-      </div>
-      <div style={{ marginTop: 20 }}>
-        <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6, color: DOC_THEME.brandDark }}>Key Statistics</div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 24px", border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "12px 14px" }}>
-          {summaryRows.map(([label, value]) => (
-            <div key={label} style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-              <span style={{ color: DOC_THEME.muted }}>{label}</span>
-              <span style={{ fontWeight: 700 }}>{value}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-    </>
-  );
-}
-
-// Prepared/Approved/Printed By + Printed Date — only what's real (see plan: no "Reviewed By"
-// or "Version", neither exists as a workflow concept anywhere in this app).
-function AuditInfoBlock({ rows }: { rows: [string, string][] }) {
-  return (
-    <div style={{ marginTop: 20 }}>
-      <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6, color: DOC_THEME.brandDark }}>Audit Information</div>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 24px", border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "12px 14px" }}>
-        {rows.map(([label, value]) => (
-          <div key={label} style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-            <span style={{ color: DOC_THEME.muted }}>{label}</span>
-            <span style={{ fontWeight: 700 }}>{value}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function NotesBlock() {
-  return (
-    <div style={{ marginTop: 16, fontSize: 11, color: DOC_THEME.muted }}>
-      <span style={{ fontWeight: 700, color: DOC_THEME.text }}>Notes:</span> ______________________________________________________
     </div>
   );
 }
@@ -167,55 +119,42 @@ function SignatureBlock({ label }: { label: string }) {
   );
 }
 
-export default function ReportDocument({ table, settings, meta, userName, viewerName }: { table: ReportDocumentTable; settings: AppSettings; meta: ReportMeta; userName: string; viewerName: string }) {
+export default function ReportDocument({ table, settings, meta, userName, filterLabel }: { table: ReportDocumentTable; settings: AppSettings; meta: ReportMeta; userName: string; filterLabel: string }) {
   const brand = docColor(meta.color);
   const colCount = table.columns.length;
-  const s = table.summary;
   const bs = table.branchStatement;
   const now = new Date();
   const chartSpecs = bs ? [] : buildChartSpecs(table as unknown as ReportTable);
 
-  const summaryRows: [string, string][] = [
-    ["Total Revenue", summaryPair(s.totalRevenueCdf, s.totalRevenueUsd)],
-    ["Total Available Cash", summaryPair(s.totalAvailableCashCdf, s.totalAvailableCashUsd)],
-    ["Total Expenses", summaryPair(s.totalExpensesCdf, s.totalExpensesUsd)],
-    ["Total Supplier Payments", summaryPair(s.totalSupplierPaymentsCdf, s.totalSupplierPaymentsUsd)],
-    ["Converted CDF → USD", s.totalConvertedToUsd ? `$${fmt(s.totalConvertedToUsd, 2)}` : "—"],
-    ["Net Cash Position", summaryPair(s.netCashPositionCdf, s.netCashPositionUsd)],
-    ["Transactions", String(s.transactionCount)],
-    ["Branches Included", String(s.branchCount)],
-    ...(s.missingReportsCount !== undefined ? ([
-      ["Approved Reports", String(s.approvedReportsCount ?? 0)],
-      ["Pending Reports", String(s.pendingReportsCount ?? 0)],
-      ["Missing Reports", String(s.missingReportsCount ?? 0)],
-    ] as [string, string][]) : []),
-  ];
-
   return (
     <div style={{ fontFamily: "var(--sans, system-ui, sans-serif)", color: DOC_THEME.text }}>
-      {/* Company header band — logo, name, contact line, document title/no/period/generated-by.
-          thead/tfoot repeat on every printed page — the standard, reliable cross-browser trick
-          for print pagination (a lone position:fixed header does not repeat consistently). */}
+      {/* Company header — logo, name, contact line, document title/As of/Period/Filters. A
+          clean white header (no colored band) reads as a professional financial document, not
+          a dashboard card. thead/tfoot repeat on every printed page — the standard, reliable
+          cross-browser trick for print pagination (a lone position:fixed header does not
+          repeat consistently). */}
       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
         <thead>
           <tr>
             <th colSpan={colCount} style={{ padding: 0, border: "none" }}>
-              <div style={{ background: `linear-gradient(135deg, ${brand}, ${DOC_THEME.brandDark})`, borderRadius: 10, padding: "18px 22px", display: "flex", alignItems: "center", gap: 16, color: "#fff", marginBottom: bs ? 14 : 16, fontWeight: 400, textAlign: "left" }}>
-                {settings.companyLogo ? (
-                  <img src={settings.companyLogo} alt={settings.companyName} style={{ width: 48, height: 48, objectFit: "contain", background: "#fff", borderRadius: 8, padding: 4 }} />
-                ) : null}
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 18, fontWeight: 700 }}>{settings.companyName}</div>
-                  {bs && <div style={{ fontSize: 10.5, opacity: 0.85, marginTop: 1 }}>Faraj OS – Business Operating System</div>}
-                  <div style={{ fontSize: 11, opacity: 0.9, marginTop: 2 }}>
-                    {[settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join("  ·  ")}
+              <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, borderBottom: `2px solid ${brand}`, paddingBottom: 14, marginBottom: bs ? 14 : 16, fontWeight: 400, textAlign: "left" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  {settings.companyLogo ? (
+                    <img src={settings.companyLogo} alt={settings.companyName} style={{ width: 46, height: 46, objectFit: "contain", background: DOC_THEME.bandFill, borderRadius: 8, padding: 4 }} />
+                  ) : null}
+                  <div>
+                    <div style={{ fontSize: 17, fontWeight: 750, color: DOC_THEME.text }}>{settings.companyName}</div>
+                    {bs && <div style={{ fontSize: 10.5, color: DOC_THEME.muted, marginTop: 1 }}>Faraj OS – Business Operating System</div>}
+                    <div style={{ fontSize: 10.5, color: DOC_THEME.muted, marginTop: 2 }}>
+                      {[settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join("  ·  ")}
+                    </div>
                   </div>
                 </div>
-                <div style={{ textAlign: "right", fontSize: 11, opacity: 0.95 }}>
-                  <div style={{ fontSize: 14, fontWeight: 700 }}>{bs ? "Daily Operations Report" : table.title}</div>
-                  <div style={{ marginTop: 3 }}>No: {bs?.reportNumber ?? table.documentNo}</div>
-                  <div>Period: {table.reportingPeriod}</div>
-                  <div>Generated {fmtDate(table.generatedAt)} {fmtTime(table.generatedAt)} by {userName}</div>
+                <div style={{ textAlign: "right", fontSize: 11.5, color: DOC_THEME.text }}>
+                  <div style={{ fontSize: 14.5, fontWeight: 700, marginBottom: 4 }}>{bs ? `Daily Operations Report — ${bs.branchName}` : table.title}</div>
+                  <div>As of: <b>{fmtDate(table.generatedAt)}</b></div>
+                  <div>Period: <b>{table.reportingPeriod}</b></div>
+                  <div>Filters: <b>{filterLabel || "Both currencies"}</b></div>
                 </div>
               </div>
 
@@ -263,7 +202,7 @@ export default function ReportDocument({ table, settings, meta, userName, viewer
                 <tr>
                   {table.totals.map((val, ci) => (
                     <td key={ci} style={{ padding: "10px 12px", textAlign: table.numericCols.includes(ci) ? "right" : "left", background: "#E2F1ED", color: DOC_THEME.brandDark, fontWeight: 700, borderTop: `2px solid ${brand}` }}>
-                      {cellText(val, table.numericCols.includes(ci))}
+                      {totalsCellText(val, ci, table.numericCols.includes(ci))}
                     </td>
                   ))}
                 </tr>
@@ -275,8 +214,6 @@ export default function ReportDocument({ table, settings, meta, userName, viewer
 
       {bs ? (
         <>
-          {/* 2. Executive Summary */}
-          <div style={{ fontSize: 13, fontWeight: 700, margin: "18px 0 8px", color: DOC_THEME.brandDark }}>Executive Summary</div>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
             <StatCard label="Opening Cash" cdf={bs.openingCdf} usd={bs.openingUsd} tone="neutral" />
             <StatCard label="Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
@@ -316,14 +253,6 @@ export default function ReportDocument({ table, settings, meta, userName, viewer
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Closing Cash Balance (USD)</span><span style={{ fontWeight: 700 }}>${fmt(bs.closingUsd, 2)}</span></div>
           </div>
 
-          {/* 9. Footer — Audit Information + signature lines; company name/page/timestamp are
-              in the shared document footer below (outside this bs/non-bs branch). */}
-          <AuditInfoBlock rows={[
-            ["Prepared By", bs.submittedBy],
-            ["Approved By", bs.approvedBy ?? "Pending"],
-            ["Printed By", viewerName],
-            ["Printed Date", `${fmtDate(now)} ${fmtTime(now)}`],
-          ]} />
           <div style={{ display: "flex", gap: 40, marginTop: 16, flexWrap: "wrap" }}>
             <SignatureBlock label="Manager Signature" />
             <SignatureBlock label="Approval Signature" />
@@ -335,19 +264,11 @@ export default function ReportDocument({ table, settings, meta, userName, viewer
           {table.branchPerformance && <SectionTable section={table.branchPerformance} brand={brand} />}
           {table.missingReportsPanel && <SectionTable section={table.missingReportsPanel} brand={brand} />}
           {chartSpecs.length > 0 && <div style={{ marginTop: 22 }}><ReportCharts specs={chartSpecs} /></div>}
-
-          <ExecSummaryBlock table={table} summaryRows={summaryRows} />
-          <AuditInfoBlock rows={[
-            ["Prepared By", userName],
-            ["Printed By", viewerName],
-            ["Printed Date", `${fmtDate(now)} ${fmtTime(now)}`],
-          ]} />
-          <NotesBlock />
         </>
       )}
 
       <div style={{ marginTop: 20, paddingTop: 8, borderTop: `1px solid ${DOC_THEME.border}`, fontSize: 10.5, color: DOC_THEME.muted, display: "flex", justifyContent: "space-between" }}>
-        <span>Generated by Faraj OS · {settings.companyName} · Confidential — for internal business use only</span>
+        <span>Generated by Faraj OS · {settings.companyName} · Prepared by {bs ? bs.submittedBy : userName} · Confidential — for internal business use only</span>
         <span>{fmtDate(now)} {fmtTime(now)}</span>
       </div>
     </div>

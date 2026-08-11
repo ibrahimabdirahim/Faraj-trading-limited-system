@@ -60,7 +60,7 @@ export default async function ViewGeneratedReportPage({ params }: { params: Prom
         <ReportExportActions slug={slug} id={id} title={historical.table.title} canExport={true} />
       </div>
 
-      <ReportPreview data={data} filterLabel={historical.filterLabel} reportNo={historical.table.documentNo} />
+      <ReportPreview data={data} filterLabel={historical.filterLabel} />
     </>
   );
 }

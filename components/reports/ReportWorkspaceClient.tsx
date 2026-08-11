@@ -90,7 +90,7 @@ export default function ReportWorkspaceClient({
       />
 
       {previewData ? (
-        <ReportPreview data={previewData} filterLabel={filterLabel} reportNo={previewData.table.documentNo} />
+        <ReportPreview data={previewData} filterLabel={filterLabel} />
       ) : (
         <div className="card report-empty">
           <Icon name="report" size={44} stroke={1.4} />

@@ -2,7 +2,6 @@
 import { useRef, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, fmtTime, money } from "@/lib/format";
-import { buildExecutiveSummary } from "@/lib/reportSummaryText";
 import { buildChartSpecs } from "@/lib/reportCharts";
 import { profitMarginPct } from "@/lib/reportDerived";
 import type { ReportTable, StatementSection } from "@/lib/reports";
@@ -37,6 +36,12 @@ function StatCard({ label, cdf, usd, tone }: { label: string; cdf: number; usd: 
   );
 }
 
+// Totals row's own label ("Total", "Total (approved)", ...) reads stronger in all-caps — a
+// display-only transform, the underlying ReportTable.totals string is never modified.
+function totalsLabelCell(val: string | number, ci: number): string | number {
+  return ci === 0 && typeof val === "string" ? val.toUpperCase() : val;
+}
+
 function DataTable({ columns, rows, totals, numericCols }: { columns: string[]; rows: (string | number)[][]; totals?: (string | number)[]; numericCols: number[] }) {
   return (
     <div className="table-wrap report-table-zebra">
@@ -57,7 +62,10 @@ function DataTable({ columns, rows, totals, numericCols }: { columns: string[]; 
           ))}
         </tbody>
         {totals && (
-          <tfoot><tr>{totals.map((val, ci) => <td key={ci} style={{ fontWeight: 700, textAlign: numericCols.includes(ci) ? "right" : "left" }}>{numericCols.includes(ci) && typeof val === "number" ? fmt(val) : String(val)}</td>)}</tr></tfoot>
+          <tfoot className="report-totals-row"><tr>{totals.map((val, ci) => {
+            const v = totalsLabelCell(val, ci);
+            return <td key={ci} style={{ textAlign: numericCols.includes(ci) ? "right" : "left" }}>{numericCols.includes(ci) && typeof v === "number" ? fmt(v) : String(v)}</td>;
+          })}</tr></tfoot>
         )}
       </table>
     </div>
@@ -82,17 +90,15 @@ function MiniStat({ label, value }: { label: string; value: number }) {
   );
 }
 
-// Prepared/Approved/Printed By + Printed Date — only what's real (no "Reviewed By"/"Version",
-// neither is a workflow concept that exists anywhere in this app).
-function AuditInfoBlock({ rows }: { rows: [string, string][] }) {
+// Branch/Date/Status/Prepared By/Approved By — the statement's own identity, shown as a plain
+// label/value grid (no heading of its own; it sits directly under the header). Mirrors the
+// meta band ReportDocument.tsx/the PDF route already draw for this same document.
+function MetaBand({ rows }: { rows: [string, string][] }) {
   return (
-    <div style={{ marginTop: 20 }}>
-      <div className="report-section-title">Audit Information</div>
-      <div className="report-kv-grid">
-        {rows.map(([label, value]) => (
-          <div key={label} className="report-kv-row"><span>{label}</span><b>{value}</b></div>
-        ))}
-      </div>
+    <div className="report-kv-grid" style={{ marginBottom: 20 }}>
+      {rows.map(([label, value]) => (
+        <div key={label} className="report-kv-row"><span>{label}</span><b>{value}</b></div>
+      ))}
     </div>
   );
 }
@@ -184,13 +190,13 @@ function BranchRankedTable({ table }: { table: ReportTable }) {
           })}
         </tbody>
         {totals && (
-          <tfoot>
+          <tfoot className="report-totals-row">
             <tr>
-              <td colSpan={3} style={{ fontWeight: 700 }}>Total</td>
-              <td className="num" style={{ fontWeight: 700 }}>{money(Math.round(Number(totals[3])), "CDF")}</td>
-              <td className="num" style={{ fontWeight: 700 }}>{money(Math.round(Number(totals[5])), "CDF")}</td>
-              <td className="num" style={{ fontWeight: 700, color: "var(--good)" }}>{money(Math.round(Number(totals[6])), "CDF")}</td>
-              <td className="num" style={{ fontWeight: 700 }}>{profitMarginPct(Number(totals[3]), Number(totals[6])).toFixed(1)}%</td>
+              <td colSpan={3}>TOTAL</td>
+              <td className="num">{money(Math.round(Number(totals[3])), "CDF")}</td>
+              <td className="num">{money(Math.round(Number(totals[5])), "CDF")}</td>
+              <td className="num" style={{ color: "var(--good)" }}>{money(Math.round(Number(totals[6])), "CDF")}</td>
+              <td className="num">{profitMarginPct(Number(totals[3]), Number(totals[6])).toFixed(1)}%</td>
               <td />
             </tr>
           </tfoot>
@@ -234,12 +240,12 @@ function SupplierBalanceTable({ table }: { table: ReportTable }) {
           })}
         </tbody>
         {totals && (
-          <tfoot>
+          <tfoot className="report-totals-row">
             <tr>
-              <td style={{ fontWeight: 700 }}>Total</td>
-              <td className="num" style={{ fontWeight: 700 }}>{money(Math.round(Number(totals[2])), "CDF")}</td>
-              <td className="num" style={{ fontWeight: 700, color: "var(--good)" }}>{money(Math.round(Number(totals[3])), "CDF")}</td>
-              <td className="num" style={{ fontWeight: 700, color: Number(totals[4]) > 0 ? "var(--crit)" : "var(--good)" }}>{money(Math.round(Number(totals[4])), "CDF")}</td>
+              <td>TOTAL</td>
+              <td className="num">{money(Math.round(Number(totals[2])), "CDF")}</td>
+              <td className="num" style={{ color: "var(--good)" }}>{money(Math.round(Number(totals[3])), "CDF")}</td>
+              <td className="num" style={{ color: Number(totals[4]) > 0 ? "var(--crit)" : "var(--good)" }}>{money(Math.round(Number(totals[4])), "CDF")}</td>
             </tr>
           </tfoot>
         )}
@@ -248,8 +254,8 @@ function SupplierBalanceTable({ table }: { table: ReportTable }) {
   );
 }
 
-export default function ReportPreview({ data, filterLabel, reportNo }: { data: ReportPreviewData; filterLabel: string; reportNo: string }) {
-  const { table, settings, meta, userName, viewerName } = data;
+export default function ReportPreview({ data, filterLabel }: { data: ReportPreviewData; filterLabel: string }) {
+  const { table, settings, userName } = data;
   const bs = table.branchStatement;
   const [fullscreen, setFullscreen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -285,35 +291,34 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
       </div>
 
       <div className="report-preview-body">
-        <div className="report-preview-head" style={{ background: `linear-gradient(135deg, ${meta.color}, var(--brand-2))` }}>
-          {settings.companyLogo && <img src={settings.companyLogo} alt={settings.companyName} style={{ width: 46, height: 46, objectFit: "contain", background: "#fff", borderRadius: 8, padding: 4 }} />}
-          <div style={{ flex: 1, minWidth: 200 }}>
-            <div style={{ fontSize: 18, fontWeight: 700 }}>{settings.companyName}</div>
-            {bs && <div style={{ fontSize: 10.5, opacity: 0.85, marginTop: 1 }}>Faraj OS – Business Operating System</div>}
-            <div style={{ fontSize: 12, opacity: 0.9, marginTop: 2 }}>{bs ? `Daily Operations Report — ${bs.branchName}` : table.title}</div>
-            {contactLine && <div style={{ fontSize: 10.5, opacity: 0.85, marginTop: 2 }}>{contactLine}</div>}
+        <div className="report-preview-head">
+          <div className="report-preview-head-brand">
+            {settings.companyLogo && <img src={settings.companyLogo} alt={settings.companyName} style={{ width: 44, height: 44, objectFit: "contain", background: "var(--surface-2)", borderRadius: 8, padding: 4 }} />}
+            <div>
+              <div className="report-preview-company">{settings.companyName}</div>
+              {contactLine && <div className="report-preview-contact">{contactLine}</div>}
+            </div>
           </div>
-          <div style={{ textAlign: "right", fontSize: 11.5, opacity: 0.95 }}>
-            <div>Report No: {bs?.reportNumber ?? reportNo}</div>
-            <div>Period: {table.reportingPeriod}</div>
-            <div>Generated {fmtDate(table.generatedAt)} {fmtTime(table.generatedAt)}</div>
+          <div className="report-preview-head-doc">
+            <div className="report-preview-title">{bs ? `Daily Operations Report — ${bs.branchName}` : table.title}</div>
+            <div className="report-preview-meta-line">As of: <b>{fmtDate(table.generatedAt)}</b></div>
+            <div className="report-preview-meta-line">Period: <b>{table.reportingPeriod}</b></div>
+            <div className="report-preview-meta-line">Filters: <b>{filterLabel || "Both currencies"}</b></div>
           </div>
         </div>
 
-        <div className="report-preview-meta">
-          <div className="report-preview-meta-item"><span>Prepared By</span><b>{bs ? bs.submittedBy : userName}</b></div>
-          <div className="report-preview-meta-item"><span>Generated</span><b>{fmtDate(table.generatedAt)} {fmtTime(table.generatedAt)}</b></div>
-          <div className="report-preview-meta-item"><span>Selected Date Range</span><b>{table.reportingPeriod}</b></div>
-          <div className="report-preview-meta-item">
-            <span>Selected Filters</span>
-            <div className="report-filter-chips">{(filterLabel ? filterLabel.split(" · ") : ["All time · Both currencies"]).map((f) => <span key={f} className="report-filter-chip">{f}</span>)}</div>
-          </div>
-        </div>
+        {bs && (
+          <MetaBand rows={[
+            ["Branch", bs.branchName],
+            ["Report Date", fmtDate(bs.reportDate)],
+            ["Status", bs.status === "missing" ? "Not submitted" : bs.status[0].toUpperCase() + bs.status.slice(1)],
+            ["Prepared By", bs.submittedBy],
+            ["Approved By", bs.approvedBy ?? "—"],
+          ]} />
+        )}
 
         {bs ? (
           <>
-            {/* 2. Executive Summary */}
-            <div className="report-section-title"><Icon name="file" size={15} />Executive Summary</div>
             <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 10 }}>
               <StatCard label="Opening Cash" cdf={bs.openingCdf} usd={bs.openingUsd} tone="neutral" />
               <StatCard label="Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
@@ -328,18 +333,12 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
               <MiniStat label="Total Transactions" value={bs.transactionCount} />
             </div>
 
-            {/* 3. Cash Summary */}
             <SectionBlock section={bs.cashSummary} />
-            {/* 4. Products Received */}
             <SectionBlock section={bs.goodsReceived} />
-            {/* 5. Supplier Report (merged in) */}
             <SectionBlock section={bs.supplierReport} />
-            {/* 6. Expenses */}
             <SectionBlock section={bs.expenses} />
-            {/* 7. Currency Conversion Summary */}
             <SectionBlock section={bs.conversions} />
 
-            {/* 8. Final Totals */}
             <div className="report-section-title" style={{ marginTop: 22 }}><Icon name="bars" size={15} />Final Totals</div>
             <div className="kpi-grid-v2" style={{ marginBottom: 22 }}>
               <StatCard label="Total Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
@@ -348,14 +347,6 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
               <StatCard label="Closing Cash Balance" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
             </div>
 
-            {/* 9. Footer — Audit Information + signatures; company name/timestamp are in the
-                shared footer below. */}
-            <AuditInfoBlock rows={[
-              ["Prepared By", bs.submittedBy],
-              ["Approved By", bs.approvedBy ?? "Pending"],
-              ["Printed By", viewerName],
-              ["Printed Date", `${fmtDate(now)} ${fmtTime(now)}`],
-            ]} />
             <div style={{ display: "flex", gap: 40, marginTop: 16, flexWrap: "wrap" }}>
               <SignatureBlock label="Manager Signature" />
               <SignatureBlock label="Approval Signature" />
@@ -365,7 +356,6 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
           <>
             {isBranchComparison && (
               <>
-                <div className="report-section-title"><Icon name="bars" size={15} />Branch Comparison</div>
                 <div className="report-kpi-grid" style={{ marginBottom: 16 }}>
                   <KpiCard icon="coins" label="Cash Collected" value={money(Math.round(flagshipCashCdf), "CDF")} sub={flagshipCashUsd ? money(flagshipCashUsd, "USD") : undefined} accent="var(--chart-6)" />
                   <KpiCard icon="trendDown" label="Expenses" value={money(Math.round(flagshipExpCdf), "CDF")} accent="var(--chart-8)" />
@@ -379,7 +369,6 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
 
             {isSupplierReport && (
               <>
-                <div className="report-section-title"><Icon name="users" size={15} />Supplier Report</div>
                 <div className="report-kpi-grid" style={{ marginBottom: 16 }}>
                   <KpiCard icon="file" label="Total Purchases" value={money(Math.round(supplierPurchasesCdf), "CDF")} accent="var(--chart-6)" />
                   <KpiCard icon="transfer" label="Total Paid" value={money(Math.round(supplierPaidCdf), "CDF")} accent="var(--chart-1)" />
@@ -390,49 +379,25 @@ export default function ReportPreview({ data, filterLabel, reportNo }: { data: R
               </>
             )}
 
-            <div className="report-section-title" style={{ marginTop: isBranchComparison || isSupplierReport ? 26 : 0 }}><Icon name="report" size={15} />Detailed Table</div>
-            <DataTable columns={table.columns} rows={table.rows} totals={table.totals} numericCols={table.numericCols} />
+            {!isBranchComparison && !isSupplierReport && <DataTable columns={table.columns} rows={table.rows} totals={table.totals} numericCols={table.numericCols} />}
             {table.supplierSection && <SectionBlock section={table.supplierSection} />}
             {table.branchPerformance && <SectionBlock section={table.branchPerformance} />}
             {table.missingReportsPanel && <SectionBlock section={table.missingReportsPanel} />}
 
             {!isBranchComparison && !isSupplierReport && chartSpecs.length > 0 && <div style={{ marginTop: 18 }}><ReportCharts specs={chartSpecs} /></div>}
 
-            <div className="report-section-title" style={{ marginTop: 22 }}><Icon name="file" size={15} />Executive Summary</div>
-            <div className="report-exec-summary">{buildExecutiveSummary(table)}</div>
-
-            {!isBranchComparison && !isSupplierReport && (
-              <>
-                <div className="report-section-title"><Icon name="bars" size={15} />Key Statistics</div>
-                <div className="kpi-grid-v2" style={{ marginBottom: s.missingReportsCount !== undefined ? 12 : 22 }}>
-                  <StatCard label="Total Revenue" cdf={s.totalRevenueCdf} usd={s.totalRevenueUsd} tone="good" />
-                  <StatCard label="Total Expenses" cdf={s.totalExpensesCdf} usd={s.totalExpensesUsd} tone="crit" />
-                  <StatCard label="Net Cash Position" cdf={s.netCashPositionCdf} usd={s.netCashPositionUsd} tone={s.netCashPositionCdf >= 0 && s.netCashPositionUsd >= 0 ? "good" : "crit"} />
-                  <StatCard label="Available Cash" cdf={s.totalAvailableCashCdf} usd={s.totalAvailableCashUsd} tone="brand" />
-                </div>
-              </>
-            )}
-
             {s.missingReportsCount !== undefined && (
-              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 22 }}>
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 18 }}>
                 <MiniStat label="Approved Reports" value={s.approvedReportsCount ?? 0} />
                 <MiniStat label="Pending Reports" value={s.pendingReportsCount ?? 0} />
                 <MiniStat label="Missing Reports" value={s.missingReportsCount ?? 0} />
               </div>
             )}
-
-            <AuditInfoBlock rows={[
-              ["Prepared By", userName],
-              ["Printed By", viewerName],
-              ["Printed Date", `${fmtDate(now)} ${fmtTime(now)}`],
-            ]} />
-
-            <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "16px 0 4px" }}><b style={{ color: "var(--text-2)" }}>Notes:</b> ______________________________________________________</div>
           </>
         )}
 
         <div style={{ marginTop: 24, paddingTop: 10, borderTop: "1px solid var(--border)", fontSize: 11, color: "var(--muted)", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
-          <span>Generated by Faraj OS · {settings.companyName} · Confidential — for internal business use only</span>
+          <span>Generated by Faraj OS · {settings.companyName} · Prepared by {bs ? bs.submittedBy : userName} · Confidential — for internal business use only</span>
           <span>{fmtDate(now)} {fmtTime(now)}</span>
         </div>
       </div>

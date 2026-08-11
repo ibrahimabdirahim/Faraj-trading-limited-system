@@ -47,6 +47,10 @@ export default async function PrintReportPage({ params, searchParams }: { params
     if (err instanceof ReportBranchAccessError) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason={err.message} /></div>;
     throw err;
   }
+  // historical.filterLabel is the exact label shown when this snapshot was first generated
+  // (Report History always has one); a live, non-historical print/download falls back to a
+  // minimal currency-only label since there's no per-filter name lookup wired up here.
+  const filterLabel = historical ? historical.filterLabel : (filters.currency ? `${filters.currency} only` : "Both currencies");
 
   return (
     // data-theme="light" forces every CSS-custom-property-driven descendant (notably the
@@ -68,7 +72,7 @@ export default async function PrintReportPage({ params, searchParams }: { params
 
       <div className="no-print" style={{ height: 14 }} />
 
-      <ReportDocument table={table} settings={settings} meta={meta} userName={historical ? historical.generatedByName : user.name} viewerName={user.name} />
+      <ReportDocument table={table} settings={settings} meta={meta} userName={historical ? historical.generatedByName : user.name} filterLabel={filterLabel} />
 
       <AutoPrint />
     </div>

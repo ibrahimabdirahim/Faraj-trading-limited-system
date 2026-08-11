@@ -10,11 +10,16 @@ import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
 import { fmt, fmtDate, fmtTime } from "@/lib/format";
-import { buildExecutiveSummary } from "@/lib/reportSummaryText";
 
 function hexToRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.replace("#", ""), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// Totals row's own label ("Total", "Total (approved)", ...) reads stronger in all-caps — a
+// display-only transform, the underlying ReportTable.totals string is never modified.
+function uppercaseTotalsRow(totals: (string | number)[]): string[] {
+  return totals.map((v, i) => (i === 0 && typeof v === "string" ? v.toUpperCase() : String(v)));
 }
 
 // Fixed light-theme tone palette for the statement's highlight cards — mirrors
@@ -37,45 +42,54 @@ function headerHeight(table: ReportTable): number {
 
 // Redrawn on every page (both the pages autoTable creates and any we add manually afterwards)
 // so the logo, company block, and — for a single-branch statement — the Branch/Date/Status/
-// Submitted-By/Approved-By metadata strip appear consistently throughout the document.
-function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; settings: AppSettings; table: ReportTable; userName: string }) {
-  const { brand, settings, table, userName } = opts;
+// Submitted-By/Approved-By metadata strip appear consistently throughout the document. A clean
+// white header (no colored band) reads as a professional financial document, not a dashboard
+// card — matches the in-app preview/print/Excel headers, which use the same treatment.
+function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; settings: AppSettings; table: ReportTable; userName: string; filterLabel: string }) {
+  const { brand, settings, table, filterLabel } = opts;
   const pageWidth = doc.internal.pageSize.getWidth();
   const bs = table.branchStatement;
-
-  doc.setFillColor(...brand);
-  doc.rect(0, 0, pageWidth, HEADER_H, "F");
+  const textColor = hexToRgb(DOC_THEME.text);
+  const mutedColor = hexToRgb(DOC_THEME.muted);
 
   let textX = 12;
   if (settings.companyLogo) {
     try {
       const props = doc.getImageProperties(settings.companyLogo);
-      const boxH = 18, boxW = (props.width / props.height) * boxH;
-      doc.addImage(settings.companyLogo, props.fileType, 10, 6, Math.min(boxW, 26), boxH);
-      textX = 10 + Math.min(boxW, 26) + 5;
+      const boxH = 16, boxW = (props.width / props.height) * boxH;
+      doc.addImage(settings.companyLogo, props.fileType, 10, 5, Math.min(boxW, 24), boxH);
+      textX = 10 + Math.min(boxW, 24) + 5;
     } catch {
       // ignore unreadable logo, fall back to text-only header
     }
   }
 
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(14);
+  doc.setTextColor(...textColor);
+  doc.setFontSize(13);
   doc.setFont("helvetica", "bold");
-  doc.text(settings.companyName, textX, 12);
+  doc.text(settings.companyName, textX, 11);
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(8);
+  doc.setFontSize(7.5);
+  doc.setTextColor(...mutedColor);
   const contactLine = [settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join("  ·  ");
-  if (contactLine) doc.text(contactLine, textX, 18);
+  if (contactLine) doc.text(contactLine, textX, 17);
 
   const rightX = pageWidth - 12;
   doc.setFontSize(11);
   doc.setFont("helvetica", "bold");
-  doc.text(bs ? "Daily Branch Report" : table.title, rightX, 11, { align: "right" });
+  doc.setTextColor(...textColor);
+  doc.text(bs ? `Daily Operations Report — ${bs.branchName}` : table.title, rightX, 10, { align: "right" });
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7.5);
-  doc.text(`No: ${bs?.reportNumber ?? table.documentNo}`, rightX, 17, { align: "right" });
-  doc.text(`Period: ${table.reportingPeriod}`, rightX, 22, { align: "right" });
-  doc.text(`Generated ${fmtDate(table.generatedAt)} ${fmtTime(table.generatedAt)} by ${userName}`, rightX, 27, { align: "right" });
+  doc.setTextColor(...mutedColor);
+  doc.text(`As of: ${fmtDate(table.generatedAt)}`, rightX, 16, { align: "right" });
+  doc.text(`Period: ${table.reportingPeriod}`, rightX, 21, { align: "right" });
+  doc.text(`Filters: ${filterLabel || "Both currencies"}`, rightX, 26, { align: "right" });
+
+  doc.setDrawColor(...brand);
+  doc.setLineWidth(0.6);
+  doc.line(10, HEADER_H - 3, pageWidth - 10, HEADER_H - 3);
+  doc.setLineWidth(0.2);
 
   if (bs) {
     const stripY = HEADER_H;
@@ -106,88 +120,8 @@ function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; setting
   }
 }
 
-function drawNotes(doc: jsPDF, y: number): number {
-  doc.setFontSize(8.5);
-  doc.setFont("helvetica", "bold");
-  doc.setTextColor(...hexToRgb(DOC_THEME.text));
-  doc.text("Notes:", 10, y);
-  doc.setFont("helvetica", "normal");
-  doc.setTextColor(...hexToRgb(DOC_THEME.muted));
-  doc.text("______________________________________________________", 26, y);
-  return y + 10;
-}
-
 function summaryPair(cdf: number, usd: number): string {
   return `${fmt(Math.round(cdf))} CDF${usd ? ` · $${fmt(usd, 2)}` : ""}`;
-}
-
-// Word-wraps the auto-generated Executive Summary paragraph to the page width — measured
-// ahead of drawing (measureExecutiveSummary) so callers can page-break *before* it overflows,
-// same pattern as every other section in this file.
-function measureExecutiveSummary(doc: jsPDF, table: ReportTable): { lines: string[]; height: number } {
-  const pageWidth = doc.internal.pageSize.getWidth();
-  doc.setFontSize(8.5);
-  doc.setFont("helvetica", "normal");
-  const lines = doc.splitTextToSize(buildExecutiveSummary(table), pageWidth - 24) as string[];
-  return { lines, height: 8 + lines.length * 4.2 + 8 };
-}
-
-function drawExecutiveSummary(doc: jsPDF, y: number, brandDark: [number, number, number], table: ReportTable): number {
-  const { lines, height } = measureExecutiveSummary(doc, table);
-  doc.setFontSize(9);
-  doc.setTextColor(...brandDark);
-  doc.setFont("helvetica", "bold");
-  doc.text("Executive Summary", 10, y);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(8.5);
-  doc.setTextColor(...hexToRgb(DOC_THEME.text));
-  doc.text(lines, 12, y + 8);
-  return y + height;
-}
-
-// Placed at the very end of the document (after the detailed table/statement and any supplier
-// section/signatures) — see drawExecutiveSummary above and drawNotes below.
-function drawSummary(doc: jsPDF, y: number, brandDark: [number, number, number], table: ReportTable): number {
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const s = table.summary;
-  doc.setFontSize(9);
-  doc.setTextColor(...brandDark);
-  doc.setFont("helvetica", "bold");
-  doc.text("Key Statistics", 10, y);
-  doc.setFont("helvetica", "normal");
-
-  const rows: [string, string][] = [
-    ["Total Revenue", summaryPair(s.totalRevenueCdf, s.totalRevenueUsd)],
-    ["Total Available Cash", summaryPair(s.totalAvailableCashCdf, s.totalAvailableCashUsd)],
-    ["Total Expenses", summaryPair(s.totalExpensesCdf, s.totalExpensesUsd)],
-    ["Total Supplier Payments", summaryPair(s.totalSupplierPaymentsCdf, s.totalSupplierPaymentsUsd)],
-    ["Converted CDF → USD", s.totalConvertedToUsd ? `$${fmt(s.totalConvertedToUsd, 2)}` : "—"],
-    ["Net Cash Position", summaryPair(s.netCashPositionCdf, s.netCashPositionUsd)],
-    ["Transactions", String(s.transactionCount)],
-    ["Branches Included", String(s.branchCount)],
-    ...(s.missingReportsCount !== undefined ? ([
-      ["Approved Reports", String(s.approvedReportsCount ?? 0)],
-      ["Pending Reports", String(s.pendingReportsCount ?? 0)],
-      ["Missing Reports", String(s.missingReportsCount ?? 0)],
-    ] as [string, string][]) : []),
-  ];
-
-  const colW = (pageWidth - 20) / 2;
-  doc.setFontSize(8.5);
-  doc.setTextColor(...hexToRgb(DOC_THEME.text));
-  rows.forEach(([label, value], i) => {
-    const col = i % 2;
-    const row = Math.floor(i / 2);
-    const x = 10 + col * colW;
-    const rowY = y + 7 + row * 6;
-    doc.setTextColor(...hexToRgb(DOC_THEME.muted));
-    doc.text(label, x, rowY);
-    doc.setTextColor(...hexToRgb(DOC_THEME.text));
-    doc.setFont("helvetica", "bold");
-    doc.text(value, x + colW - 4, rowY, { align: "right" });
-    doc.setFont("helvetica", "normal");
-  });
-  return y + 7 + Math.ceil(rows.length / 2) * 6 + 6;
 }
 
 // One CDF/USD highlight card — Opening Balance, Cash Collected, Closing Balance, etc.
@@ -261,37 +195,8 @@ function drawFinalTotals(doc: jsPDF, y: number, brandDark: [number, number, numb
   return y + 7 + Math.ceil(rows.length / 2) * 6 + 6;
 }
 
-// Prepared/Approved/Printed By + Printed Date — only what's real (no "Reviewed By"/"Version",
-// neither exists as a workflow concept anywhere in this app). Same 2-column row-pair layout as
-// drawFinalTotals/drawSummary above, just fed arbitrary label/value rows.
-function drawAuditInfo(doc: jsPDF, y: number, brandDark: [number, number, number], rows: [string, string][]): number {
-  const pageWidth = doc.internal.pageSize.getWidth();
-  doc.setFontSize(9);
-  doc.setTextColor(...brandDark);
-  doc.setFont("helvetica", "bold");
-  doc.text("Audit Information", 10, y);
-  doc.setFont("helvetica", "normal");
-
-  const colW = (pageWidth - 20) / 2;
-  doc.setFontSize(8.5);
-  doc.setTextColor(...hexToRgb(DOC_THEME.text));
-  rows.forEach(([label, value], i) => {
-    const col = i % 2;
-    const row = Math.floor(i / 2);
-    const x = 10 + col * colW;
-    const rowY = y + 7 + row * 6;
-    doc.setTextColor(...hexToRgb(DOC_THEME.muted));
-    doc.text(label, x, rowY);
-    doc.setTextColor(...hexToRgb(DOC_THEME.text));
-    doc.setFont("helvetica", "bold");
-    doc.text(value, x + colW - 4, rowY, { align: "right" });
-    doc.setFont("helvetica", "normal");
-  });
-  return y + 7 + Math.ceil(rows.length / 2) * 6 + 6;
-}
-
-function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: number; brand: [number, number, number]; brandDark: [number, number, number]; band: [number, number, number]; table: ReportTable; settings: AppSettings; userName: string }): number {
-  const { section, y, brand, brandDark, band, table, settings, userName } = opts;
+function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: number; brand: [number, number, number]; brandDark: [number, number, number]; band: [number, number, number]; table: ReportTable; settings: AppSettings; userName: string; filterLabel: string }): number {
+  const { section, y, brand, brandDark, band, table, settings, userName, filterLabel } = opts;
   doc.setFontSize(11);
   doc.setFont("helvetica", "bold");
   doc.setTextColor(...brandDark);
@@ -309,14 +214,14 @@ function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: numb
     startY: y + 4,
     head: [section.columns],
     body: section.rows.map((r) => r.map(String)),
-    foot: [section.totals.map(String)],
+    foot: [uppercaseTotalsRow(section.totals)],
     headStyles: { fillColor: brand, textColor: [255, 255, 255], fontStyle: "bold", fontSize: 7.5 },
     footStyles: { fillColor: [226, 241, 237], textColor: brandDark, fontStyle: "bold", fontSize: 7.5 },
     alternateRowStyles: { fillColor: band },
     styles: { fontSize: 7.5, cellPadding: 2 },
     columnStyles: Object.fromEntries(section.numericCols.map((i) => [i, { halign: "right" }])),
     margin: { left: 10, right: 10, top: headerHeight(table) + 6, bottom: FOOTER_RESERVE },
-    didDrawPage: () => drawHeader(doc, { brand, settings, table, userName }),
+    didDrawPage: () => drawHeader(doc, { brand, settings, table, userName, filterLabel }),
   });
   return (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
 }
@@ -356,29 +261,33 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     throw err;
   }
   const userName = historical ? historical.generatedByName : user.name;
-  const viewerName = user.name;
+  // historical.filterLabel is the exact label shown when this snapshot was first generated
+  // (Report History always has one); a live, non-historical download falls back to a minimal
+  // currency-only label since there's no per-filter name lookup wired up here.
+  const filterLabel = historical ? historical.filterLabel : (filters.currency ? `${filters.currency} only` : "Both currencies");
   const brand = hexToRgb(docColor(meta.color));
   const brandDark = hexToRgb(DOC_THEME.brandDark);
   const band = hexToRgb(DOC_THEME.bandFill);
   const muted = hexToRgb(DOC_THEME.muted);
   const bs = table.branchStatement;
+  // Wide, many-column reports (payments, company expenses, monthly profit-annual, etc.) get
+  // landscape so columns aren't squeezed; the branch statement is card/section-based, not one
+  // wide table, so it always stays portrait.
+  const orientation: "portrait" | "landscape" = !bs && table.columns.length >= 7 ? "landscape" : "portrait";
 
   await audit(user.id, "export", "Report", `Exported ${meta.title} as PDF`);
 
-  const doc = new jsPDF({ unit: "mm", format: "a4" });
+  const doc = new jsPDF({ unit: "mm", format: "a4", orientation });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const topMargin = headerHeight(table) + 6;
-  drawHeader(doc, { brand, settings, table, userName });
+  const headerOpts = { brand, settings, table, userName, filterLabel };
+  drawHeader(doc, headerOpts);
 
   if (bs) {
     let y = topMargin + 4;
     const cardW = (pageWidth - 20 - 2 * 6) / 3;
 
-    // 2. Executive Summary
-    doc.setFontSize(11); doc.setFont("helvetica", "bold"); doc.setTextColor(...brandDark);
-    doc.text("Executive Summary", 10, y);
-    y += 3;
     const execCards: [string, number, number, keyof typeof TONE][] = [
       ["Opening Cash", bs.openingCdf, bs.openingUsd, "neutral"],
       ["Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good"],
@@ -405,33 +314,28 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     // 3. Cash Summary, 4. Products Received, 5. Supplier Report, 6. Expenses,
     // 7. Currency Conversion Summary — each section checks for a page break the same way the
     // rest of this file does (drawSectionTable itself paginates via autoTable's didDrawPage).
-    y = drawSectionTable(doc, { section: bs.cashSummary, y, brand, brandDark, band, table, settings, userName });
-    y = drawSectionTable(doc, { section: bs.goodsReceived, y, brand, brandDark, band, table, settings, userName });
-    y = drawSectionTable(doc, { section: bs.supplierReport, y, brand, brandDark, band, table, settings, userName });
-    y = drawSectionTable(doc, { section: bs.expenses, y, brand, brandDark, band, table, settings, userName });
-    y = drawSectionTable(doc, { section: bs.conversions, y, brand, brandDark, band, table, settings, userName });
+    y = drawSectionTable(doc, { section: bs.cashSummary, y, brandDark, band, ...headerOpts });
+    y = drawSectionTable(doc, { section: bs.goodsReceived, y, brandDark, band, ...headerOpts });
+    y = drawSectionTable(doc, { section: bs.supplierReport, y, brandDark, band, ...headerOpts });
+    y = drawSectionTable(doc, { section: bs.expenses, y, brandDark, band, ...headerOpts });
+    y = drawSectionTable(doc, { section: bs.conversions, y, brandDark, band, ...headerOpts });
 
     // 8. Final Totals
     if (y + 40 > pageHeight - FOOTER_RESERVE) {
       doc.addPage();
-      drawHeader(doc, { brand, settings, table, userName });
+      drawHeader(doc, headerOpts);
       y = topMargin + 4;
     }
     y = drawFinalTotals(doc, y, brandDark, bs) + 6;
 
-    // 9. Footer — Audit Information + signature lines (company name/page/timestamp are in the
-    // page-footer loop below, outside this bs/else branch).
+    // 9. Signature lines (Prepared By/Approved By already shown in the header's meta band;
+    // company name/page/timestamp are in the page-footer loop below, outside this bs/else
+    // branch).
     if (y + 40 > pageHeight - FOOTER_RESERVE) {
       doc.addPage();
-      drawHeader(doc, { brand, settings, table, userName });
+      drawHeader(doc, headerOpts);
       y = topMargin + 4;
     }
-    y = drawAuditInfo(doc, y, brandDark, [
-      ["Prepared By", bs.submittedBy],
-      ["Approved By", bs.approvedBy ?? "Pending"],
-      ["Printed By", viewerName],
-      ["Printed Date", `${fmtDate(new Date())} ${fmtTime(new Date())}`],
-    ]);
 
     const sigW = (pageWidth - 20 - 20) / 2;
     [["Manager Signature", 10], ["Approval Signature", 10 + sigW + 20]].forEach(([label, x]) => {
@@ -448,14 +352,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
       startY: topMargin,
       head: [table.columns],
       body: table.rows.map((r) => r.map(String)),
-      foot: table.totals ? [table.totals.map(String)] : undefined,
+      foot: table.totals ? [uppercaseTotalsRow(table.totals)] : undefined,
       headStyles: { fillColor: brand, textColor: [255, 255, 255], fontStyle: "bold" },
       footStyles: { fillColor: [226, 241, 237], textColor: brandDark, fontStyle: "bold" },
       alternateRowStyles: { fillColor: band },
       styles: { fontSize: 9, cellPadding: 2.5 },
       columnStyles: Object.fromEntries(table.numericCols.map((i) => [i, { halign: "right" }])),
       margin: { left: 10, right: 10, top: topMargin, bottom: FOOTER_RESERVE },
-      didDrawPage: () => drawHeader(doc, { brand, settings, table, userName }),
+      didDrawPage: () => drawHeader(doc, headerOpts),
     });
 
     let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
@@ -465,32 +369,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
       const sectionHeadHeight = 20;
       if (y + sectionHeadHeight > pageHeight - FOOTER_RESERVE) {
         doc.addPage();
-        drawHeader(doc, { brand, settings, table, userName });
+        drawHeader(doc, headerOpts);
         y = topMargin;
       }
-      y = drawSectionTable(doc, { section: sec, y, brand, brandDark, band, table, settings, userName });
+      y = drawSectionTable(doc, { section: sec, y, brandDark, band, ...headerOpts });
     }
-
-    // Executive Summary + Key Statistics + Audit Information + Notes always close the document,
-    // after the detailed table and any supplier/branch-performance/missing-reports sections.
-    const { height: execH } = measureExecutiveSummary(doc, table);
-    const s = table.summary;
-    const keyStatsRowCount = 9 + (s.missingReportsCount !== undefined ? 3 : 0);
-    const auditRowCount = 3; // Prepared By, Printed By, Printed Date — no Approved By outside the bs path
-    const blockHeight = execH + 10 + 7 + Math.ceil(keyStatsRowCount / 2) * 6 + 6 + 7 + Math.ceil(auditRowCount / 2) * 6 + 6 + 10;
-    if (y + blockHeight > pageHeight - FOOTER_RESERVE) {
-      doc.addPage();
-      drawHeader(doc, { brand, settings, table, userName });
-      y = topMargin;
-    }
-    y = drawExecutiveSummary(doc, y, brandDark, table);
-    y = drawSummary(doc, y, brandDark, table);
-    y = drawAuditInfo(doc, y, brandDark, [
-      ["Prepared By", userName],
-      ["Printed By", viewerName],
-      ["Printed Date", `${fmtDate(new Date())} ${fmtTime(new Date())}`],
-    ]);
-    drawNotes(doc, y);
   }
 
   const pageCount = doc.getNumberOfPages();
@@ -502,8 +385,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     doc.setFontSize(7);
     doc.setFont("helvetica", "normal");
     doc.setTextColor(...muted);
-    doc.text(`Generated by Faraj OS · ${settings.companyName} · Confidential — for internal business use only`, 10, h - 11);
-    doc.text(`Generated ${fmtDate(new Date())} ${fmtTime(new Date())}`, 10, h - 6.5);
+    doc.text(`Generated by Faraj OS · ${settings.companyName} · Prepared by ${bs ? bs.submittedBy : userName} · Confidential — for internal business use only`, 10, h - 11);
+    doc.text(`Report No: ${bs?.reportNumber ?? table.documentNo} · Generated ${fmtDate(new Date())} ${fmtTime(new Date())}`, 10, h - 6.5);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 10, h - 8.5, { align: "right" });
   }
 

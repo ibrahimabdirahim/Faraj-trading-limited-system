@@ -2,15 +2,13 @@ import ExcelJS from "exceljs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError, type StatementSection } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError, type StatementSection, type ReportTable } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
-import { fmt, fmtDate, fmtTime } from "@/lib/format";
-import { buildExecutiveSummary } from "@/lib/reportSummaryText";
-import type { ReportTable } from "@/lib/reports";
+import { fmt, fmtDate } from "@/lib/format";
 
 function argb(hex: string): string {
   return "FF" + hex.replace("#", "").toUpperCase();
@@ -18,6 +16,12 @@ function argb(hex: string): string {
 
 function summaryPair(cdf: number, usd: number): string {
   return `${fmt(Math.round(cdf))} CDF${usd ? ` · $${fmt(usd, 2)}` : ""}`;
+}
+
+// Totals row's own label ("Total", "Total (approved)", ...) reads stronger in all-caps — a
+// display-only transform, the underlying ReportTable.totals string is never modified.
+function uppercaseTotalsLabel(val: string | number, ci: number): string | number {
+  return ci === 0 && typeof val === "string" ? val.toUpperCase() : val;
 }
 
 
@@ -82,67 +86,13 @@ function writeSection(ws: ExcelJS.Worksheet, cursor: number, section: StatementS
   const totalsRow = ws.getRow(cursor);
   section.totals.forEach((val, ci) => {
     const cell = totalsRow.getCell(ci + 1);
-    cell.value = val;
+    cell.value = uppercaseTotalsLabel(val, ci);
     cell.font = { bold: true };
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2F1ED" } };
     if (section.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
     cell.border = { top: { style: "thin", color: { argb: argb(brand) } } };
   });
   return cursor + 2;
-}
-
-// The three sections that close every report — after the detailed table/statement and any
-// supplier section/signatures — same order and content as ReportDocument.tsx (print/preview)
-// and the PDF route, so every export format agrees.
-function writeExecutiveSummary(ws: ExcelJS.Worksheet, cursor: number, table: ReportTable, colCount: number): number {
-  ws.getCell(cursor, 1).value = "Executive Summary";
-  ws.getCell(cursor, 1).font = { bold: true, size: 10, color: { argb: argb(DOC_THEME.brandDark) } };
-  cursor += 1;
-  ws.mergeCells(cursor, 1, cursor, colCount);
-  const cell = ws.getCell(cursor, 1);
-  cell.value = buildExecutiveSummary(table);
-  cell.alignment = { wrapText: true, vertical: "top" };
-  cell.font = { size: 9.5 };
-  ws.getRow(cursor).height = 60;
-  return cursor + 2;
-}
-
-function writeKeyStatistics(ws: ExcelJS.Worksheet, cursor: number, table: ReportTable): number {
-  ws.getCell(cursor, 1).value = "Key Statistics";
-  ws.getCell(cursor, 1).font = { bold: true, size: 10, color: { argb: argb(DOC_THEME.brandDark) } };
-  cursor += 1;
-  const s = table.summary;
-  const rows: [string, string][] = [
-    ["Total Revenue", summaryPair(s.totalRevenueCdf, s.totalRevenueUsd)],
-    ["Total Available Cash", summaryPair(s.totalAvailableCashCdf, s.totalAvailableCashUsd)],
-    ["Total Expenses", summaryPair(s.totalExpensesCdf, s.totalExpensesUsd)],
-    ["Total Supplier Payments", summaryPair(s.totalSupplierPaymentsCdf, s.totalSupplierPaymentsUsd)],
-    ["Converted CDF → USD", s.totalConvertedToUsd ? `$${fmt(s.totalConvertedToUsd, 2)}` : "—"],
-    ["Net Cash Position", summaryPair(s.netCashPositionCdf, s.netCashPositionUsd)],
-    ["Transactions", String(s.transactionCount)],
-    ["Branches Included", String(s.branchCount)],
-    ...(s.missingReportsCount !== undefined ? ([
-      ["Approved Reports", String(s.approvedReportsCount ?? 0)],
-      ["Pending Reports", String(s.pendingReportsCount ?? 0)],
-      ["Missing Reports", String(s.missingReportsCount ?? 0)],
-    ] as [string, string][]) : []),
-  ];
-  for (const [label, value] of rows) {
-    ws.getCell(cursor, 1).value = label;
-    ws.getCell(cursor, 1).font = { color: { argb: "FF69766F" } };
-    ws.getCell(cursor, 2).value = value;
-    ws.getCell(cursor, 2).font = { bold: true };
-    cursor += 1;
-  }
-  return cursor;
-}
-
-function writeNotes(ws: ExcelJS.Worksheet, cursor: number, colCount: number): number {
-  ws.mergeCells(cursor, 1, cursor, colCount);
-  const cell = ws.getCell(cursor, 1);
-  cell.value = "Notes: ______________________________________________________";
-  cell.font = { size: 9.5, color: { argb: "FF69766F" } };
-  return cursor + 1;
 }
 
 // A single plain-number row (Products Received, Total Products, Total Transactions) — same
@@ -171,23 +121,6 @@ function writeFinalTotals(ws: ExcelJS.Worksheet, cursor: number, bs: NonNullable
     ["Closing Cash Balance (CDF)", `${fmt(Math.round(bs.closingCdf))} CDF`],
     ["Closing Cash Balance (USD)", `$${fmt(bs.closingUsd, 2)}`],
   ];
-  for (const [label, value] of rows) {
-    ws.getCell(cursor, 1).value = label;
-    ws.getCell(cursor, 1).font = { color: { argb: "FF69766F" } };
-    ws.getCell(cursor, 2).value = value;
-    ws.getCell(cursor, 2).font = { bold: true };
-    cursor += 1;
-  }
-  return cursor;
-}
-
-// Prepared/Approved/Printed By + Printed Date — only what's real (no "Reviewed By"/"Version",
-// neither exists as a workflow concept anywhere in this app). Same vertical label/value list
-// shape as writeKeyStatistics/writeFinalTotals above.
-function writeAuditInfo(ws: ExcelJS.Worksheet, cursor: number, rows: [string, string][]): number {
-  ws.getCell(cursor, 1).value = "Audit Information";
-  ws.getCell(cursor, 1).font = { bold: true, size: 12, color: { argb: argb(DOC_THEME.brandDark) } };
-  cursor += 1;
   for (const [label, value] of rows) {
     ws.getCell(cursor, 1).value = label;
     ws.getCell(cursor, 1).font = { color: { argb: "FF69766F" } };
@@ -231,10 +164,18 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     throw err;
   }
   const userName = historical ? historical.generatedByName : user.name;
-  const viewerName = user.name;
+  // historical.filterLabel is the exact label shown when this snapshot was first generated
+  // (Report History always has one); a live, non-historical download falls back to a minimal
+  // currency-only label since there's no per-filter name lookup wired up here.
+  const filterLabel = historical ? historical.filterLabel : (filters.currency ? `${filters.currency} only` : "Both currencies");
   const brand = docColor(meta.color);
   const sec = table.supplierSection;
   const bs = table.branchStatement;
+  // Wide, many-column reports (payments, company expenses, monthly profit-annual, etc.) get
+  // landscape so columns aren't squeezed; the branch statement is a vertical document (cards +
+  // section tables), not one wide table, so it always stays portrait.
+  const colCount = Math.max(table.columns.length, sec?.columns.length ?? 0, table.branchPerformance?.columns.length ?? 0, table.missingReportsPanel?.columns.length ?? 0, bs?.expenses.columns.length ?? 0, bs?.supplierReport.columns.length ?? 0, bs?.conversions.columns.length ?? 0, 3);
+  const landscape = !bs && colCount >= 7;
 
   await audit(user.id, "export", "Report", `Exported ${meta.title} as Excel`);
 
@@ -242,7 +183,6 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   wb.creator = settings.companyName;
   wb.created = new Date();
   const ws = wb.addWorksheet(table.title.slice(0, 31));
-  const colCount = Math.max(table.columns.length, sec?.columns.length ?? 0, table.branchPerformance?.columns.length ?? 0, table.missingReportsPanel?.columns.length ?? 0, bs?.expenses.columns.length ?? 0, bs?.supplierReport.columns.length ?? 0, bs?.conversions.columns.length ?? 0, 3);
 
   // Logo is always saved as a PNG data URL (see components/settings/LogoUpload.tsx's
   // canvas.toDataURL("image/png")) — floats over the title band's top-left corner, same
@@ -252,17 +192,21 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     ws.addImage(imageId, { tl: { col: 0.15, row: 0.15 }, ext: { width: 34, height: 34 } });
   }
 
+  // HEADER_ROWS: 1 company, 2 report title, 3 contact, 4 As of, 5 Period, 6 Filters, 7 spacer —
+  // the generic table's column-header row and the branch statement's meta block both start
+  // right after, at HEADER_ROWS + 1, so there's one source of truth for where the header ends.
+  const HEADER_ROWS = 7;
   ws.pageSetup = {
     ...ws.pageSetup,
     paperSize: 9, // A4
-    orientation: "portrait",
+    orientation: landscape ? "landscape" : "portrait",
     fitToPage: true,
     fitToWidth: 1,
     fitToHeight: 0,
     margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 },
-    printTitlesRow: "1:6",
+    printTitlesRow: `1:${HEADER_ROWS + 1}`,
   };
-  ws.headerFooter.oddFooter = `&LGenerated by Faraj OS · ${settings.companyName} · Confidential&C&D &T&RPage &P of &N`;
+  ws.headerFooter.oddFooter = `&LGenerated by Faraj OS · ${settings.companyName} · Prepared by ${bs ? bs.submittedBy : userName} · Confidential&C&D &T&RPage &P of &N`;
   ws.headerFooter.evenFooter = ws.headerFooter.oddFooter;
 
   ws.mergeCells(1, 1, 1, colCount);
@@ -274,9 +218,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   for (let c = 1; c <= colCount; c++) ws.getCell(1, c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(brand) } };
 
   ws.mergeCells(2, 1, 2, colCount);
-  const subCell = ws.getCell(2, 1);
-  subCell.value = bs ? `Faraj OS – Business Operating System   |   Daily Operations Report — ${bs.branchName}` : `${table.title} — ${table.subtitle}`;
-  subCell.font = { size: 11, color: { argb: "FFFFFFFF" } };
+  const titleRowCell = ws.getCell(2, 1);
+  titleRowCell.value = bs ? `Daily Operations Report — ${bs.branchName}` : table.title;
+  titleRowCell.font = { size: 12, bold: true, color: { argb: "FFFFFFFF" } };
   for (let c = 1; c <= colCount; c++) ws.getCell(2, c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(DOC_THEME.brandDark) } };
 
   const contactLine = [settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join("  ·  ");
@@ -285,12 +229,20 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   ws.getCell(3, 1).font = { size: 9, color: { argb: "FF69766F" } };
 
   ws.mergeCells(4, 1, 4, colCount);
-  ws.getCell(4, 1).value = `No: ${bs?.reportNumber ?? table.documentNo}   ·   Period: ${table.reportingPeriod}   ·   Generated ${fmtDate(table.generatedAt)} ${fmtTime(table.generatedAt)} by ${userName}`;
-  ws.getCell(4, 1).font = { size: 9, italic: true, color: { argb: "FF69766F" } };
+  ws.getCell(4, 1).value = `As of: ${fmtDate(table.generatedAt)}`;
+  ws.getCell(4, 1).font = { size: 9.5, bold: true, color: { argb: "FF2A3630" } };
+
+  ws.mergeCells(5, 1, 5, colCount);
+  ws.getCell(5, 1).value = `Period: ${table.reportingPeriod}`;
+  ws.getCell(5, 1).font = { size: 9.5, bold: true, color: { argb: "FF2A3630" } };
+
+  ws.mergeCells(6, 1, 6, colCount);
+  ws.getCell(6, 1).value = `Filters: ${filterLabel || "Both currencies"}`;
+  ws.getCell(6, 1).font = { size: 9.5, bold: true, color: { argb: "FF2A3630" } };
 
   if (bs) {
     // Report metadata — Branch/Date/Status/Prepared By/Approved By, one row each.
-    let metaCursor = 6;
+    let metaCursor = HEADER_ROWS + 1;
     const metaPairs: [string, string][] = [
       ["Branch", bs.branchName],
       ["Report Date", fmtDate(bs.reportDate)],
@@ -307,10 +259,6 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     }
     metaCursor += 1;
 
-    // 2. Executive Summary
-    ws.getCell(metaCursor, 1).value = "Executive Summary";
-    ws.getCell(metaCursor, 1).font = { bold: true, size: 12, color: { argb: argb(DOC_THEME.brandDark) } };
-    metaCursor += 1;
     metaCursor = writeStatRow(ws, metaCursor, "Opening Cash", bs.openingCdf, bs.openingUsd, "neutral", colCount);
     metaCursor = writeStatRow(ws, metaCursor, "Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good", colCount);
     metaCursor = writeStatRow(ws, metaCursor, "Expenses", bs.expensesCdf, bs.expensesUsd, "crit", colCount);
@@ -334,15 +282,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     metaCursor = writeFinalTotals(ws, metaCursor, bs);
     metaCursor += 2;
 
-    // 9. Footer — Audit Information + signature lines (company name/timestamp are in the
-    // sheet's headerFooter already set above).
-    metaCursor = writeAuditInfo(ws, metaCursor, [
-      ["Prepared By", bs.submittedBy],
-      ["Approved By", bs.approvedBy ?? "Pending"],
-      ["Printed By", viewerName],
-      ["Printed Date", `${fmtDate(new Date())} ${fmtTime(new Date())}`],
-    ]);
-    metaCursor += 1;
+    // 9. Signature lines (Prepared By/Approved By already shown in the meta block above;
+    // company name/timestamp are in the sheet's headerFooter already set above).
     ws.getCell(metaCursor, 1).value = "Manager Signature: ______________________";
     ws.getCell(metaCursor, 1).font = { bold: true };
     metaCursor += 1;
@@ -357,6 +298,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
       const header = bs.supplierReport.columns[i] ?? bs.expenses.columns[i] ?? bs.conversions.columns[i] ?? bs.goodsReceived.columns[i] ?? "";
       ws.getColumn(i + 1).width = Math.min(32, Math.max(16, header.length + 6));
     }
+    ws.pageSetup.printArea = `A1:${ws.getColumn(colCount).letter}${metaCursor}`;
 
     const buffer = await wb.xlsx.writeBuffer();
     const filename = `${meta.slug}-report-${new Date().toISOString().slice(0, 10)}.xlsx`;
@@ -368,7 +310,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     });
   }
 
-  const headerRowIdx = 6;
+  const headerRowIdx = HEADER_ROWS + 1;
   const headerRow = ws.getRow(headerRowIdx);
   table.columns.forEach((col, i) => { headerRow.getCell(i + 1).value = col; });
   headerRow.eachCell((cell) => {
@@ -378,6 +320,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     cell.border = { bottom: { style: "thin", color: { argb: "FFD6DCD9" } } };
   });
   headerRow.height = 20;
+  // Frozen header row + dropdown filters on the column-header row so a long report stays
+  // navigable/sortable once opened in Excel — scrolling never loses the column labels.
+  ws.views = [{ state: "frozen", ySplit: headerRowIdx }];
+  ws.autoFilter = { from: { row: headerRowIdx, column: 1 }, to: { row: headerRowIdx, column: table.columns.length } };
 
   table.rows.forEach((row, ri) => {
     const excelRow = ws.getRow(headerRowIdx + 1 + ri);
@@ -395,7 +341,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     const totalsRow = ws.getRow(cursor);
     table.totals.forEach((val, ci) => {
       const cell = totalsRow.getCell(ci + 1);
-      cell.value = val;
+      cell.value = uppercaseTotalsLabel(val, ci);
       cell.font = { bold: true };
       cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2F1ED" } };
       if (table.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
@@ -410,20 +356,6 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     cursor = writeSection(ws, cursor, section, brand, colCount);
   }
 
-  // Executive Summary + Key Statistics + Audit Information + Notes always close the document,
-  // after the detailed table and any supplier/branch-performance/missing-reports sections.
-  cursor += 1;
-  cursor = writeExecutiveSummary(ws, cursor, table, colCount);
-  cursor = writeKeyStatistics(ws, cursor, table);
-  cursor += 1;
-  cursor = writeAuditInfo(ws, cursor, [
-    ["Prepared By", userName],
-    ["Printed By", viewerName],
-    ["Printed Date", `${fmtDate(new Date())} ${fmtTime(new Date())}`],
-  ]);
-  cursor += 1;
-  cursor = writeNotes(ws, cursor, colCount);
-
   for (let i = 0; i < colCount; i++) {
     const header = table.columns[i] ?? sec?.columns[i] ?? table.branchPerformance?.columns[i] ?? table.missingReportsPanel?.columns[i] ?? "";
     const widestMain = table.rows.map((r) => String(r[i] ?? "").length);
@@ -431,6 +363,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     const widest = Math.max(header.length, 0, ...widestMain, ...widestSec);
     ws.getColumn(i + 1).width = Math.min(32, Math.max(12, widest + 4));
   }
+  ws.pageSetup.printArea = `A1:${ws.getColumn(colCount).letter}${cursor}`;
 
   const buffer = await wb.xlsx.writeBuffer();
   const filename = `${meta.slug}-report-${new Date().toISOString().slice(0, 10)}.xlsx`;
