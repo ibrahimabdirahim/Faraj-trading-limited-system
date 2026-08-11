@@ -39,7 +39,6 @@ DATABASE_URL="<render-postgres-external-url>" npx prisma migrate deploy --schema
 | `DATABASE_URL` | The Postgres connection string from step 1 | Required |
 | `ADMIN_EMAIL` | The email for the initial admin account | Only read during `npm run setup`/seeding |
 | `ADMIN_PASSWORD` | The password for the initial admin account | Only read during seeding — change it via Settings immediately after first login |
-| `SESSION_SECRET` | A long random string | Generate one with `openssl rand -base64 32`; **do not reuse the local dev value** |
 | `NODE_ENV` | `production` | Render sets this automatically — no action needed |
 | `PORT` | — | Render sets this automatically; `next start` already reads it — no action needed |
 
@@ -66,11 +65,15 @@ the shape with placeholders only.
 
 - [ ] Render Postgres instance created
 - [ ] `DATABASE_URL` set to the Render Postgres connection string
-- [ ] `SESSION_SECRET` set to a fresh random value (not the local dev placeholder)
 - [ ] `ADMIN_EMAIL` / `ADMIN_PASSWORD` set to real values you control
 - [ ] Build command: `npm run build`
-- [ ] Start command: `npm run start`
-- [ ] Migration step (`prisma migrate deploy`) runs before the app starts, on every deploy
+- [ ] Start command is EXACTLY `npx prisma migrate deploy --schema=database/prisma/schema.prisma && npm run start` —
+      check this in the Render dashboard itself, not just render.yaml: a Start Command set
+      manually in the dashboard UI silently overrides render.yaml, and `npm run start` alone
+      skips migrations entirely (the app then boots against a stale schema and fails with
+      `P2022` the moment code expects a column the database doesn't have yet)
+- [ ] Pre-deploy command set to `npx prisma migrate deploy --schema=database/prisma/schema.prisma`
+      (belt-and-suspenders with the start command above — see the note in section 2)
 - [ ] Health check path set to `/api/health`
 - [ ] Existing data migrated (if applicable) via `scripts/migrate-sqlite-to-postgres.ts`
 - [ ] Logged in as the seeded admin and changed the password

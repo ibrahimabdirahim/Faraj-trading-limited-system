@@ -1679,7 +1679,8 @@ export async function generateReport(slug: string, filterState: Record<string, s
     table = await getReportTable(slug, filters, await getBranchAccess(user.id, user.roleRef?.key));
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return { ok: false as const, error: err.message };
-    throw err;
+    console.error(err);
+    return { ok: false as const, error: "Something went wrong. Please try again." };
   }
   const { id } = await saveGeneratedReport({ table, filters, filterLabel, userId: user.id });
   await audit(user.id, "generate", "GeneratedReport", `${slug} report generated${filterLabel ? ` — ${filterLabel}` : ""}`, undefined, undefined);

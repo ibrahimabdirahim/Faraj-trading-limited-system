@@ -21,8 +21,6 @@ services:
         fromDatabase:
           name: faraj-os-db
           property: connectionString
-      - key: SESSION_SECRET
-        generateValue: true
       - key: ADMIN_EMAIL
         sync: false
       - key: ADMIN_PASSWORD

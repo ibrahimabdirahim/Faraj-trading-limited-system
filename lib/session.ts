@@ -41,11 +41,11 @@ export async function createSession(userId: string, remember = true) {
   jar.set(COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
-    // This app is served over plain HTTP (no TLS/reverse-proxy in front of it) — a `Secure`
-    // flag here would make browsers silently refuse to store the cookie on anything but an
-    // https:// origin (or exactly "localhost" in some browsers), which breaks login entirely
-    // when accessed via a LAN IP or any other hostname.
-    secure: false,
+    // Production (Render) terminates TLS at its edge, so the app is genuinely served over
+    // HTTPS there — the cookie should never leave the client over plain HTTP. Locally (and on
+    // a LAN-only box accessed via plain http://<ip>, where NODE_ENV isn't "production"),
+    // `Secure` would make browsers refuse to store the cookie at all, so it stays off there.
+    secure: process.env.NODE_ENV === "production",
     // Omitting maxAge makes it a browser-session cookie (cleared on browser close) when "remember me" is off.
     ...(remember ? { maxAge: REMEMBER_MAX_AGE } : {}),
     path: "/",
