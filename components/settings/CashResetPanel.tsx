@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { resetFinancialData, type CashResetScope } from "@/app/actions";
@@ -8,6 +9,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 const CONFIRM_PHRASE = "RESET FINANCIAL DATA";
 
 export default function CashResetPanel({ preview }: { preview: { reports: number; expenses: number; payments: number; openingBalance: number; conversions: number } }) {
+  const router = useRouter();
   const [wantReports, setWantReports] = useState(false);
   const [wantExpenses, setWantExpenses] = useState(false);
   const [wantPayments, setWantPayments] = useState(false);
@@ -73,6 +75,7 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
       );
       toast("Financial data reset", `${res.totalDeleted} item(s) affected`);
       reset();
+      router.refresh();
     } catch (err) {
       if (isNextRedirectError(err)) throw err;
       if (isStaleActionError(err)) return reloadForStaleAction();

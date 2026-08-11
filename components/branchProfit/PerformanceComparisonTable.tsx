@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fmt, money } from "@/lib/format";
 import type { BranchMonthlyPerformanceRow } from "@/lib/metrics";
 import ExportToolbar from "@/components/shared/ExportToolbar";
@@ -65,6 +65,20 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
   function onMonthChange(m: number) { setMonth(m); load(m, year); }
   function onYearChange(y: number) { setYear(y); load(month, y); }
   const years = Array.from({ length: 6 }, (_, i) => new Date().getFullYear() - 4 + i);
+
+  // Without this, editing/deleting a Monthly Profit entry elsewhere on this same page (via
+  // ProfitEntryForm/ProfitTable, both of which call router.refresh()) leaves this table's
+  // numbers stale — router.refresh() re-renders the Server Component parent with a fresh
+  // `initialRows`, but this component's own `rows` state (seeded once on mount) never picks
+  // it up. Re-fetching the CURRENTLY selected month/year (not resetting to initialRows/
+  // initialMonth/initialYear) keeps the user's own month/year picker intact; the mounted ref
+  // skips the redundant fetch on first render, since initialRows is already fresh then.
+  const mounted = useRef(false);
+  useEffect(() => {
+    if (!mounted.current) { mounted.current = true; return; }
+    load(month, year);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialRows]);
 
   const ranked = [...rows].sort(SORTERS[sortBy]);
   const exportColumns = ["#", "Branch", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Received", "Distributed", "Monthly Profit", "Performance Score", "Trend %"];

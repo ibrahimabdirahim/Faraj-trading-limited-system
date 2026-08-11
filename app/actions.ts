@@ -326,6 +326,13 @@ function revalidateBranches() {
   revalidatePath("/monthly-branch-profit");
   revalidatePath("/reports");
   revalidatePath("/users");
+  // Also run their own prisma.branch.findMany() for a branch selector/filter of their own —
+  // same reasoning as the pages above.
+  revalidatePath("/suppliers/payments");
+  revalidatePath("/suppliers/goods-received");
+  revalidatePath("/suppliers/reports");
+  revalidatePath("/inventory");
+  revalidatePath("/finance/expenses");
 }
 
 export async function createBranch(input: BranchInput) {
@@ -549,6 +556,7 @@ export async function changeOwnPassword(currentPassword: string, newPassword: st
   const passwordHash = await bcrypt.hash(newPassword, 10);
   await prisma.user.update({ where: { id: user.id }, data: { passwordHash } });
   await audit(user.id, "change-password", "User", "Self-service password change", user.id);
+  revalidatePath("/settings");
   return { ok: true };
 }
 
@@ -1564,6 +1572,10 @@ export async function resetFinancialData(input: {
   revalidatePath("/reports-daily/trash");
   revalidatePath("/finance");
   revalidatePath("/reports");
+  // getSuppliersWithBalances() reads SupplierPayment directly for its Outstanding Balance
+  // figures — deleting payments here needs to reach the main Suppliers list too, not just
+  // the Payments/Reports sub-pages below.
+  revalidatePath("/suppliers");
   revalidatePath("/suppliers/payments");
   revalidatePath("/suppliers/reports");
   revalidatePath("/settings");
