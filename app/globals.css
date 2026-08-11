@@ -981,6 +981,70 @@ tbody tr:hover{background:var(--surface-2)}
 }
 .skel-card{padding:18px}
 
+/* ============ WORKSPACE — restricted-user home screen (components/workspace/Workspace.tsx),
+   shown instead of the real Dashboard when the user lacks dashboard:view. Deliberately its own
+   small set of classes rather than reusing .report-* / .reports-center-* (different feature,
+   avoids coupling two unrelated screens' styling together) — same tokens/spacing scale as the
+   rest of the app for visual consistency. ============ */
+.workspace{max-width:1100px;margin:0 auto}
+.workspace-head{margin-bottom:22px}
+.workspace-head h1{font-size:24px;font-weight:700;margin:0}
+.workspace-head p{color:var(--muted);font-size:13.5px;margin:5px 0 0}
+
+.workspace-top-grid{display:grid;grid-template-columns:1.3fr 1fr;gap:14px;margin-bottom:22px}
+.workspace-card{padding:16px 18px}
+.workspace-card-title{display:flex;align-items:center;gap:7px;font-size:11px;font-weight:700;
+  text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-bottom:12px}
+.workspace-profile-name{font-size:17px;font-weight:700;margin-bottom:10px}
+.workspace-kv-list{display:flex;flex-direction:column;gap:8px}
+.workspace-kv{display:flex;justify-content:space-between;align-items:center;font-size:12.5px}
+.workspace-kv span{color:var(--muted)}
+.workspace-kv b{font-weight:650;color:var(--text)}
+.workspace-today-day{font-size:17px;font-weight:700}
+.workspace-today-date{font-size:13px;color:var(--text-2);margin-top:2px}
+.workspace-today-time{font-size:22px;font-weight:800;margin-top:10px;font-variant-numeric:tabular-nums;color:var(--brand-2)}
+
+.workspace-section{margin-bottom:22px}
+.workspace-section-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;
+  color:var(--muted);margin-bottom:10px}
+.workspace-actions-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.workspace-action{display:flex;align-items:flex-start;gap:10px;text-align:left;padding:12px 14px;
+  border:1px solid var(--border);border-radius:12px;background:var(--surface);
+  transition:border-color .14s,transform .14s,box-shadow .14s}
+.workspace-action:hover{transform:translateY(-1px);box-shadow:var(--shadow);border-color:var(--border-strong)}
+.workspace-action-ico{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;flex:none}
+.workspace-action-body{display:flex;flex-direction:column;gap:1px;min-width:0}
+.workspace-action-body b{font-size:12.5px;font-weight:640;color:var(--text)}
+.workspace-action-body span{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.workspace-bottom-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:20px}
+.workspace-empty{padding:18px 0;text-align:center;color:var(--muted);font-size:12.5px}
+.workspace-task-list{display:flex;flex-direction:column;gap:8px}
+.workspace-task{display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:9px;
+  background:var(--warn-soft);color:var(--text-2);font-size:12.5px;font-weight:560}
+.workspace-task .ico,.workspace-task svg{color:var(--warn);flex:none}
+.workspace-activity-list{display:flex;flex-direction:column;gap:10px}
+.workspace-activity-row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:12px}
+.workspace-activity-row span{color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.workspace-activity-row b{flex:none;font-weight:500;color:var(--faint);font-size:11px}
+
+.workspace-help{display:flex;align-items:center;gap:9px;padding:12px 16px;border-radius:12px;
+  background:var(--surface-2);border:1px solid var(--border);color:var(--muted);font-size:12.5px}
+.workspace-help .ico,.workspace-help svg{color:var(--muted);flex:none}
+.workspace-help a{color:var(--brand-2);font-weight:600}
+
+@media (max-width:1080px){
+  .workspace-top-grid{grid-template-columns:1fr}
+  .workspace-bottom-grid{grid-template-columns:1fr 1fr}
+}
+@media (max-width:640px){
+  .workspace-bottom-grid{grid-template-columns:1fr}
+  .workspace-actions-grid{grid-template-columns:1fr 1fr}
+}
+@media (max-width:414px){
+  .workspace-actions-grid{grid-template-columns:1fr}
+}
+
 /* Generic app-page printing (regular pages hit via ExportToolbar's Print button — distinct from
    the dedicated /print/* routes, which build their own full print-only document). Hides chrome
    that only makes sense on screen; leaves cards/tables to print as-is. */

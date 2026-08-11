@@ -9,12 +9,13 @@ import { checkPageAccess, hasPermission, canManageMonthlyProfit } from "@/lib/pe
 import { getWarehouseStockTotal } from "@/lib/distribution";
 import { getDashboardFilteredData } from "@/lib/dashboardData";
 import { getMonthlyBranchProfits, getMonthlyProfitKpis, getBranchProfitTrend } from "@/lib/branchProfit";
+import { getWorkspaceData } from "@/lib/workspace";
 import DashboardHero from "@/components/dashboard/DashboardHero";
 import DashboardFilteredSection from "@/components/dashboard/DashboardFilteredSection";
 import LowStockAlerts from "@/components/dashboard/LowStockAlerts";
 import ActivityTimeline from "@/components/dashboard/ActivityTimeline";
 import MonthlyProfitSection from "@/components/dashboard/MonthlyProfitSection";
-import AccessDenied from "@/components/shared/AccessDenied";
+import Workspace from "@/components/workspace/Workspace";
 import { KpiGridSkeleton, ChartSkeleton, BranchRankingSkeleton, ActivitySkeleton } from "@/components/shared/LoadingSkeletons";
 
 export const dynamic = "force-dynamic";
@@ -101,7 +102,10 @@ function FilteredSectionSkeleton() {
 
 export default async function DashboardPage() {
   const { user, allowed } = await checkPageAccess("dashboard", "view");
-  if (!allowed) return <AccessDenied module="the Dashboard" />;
+  if (!allowed) {
+    const data = await getWorkspaceData(user.id);
+    return <Workspace user={user} data={data} />;
+  }
 
   // Only what the immediately-visible hero needs — cheap counts, not the full filtered bundle —
   // so the page shell paints before the heavier sections below resolve.
