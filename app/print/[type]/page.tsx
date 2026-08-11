@@ -1,9 +1,10 @@
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
+import { getBranchAccess } from "@/lib/branchAccess";
 import AutoPrint from "@/components/reports/AutoPrint";
 import ReportDocument from "@/components/reports/ReportDocument";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -29,16 +30,23 @@ export default async function PrintReportPage({ params, searchParams }: { params
   }
   const sp = await searchParams;
   const usp = new URLSearchParams(Object.entries(sp).flatMap(([k, v]) => (v === undefined ? [] : [[k, Array.isArray(v) ? v[0] : v] as [string, string]])));
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const historyId = usp.get("historyId");
-  const historical = historyId ? await getGeneratedReport(historyId) : null;
+  const historical = historyId ? await getGeneratedReport(historyId, access) : null;
   if (historyId && !historical) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason="This report is no longer available." hint={false} /></div>;
 
   const filters = parseReportFilters(usp);
-  const [table, settings, meta] = await Promise.all([
-    historical ? Promise.resolve(historical.table) : getReportTable(type, filters),
-    getSettings(),
-    Promise.resolve(reportMeta(type)),
-  ]);
+  let table, settings, meta;
+  try {
+    [table, settings, meta] = await Promise.all([
+      historical ? Promise.resolve(historical.table) : getReportTable(type, filters, access),
+      getSettings(),
+      Promise.resolve(reportMeta(type)),
+    ]);
+  } catch (err) {
+    if (err instanceof ReportBranchAccessError) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason={err.message} /></div>;
+    throw err;
+  }
 
   return (
     // data-theme="light" forces every CSS-custom-property-driven descendant (notably the

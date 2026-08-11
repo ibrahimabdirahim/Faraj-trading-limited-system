@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { checkPageAccess } from "@/lib/permissions";
+import { getBranchAccess, branchWhere } from "@/lib/branchAccess";
 import Icon from "@/components/shared/Icon";
 import TrashTable, { type TrashedReportRow } from "@/components/daily-reports/TrashTable";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -8,11 +9,12 @@ import AccessDenied from "@/components/shared/AccessDenied";
 export const dynamic = "force-dynamic";
 
 export default async function ReportsTrashPage() {
-  const { allowed } = await checkPageAccess("daily-reports", "delete");
+  const { user, allowed } = await checkPageAccess("daily-reports", "delete");
   if (!allowed) return <AccessDenied module="the Daily Reports Trash" />;
 
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const reports = await prisma.dailyReport.findMany({
-    where: { NOT: { deletedAt: null } },
+    where: { NOT: { deletedAt: null }, ...branchWhere(access) },
     orderBy: { deletedAt: "desc" },
     include: { branch: true, deletedBy: true },
     take: 300,

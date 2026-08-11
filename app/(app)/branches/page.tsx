@@ -1,6 +1,7 @@
 import { getBranchMetrics } from "@/lib/metrics";
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
+import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import { fmt, compact, fmtDate } from "@/lib/format";
 import { Spark } from "@/components/shared/ChartPrimitives";
 import Icon from "@/components/shared/Icon";
@@ -20,9 +21,13 @@ export default async function BranchesPage() {
     hasPermission(user.id, "inventory", "create"),
   ]);
 
-  const metrics = await getBranchMetrics();
-  const branches = await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } });
-  const valuations = await prisma.inventoryValuation.findMany({ orderBy: { periodEnding: "desc" }, include: { branch: true } });
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const metrics = await getBranchMetrics(access.allBranches ? undefined : access.branchIds);
+  const branches = await prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } });
+  // A null branchId valuation is the warehouse's own — stays visible regardless (shared
+  // central resource, same rule as Inventory/Distribution/Expenses).
+  const valuationsRaw = await prisma.inventoryValuation.findMany({ orderBy: { periodEnding: "desc" }, include: { branch: true } });
+  const valuations = access.allBranches ? valuationsRaw : valuationsRaw.filter((v) => v.branchId === null || access.branchIds.includes(v.branchId));
 
   // latest weekly + monthly per branch
   const latest: Record<string, { weekly?: number; weeklyPrev?: number; monthly?: number }> = {};

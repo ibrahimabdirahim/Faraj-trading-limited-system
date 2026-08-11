@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { checkPageAccess, hasPermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
 import { getDistributionDetail } from "@/lib/distribution";
+import { getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { prisma } from "@/lib/db";
 import { distributionNumber, fmt, fmtDate, fmtTime } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
@@ -20,6 +21,13 @@ export default async function DistributionDetailPage({ params }: { params: Promi
   const { id } = await params;
   const d = await getDistributionDetail(id);
   if (!d) return <div style={{ padding: 40 }}><AccessDenied module="this distribution" reason="This distribution no longer exists." hint={false} /></div>;
+
+  // A distribution touches two branches — visiting its URL directly must still require the
+  // viewer be authorized for the warehouse OR at least one destination branch, same rule the
+  // list page's filter already applies (see product-distribution/page.tsx).
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const canViewDistribution = canAccessBranch(access, d.warehouse.id) || d.branchBreakdown.some((b) => canAccessBranch(access, b.branchId));
+  if (!canViewDistribution) return <div style={{ padding: 40 }}><AccessDenied module="this distribution" reason="You are not assigned to any branch involved in this distribution." /></div>;
 
   // Who can use the "Confirm Receipt" button on this page, and for which branches — Super
   // Admin/General Admin/IT Admin (or anyone with allBranches) can confirm on behalf of any

@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { REPORTS, MONTHLY_PROFIT_REPORT_SLUGS } from "@/lib/reports";
 import { checkPageAccess, hasPermission, canManageMonthlyProfit } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
+import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import ReportWorkspaceClient from "@/components/reports/ReportWorkspaceClient";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -23,8 +24,9 @@ export default async function ReportsPage() {
     reports = reports.filter((r) => !MONTHLY_PROFIT_REPORT_SLUGS.includes(r.slug));
   }
 
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const [branches, suppliers, recentReportRows] = await Promise.all([
-    prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     // Reports Center's "Recent Reports" strip — this user's own last 5 generated reports, not
     // company-wide (that's the separate /reports/history page). Same GeneratedReport model, no
@@ -39,6 +41,7 @@ export default async function ReportsPage() {
     <ReportWorkspaceClient
       reports={reports} branches={branches} suppliers={suppliers}
       canExport={canExportReports(user.roleRef?.key)} recentReports={recentReportRows}
+      allBranches={access.allBranches}
     />
   );
 }

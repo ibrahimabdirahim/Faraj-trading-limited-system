@@ -7,11 +7,12 @@ import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib
 import { setSetting } from "@/lib/settings";
 import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, canManageMonthlyProfit, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
-import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, type ReportFilters } from "@/lib/reports";
+import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, type ConversionType } from "@/lib/metrics";
 import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
 import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
+import { checkBranchAccess, getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
 import { fmt, money, distributionNumber, companyExpenseNumber } from "@/lib/format";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
@@ -103,6 +104,8 @@ export async function createDailyReport(input: ReportInput) {
   if (badExpenseCurrency) return { ok: false, error: "Expense currency must be CDF or USD." };
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { ok: false, error: "Branch not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+  if (branchError) return branchError;
   const receiptProductIds = [...new Set(input.receipts.filter((r) => r.productId && r.quantity > 0).map((r) => r.productId))];
   if (receiptProductIds.length > 0) {
     const foundCount = await prisma.product.count({ where: { id: { in: receiptProductIds } } });
@@ -146,6 +149,10 @@ export async function createDailyReport(input: ReportInput) {
 
 export async function approveReport(id: string) {
   const user = await requirePermission("daily-reports", "approve");
+  const existing = await prisma.dailyReport.findUnique({ where: { id }, select: { branchId: true } });
+  if (!existing) return { ok: false, error: "Report not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
   const r = await prisma.dailyReport.update({ where: { id }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id }, include: { branch: true } });
   await audit(user.id, "approve", "DailyReport", `${r.branch.name}`, undefined, r.branch.name);
   // Approval is the exact moment this report's cash starts counting toward Available Cash
@@ -163,6 +170,10 @@ export async function approveReport(id: string) {
 // audited way to make an already-finalized report editable/deletable again.
 export async function unlockReport(id: string) {
   const admin = await requirePermission("daily-reports", "edit");
+  const existing = await prisma.dailyReport.findUnique({ where: { id }, select: { branchId: true } });
+  if (!existing) return { ok: false, error: "Report not found." };
+  const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
   const r = await prisma.dailyReport.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null }, include: { branch: true } });
   await audit(admin.id, "unlock", "DailyReport", r.branch.name, undefined, r.branch.name);
   // Mirrors approveReport — unlocking pulls the report's cash back OUT of Available Cash and
@@ -189,6 +200,8 @@ export async function updateDailyReport(input: UpdateReportInput) {
   if (!existing) return { ok: false, error: "Report not found." };
   if (existing.deletedAt) return { ok: false, error: "This report is in the Trash — restore it first." };
   if (existing.locked) return { ok: false, error: "This report is approved and locked. Unlock it first to make changes." };
+  const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
 
   await prisma.$transaction(async (tx) => {
     await tx.expense.deleteMany({ where: { reportId: input.id } });
@@ -214,6 +227,8 @@ export async function softDeleteReport(id: string) {
   const existing = await prisma.dailyReport.findUnique({ where: { id }, include: { branch: true } });
   if (!existing) return { ok: false, error: "Report not found." };
   if (existing.locked) return { ok: false, error: "This report is approved and locked. Unlock it first to delete." };
+  const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
   await prisma.dailyReport.update({ where: { id }, data: { deletedAt: new Date(), deletedById: admin.id } });
   await audit(admin.id, "delete", "DailyReport", existing.branch.name, undefined, existing.branch.name);
   revalidatePath("/");
@@ -227,6 +242,8 @@ export async function restoreReport(id: string) {
   const admin = await requirePermission("daily-reports", "delete");
   const existing = await prisma.dailyReport.findUnique({ where: { id }, include: { branch: true } });
   if (!existing) return { ok: false, error: "Report not found." };
+  const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
   await prisma.dailyReport.update({ where: { id }, data: { deletedAt: null, deletedById: null } });
   await audit(admin.id, "restore", "DailyReport", existing.branch.name, undefined, existing.branch.name);
   revalidatePath("/");
@@ -242,6 +259,8 @@ export async function permanentlyDeleteReport(id: string, password: string) {
   const existing = await prisma.dailyReport.findUnique({ where: { id }, include: { branch: true } });
   if (!existing) return { ok: false, error: "Report not found." };
   if (!existing.deletedAt) return { ok: false, error: "Only reports already in the Trash can be permanently deleted." };
+  const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
   await prisma.dailyReport.delete({ where: { id } });
   await audit(admin.id, "permanent-delete", "DailyReport", existing.branch.name, undefined, existing.branch.name);
   revalidatePath("/");
@@ -604,7 +623,11 @@ export async function getUserActivity(userId: string) {
 }
 
 export async function getBranchDetail(branchId: string) {
-  await requirePermission("branches", "view");
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  // Same signal as "branch not found" — doesn't confirm/deny existence of a branch the caller
+  // isn't authorized for.
+  if (!canAccessBranch(access, branchId)) return null;
   const [detail, pendingDistributions, distributionHistory] = await Promise.all([
     fetchBranchDetail(branchId),
     getPendingConfirmationsForBranch(branchId),
@@ -705,6 +728,12 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
     prisma.branch.findUnique({ where: { id: input.branchId } }),
   ]);
   if (!supplier || !branch) return { ok: false, error: "Supplier or branch not found." };
+  // The warehouse itself stays unrestricted (shared central resource) — only a regular branch
+  // target is checked, same rule as createStockAdjustment.
+  if (branch.type === "branch") {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+    if (branchError) return branchError;
+  }
 
   const gr = await prisma.goodsReceipt.create({
     data: {
@@ -742,9 +771,13 @@ export async function updateGoodsReceipt(input: GoodsReceiptInput & { id: string
   const user = await requirePermission("suppliers", "edit");
   const lines = input.lines.filter((l) => l.productId && l.quantity > 0);
   if (!input.supplierId || !input.branchId || lines.length === 0) return { ok: false, error: "Supplier, branch and at least one product/quantity line are required." };
-  const existing = await prisma.goodsReceipt.findUnique({ where: { id: input.id } });
+  const existing = await prisma.goodsReceipt.findUnique({ where: { id: input.id }, include: { branch: true } });
   if (!existing) return { ok: false, error: "Goods receipt not found." };
   if (existing.locked) return { ok: false, error: "This goods receipt is approved and locked — unapprove it first to edit it." };
+  if (existing.branch.type === "branch") {
+    const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+    if (existingBranchError) return existingBranchError;
+  }
   const date = new Date(input.date + "T00:00:00");
 
   const [supplier, branch] = await Promise.all([
@@ -752,6 +785,10 @@ export async function updateGoodsReceipt(input: GoodsReceiptInput & { id: string
     prisma.branch.findUnique({ where: { id: input.branchId } }),
   ]);
   if (!supplier || !branch) return { ok: false, error: "Supplier or branch not found." };
+  if (branch.type === "branch") {
+    const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+    if (newBranchError) return newBranchError;
+  }
 
   const gr = await prisma.$transaction(async (tx) => {
     await tx.stockReceipt.deleteMany({ where: { goodsReceiptId: input.id } });
@@ -785,6 +822,10 @@ export async function deleteGoodsReceipt(id: string, password: string) {
   const gr = await prisma.goodsReceipt.findUnique({ where: { id }, include: { supplier: true, branch: true } });
   if (!gr) return { ok: false, error: "Goods receipt not found." };
   if (gr.locked) return { ok: false, error: "This goods receipt is approved and locked — unapprove it first to delete it." };
+  if (gr.branch.type === "branch") {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, gr.branchId);
+    if (branchError) return branchError;
+  }
   await prisma.goodsReceipt.delete({ where: { id } });
   await audit(user.id, "delete", "GoodsReceipt", `${gr.supplier.name} → ${gr.branch.name}`, undefined, gr.branch.name);
   revalidateSuppliers();
@@ -802,6 +843,10 @@ export async function approveGoodsReceipt(id: string) {
   const existing = await prisma.goodsReceipt.findUnique({ where: { id }, include: { supplier: true, branch: true } });
   if (!existing) return { ok: false, error: "Goods receipt not found." };
   if (existing.status === "approved") return { ok: false, error: "This goods receipt is already approved." };
+  if (existing.branch.type === "branch") {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+    if (branchError) return branchError;
+  }
   // Compare-and-swap on status — protects against a double-submit (double-click, or two admins
   // approving the same receipt) racing the read-then-write gap above.
   const claim = await prisma.goodsReceipt.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
@@ -832,6 +877,10 @@ export async function unapproveGoodsReceipt(id: string) {
   const existing = await prisma.goodsReceipt.findUnique({ where: { id }, include: { supplier: true, branch: true } });
   if (!existing) return { ok: false, error: "Goods receipt not found." };
   if (existing.status === "pending") return { ok: false, error: "This goods receipt is already pending." };
+  if (existing.branch.type === "branch") {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+    if (branchError) return branchError;
+  }
   await prisma.goodsReceipt.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null } });
   await audit(user.id, "unapprove", "GoodsReceipt", `${existing.supplier.name} → ${existing.branch.name} unapproved`, undefined, existing.branch.name);
   revalidateSuppliers();
@@ -994,6 +1043,10 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
   if (amountError) return { ok: false, error: amountError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
+  // A branchId=null payment is "company-wide" — same rule as CompanyExpense: only an
+  // allBranches/admin-tier user may file one.
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
+  if (branchError) return branchError;
   const balance = await getSupplierBalanceOnly(input.supplierId);
   const overpayError = checkNotOverpaying(balance, amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0);
   if (overpayError) return { ok: false, error: overpayError };
@@ -1033,6 +1086,12 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   if (!supplier) return { ok: false, error: "Supplier not found." };
   const existing = await prisma.supplierPayment.findUnique({ where: { id: input.id } });
   if (existing?.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
+  if (existing) {
+    const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+    if (existingBranchError) return existingBranchError;
+  }
+  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
+  if (newBranchError) return newBranchError;
   const balance = await getSupplierBalanceOnly(input.supplierId);
   const overpayError = checkNotOverpaying(balance, amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0);
   if (overpayError) return { ok: false, error: overpayError };
@@ -1053,6 +1112,8 @@ export async function deleteSupplierPayment(id: string, password: string) {
   const p = await prisma.supplierPayment.findUnique({ where: { id }, include: { supplier: true } });
   if (!p) return { ok: false, error: "Payment not found." };
   if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, p.branchId);
+  if (branchError) return branchError;
   await prisma.supplierPayment.delete({ where: { id } });
   await audit(user.id, "delete", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate)}`);
   revalidateSuppliers();
@@ -1068,6 +1129,8 @@ export async function approveSupplierPayment(id: string) {
   const user = await requirePermission("suppliers", "approve");
   const existing = await prisma.supplierPayment.findUnique({ where: { id } });
   if (!existing) return { ok: false, error: "Payment not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
 
   // Locked per-SUPPLIER (not the global Available Cash lock) — a supplier's outstanding balance
   // is its own concurrency domain, so approving payments to two different suppliers at the same
@@ -1112,6 +1175,10 @@ export async function approveSupplierPayment(id: string) {
 
 export async function unapproveSupplierPayment(id: string) {
   const user = await requirePermission("suppliers", "edit");
+  const existing = await prisma.supplierPayment.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Payment not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
   const p = await prisma.supplierPayment.update({
     where: { id },
     data: { status: "pending", locked: false, approvedAt: null },
@@ -1193,7 +1260,9 @@ export async function getProductDistributionStatsAction(productId: string) {
 
 // Feeds the Daily Report wizard's "Distributed to you — confirm quantities" panel.
 export async function getPendingConfirmationsForBranchAction(branchId: string) {
-  await requirePermission("product-distribution", "view");
+  const user = await requirePermission("product-distribution", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  if (!canAccessBranch(access, branchId)) return [];
   return getPendingConfirmationsForBranch(branchId);
 }
 
@@ -1605,7 +1674,13 @@ export async function generateReport(slug: string, filterState: Record<string, s
   }
   const usp = new URLSearchParams(Object.entries(filterState).filter(([, v]) => v));
   const filters: ReportFilters = parseReportFilters(usp);
-  const table = await getReportTable(slug, filters);
+  let table;
+  try {
+    table = await getReportTable(slug, filters, await getBranchAccess(user.id, user.roleRef?.key));
+  } catch (err) {
+    if (err instanceof ReportBranchAccessError) return { ok: false as const, error: err.message };
+    throw err;
+  }
   const { id } = await saveGeneratedReport({ table, filters, filterLabel, userId: user.id });
   await audit(user.id, "generate", "GeneratedReport", `${slug} report generated${filterLabel ? ` — ${filterLabel}` : ""}`, undefined, undefined);
   revalidatePath("/reports/history");
@@ -1695,6 +1770,8 @@ function branchNameList(names: string[]): string {
 
 export async function createDistribution(input: DistributionInput) {
   const user = await requirePermission("product-distribution", "create");
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.warehouseBranchId);
+  if (branchError) return branchError;
   const v = await validateDistributionInput(input);
   if ("error" in v) return { ok: false, error: v.error };
 
@@ -1721,6 +1798,10 @@ export async function updateDistribution(input: DistributionInput & { id: string
   const existing = await prisma.distribution.findUnique({ where: { id: input.id }, include: { lines: true } });
   if (!existing) return { ok: false, error: "Distribution not found." };
   if (existing.status !== "draft") return { ok: false, error: "Only draft distributions can be edited." };
+  const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.warehouseBranchId);
+  if (existingBranchError) return existingBranchError;
+  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.warehouseBranchId);
+  if (newBranchError) return newBranchError;
 
   const v = await validateDistributionInput(input);
   if ("error" in v) return { ok: false, error: v.error };
@@ -1752,6 +1833,8 @@ export async function submitDistribution(id: string) {
   const existing = await prisma.distribution.findUnique({ where: { id } });
   if (!existing) return { ok: false, error: "Distribution not found." };
   if (existing.status !== "draft") return { ok: false, error: "Only draft distributions can be submitted." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.warehouseBranchId);
+  if (branchError) return branchError;
   await prisma.distribution.update({ where: { id }, data: { status: "submitted", submittedAt: new Date() } });
   await audit(user.id, "submit", "Distribution", `${distributionNumber(existing.seq)} submitted for approval`);
   revalidateDistribution();
@@ -1767,6 +1850,8 @@ export async function approveDistribution(id: string) {
   const existing = await prisma.distribution.findUnique({ where: { id }, include: { lines: { include: { destinationBranch: true } }, warehouseBranch: true } });
   if (!existing) return { ok: false, error: "Distribution not found." };
   if (existing.status !== "submitted") return { ok: false, error: "Only submitted distributions can be approved." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.warehouseBranchId);
+  if (branchError) return branchError;
 
   // Aggregate needed quantity per product ACROSS every line/branch in this distribution —
   // two lines requesting the same product for different branches must not each individually
@@ -1830,6 +1915,8 @@ export async function cancelDistribution(id: string, reason?: string) {
   if (!existing) return { ok: false, error: "Distribution not found." };
   if (!["draft", "submitted", "approved"].includes(existing.status)) return { ok: false, error: "This distribution can no longer be cancelled." };
   if (existing.lines.some((l) => l.quantityConfirmed !== null)) return { ok: false, error: "This distribution has already been confirmed and can no longer be cancelled." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.warehouseBranchId);
+  if (branchError) return branchError;
   await prisma.distribution.update({ where: { id }, data: { status: "cancelled", cancelledAt: new Date(), cancelledById: user.id, cancellationReason: reason || "" } });
   await audit(user.id, "cancel", "Distribution", `${distributionNumber(existing.seq)} cancelled${reason ? ` — ${reason}` : ""}`);
   revalidateDistribution();
@@ -1844,6 +1931,8 @@ export async function deleteDistribution(id: string, password: string) {
   const existing = await prisma.distribution.findUnique({ where: { id } });
   if (!existing) return { ok: false, error: "Distribution not found." };
   if (!["draft", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft or cancelled distributions can be deleted." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.warehouseBranchId);
+  if (branchError) return branchError;
   await prisma.distribution.delete({ where: { id } });
   await audit(user.id, "delete", "Distribution", `${distributionNumber(existing.seq)} deleted`);
   revalidateDistribution();
@@ -1874,11 +1963,8 @@ export async function confirmDistributionReceipt(distributionId: string, branchI
   if (!existing) return { ok: false, error: "Distribution not found." };
   if (existing.status !== "approved") return { ok: false, error: "This distribution is not awaiting confirmation." };
 
-  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
-  if (!user.allBranches && !isAdminTier) {
-    const membership = await prisma.userBranch.findFirst({ where: { userId: user.id, branchId } });
-    if (!membership) return { ok: false, error: "You are not assigned to this branch." };
-  }
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, branchId);
+  if (branchError) return branchError;
 
   const branchLines = existing.lines.filter((l) => l.destinationBranchId === branchId);
   if (branchLines.length === 0) return { ok: false, error: "This distribution has no lines for that branch." };
@@ -1981,6 +2067,12 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
     prisma.product.findUnique({ where: { id: input.productId } }),
   ]);
   if (!branch || !product) return { ok: false, error: "Branch or product not found." };
+  // The warehouse itself stays unrestricted (shared central resource, not "another branch's
+  // data" — see the Inventory page's own comment) — only a regular branch target is checked.
+  if (branch.type === "branch") {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+    if (branchError) return branchError;
+  }
   await prisma.stockMovement.create({
     data: { branchId: input.branchId, productId: input.productId, type: "adjustment", quantity: input.quantity, fromName: "Manual Adjustment", toName: branch.name, note: input.note || "", date: new Date() },
   });
@@ -2010,11 +2102,8 @@ export async function setBranchPrice(input: BranchPriceInput) {
   if (!Number.isFinite(input.sellingPrice) || input.sellingPrice < 0) return { ok: false, error: "Selling price can't be negative." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
 
-  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
-  if (!user.allBranches && !isAdminTier) {
-    const membership = await prisma.userBranch.findFirst({ where: { userId: user.id, branchId: input.branchId } });
-    if (!membership) return { ok: false, error: "You are not assigned to this branch." };
-  }
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+  if (branchError) return branchError;
 
   const [branch, product] = await Promise.all([
     prisma.branch.findUnique({ where: { id: input.branchId } }),
@@ -2160,6 +2249,10 @@ async function validateCompanyExpenseInput(input: CompanyExpenseInput) {
 
 export async function createCompanyExpense(input: CompanyExpenseInput) {
   const user = await requirePermission("expense-management", "create");
+  // A branchId=null expense is "company-wide" — only an allBranches/admin-tier user may file
+  // one; everyone else must tag it to a branch they're actually assigned to.
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
+  if (branchError) return branchError;
   const v = await validateCompanyExpenseInput(input);
   if ("error" in v) return { ok: false, error: v.error };
 
@@ -2180,6 +2273,10 @@ export async function updateCompanyExpense(input: CompanyExpenseInput & { id: st
   const existing = await prisma.companyExpense.findUnique({ where: { id: input.id } });
   if (!existing) return { ok: false, error: "Expense not found." };
   if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected expenses can be edited." };
+  const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (existingBranchError) return existingBranchError;
+  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
+  if (newBranchError) return newBranchError;
   const v = await validateCompanyExpenseInput(input);
   if ("error" in v) return { ok: false, error: v.error };
 
@@ -2204,6 +2301,8 @@ export async function submitCompanyExpense(id: string) {
   const existing = await prisma.companyExpense.findUnique({ where: { id } });
   if (!existing) return { ok: false, error: "Expense not found." };
   if (existing.status !== "draft") return { ok: false, error: "Only draft expenses can be submitted." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
   await prisma.companyExpense.update({ where: { id }, data: { status: "submitted", submittedAt: new Date() } });
   await audit(user.id, "submit", "CompanyExpense", `${companyExpenseNumber(existing.seq)} submitted for approval`);
   revalidateExpenseManagement();
@@ -2218,6 +2317,8 @@ export async function approveCompanyExpense(id: string) {
   const existing = await prisma.companyExpense.findUnique({ where: { id }, include: { category: true } });
   if (!existing) return { ok: false, error: "Expense not found." };
   if (existing.status !== "submitted") return { ok: false, error: "Only submitted expenses can be approved." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
 
   const cur = existing.currency as "CDF" | "USD";
   // Faraj Trading Limited allows Available Cash to go negative — an expense is never blocked
@@ -2255,6 +2356,8 @@ export async function rejectCompanyExpense(id: string, reason?: string) {
   const existing = await prisma.companyExpense.findUnique({ where: { id }, include: { category: true } });
   if (!existing) return { ok: false, error: "Expense not found." };
   if (existing.status !== "submitted") return { ok: false, error: "Only submitted expenses can be rejected." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
   await prisma.companyExpense.update({ where: { id }, data: { status: "rejected", rejectedById: user.id, rejectedAt: new Date(), rejectionReason: reason || "" } });
   await audit(user.id, "reject", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} rejected${reason ? ` — ${reason}` : ""}`);
   revalidateExpenseManagement();
@@ -2270,6 +2373,8 @@ export async function unapproveCompanyExpense(id: string) {
   const existing = await prisma.companyExpense.findUnique({ where: { id }, include: { category: true } });
   if (!existing) return { ok: false, error: "Expense not found." };
   if (existing.status !== "approved") return { ok: false, error: "Only approved expenses can be unapproved." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
 
   const cur = existing.currency as "CDF" | "USD";
   const before = await getAvailableCash(await getOverallCashCollected());
@@ -2287,6 +2392,8 @@ export async function cancelCompanyExpense(id: string, reason?: string) {
   const existing = await prisma.companyExpense.findUnique({ where: { id } });
   if (!existing) return { ok: false, error: "Expense not found." };
   if (!["draft", "submitted"].includes(existing.status)) return { ok: false, error: "Only draft or submitted expenses can be cancelled — unapprove an approved expense first." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
   await prisma.companyExpense.update({ where: { id }, data: { status: "cancelled", cancelledById: user.id, cancelledAt: new Date(), cancellationReason: reason || "" } });
   await audit(user.id, "cancel", "CompanyExpense", `${companyExpenseNumber(existing.seq)} cancelled${reason ? ` — ${reason}` : ""}`);
   revalidateExpenseManagement();
@@ -2301,6 +2408,8 @@ export async function deleteCompanyExpense(id: string, password: string) {
   const existing = await prisma.companyExpense.findUnique({ where: { id } });
   if (!existing) return { ok: false, error: "Expense not found." };
   if (!["draft", "rejected", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft, rejected, or cancelled expenses can be deleted." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
   await prisma.companyExpense.delete({ where: { id } });
   await audit(user.id, "delete", "CompanyExpense", `${companyExpenseNumber(existing.seq)} deleted`);
   revalidateExpenseManagement();
@@ -2308,8 +2417,12 @@ export async function deleteCompanyExpense(id: string, password: string) {
 }
 
 export async function getCompanyExpenseDetailAction(id: string) {
-  await requirePermission("expense-management", "view");
-  return getCompanyExpenseDetailData(id);
+  const user = await requirePermission("expense-management", "view");
+  const detail = await getCompanyExpenseDetailData(id);
+  if (!detail) return null;
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  if (!canAccessBranch(access, detail.branchId)) return null;
+  return detail;
 }
 
 // ---- Monthly Branch Profit (Administrator-recorded, official figure — never computed from

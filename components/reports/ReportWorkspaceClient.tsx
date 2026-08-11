@@ -11,7 +11,7 @@ import type { ReportFilterState } from "@/lib/reportClient";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function ReportWorkspaceClient({
-  reports, branches, suppliers, canExport, defaultSlug, recentReports,
+  reports, branches, suppliers, canExport, defaultSlug, recentReports, allBranches = true,
 }: {
   reports: ReportMetaLite[];
   branches: { id: string; name: string }[];
@@ -19,6 +19,8 @@ export default function ReportWorkspaceClient({
   canExport: boolean;
   defaultSlug?: string;
   recentReports: RecentReportRow[];
+  // False for a branch-restricted viewer — see ReportToolbar's own doc comment.
+  allBranches?: boolean;
 }) {
   const [slug, setSlug] = useState(defaultSlug ?? reports[0]?.slug ?? "daily");
   const [filters, setFilters] = useState<ReportFilterState>(EMPTY_FILTERS);
@@ -84,6 +86,7 @@ export default function ReportWorkspaceClient({
         onFiltersChange={setFilters}
         slug={slug}
         onGenerate={handleGenerate}
+        allBranches={allBranches}
       />
 
       {previewData ? (

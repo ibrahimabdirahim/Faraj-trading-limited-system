@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
+import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
 
 // Quotes a CSV field only when it needs it (contains a comma, quote, or newline) — RFC 4180.
@@ -35,15 +36,22 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     return NextResponse.json({ error: "You do not have permission to export this report." }, { status: 403 });
   }
   const searchParams = new URL(req.url).searchParams;
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const historyId = searchParams.get("historyId");
-  const historical = historyId ? await getGeneratedReport(historyId) : null;
+  const historical = historyId ? await getGeneratedReport(historyId, access) : null;
   if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
 
   const filters = parseReportFilters(searchParams);
-  const [table, meta] = await Promise.all([
-    historical ? Promise.resolve(historical.table) : getReportTable(type, filters),
-    Promise.resolve(reportMeta(type)),
-  ]);
+  let table, meta;
+  try {
+    [table, meta] = await Promise.all([
+      historical ? Promise.resolve(historical.table) : getReportTable(type, filters, access),
+      Promise.resolve(reportMeta(type)),
+    ]);
+  } catch (err) {
+    if (err instanceof ReportBranchAccessError) return NextResponse.json({ error: err.message }, { status: 403 });
+    throw err;
+  }
 
   // A flat data export of the report's detailed table — column headers, every row, then the
   // totals row if there is one. Statement-style formatting (branch statement stat cards,

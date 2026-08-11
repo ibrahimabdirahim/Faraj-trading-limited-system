@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { checkPageAccess } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { REPORTS, SUPPLIER_REPORT_SLUGS } from "@/lib/reports";
+import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import ReportWorkspaceClient from "@/components/reports/ReportWorkspaceClient";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -14,9 +15,10 @@ export default async function SupplierReportsPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Supplier Reports" />;
   const reports = REPORTS.filter((r) => SUPPLIER_REPORT_SLUGS.includes(r.slug));
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const [suppliers, branches, recentReportRows] = await Promise.all([
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
-    prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.generatedReport.findMany({
       where: { generatedById: user.id, deletedAt: null, slug: { in: SUPPLIER_REPORT_SLUGS } },
       orderBy: { generatedAt: "desc" }, take: 5,
@@ -28,6 +30,7 @@ export default async function SupplierReportsPage() {
     <ReportWorkspaceClient
       reports={reports} suppliers={suppliers} branches={branches}
       canExport={canExportReports(user.roleRef?.key)} defaultSlug={reports[0]?.slug} recentReports={recentReportRows}
+      allBranches={access.allBranches}
     />
   );
 }

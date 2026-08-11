@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
+import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import RecordGoodsReceivedForm from "@/components/suppliers/RecordGoodsReceivedForm";
 import GoodsReceivedTable, { type GoodsReceiptRow } from "@/components/suppliers/GoodsReceivedTable";
@@ -18,8 +19,10 @@ export default async function GoodsReceivedPage() {
     hasPermission(user.id, "suppliers", "export"),
   ]);
 
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const [receipts, allSuppliers, branches, products] = await Promise.all([
     prisma.goodsReceipt.findMany({
+      where: branchWhere(access),
       orderBy: { date: "desc" },
       include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
       take: 300,
@@ -27,8 +30,9 @@ export default async function GoodsReceivedPage() {
     // Fetched unfiltered — see the note by the head-actions form below.
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
     // Includes warehouse-type branches too — goods can be received directly into the Main
-    // Warehouse here, then distributed onward via Product Distribution.
-    prisma.branch.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    // Warehouse here, then distributed onward via Product Distribution. Warehouses stay
+    // unrestricted (shared central resource); regular branches are scoped to this user's own.
+    prisma.branch.findMany({ where: { active: true, OR: [{ type: "warehouse" }, branchIdWhere(access)] }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
   ]);
   const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");

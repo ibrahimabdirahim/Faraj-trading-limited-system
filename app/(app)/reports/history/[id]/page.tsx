@@ -4,6 +4,7 @@ import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
 import { reportRequiredModule, reportMeta, canAccessReportExport } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
+import { getBranchAccess } from "@/lib/branchAccess";
 import { getSettings } from "@/lib/settings";
 import { fmtDate, fmtTime } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
@@ -20,7 +21,8 @@ export default async function ViewGeneratedReportPage({ params }: { params: Prom
   if (!user) redirect("/login");
 
   const { id } = await params;
-  const historical = await getGeneratedReport(id);
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const historical = await getGeneratedReport(id, access);
   if (!historical) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason="This report is no longer available — it may have been deleted from Report History." hint={false} /></div>;
 
   const slug = historical.table.slug;

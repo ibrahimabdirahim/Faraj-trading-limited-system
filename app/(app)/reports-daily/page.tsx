@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { startOfToday } from "@/lib/metrics";
 import { getEffectivePermissions, checkPageAccess } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
+import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import DailyReportsTable, { type DailyReportRow } from "@/components/daily-reports/DailyReportsTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -11,16 +12,18 @@ export default async function DailyReportsPage() {
   const { user, allowed } = await checkPageAccess("daily-reports", "view");
   if (!allowed) return <AccessDenied module="Daily Reports" />;
 
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+
   const [reports, branches, permissions, trashedCount] = await Promise.all([
     prisma.dailyReport.findMany({
-      where: { deletedAt: null },
+      where: { deletedAt: null, ...branchWhere(access) },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
       include: { branch: true, expenses: true, createdBy: true },
       take: 300,
     }),
-    prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
+    prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
     getEffectivePermissions(user.id),
-    prisma.dailyReport.count({ where: { NOT: { deletedAt: null } } }),
+    prisma.dailyReport.count({ where: { NOT: { deletedAt: null }, ...branchWhere(access) } }),
   ]);
 
   const today = startOfToday();

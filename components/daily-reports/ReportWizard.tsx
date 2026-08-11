@@ -226,7 +226,10 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
           {step === 0 && (
             <>
               <label className="field-label">Which branch is this report for?</label>
-              <select className="field" style={{ marginBottom: 16 }} value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+              {/* branches is already narrowed to this user's authorized branches server-side
+                  (see app/(app)/layout.tsx) — a single-branch user gets it auto-selected and
+                  locked rather than a redundant one-option dropdown. */}
+              <select className="field" style={{ marginBottom: 16 }} value={branchId} disabled={branches.length <= 1} onChange={(e) => setBranchId(e.target.value)}>
                 {branches.map((b) => <option key={b.id} value={b.id}>{b.name} — {b.manager}</option>)}
               </select>
               <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Report date</label><input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>

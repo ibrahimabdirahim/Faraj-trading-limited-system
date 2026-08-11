@@ -16,11 +16,14 @@ export type MonthlyBranchProfitRow = {
 // One row per active branch for the given period — branches with no entry yet still appear
 // (amount/currency null) so the UI can show "Not yet reported" rather than silently omitting
 // them, the same left-join-shaped convention used by getDistributionVsReceivedByBranch.
-export const getMonthlyBranchProfits = cache(async (month: number, year: number): Promise<MonthlyBranchProfitRow[]> => {
+// `branchIds`, when given, narrows to just those branches (branch-access enforcement, see
+// lib/branchAccess.ts) — the Dashboard's own calls stay unrestricted (omitted); the Monthly
+// Branch Performance page threads the viewer's authorized branches through.
+export const getMonthlyBranchProfits = cache(async (month: number, year: number, branchIds?: string[]): Promise<MonthlyBranchProfitRow[]> => {
   const [branches, rows] = await Promise.all([
-    prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, color: true } }),
+    prisma.branch.findMany({ where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, color: true } }),
     prisma.monthlyBranchProfit.findMany({
-      where: { month, year },
+      where: { month, year, ...(branchIds ? { branchId: { in: branchIds } } : {}) },
       include: { createdBy: true, updatedBy: true },
     }),
   ]);
@@ -45,10 +48,11 @@ export type MonthlyBranchProfitListRow = {
 
 // The main module page's listing — every real entry (not the per-period left-join shape above),
 // optionally filtered by branch/year, newest period first.
-export async function getMonthlyBranchProfitList(filters: { branchId?: string; year?: number } = {}): Promise<MonthlyBranchProfitListRow[]> {
+export async function getMonthlyBranchProfitList(filters: { branchId?: string; branchIds?: string[]; year?: number } = {}): Promise<MonthlyBranchProfitListRow[]> {
   const rows = await prisma.monthlyBranchProfit.findMany({
     where: {
       ...(filters.branchId ? { branchId: filters.branchId } : {}),
+      ...(filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
       ...(filters.year ? { year: filters.year } : {}),
     },
     include: { branch: true, createdBy: true, updatedBy: true },
@@ -83,7 +87,7 @@ export type ProfitTrend = { periods: ProfitTrendPeriod[]; series: ProfitTrendSer
 // unlike Cash Collected's trailing-week series, a missing month is "not yet reported", not "0").
 // `periods` is returned alongside so the chart's x-axis always covers every month in the
 // window, not just the ones some branch happened to report in.
-export async function getBranchProfitTrend(monthsBack = 12): Promise<ProfitTrend> {
+export async function getBranchProfitTrend(monthsBack = 12, branchIds?: string[]): Promise<ProfitTrend> {
   const now = new Date();
   const periods: ProfitTrendPeriod[] = [];
   for (let i = monthsBack - 1; i >= 0; i--) {
@@ -92,9 +96,9 @@ export async function getBranchProfitTrend(monthsBack = 12): Promise<ProfitTrend
   }
 
   const [branches, rows] = await Promise.all([
-    prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, color: true } }),
+    prisma.branch.findMany({ where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, color: true } }),
     prisma.monthlyBranchProfit.findMany({
-      where: { OR: periods.map((p) => ({ month: p.month, year: p.year })) },
+      where: { OR: periods.map((p) => ({ month: p.month, year: p.year })), ...(branchIds ? { branchId: { in: branchIds } } : {}) },
       select: { branchId: true, month: true, year: true, amount: true, currency: true },
     }),
   ]);
@@ -125,11 +129,11 @@ export type MonthlyProfitKpis = {
 // app). Highest/Lowest rank by CDF amount first, USD only as a tiebreak for branches with no CDF
 // entry that period — the exact convention already used by getCompanyExpenseBreakdown's
 // category ranking in lib/expenses.ts.
-export async function getMonthlyProfitKpis(month: number, year: number): Promise<MonthlyProfitKpis> {
+export async function getMonthlyProfitKpis(month: number, year: number, branchIds?: string[]): Promise<MonthlyProfitKpis> {
   const [branchCount, rows] = await Promise.all([
-    prisma.branch.count({ where: { type: "branch", active: true } }),
+    prisma.branch.count({ where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) } }),
     prisma.monthlyBranchProfit.findMany({
-      where: { month, year },
+      where: { month, year, ...(branchIds ? { branchId: { in: branchIds } } : {}) },
       include: { branch: true },
     }),
   ]);

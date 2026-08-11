@@ -2,6 +2,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getCompanyExpenses, getExpenseCategories } from "@/lib/expenses";
+import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import AccessDenied from "@/components/shared/AccessDenied";
 import Icon from "@/components/shared/Icon";
 import PageHeader from "@/components/shared/PageHeader";
@@ -21,10 +22,12 @@ export default async function ExpenseManagementPage() {
     hasPermission(user.id, "expense-management", "export"),
   ]);
 
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const [rows, categories, branches] = await Promise.all([
-    getCompanyExpenses(),
+    getCompanyExpenses(access.allBranches ? {} : { branchIds: access.branchIds }),
     getExpenseCategories(false),
-    prisma.branch.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    // Warehouses stay unrestricted (shared central resource, same rule as Inventory/Distribution).
+    prisma.branch.findMany({ where: { active: true, OR: [{ type: "warehouse" }, branchIdWhere(access)] }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
 
   return (

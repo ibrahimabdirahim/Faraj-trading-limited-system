@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getSuppliersWithBalances } from "@/lib/metrics";
+import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import PaySupplierForm from "@/components/suppliers/PaySupplierForm";
 import PaymentsTable, { type PaymentRow } from "@/components/suppliers/PaymentsTable";
@@ -19,10 +20,13 @@ export default async function PaymentsPage() {
     hasPermission(user.id, "suppliers", "export"),
   ]);
 
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  // A null branchId payment is "company-wide" — {in: branchIds} on a nullable column already
+  // excludes those for a branch-restricted viewer, same rule as CompanyExpense.
   const [payments, suppliers, branches] = await Promise.all([
-    prisma.supplierPayment.findMany({ orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, branch: true }, take: 300 }),
+    prisma.supplierPayment.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, branch: true }, take: 300 }),
     getSuppliersWithBalances(),
-    prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
 
   const rows: PaymentRow[] = payments.map((p) => ({

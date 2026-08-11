@@ -195,11 +195,16 @@ export type DistributionListRow = {
   lines: { productId: string; branchId: string; quantitySent: number; unitCost: number; unitCostCurrency: string }[];
 };
 
-export async function getDistributions(filters: { status?: string; branchId?: string; from?: Date; to?: Date } = {}): Promise<DistributionListRow[]> {
+export async function getDistributions(filters: { status?: string; branchId?: string; branchIds?: string[]; from?: Date; to?: Date } = {}): Promise<DistributionListRow[]> {
+  // `branchId` narrows to distributions touching one SUBJECT branch (e.g. a branch's own
+  // detail/history view); `branchIds` narrows to distributions touching ANY of the CALLER's
+  // authorized branches (branch-access enforcement — see lib/branchAccess.ts). Both filter the
+  // same warehouse-OR-destination shape, just against one id vs a list.
   const rows = await prisma.distribution.findMany({
     where: {
       ...(filters.status ? { status: filters.status } : {}),
       ...(filters.branchId ? { OR: [{ warehouseBranchId: filters.branchId }, { lines: { some: { destinationBranchId: filters.branchId } } }] } : {}),
+      ...(filters.branchIds ? { OR: [{ warehouseBranchId: { in: filters.branchIds } }, { lines: { some: { destinationBranchId: { in: filters.branchIds } } } }] } : {}),
       ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
     },
     include: { warehouseBranch: true, createdBy: true, lines: { include: { destinationBranch: true } } },

@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getDistributions, getWarehouseBranches, getWarehouseStockRowsForWarehouses } from "@/lib/distribution";
+import { getBranchAccess } from "@/lib/branchAccess";
 import AccessDenied from "@/components/shared/AccessDenied";
 import Icon from "@/components/shared/Icon";
 import PageHeader from "@/components/shared/PageHeader";
@@ -20,8 +21,14 @@ export default async function ProductDistributionPage() {
     hasPermission(user.id, "product-distribution", "export"),
   ]);
 
+  // A distribution touches two branches (source warehouse + destination) — the destination
+  // selector on the create form stays unrestricted (a warehouse legitimately distributes to
+  // many branches, not just the creator's own assignment; the spec's "must be their own
+  // branch" rule is for the RECEIVING/confirming side, already enforced in
+  // confirmDistributionReceipt). Only the LIST of distributions the viewer sees is narrowed.
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const [rows, warehouses, branches, products] = await Promise.all([
-    getDistributions(),
+    getDistributions(access.allBranches ? {} : { branchIds: access.branchIds }),
     getWarehouseBranches(),
     prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),

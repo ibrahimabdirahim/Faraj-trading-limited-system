@@ -55,9 +55,10 @@ async function latestValuationUsdByBranch(branchIds: string[], periodType: "week
   return new Map(rows.map((r) => [r.branchId as string, r.valueUsd]));
 }
 
-export async function getBranchMetrics(): Promise<BranchMetric[]> {
+// `restrictToBranchIds`, when given, narrows to just those branches — see lib/branchAccess.ts.
+export async function getBranchMetrics(restrictToBranchIds?: string[]): Promise<BranchMetric[]> {
   const today = startOfToday();
-  const branches = await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" } });
+  const branches = await prisma.branch.findMany({ where: { type: "branch", active: true, ...(restrictToBranchIds ? { id: { in: restrictToBranchIds } } : {}) }, orderBy: { sortOrder: "asc" } });
   const branchIds = branches.map((b) => b.id);
 
   // Everything the per-branch loop below needs, fetched in bulk up front (a handful of
@@ -252,8 +253,12 @@ function asWholeMonth(from: Date, to: Date): { month: number; year: number } | n
   return { month: from.getMonth() + 1, year: from.getFullYear() };
 }
 
-export const getBranchComparison = cache(async (from: Date, to: Date): Promise<BranchComparisonRow[]> => {
-  const branches = await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" } });
+// `restrictToBranchIds`, when given, narrows to just those branches at the query level — used
+// by branch-scoped callers (Monthly Branch Performance page, the Branch Comparison report via
+// lib/reports.ts's getReportTable). Omitted (the Dashboard's own call) stays unrestricted —
+// see lib/branchAccess.ts for the enforcement layer this threads through from.
+export const getBranchComparison = cache(async (from: Date, to: Date, restrictToBranchIds?: string[]): Promise<BranchComparisonRow[]> => {
+  const branches = await prisma.branch.findMany({ where: { type: "branch", active: true, ...(restrictToBranchIds ? { id: { in: restrictToBranchIds } } : {}) }, orderBy: { sortOrder: "asc" } });
   const branchIds = branches.map((b) => b.id);
   const periodLenMs = to.getTime() - from.getTime();
   const prevFrom = new Date(from.getTime() - periodLenMs);
@@ -354,13 +359,17 @@ export type BranchMonthlyPerformanceRow = {
 // is productsDistributedQty, from the same getDistributionVsReceivedByBranch already used by the
 // Dashboard's Distributed-vs-Received chart. Profit itself is never computed — only read back
 // from what an Administrator already entered.
-export async function getBranchMonthlyPerformance(month: number, year: number): Promise<BranchMonthlyPerformanceRow[]> {
+// `branchIds`, when given, narrows to just those branches — see lib/branchAccess.ts. The
+// distribution-vs-received lookup below stays a full fetch (a Map keyed by branchId, only
+// ever consulted for branches present in the already-narrowed comparisonRows), so nothing
+// unauthorized reaches this function's return value.
+export async function getBranchMonthlyPerformance(month: number, year: number, branchIds?: string[]): Promise<BranchMonthlyPerformanceRow[]> {
   const from = new Date(year, month - 1, 1);
   const to = new Date(year, month, 1);
   const expectedReports = new Date(year, month, 0).getDate(); // days in month
 
   const [comparisonRows, distributionRows] = await Promise.all([
-    getBranchComparison(from, to),
+    getBranchComparison(from, to, branchIds),
     getDistributionVsReceivedByBranch(from, to),
   ]);
   // getDistributionVsReceivedByBranch filters out branches with zero distribution activity that

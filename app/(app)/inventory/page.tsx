@@ -1,7 +1,8 @@
 import { prisma } from "@/lib/db";
 import { getBranchMetrics } from "@/lib/metrics";
 import { getDistributions, getWarehouseBranches, getWarehouseStockRowsForWarehouses, getBranchStockRowsForBranches } from "@/lib/distribution";
-import { checkPageAccess, hasPermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
+import { checkPageAccess, hasPermission } from "@/lib/permissions";
+import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import { compact, fmt, fmtDate, timeAgo, distributionNumber } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import NewReportButton from "@/components/daily-reports/NewReportButton";
@@ -32,16 +33,24 @@ export default async function InventoryPage() {
     hasPermission(user.id, "branch-pricing", "edit"),
   ]);
 
-  const [metrics, valuations, movements, recentDistributions, allBranches, allProducts, warehouses, regularBranches] = await Promise.all([
+  // Branches (not warehouses — a warehouse is the shared central resource every branch draws
+  // from, not "another branch's data", so warehouse visibility stays unrestricted) are scoped
+  // to this user's authorized branches everywhere below — the same rule as every other
+  // branch-scoped module (see lib/branchAccess.ts).
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+
+  const [metricsRaw, valuationsRaw, movements, recentDistributions, allBranches, allProducts, warehouses, regularBranches] = await Promise.all([
     getBranchMetrics(),
     prisma.inventoryValuation.findMany({ orderBy: { periodEnding: "desc" } }),
-    prisma.stockMovement.findMany({ orderBy: { date: "desc" }, take: 12, include: { product: true, branch: true } }),
-    getDistributions(),
-    prisma.branch.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    prisma.stockMovement.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, take: 12, include: { product: true, branch: true } }),
+    getDistributions(access.allBranches ? {} : { branchIds: access.branchIds }),
+    prisma.branch.findMany({ where: { active: true, OR: [{ type: "warehouse" }, branchIdWhere(access)] }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     getWarehouseBranches(),
-    prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
+  const metrics = access.allBranches ? metricsRaw : metricsRaw.filter((b) => access.branchIds.includes(b.id));
+  const valuations = access.allBranches ? valuationsRaw : valuationsRaw.filter((v) => v.branchId === null || access.branchIds.includes(v.branchId));
 
   const [warehouseStockMap, branchStockMap] = await Promise.all([
     getWarehouseStockRowsForWarehouses(warehouses.map((w) => w.id)),
@@ -50,15 +59,9 @@ export default async function InventoryPage() {
   const warehouseStockByWarehouse = Object.fromEntries(warehouses.map((w) => [w.id, warehouseStockMap.get(w.id) ?? []]));
   const branchStockByBranch = Object.fromEntries(regularBranches.map((b) => [b.id, branchStockMap.get(b.id) ?? []]));
 
-  // Same own-branch scoping as confirmDistributionReceipt/the distribution detail page: an
-  // admin-tier role or allBranches can edit any branch's prices; everyone else, only branches
-  // they're individually assigned to (via UserBranch).
-  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
-  const editableBranchIds = !canEditBranchPricing
-    ? []
-    : user.allBranches || isAdminTier
-      ? regularBranches.map((b) => b.id)
-      : (await prisma.userBranch.findMany({ where: { userId: user.id }, select: { branchId: true } })).map((b) => b.branchId);
+  // Same branch-access rule as everywhere else — an admin-tier role or allBranches can edit
+  // any branch's prices; everyone else, only branches they're individually assigned to.
+  const editableBranchIds = !canEditBranchPricing ? [] : access.allBranches ? regularBranches.map((b) => b.id) : access.branchIds;
 
   const latestMonthly: Record<string, number> = {};
   let warehouse = 0;
@@ -83,7 +86,7 @@ export default async function InventoryPage() {
           <div className="kpi-val">{warehouse ? "$" + compact(warehouse) : "—"}<span className="unit">Head Office stock</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="branch" size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Branch stock" compact={false}>
-          <div className="kpi-val">{branchTotal ? "$" + compact(branchTotal) : "—"}<span className="unit">6 branches</span></div>
+          <div className="kpi-val">{branchTotal ? "$" + compact(branchTotal) : "—"}<span className="unit">{regularBranches.length} branch{regularBranches.length === 1 ? "" : "es"}</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="transfer" size={15} />} iconBg="var(--warn-soft)" iconColor="var(--warn)" label="Movements logged" compact={false}>
           <div className="kpi-val">{movements.length}<span className="unit">recent</span></div>

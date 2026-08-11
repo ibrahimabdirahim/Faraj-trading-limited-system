@@ -32,14 +32,19 @@ export type CompanyExpenseListRow = {
 };
 
 export async function getCompanyExpenses(filters: {
-  status?: string; categoryId?: string; branchId?: string; currency?: string;
+  status?: string; categoryId?: string; branchId?: string; branchIds?: string[]; currency?: string;
   from?: Date; to?: Date; vendor?: string;
 } = {}): Promise<CompanyExpenseListRow[]> {
+  // `branchId` narrows to one SUBJECT branch; `branchIds` narrows to the CALLER's authorized
+  // branches (branch-access enforcement, see lib/branchAccess.ts) — a branch-restricted caller
+  // never sees a branchId=null "company-wide" expense either, since `{in: [...]}` doesn't
+  // match null on a nullable column, which is the intended exclusion.
   const rows = await prisma.companyExpense.findMany({
     where: {
       ...(filters.status ? { status: filters.status } : {}),
       ...(filters.categoryId ? { categoryId: filters.categoryId } : {}),
       ...(filters.branchId ? { branchId: filters.branchId } : {}),
+      ...(filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
       ...(filters.currency ? { currency: filters.currency } : {}),
       ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
       ...(filters.vendor ? { vendorName: { contains: filters.vendor, mode: "insensitive" } } : {}),

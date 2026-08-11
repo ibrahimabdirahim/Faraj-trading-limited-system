@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
+import { getBranchAccess } from "@/lib/branchAccess";
 
 // Feeds the in-app report preview — same data, same auth/permission gates as the
 // PDF/Excel/print routes, just returned as JSON instead of rendered into a file. No new
@@ -24,16 +25,23 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     return NextResponse.json({ error: "You do not have permission to preview or export this report." }, { status: 403 });
   }
   const searchParams = new URL(req.url).searchParams;
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const historyId = searchParams.get("historyId");
-  const historical = historyId ? await getGeneratedReport(historyId) : null;
+  const historical = historyId ? await getGeneratedReport(historyId, access) : null;
   if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
 
   const filters = parseReportFilters(searchParams);
-  const [table, settings, meta] = await Promise.all([
-    historical ? Promise.resolve(historical.table) : getReportTable(type, filters),
-    getSettings(),
-    Promise.resolve(reportMeta(type)),
-  ]);
+  let table, settings, meta;
+  try {
+    [table, settings, meta] = await Promise.all([
+      historical ? Promise.resolve(historical.table) : getReportTable(type, filters, access),
+      getSettings(),
+      Promise.resolve(reportMeta(type)),
+    ]);
+  } catch (err) {
+    if (err instanceof ReportBranchAccessError) return NextResponse.json({ error: err.message }, { status: 403 });
+    throw err;
+  }
   // userName = who originally generated this report (the historical snapshot's author, if
   // reopening one from Report History); viewerName = whoever is looking at it right now —
   // the two can differ, which is exactly what the Audit Information "Printed By" row needs.

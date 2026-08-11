@@ -19,7 +19,7 @@ const PRESETS: { key: DateRangePreset; label: string }[] = [
 
 const today = () => fmtDateInput(new Date());
 
-export const EMPTY_FILTERS: ReportFilterState = { from: "", to: "", branchId: "", supplierId: "", status: "", currency: "" };
+export const EMPTY_FILTERS: ReportFilterState = { from: "", to: "", branchId: "", myBranches: "", supplierId: "", status: "", currency: "" };
 
 // Resolves a date-range preset's from/to strings the same way lib/metrics.ts's
 // resolveDateRange does server-side, so the toolbar and the eventual generated report always
@@ -43,7 +43,7 @@ function presetRange(preset: DateRangePreset, customFrom?: string, customTo?: st
 }
 
 export default function ReportToolbar({
-  reports, branches, suppliers, canExport, generating, current, filters, onFiltersChange, slug, onGenerate,
+  reports, branches, suppliers, canExport, generating, current, filters, onFiltersChange, slug, onGenerate, allBranches = true,
 }: {
   reports: ReportMetaLite[];
   branches: { id: string; name: string }[];
@@ -55,6 +55,11 @@ export default function ReportToolbar({
   onFiltersChange: (f: ReportFilterState) => void;
   slug: string;
   onGenerate: (filterLabel: string) => void;
+  // False for a branch-restricted viewer — swaps "All branches" for "My Assigned Branches"
+  // (server-resolved from their own UserBranch rows, never a client-supplied list — see
+  // lib/branchAccess.ts / getReportTable's myBranches handling in lib/reports.ts). Defaults to
+  // true so every existing caller (all admin-tier in practice today) keeps "All branches".
+  allBranches?: boolean;
 }) {
   const [customOpen, setCustomOpen] = useState(false);
 
@@ -82,7 +87,8 @@ export default function ReportToolbar({
 
   function filterLabel(): string {
     const bits: string[] = [activePreset ? PRESETS.find((p) => p.key === activePreset)!.label : dateLabel()];
-    if (filters.branchId) bits.push(branches.find((b) => b.id === filters.branchId)?.name ?? "Branch");
+    if (filters.myBranches) bits.push("My Assigned Branches");
+    else if (filters.branchId) bits.push(branches.find((b) => b.id === filters.branchId)?.name ?? "Branch");
     if (filters.supplierId) bits.push(suppliers.find((s) => s.id === filters.supplierId)?.name ?? "Supplier");
     if (filters.status) bits.push(filters.status === "approved" ? "Approved" : "Pending");
     bits.push(filters.currency ? `${filters.currency} only` : "Both currencies");
@@ -99,8 +105,19 @@ export default function ReportToolbar({
 
         <div className="fg" style={{ minWidth: 170 }}>
           <label className="field-label">Branch</label>
-          <select className="field" value={filters.branchId} onChange={(e) => onFiltersChange({ ...filters, branchId: e.target.value })}>
-            <option value="">All branches</option>
+          <select
+            className="field"
+            value={filters.myBranches ? "__mine__" : filters.branchId}
+            onChange={(e) => {
+              const v = e.target.value;
+              onFiltersChange(v === "__mine__" ? { ...filters, branchId: "", myBranches: "1" } : { ...filters, branchId: v, myBranches: "" });
+            }}
+          >
+            {allBranches && <option value="">All branches</option>}
+            {/* Only offered once there's more than one authorized branch to combine — a
+                single-branch viewer just sees their one branch below, already the effect a
+                "My Branches" option would have. */}
+            {!allBranches && branches.length > 1 && <option value="__mine__">My Assigned Branches</option>}
             {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
           </select>
         </div>

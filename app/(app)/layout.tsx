@@ -5,6 +5,7 @@ import { getEffectivePermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/db";
 import { startOfToday } from "@/lib/metrics";
 import { getUnreadCount } from "@/lib/notifications";
+import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import Sidebar from "@/components/layout/Sidebar";
 import Topbar from "@/components/layout/Topbar";
 import ToastHost from "@/components/shared/ToastHost";
@@ -28,12 +29,16 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     // combined afterward, for `pending`), so they run concurrently instead of as 5 sequential
     // round trips, which is what made even the very first page after login feel slow.
     const today = startOfToday();
+    // ReportWizard (the global "New Daily Report" launcher) and the sidebar's "N of M
+    // branches reported today" progress must only ever offer/count branches this user is
+    // actually authorized for — same branch-access rule as every other branch-scoped surface.
+    const access = await getBranchAccess(user.id, user.roleRef?.key);
     let reportsToday: number;
     [settings, permissions, branches, reportsToday, unreadNotifications] = await Promise.all([
       getSettings(),
       getEffectivePermissions(user.id),
-      prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
-      prisma.dailyReport.count({ where: { date: today, deletedAt: null } }),
+      prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
+      prisma.dailyReport.count({ where: { date: today, deletedAt: null, ...branchWhere(access) } }),
       getUnreadCount(user.id),
     ]);
     pending = Math.max(0, branches.length - reportsToday);

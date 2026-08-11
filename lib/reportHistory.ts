@@ -4,6 +4,7 @@
 // schema.prisma and generateReport in app/actions.ts for how a row gets created.
 import { prisma } from "./db";
 import type { ReportFilters, ReportTable } from "./reports";
+import { canAccessBranch, type BranchAccess } from "./branchAccess";
 
 // Revives the Date fields that don't survive a JSON round-trip — same tolerant shape already
 // used by ReportDocumentTable (generatedAt as string|Date), extended to the nested
@@ -42,9 +43,31 @@ export type GeneratedReportRow = {
   generatedByName: string;
 };
 
-export async function getGeneratedReport(id: string): Promise<{ table: ReportTable; generatedByName: string; generatedAt: Date; filterLabel: string } | null> {
+// `access`, when given, re-checks the snapshot's OWN branch scope (the `branchId` it was
+// generated with, stored verbatim in `row.filters`) against the CURRENT viewer's authorization
+// — not just their permission to view this report type. A saved snapshot outlives the moment
+// it was generated: the generating user's branch assignment (or the viewer opening it now) can
+// differ, so this is re-checked on every open/export, never trusted from who created it.
+// Unauthorized is treated identically to "row doesn't exist" (returns null) — every one of
+// this function's callers already has a "historical is null" 404/AccessDenied path, so no
+// report data, branch name, or figure is ever assembled into a response before this check
+// runs, let alone sent to the client.
+export async function getGeneratedReport(id: string, access?: BranchAccess): Promise<{ table: ReportTable; generatedByName: string; generatedAt: Date; filterLabel: string } | null> {
   const row = await prisma.generatedReport.findFirst({ where: { id, deletedAt: null }, include: { generatedBy: true } });
   if (!row) return null;
+  if (access) {
+    let branchId: string | undefined;
+    try {
+      branchId = (JSON.parse(row.filters) as ReportFilters).branchId;
+    } catch {
+      // Malformed filters JSON — fail closed exactly like the malformed-snapshot case below,
+      // not open.
+      return null;
+    }
+    // No branchId on the stored filters means this snapshot was generated as company-wide
+    // ("All Branches") — only an allBranches viewer may reopen it.
+    if (!canAccessBranch(access, branchId)) return null;
+  }
   // The snapshot is a JSON.stringify'd ReportTable with no schema/version tag — if a stored
   // snapshot predates a ReportTable shape change, fail closed (treat as "not found", same as a
   // missing row) rather than let a malformed object crash deep in ReportDocument/ReportPreview.
