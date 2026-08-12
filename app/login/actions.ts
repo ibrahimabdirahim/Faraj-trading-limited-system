@@ -1,6 +1,7 @@
 "use server";
 import bcrypt from "bcryptjs";
 import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/db";
 import { createSession, isDatabaseConnectionError } from "@/lib/session";
 import { requestMeta, audit } from "@/lib/audit";
@@ -88,5 +89,14 @@ export async function login(identifier: string, password: string, remember: bool
     // Never surface the raw Prisma message (connection strings, internals) to the user.
     return { ok: false, error: "Unable to reach the server right now. Please try again in a moment." };
   }
+  // The client-side Router Cache keys purely on URL, not on who's authenticated — it has no
+  // idea a *different* session now owns this browser tab. Without this, a tab that previously
+  // rendered (app)/layout.tsx (and its Sidebar/nav) for an earlier session on this same device
+  // (a different user, or this same user before their old session expired) can replay that
+  // stale nav/permissions after this brand-new login, instead of fetching this user's real
+  // role/permissions fresh. Busting the whole authenticated subtree here — not just "/" — is
+  // what actually fixes the "same account, different laptop/tab" nav inconsistency, since the
+  // stale entry could be any page under (app), not only the one the user lands on first.
+  revalidatePath("/", "layout");
   redirect("/");
 }

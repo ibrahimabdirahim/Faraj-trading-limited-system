@@ -12,6 +12,14 @@ import ToastHost from "@/components/shared/ToastHost";
 import ReportWizard from "@/components/daily-reports/ReportWizard";
 import IdleTimeoutMonitor from "@/components/shared/IdleTimeoutMonitor";
 
+// Already true implicitly — getCurrentUser() calls cookies(), which opts this whole subtree
+// out of the server-side Full Route Cache automatically (confirmed via `npm run build`'s route
+// list: every page under this layout is marked "ƒ Dynamic", not statically prerendered). Stated
+// explicitly anyway so a future refactor can't silently reintroduce static rendering here by
+// changing how the session is read — this layout carries per-user role/permissions/nav, and
+// those must never be server-cached and shared across users.
+export const dynamic = "force-dynamic";
+
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   // This layout wraps every authenticated page, so it's the first thing to run on every
   // request — if the database is unreachable, this is where that surfaces, before any

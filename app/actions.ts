@@ -71,10 +71,16 @@ export async function touchSession() {
 // signal, never an absolute URL the server has to guess at.
 // The user must be captured BEFORE destroySession() runs — it deletes the DB session row and
 // clears the cookie, so there'd be nothing left to identify the actor for the audit entry after.
+// The client-side Router Cache keys purely on URL, not on who's authenticated, so it has no
+// idea this browser tab is about to stop belonging to this user. Busting the whole authenticated
+// subtree on the way out (same as login() does on the way in — see that function's comment)
+// means the very next login in this tab — by this user or a different one — can never replay a
+// stale, previously-rendered Sidebar/nav from the session that's ending here.
 export async function logout() {
   const user = await getCurrentUser();
   await destroySession();
   if (user) await audit(user.id, "logout", "User", `${user.name} signed out`, user.id);
+  revalidatePath("/", "layout");
   redirect("/login");
 }
 
@@ -84,6 +90,7 @@ export async function logoutWithReason(reason: string) {
   const user = await getCurrentUser();
   await destroySession();
   if (user) await audit(user.id, "logout", "User", `${user.name} signed out (${reason})`, user.id);
+  revalidatePath("/", "layout");
   redirect(`/login?reason=${encodeURIComponent(reason)}`);
 }
 
