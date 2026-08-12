@@ -120,20 +120,36 @@ export async function destroySession() {
   }
 }
 
-// Prisma's connection-family errors — the database is unreachable, refused the connection, or
-// timed out, as opposed to a normal query failing for an application reason. Distinguished from
-// other errors because these are the ones where "sign the user out and send them to a safe,
-// reachable page" makes sense — the alternative is a raw, unrecoverable crash.
+// Prisma's connection-family errors — the database is unreachable, refused the connection,
+// timed out, or ran out of connections to hand out, as opposed to a normal query failing for an
+// application reason. Distinguished from other errors because these are the ones where "sign
+// the user out and send them to a safe, reachable page" (or, on the login path, "ask the user to
+// try again in a moment") makes sense — the alternative is a raw, unrecoverable crash landing on
+// app/error.tsx's generic boundary, which is exactly what happened before PrismaClientUnknownRequestError
+// and P2037 were added here: right after a successful login, the very next request
+// ((app)/layout.tsx) fires several concurrent Prisma queries (getCurrentUser, getEffectivePermissions,
+// settings, branches, unread count) on top of the ones login() itself just ran — under real
+// concurrent load (several people logging in/navigating around the same time) that burst can
+// transiently exceed the connection pool or the database's own connection ceiling, and Prisma
+// doesn't always surface that as one of the known P-codes below.
 export function isDatabaseConnectionError(err: unknown): boolean {
   if (err instanceof Prisma.PrismaClientInitializationError) return true;
   if (err instanceof Prisma.PrismaClientRustPanicError) return true;
+  // Thrown when the query engine returns something the client can't parse into a known error
+  // code — in practice this is almost always a raw connection-level failure mid-query (e.g. the
+  // socket was reset), not an application/query-shape bug (those surface as
+  // PrismaClientValidationError instead, which is deliberately NOT included here).
+  if (err instanceof Prisma.PrismaClientUnknownRequestError) return true;
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     // P1001 can't reach server, P1002 timed out, P1008 operation timed out, P1009 database
     // exists but unreachable state, P1010 access denied, P1017 server closed the connection,
-    // P2024 timed out fetching a connection from the pool (this is the one that actually fires
-    // when Postgres stops responding but the TCP socket is still open — the pool can't get a
-    // working connection, not a P1xxx "can't connect at all" error).
-    return ["P1001", "P1002", "P1008", "P1009", "P1010", "P1017", "P2024"].includes(err.code);
+    // P2024 timed out fetching a connection from this app's own Prisma pool (fires when
+    // Postgres stops responding but the TCP socket is still open), P2037 the database itself
+    // rejected a new connection because its own max_connections ceiling was hit (a distinct
+    // condition from P2024 — that one is this app's pool running out, this one is the database
+    // server's own global limit, which other services/connections sharing that database can
+    // also trigger).
+    return ["P1001", "P1002", "P1008", "P1009", "P1010", "P1017", "P2024", "P2037"].includes(err.code);
   }
   return false;
 }
