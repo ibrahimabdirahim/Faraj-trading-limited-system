@@ -1549,7 +1549,7 @@ export async function unapproveCurrencyConversion(id: string) {
 // deletes their Expenses too, regardless of whether "expenses" is separately selected.
 // ============================================================================
 
-export type CashResetScope = "reports" | "expenses" | "payments" | "openingBalance" | "conversions";
+export type CashResetScope = "reports" | "expenses" | "payments" | "purchases" | "openingBalance" | "conversions";
 
 async function requireSuperAdmin() {
   const user = await requireUser();
@@ -1557,16 +1557,17 @@ async function requireSuperAdmin() {
   return user;
 }
 
-export async function getCashResetPreview(): Promise<{ reports: number; expenses: number; payments: number; openingBalance: number; conversions: number }> {
+export async function getCashResetPreview(): Promise<{ reports: number; expenses: number; payments: number; purchases: number; openingBalance: number; conversions: number }> {
   await requireSuperAdmin();
-  const [reports, expenses, payments, openingBalance, conversions] = await Promise.all([
+  const [reports, expenses, payments, purchases, openingBalance, conversions] = await Promise.all([
     prisma.dailyReport.count(),
     prisma.expense.count(),
     prisma.supplierPayment.count(),
+    prisma.supplierPurchase.count(),
     prisma.openingCashBalance.count(),
     prisma.currencyConversion.count(),
   ]);
-  return { reports, expenses, payments, openingBalance, conversions };
+  return { reports, expenses, payments, purchases, openingBalance, conversions };
 }
 
 const RESET_CONFIRM_PHRASE = "RESET FINANCIAL DATA";
@@ -1577,7 +1578,7 @@ export async function resetFinancialData(input: {
   password: string;
   reason?: string;
 }): Promise<
-  | { ok: true; deletedReports: number; deletedExpenses: number; deletedPayments: number; zeroedOpeningBalance: number; deletedConversions: number; totalDeleted: number }
+  | { ok: true; deletedReports: number; deletedExpenses: number; deletedPayments: number; deletedPurchases: number; zeroedOpeningBalance: number; deletedConversions: number; totalDeleted: number }
   | { ok: false; error: string }
 > {
   const user = await requireSuperAdmin();
@@ -1593,13 +1594,15 @@ export async function resetFinancialData(input: {
   const resettingReports = scopes.has("reports");
   const resettingExpenses = scopes.has("expenses") || resettingReports; // cascade makes these inseparable
   const resettingPayments = scopes.has("payments");
+  const resettingPurchases = scopes.has("purchases");
   const resettingOpeningBalance = scopes.has("openingBalance");
   const resettingConversions = scopes.has("conversions");
 
-  const [reportsCount, expensesCount, paymentsCount, existingOpeningBalance, conversionsCount] = await Promise.all([
+  const [reportsCount, expensesCount, paymentsCount, purchasesCount, existingOpeningBalance, conversionsCount] = await Promise.all([
     resettingReports ? prisma.dailyReport.count() : Promise.resolve(0),
     resettingExpenses ? prisma.expense.count() : Promise.resolve(0),
     resettingPayments ? prisma.supplierPayment.count() : Promise.resolve(0),
+    resettingPurchases ? prisma.supplierPurchase.count() : Promise.resolve(0),
     resettingOpeningBalance ? prisma.openingCashBalance.findFirst() : Promise.resolve(null),
     resettingConversions ? prisma.currencyConversion.count() : Promise.resolve(0),
   ]);
@@ -1611,9 +1614,14 @@ export async function resetFinancialData(input: {
     if (resettingExpenses && !resettingReports) await tx.expense.deleteMany({});
     if (resettingReports) await tx.dailyReport.deleteMany({}); // cascades Expense rows
     if (resettingPayments) await tx.supplierPayment.deleteMany({});
+    // Cascades SupplierPurchaseLine rows. Never touches GoodsReceipt/StockReceipt — a purchase
+    // only ever holds a nullable, SetNull-on-delete reference to the goods receipt it was
+    // invoiced against, never the other way around, so warehouse stock/inventory movements are
+    // completely unaffected by wiping purchase/invoice history.
+    if (resettingPurchases) await tx.supplierPurchase.deleteMany({});
     // Zeroes the amount rather than deleting the row — the record (effective date, notes, who
     // set it) stays intact and auditable; it just no longer contributes anything to Available
-    // Cash. Contrast with reports/payments/conversions below, which are real transaction
+    // Cash. Contrast with reports/payments/purchases/conversions, which are real transaction
     // history and get fully removed.
     if (resettingOpeningBalance && existingOpeningBalance) {
       await tx.openingCashBalance.update({ where: { id: existingOpeningBalance.id }, data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
@@ -1624,11 +1632,12 @@ export async function resetFinancialData(input: {
     if (resettingConversions) await tx.currencyConversion.deleteMany({});
   });
 
-  const totalDeleted = reportsCount + expensesCount + paymentsCount + openingBalanceCount + conversionsCount;
+  const totalDeleted = reportsCount + expensesCount + paymentsCount + purchasesCount + openingBalanceCount + conversionsCount;
   const parts: string[] = [];
   if (resettingReports) parts.push(`${reportsCount} daily report(s)`);
   if (resettingExpenses) parts.push(`${expensesCount} expense(s)`);
   if (resettingPayments) parts.push(`${paymentsCount} supplier payment(s)`);
+  if (resettingPurchases) parts.push(`${purchasesCount} supplier purchase(s)`);
   if (resettingOpeningBalance) parts.push(openingBalanceCount ? "opening cash balance zeroed" : "opening cash balance already zero");
   if (resettingConversions) parts.push(`${conversionsCount} currency conversion(s)`);
   const detail = `Deleted ${parts.join(", ")} — ${totalDeleted} record(s) total.${input.reason ? ` Reason: ${input.reason}` : ""}`;
@@ -1648,11 +1657,12 @@ export async function resetFinancialData(input: {
   revalidatePath("/reports-daily/trash");
   revalidatePath("/finance");
   revalidatePath("/reports");
-  // getSuppliersWithBalances() reads SupplierPayment directly for its Outstanding Balance
-  // figures — deleting payments here needs to reach the main Suppliers list too, not just
-  // the Payments/Reports sub-pages below.
+  // getSuppliersWithBalances() reads SupplierPayment/SupplierPurchase directly for its
+  // Outstanding Balance figures — deleting either here needs to reach the main Suppliers list
+  // too, not just the Payments/Purchases/Reports sub-pages below.
   revalidatePath("/suppliers");
   revalidatePath("/suppliers/payments");
+  revalidatePath("/suppliers/purchases");
   revalidatePath("/suppliers/reports");
   revalidatePath("/settings");
   // getBranchMetrics (/branches) and getBranchMonthlyPerformance (/monthly-branch-profit) both
@@ -1663,7 +1673,7 @@ export async function resetFinancialData(input: {
 
   return {
     ok: true, deletedReports: reportsCount, deletedExpenses: expensesCount, deletedPayments: paymentsCount,
-    zeroedOpeningBalance: openingBalanceCount, deletedConversions: conversionsCount, totalDeleted,
+    deletedPurchases: purchasesCount, zeroedOpeningBalance: openingBalanceCount, deletedConversions: conversionsCount, totalDeleted,
   };
 }
 

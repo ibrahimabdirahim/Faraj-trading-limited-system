@@ -8,11 +8,12 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 const CONFIRM_PHRASE = "RESET FINANCIAL DATA";
 
-export default function CashResetPanel({ preview }: { preview: { reports: number; expenses: number; payments: number; openingBalance: number; conversions: number } }) {
+export default function CashResetPanel({ preview }: { preview: { reports: number; expenses: number; payments: number; purchases: number; openingBalance: number; conversions: number } }) {
   const router = useRouter();
   const [wantReports, setWantReports] = useState(false);
   const [wantExpenses, setWantExpenses] = useState(false);
   const [wantPayments, setWantPayments] = useState(false);
+  const [wantPurchases, setWantPurchases] = useState(false);
   const [wantOpeningBalance, setWantOpeningBalance] = useState(false);
   const [wantConversions, setWantConversions] = useState(false);
   const [phrase, setPhrase] = useState("");
@@ -30,15 +31,16 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
   const expensesEffective = wantExpenses || wantReports;
 
   function toggleFactoryReset(on: boolean) {
-    setWantReports(on); setWantExpenses(on); setWantPayments(on); setWantOpeningBalance(on); setWantConversions(on);
+    setWantReports(on); setWantExpenses(on); setWantPayments(on); setWantPurchases(on); setWantOpeningBalance(on); setWantConversions(on);
   }
 
-  const allSelected = wantReports && wantPayments && wantOpeningBalance && wantConversions;
+  const allSelected = wantReports && wantPayments && wantPurchases && wantOpeningBalance && wantConversions;
 
   const scopes: CashResetScope[] = [
     ...(wantReports ? (["reports"] as const) : []),
     ...(expensesEffective ? (["expenses"] as const) : []),
     ...(wantPayments ? (["payments"] as const) : []),
+    ...(wantPurchases ? (["purchases"] as const) : []),
     ...(wantOpeningBalance ? (["openingBalance"] as const) : []),
     ...(wantConversions ? (["conversions"] as const) : []),
   ];
@@ -50,15 +52,16 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
     reports: wantReports ? preview.reports : 0,
     expenses: expensesEffective ? preview.expenses : 0,
     payments: wantPayments ? preview.payments : 0,
+    purchases: wantPurchases ? preview.purchases : 0,
     conversions: wantConversions ? preview.conversions : 0,
   };
-  const totalDeletedAffected = deletedAffected.reports + deletedAffected.expenses + deletedAffected.payments + deletedAffected.conversions;
+  const totalDeletedAffected = deletedAffected.reports + deletedAffected.expenses + deletedAffected.payments + deletedAffected.purchases + deletedAffected.conversions;
   const totalAffected = totalDeletedAffected + (wantOpeningBalance ? 1 : 0);
 
   const canContinue = anySelected && phrase === CONFIRM_PHRASE && password.length > 0;
 
   function reset() {
-    setWantReports(false); setWantExpenses(false); setWantPayments(false); setWantOpeningBalance(false); setWantConversions(false);
+    setWantReports(false); setWantExpenses(false); setWantPayments(false); setWantPurchases(false); setWantOpeningBalance(false); setWantConversions(false);
     setPhrase(""); setPassword(""); setReason(""); setConfirming(false); setError(null);
   }
 
@@ -70,7 +73,7 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
       setConfirming(false);
       setResult(
         `Deleted ${res.deletedReports} daily report(s), ${res.deletedExpenses} expense(s), ${res.deletedPayments} supplier payment(s), ` +
-        `${res.deletedConversions} currency conversion(s).` +
+        `${res.deletedPurchases} supplier purchase(s), ${res.deletedConversions} currency conversion(s).` +
         (wantOpeningBalance ? ` Opening Cash Balance amount zeroed (record kept).` : "")
       );
       toast("Financial data reset", `${res.totalDeleted} item(s) affected`);
@@ -94,8 +97,10 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
       <p style={{ fontSize: 12.5, color: "var(--muted)", margin: "4px 0 14px" }}>
         Available Cash, Overall Cash Collected, Today&apos;s Cash Collected, and the Cash Ledger are always
         computed live from Daily Reports, Expenses, Supplier Payments, the Opening Cash Balance, and Currency
-        Conversions — there is nothing to reset except these underlying records. Selecting all five brings
-        Available Cash to exactly zero. <b>Deletions are permanent and cannot be undone.</b>
+        Conversions — there is nothing to reset except these underlying records. Selecting those five brings
+        Available Cash to exactly zero. Supplier Purchases (invoice/goods-received history) don&apos;t feed into
+        Available Cash themselves — only Payments do — but can be cleared here too, alongside Payments, to reset
+        Supplier Outstanding Balance history. <b>Deletions are permanent and cannot be undone.</b>
       </p>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
@@ -110,6 +115,10 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
         <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
           <input type="checkbox" checked={wantPayments} onChange={(e) => setWantPayments(e.target.checked)} />
           Supplier Payments ({preview.payments} record{preview.payments === 1 ? "" : "s"})
+        </label>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+          <input type="checkbox" checked={wantPurchases} onChange={(e) => setWantPurchases(e.target.checked)} />
+          Supplier Purchases — invoice/goods-received history ({preview.purchases} record{preview.purchases === 1 ? "" : "s"})
         </label>
         <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
           <input type="checkbox" checked={wantOpeningBalance} onChange={(e) => setWantOpeningBalance(e.target.checked)} />
@@ -132,11 +141,14 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
           <p style={{ fontSize: 13, fontWeight: 600, margin: "0 0 10px" }}>
             {totalDeletedAffected > 0 && (
               <>
-                This will permanently delete {totalDeletedAffected} record{totalDeletedAffected === 1 ? "" : "s"}:
-                {deletedAffected.reports > 0 && ` ${deletedAffected.reports} daily report(s)`}
-                {deletedAffected.expenses > 0 && `${deletedAffected.reports > 0 ? "," : ""} ${deletedAffected.expenses} expense(s)`}
-                {deletedAffected.payments > 0 && `${deletedAffected.reports > 0 || deletedAffected.expenses > 0 ? "," : ""} ${deletedAffected.payments} supplier payment(s)`}
-                {deletedAffected.conversions > 0 && `${deletedAffected.reports > 0 || deletedAffected.expenses > 0 || deletedAffected.payments > 0 ? "," : ""} ${deletedAffected.conversions} currency conversion(s)`}.{" "}
+                This will permanently delete {totalDeletedAffected} record{totalDeletedAffected === 1 ? "" : "s"}:{" "}
+                {[
+                  deletedAffected.reports > 0 && `${deletedAffected.reports} daily report(s)`,
+                  deletedAffected.expenses > 0 && `${deletedAffected.expenses} expense(s)`,
+                  deletedAffected.payments > 0 && `${deletedAffected.payments} supplier payment(s)`,
+                  deletedAffected.purchases > 0 && `${deletedAffected.purchases} supplier purchase(s)`,
+                  deletedAffected.conversions > 0 && `${deletedAffected.conversions} currency conversion(s)`,
+                ].filter(Boolean).join(", ")}.{" "}
               </>
             )}
             {wantOpeningBalance && "The Opening Cash Balance amount will be reset to zero — the record itself (effective date, notes, history) is kept. "}
