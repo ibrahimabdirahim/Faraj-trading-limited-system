@@ -1,6 +1,6 @@
 {
   "name": "faraj-os",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "scripts": {
     "predev": "lsof -ti:${PORT:-3000} | xargs kill -9 2>/dev/null || true",
