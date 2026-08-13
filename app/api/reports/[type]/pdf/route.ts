@@ -9,17 +9,15 @@ import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
-import { fmt, fmtDate, fmtTime } from "@/lib/format";
+import { fmt, fmtDate, fmtTime, uppercaseTotalsCell } from "@/lib/format";
 
 function hexToRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.replace("#", ""), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-// Totals row's own label ("Total", "Total (approved)", ...) reads stronger in all-caps — a
-// display-only transform, the underlying ReportTable.totals string is never modified.
 function uppercaseTotalsRow(totals: (string | number)[]): string[] {
-  return totals.map((v, i) => (i === 0 && typeof v === "string" ? v.toUpperCase() : String(v)));
+  return totals.map((v, i) => String(uppercaseTotalsCell(v, i)));
 }
 
 // Fixed light-theme tone palette for the statement's highlight cards — mirrors
@@ -272,8 +270,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const bs = table.branchStatement;
   // Wide, many-column reports (payments, company expenses, monthly profit-annual, etc.) get
   // landscape so columns aren't squeezed; the branch statement is card/section-based, not one
-  // wide table, so it always stays portrait.
-  const orientation: "portrait" | "landscape" = !bs && table.columns.length >= 7 ? "landscape" : "portrait";
+  // wide table, so it always stays portrait. Considers every section's own column count, not
+  // just the main table's — matching the Excel route's colCount exactly (lines up just above
+  // its own `landscape` decision), so a report whose main table is narrow but whose Supplier/
+  // Branch-Performance/Missing-Reports section is wide doesn't stay squeezed in PDF while
+  // Excel correctly goes landscape for the very same document.
+  const pdfColCount = Math.max(table.columns.length, table.supplierSection?.columns.length ?? 0, table.branchPerformance?.columns.length ?? 0, table.missingReportsPanel?.columns.length ?? 0);
+  const orientation: "portrait" | "landscape" = !bs && pdfColCount >= 7 ? "landscape" : "portrait";
 
   await audit(user.id, "export", "Report", `Exported ${meta.title} as PDF`);
 

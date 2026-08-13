@@ -76,6 +76,15 @@ export function companyExpenseNumber(seq: number): string {
   return `EXP-${1000 + seq}`;
 }
 
+// A report's totals row label ("Total", "Total (approved)", ...) reads stronger in all-caps —
+// applied at render time only, in every one of the 4 report surfaces (in-app preview, print,
+// PDF, Excel) that draw a totals row, so they all agree; the underlying ReportTable.totals
+// string itself is never modified. `ci === 0` is always the label column in every report
+// builder's totals array (see lib/reports.ts).
+export function uppercaseTotalsCell(val: string | number, ci: number): string | number {
+  return ci === 0 && typeof val === "string" ? val.toUpperCase() : val;
+}
+
 export function timeAgo(d: Date | string): string {
   const date = typeof d === "string" ? new Date(d) : d;
   const s = Math.floor((Date.now() - date.getTime()) / 1000);
