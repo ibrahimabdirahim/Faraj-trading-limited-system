@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { startOfToday, addDays, getOpeningCashBalance, getOverallCashCollected, getAvailableCash, getCurrencyConversionHistory } from "@/lib/metrics";
 import { getExpenseManagementDashboardSummary } from "@/lib/expenses";
 import { checkPageAccess, canManageOpeningBalance, hasPermission } from "@/lib/permissions";
+import { getBranchAccess, branchWhere } from "@/lib/branchAccess";
 import { compact, fmt, fmtDate } from "@/lib/format";
 import { AreaChart } from "@/components/shared/ChartPrimitives";
 import Icon from "@/components/shared/Icon";
@@ -33,13 +34,19 @@ export default async function FinancePage() {
   const canDeleteConversion = await hasPermission(user.id, "finance", "delete");
   const canApproveConversion = await hasPermission(user.id, "finance", "approve");
   const canExport = await hasPermission(user.id, "finance", "export");
+  // Every DailyReport-based figure on this page (the week's Profit & Loss chart, Month vs
+  // Previous, the Cash/Expenses/Profit "today" cards) must only ever reflect this user's own
+  // authorized branch(es) — same rule as every other branch-scoped surface. Opening Cash
+  // Balance / Available Cash / company expenses stay company-wide, deliberately unrestricted
+  // (same scope decision as the Dashboard — see lib/branchAccess.ts's own design notes).
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
 
   const today = startOfToday();
 
   // last 7 days revenue + expenses — one query covering the whole week, grouped back out per
   // day below, instead of 7 sequential round-trips.
   const weekStart = addDays(today, -6);
-  const weekReports = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: weekStart, lt: addDays(today, 1) }, deletedAt: null }, include: { expenses: true } });
+  const weekReports = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: weekStart, lt: addDays(today, 1) }, deletedAt: null, ...branchWhere(access) }, include: { expenses: true } });
   const weekReportsByDay = new Map<number, typeof weekReports>();
   for (const r of weekReports) {
     const key = r.date.getTime();
@@ -59,8 +66,8 @@ export default async function FinancePage() {
   // month vs previous (by report date)
   const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
   const prevMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-  const thisMonth = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: monthStart }, deletedAt: null }, include: { expenses: true } });
-  const prevMonth = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: prevMonthStart, lt: monthStart }, deletedAt: null }, include: { expenses: true } });
+  const thisMonth = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: monthStart }, deletedAt: null, ...branchWhere(access) }, include: { expenses: true } });
+  const prevMonth = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: prevMonthStart, lt: monthStart }, deletedAt: null, ...branchWhere(access) }, include: { expenses: true } });
   const sum = (reps: typeof thisMonth) => ({ rev: reps.reduce((a, r) => a + r.cashCdf, 0), exp: reps.reduce((a, r) => a + r.expenses.filter((e) => e.currency === "CDF").reduce((s, e) => s + e.amount, 0), 0) });
   const tm = sum(thisMonth), pm = sum(prevMonth);
   const growth = (c: number, p: number) => (p ? ((c - p) / p) * 100 : c > 0 ? 100 : 0);
@@ -142,7 +149,7 @@ export default async function FinancePage() {
 
       <div className="grid mini-stats">
         <SummaryCard icon={<Icon name="coins" size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Cash today" compact={false}>
-          <div className="kpi-val">{compact(todayRev)}<span className="unit">CDF · all branches</span></div>
+          <div className="kpi-val">{compact(todayRev)}<span className="unit">CDF · {access.allBranches ? "all branches" : "your branch(es)"}</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="alert" size={15} />} iconBg="var(--warn-soft)" iconColor="var(--warn)" label="Expenses today" compact={false}>
           <div className="kpi-val">{compact(todayExp)}<span className="unit">CDF · recorded</span></div>

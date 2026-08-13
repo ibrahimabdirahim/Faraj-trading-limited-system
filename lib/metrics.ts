@@ -1063,9 +1063,9 @@ export type ReportStatusCounts = {
 // the raw scalar count in app/(app)/reports-daily/page.tsx) stay as they are — different
 // granularity, different call sites — this is only for report-level Missing Reports panels that
 // need a full range breakdown.
-export async function getMissingReportsSummary(from: Date, to: Date, branchId?: string): Promise<ReportStatusCounts> {
+export async function getMissingReportsSummary(from: Date, to: Date, branchId?: string, restrictToBranchIds?: string[]): Promise<ReportStatusCounts> {
   const branches = await prisma.branch.findMany({
-    where: { type: "branch", active: true, ...(branchId ? { id: branchId } : {}) },
+    where: { type: "branch", active: true, ...(branchId ? { id: branchId } : restrictToBranchIds ? { id: { in: restrictToBranchIds } } : {}) },
     orderBy: { sortOrder: "asc" },
   });
   const branchIds = branches.map((b) => b.id);

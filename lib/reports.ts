@@ -242,12 +242,13 @@ function reportingPeriodFromSubtitle(subtitle: string): string {
 // scoped to this report's own date/branch/supplier filters (all-time if no date range given).
 async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSummary> {
   const dateWhere = filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {};
+  const branchWhere = filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {};
   const reports = await prisma.dailyReport.findMany({
-    where: { status: "approved", deletedAt: null, ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },
+    where: { status: "approved", deletedAt: null, ...dateWhere, ...branchWhere },
     include: { expenses: true },
   });
   const payments = await prisma.supplierPayment.findMany({
-    where: { status: "approved", ...dateWhere, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
+    where: { status: "approved", ...dateWhere, ...branchWhere, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
   });
 
   let revenueCdf = 0, revenueUsd = 0, expCdf = 0, expUsd = 0, transactionCount = 0;
@@ -552,7 +553,7 @@ async function profitMonthlyTable(filters: ReportFilters): Promise<ReportTableBa
 // branch reports in one currency at a time — see the comment above purchaseTable.
 async function profitBranchTable(filters: ReportFilters): Promise<ReportTableBase> {
   const year = filters.from?.getFullYear();
-  let rows = await getMonthlyBranchProfitList({ branchId: filters.branchId, year });
+  let rows = await getMonthlyBranchProfitList({ branchId: filters.branchId, branchIds: filters.branchIds, year });
   if (filters.currency) rows = rows.filter((r) => r.currency === filters.currency);
   rows = [...rows].sort((a, b) => (a.year - b.year) || (a.month - b.month) || a.branchName.localeCompare(b.branchName));
 
@@ -561,7 +562,7 @@ async function profitBranchTable(filters: ReportFilters): Promise<ReportTableBas
   const totalsByCurrency: Record<string, number> = {};
   for (const r of rows) totalsByCurrency[r.currency] = (totalsByCurrency[r.currency] ?? 0) + r.amount;
   const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
-  const subtitle = `${filters.branchId ? "Profit history" : "All branches"}${year ? ` — ${year}` : ""}`;
+  const subtitle = `${filters.branchId ? "Profit history" : filters.branchIds ? "My assigned branches" : "All branches"}${year ? ` — ${year}` : ""}`;
   return {
     slug: "profit-branch", title: "Branch Profit Report", subtitle,
     generatedAt: new Date(), columns, rows: tableRows, totals: ["", "", "Total", totalsLabel, "", ""], numericCols: [3],
@@ -575,10 +576,12 @@ async function profitBranchTable(filters: ReportFilters): Promise<ReportTableBas
 // charts (BranchProfitChart/ProfitTrendChart).
 async function profitAnnualTable(filters: ReportFilters): Promise<ReportTableBase> {
   const year = filters.from?.getFullYear() ?? new Date().getFullYear();
-  const rows = await getMonthlyBranchProfitList({ branchId: filters.branchId, year });
+  const rows = await getMonthlyBranchProfitList({ branchId: filters.branchId, branchIds: filters.branchIds, year });
   const branchNames = filters.branchId
     ? [...new Set(rows.map((r) => r.branchName))]
-    : (await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { name: true } })).map((b) => b.name);
+    : filters.branchIds
+      ? (await prisma.branch.findMany({ where: { id: { in: filters.branchIds } }, orderBy: { sortOrder: "asc" }, select: { name: true } })).map((b) => b.name)
+      : (await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { name: true } })).map((b) => b.name);
 
   const byBranchMonth = new Map<string, Map<number, number>>();
   for (const r of rows) {
@@ -612,7 +615,7 @@ async function profitAnnualTable(filters: ReportFilters): Promise<ReportTableBas
 async function profitPerformanceTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { month, year, label } = resolveProfitPeriod(filters);
   const [allRows, profitRows] = await Promise.all([
-    getBranchMonthlyPerformance(month, year),
+    getBranchMonthlyPerformance(month, year, filters.branchIds),
     getMonthlyBranchProfits(month, year),
   ]);
   const rows = filters.branchId ? allRows.filter((r) => r.branchId === filters.branchId) : allRows;
@@ -672,6 +675,7 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
       ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
       ...(filters.supplierId ? { supplierId: filters.supplierId } : {}),
       ...(filters.status ? { status: filters.status } : {}),
+      ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
     },
     include: { supplier: true, createdBy: true, branch: true },
     orderBy: { date: "desc" },
@@ -767,7 +771,7 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
   const expenses = await prisma.companyExpense.findMany({
     where: {
       ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
-      ...(filters.branchId ? { branchId: filters.branchId } : {}),
+      ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
       ...(filters.currency ? { currency: filters.currency } : {}),
       ...statusWhere,
     },
@@ -1122,6 +1126,42 @@ function buildMissingReportsSection(status: ReportStatusCounts): SupplierSection
   return { title: "Missing Reports", columns, rows, totals: ["Total", "", status.missingCount, ""], numericCols: [2] };
 }
 
+// Resolves the caller's raw, client-submitted filters into their actual, effective branch
+// scope — exported so both getReportTable (below) and generateReport (app/actions.ts) compute
+// and PERSIST the exact same resolved filters. Previously each computed this independently:
+// getReportTable resolved it into a purely local variable to build the table correctly, but
+// generateReport still saved the caller's ORIGINAL (pre-resolution) filters into
+// GeneratedReport.filters — so a "My Assigned Branches" or single-branch-auto-narrowed report
+// was built correctly but persisted with branchId/branchIds still unset. getGeneratedReport's
+// later re-open branch check reads that persisted filters.branchId and finds nothing, so the
+// report the user just generated 404s the moment they try to view/export/print it. Calling
+// this once and reusing the result for both the table build AND the save closes that gap.
+export function resolveReportBranchFilters(filters: ReportFilters, access?: BranchAccess): ReportFilters {
+  if (!access || access.allBranches) return filters;
+  if (filters.branchId) {
+    if (!canAccessBranch(access, filters.branchId)) throw new ReportBranchAccessError("You are not assigned to this branch.");
+    return filters;
+  }
+  if (filters.myBranches) {
+    // "My Assigned Branches" — resolved from the caller's OWN server-derived access, never
+    // from a client-supplied id list. Table builders that understand `branchIds` (the
+    // multi-branch-shaped report types) combine exactly these; ones that don't just see no
+    // branchId filter at all, which for a restricted caller would be wrong — so this still
+    // requires at least one authorized branch to mean anything.
+    if (access.branchIds.length === 0) throw new ReportBranchAccessError("You aren't assigned to any branch yet — ask an administrator for access.");
+    return { ...filters, branchIds: access.branchIds };
+  }
+  if (access.branchIds.length === 1) {
+    // No explicit branch requested ("All Branches") but the caller only has one authorized
+    // branch — silently narrow to it instead of showing/aggregating branches they can't see.
+    return { ...filters, branchId: access.branchIds[0] };
+  }
+  // Zero or multiple authorized branches and no explicit selection — there's no single
+  // correct implicit answer, so ask rather than guess (the UI offers "My Assigned
+  // Branches" for exactly this case — see ReportToolbar.tsx).
+  throw new ReportBranchAccessError("Select one of your authorized branches, or \"My Assigned Branches\", to generate this report.");
+}
+
 // `access` is the single choke point for branch-level report authorization — every one of
 // this function's callers (the 4 export routes, the print page, generateReport) already
 // resolves the caller's session/role before calling this, so threading their BranchAccess in
@@ -1129,28 +1169,7 @@ function buildMissingReportsSection(status: ReportStatusCounts): SupplierSection
 // the check in 6 different route files. A client-supplied filters.branchId is never trusted on
 // its own — always re-checked against the server-derived access below.
 export async function getReportTable(slug: string, filters: ReportFilters = {}, access?: BranchAccess): Promise<ReportTable> {
-  if (access && !access.allBranches) {
-    if (filters.branchId) {
-      if (!canAccessBranch(access, filters.branchId)) throw new ReportBranchAccessError("You are not assigned to this branch.");
-    } else if (filters.myBranches) {
-      // "My Assigned Branches" — resolved from the caller's OWN server-derived access, never
-      // from a client-supplied id list. Table builders that understand `branchIds` (the
-      // multi-branch-shaped report types) combine exactly these; ones that don't just see no
-      // branchId filter at all, which for a restricted caller would be wrong — so this still
-      // requires at least one authorized branch to mean anything.
-      if (access.branchIds.length === 0) throw new ReportBranchAccessError("You aren't assigned to any branch yet — ask an administrator for access.");
-      filters = { ...filters, branchIds: access.branchIds };
-    } else if (access.branchIds.length === 1) {
-      // No explicit branch requested ("All Branches") but the caller only has one authorized
-      // branch — silently narrow to it instead of showing/aggregating branches they can't see.
-      filters = { ...filters, branchId: access.branchIds[0] };
-    } else {
-      // Zero or multiple authorized branches and no explicit selection — there's no single
-      // correct implicit answer, so ask rather than guess (the UI offers "My Assigned
-      // Branches" for exactly this case — see ReportToolbar.tsx).
-      throw new ReportBranchAccessError("Select one of your authorized branches, or \"My Assigned Branches\", to generate this report.");
-    }
-  }
+  filters = resolveReportBranchFilters(filters, access);
   let table: ReportTableBase;
   switch (slug) {
     case "daily": table = await dailyTable(filters); break;
@@ -1181,7 +1200,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     Promise.resolve(documentNumber(slug)),
     Promise.resolve(reportingPeriodFromSubtitle(table.subtitle)),
     getReportSummaryMetrics(summaryFilters),
-    summaryFilters.from && summaryFilters.to ? getMissingReportsSummary(summaryFilters.from, summaryFilters.to, filters.branchId) : Promise.resolve(undefined),
+    summaryFilters.from && summaryFilters.to ? getMissingReportsSummary(summaryFilters.from, summaryFilters.to, filters.branchId, filters.branchIds) : Promise.resolve(undefined),
   ]);
   // Every Daily Report export must carry a Supplier Report section — not gated behind any
   // filter, since it documents that same day's supplier activity regardless of what else the
@@ -1207,7 +1226,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     ? buildMissingReportsSection(statusCounts)
     : undefined;
   const branchPerformance = reportShowsBranchPerformance(slug) && !branchStatement && !filters.branchId && summaryFilters.from && summaryFilters.to
-    ? buildBranchPerformanceSection(await getBranchComparison(summaryFilters.from, summaryFilters.to))
+    ? buildBranchPerformanceSection(await getBranchComparison(summaryFilters.from, summaryFilters.to, filters.branchIds))
     : undefined;
 
   const full: ReportTable = { ...table, documentNo, reportingPeriod, summary: summaryWithCounts, supplierSection, branchStatement, missingReportsPanel, branchPerformance };

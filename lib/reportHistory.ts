@@ -56,17 +56,27 @@ export async function getGeneratedReport(id: string, access?: BranchAccess): Pro
   const row = await prisma.generatedReport.findFirst({ where: { id, deletedAt: null }, include: { generatedBy: true } });
   if (!row) return null;
   if (access) {
-    let branchId: string | undefined;
+    let snapshotFilters: ReportFilters;
     try {
-      branchId = (JSON.parse(row.filters) as ReportFilters).branchId;
+      snapshotFilters = JSON.parse(row.filters) as ReportFilters;
     } catch {
       // Malformed filters JSON — fail closed exactly like the malformed-snapshot case below,
       // not open.
       return null;
     }
-    // No branchId on the stored filters means this snapshot was generated as company-wide
-    // ("All Branches") — only an allBranches viewer may reopen it.
-    if (!canAccessBranch(access, branchId)) return null;
+    // A "My Assigned Branches" snapshot stores branchIds (a list), not branchId — generateReport
+    // (app/actions.ts) now persists the RESOLVED filters, so this is always populated correctly
+    // for a restricted caller's multi-branch snapshot. The current viewer must be authorized for
+    // EVERY branch the snapshot covers (their own assignment may have shrunk since it was
+    // generated), not just overlap with one of them.
+    if (snapshotFilters.branchIds && snapshotFilters.branchIds.length > 0) {
+      const authorized = access.allBranches || snapshotFilters.branchIds.every((id) => access.branchIds.includes(id));
+      if (!authorized) return null;
+    } else if (!canAccessBranch(access, snapshotFilters.branchId)) {
+      // No branchId/branchIds on the stored filters means this snapshot was generated as
+      // company-wide ("All Branches") — only an allBranches viewer may reopen it.
+      return null;
+    }
   }
   // The snapshot is a JSON.stringify'd ReportTable with no schema/version tag — if a stored
   // snapshot predates a ReportTable shape change, fail closed (treat as "not found", same as a

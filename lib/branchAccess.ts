@@ -4,6 +4,7 @@
 // restricted to only THEIR branch's reports (this file). Reuses the existing data model
 // exactly as-is (User.allBranches, the UserBranch join table) — no second branch-permission
 // system invented.
+import { cache } from "react";
 import { prisma } from "./db";
 import { ADMIN_TIER_ROLE_KEYS, type RoleKey } from "./permissionTypes";
 
@@ -12,7 +13,12 @@ export type BranchAccess = { allBranches: true } | { allBranches: false; branchI
 // Admin-tier roles and any user explicitly flagged allBranches get unrestricted access;
 // everyone else is limited to their UserBranch assignments — zero rows means zero branch
 // access (fails closed, matches "a user can have... no branch assignment" in the spec).
-export async function getBranchAccess(userId: string, roleKey: string | null | undefined): Promise<BranchAccess> {
+// Memoized per-request (React's cache(), same pattern as getCurrentUser in lib/session.ts) —
+// the layout, the page, and any server action on the same request all call this for the same
+// user/role, and without memoization every one of those re-ran the UserBranch join query from
+// scratch (the admin-tier fast path already short-circuits before any query, so this only
+// matters for restricted, non-admin-tier users — exactly the population this file exists for).
+export const getBranchAccess = cache(async (userId: string, roleKey: string | null | undefined): Promise<BranchAccess> => {
   if (roleKey && ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey)) return { allBranches: true };
   const user = await prisma.user.findUnique({
     where: { id: userId },
@@ -20,7 +26,7 @@ export async function getBranchAccess(userId: string, roleKey: string | null | u
   });
   if (user?.allBranches) return { allBranches: true };
   return { allBranches: false, branchIds: user?.branches.map((b) => b.branchId) ?? [] };
-}
+});
 
 // Prisma `where`-fragment form — {} (no-op) when unrestricted, else an `IN` filter. Spread
 // this into any branch-scoped query's `where` clause — for records with a `branchId` foreign
@@ -55,6 +61,19 @@ export async function checkBranchAccess(userId: string, roleKey: string | null |
   const access = await getBranchAccess(userId, roleKey);
   if (canAccessBranch(access, branchId)) return null;
   return { ok: false, error: "You are not assigned to this branch." };
+}
+
+// Same as checkBranchAccess, but skips the check entirely for a warehouse target — warehouses
+// are the shared central resource every branch draws from, never "another branch's data" (see
+// this file's own header comment), so they stay unrestricted for anyone with the relevant
+// module permission. This exact "only a regular branch target is checked" rule was previously
+// hand-copied at every goods-receipt/distribution/valuation/branch-notes call site that accepts
+// either kind of Branch row — centralized here so a future call site can't forget it. Takes the
+// already-fetched branch (id + type) rather than a bare id, since every call site already has
+// it in hand and re-fetching would be a wasted query.
+export async function checkRegularBranchAccess(userId: string, roleKey: string | null | undefined, branch: { id: string; type: string } | null | undefined): Promise<{ ok: false; error: string } | null> {
+  if (!branch || branch.type !== "branch") return null;
+  return checkBranchAccess(userId, roleKey, branch.id);
 }
 
 // Non-null only for a genuinely single-specific-branch user (not allBranches, not zero, not

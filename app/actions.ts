@@ -7,12 +7,12 @@ import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib
 import { setSetting } from "@/lib/settings";
 import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, canManageMonthlyProfit, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
-import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
+import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, type ConversionType } from "@/lib/metrics";
 import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
 import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
-import { checkBranchAccess, getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
+import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
 import { fmt, money, distributionNumber, companyExpenseNumber } from "@/lib/format";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
@@ -646,6 +646,9 @@ export async function getBranchDetail(branchId: string) {
 
 export async function updateBranchNotes(branchId: string, notes: string) {
   const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branch.findUniqueOrThrow({ where: { id: branchId } });
+  const branchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, existing);
+  if (branchError) return branchError;
   const branch = await prisma.branch.update({ where: { id: branchId }, data: { notes: notes.slice(0, 2000) } });
   await audit(user.id, "update", "Branch", "Notes updated", undefined, branch.name);
   revalidatePath("/");
@@ -658,6 +661,11 @@ export type ValuationInput = { branchId: string | null; periodType: string; peri
 export async function saveValuation(input: ValuationInput) {
   const user = await requirePermission("inventory", "create");
   const branch = input.branchId ? await prisma.branch.findUnique({ where: { id: input.branchId } }) : null;
+  // A null branchId means the warehouse's own valuation (see inventoryTable's `v.branchId ?? "wh"`
+  // convention in lib/reports.ts) — checkRegularBranchAccess treats that the same as an
+  // explicit warehouse-type branch: always unrestricted.
+  const branchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, branch);
+  if (branchError) return branchError;
   await prisma.inventoryValuation.create({ data: { branchId: input.branchId, periodType: input.periodType, periodEnding: new Date(input.periodEnding + "T00:00:00"), valueCdf: input.valueCdf || 0, valueUsd: input.valueUsd || 0, remarks: input.remarks || "", cashCdf: input.cashCdf ?? null, cashUsd: input.cashUsd ?? null, warehouseValue: input.warehouseValue ?? null, branchValue: input.branchValue ?? null } });
   await audit(user.id, "create", "InventoryValuation", input.periodType, undefined, branch?.name);
   revalidatePath("/branches");
@@ -735,12 +743,8 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
     prisma.branch.findUnique({ where: { id: input.branchId } }),
   ]);
   if (!supplier || !branch) return { ok: false, error: "Supplier or branch not found." };
-  // The warehouse itself stays unrestricted (shared central resource) — only a regular branch
-  // target is checked, same rule as createStockAdjustment.
-  if (branch.type === "branch") {
-    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
-    if (branchError) return branchError;
-  }
+  const branchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, branch);
+  if (branchError) return branchError;
 
   const gr = await prisma.goodsReceipt.create({
     data: {
@@ -781,10 +785,8 @@ export async function updateGoodsReceipt(input: GoodsReceiptInput & { id: string
   const existing = await prisma.goodsReceipt.findUnique({ where: { id: input.id }, include: { branch: true } });
   if (!existing) return { ok: false, error: "Goods receipt not found." };
   if (existing.locked) return { ok: false, error: "This goods receipt is approved and locked — unapprove it first to edit it." };
-  if (existing.branch.type === "branch") {
-    const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
-    if (existingBranchError) return existingBranchError;
-  }
+  const existingBranchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, existing.branch);
+  if (existingBranchError) return existingBranchError;
   const date = new Date(input.date + "T00:00:00");
 
   const [supplier, branch] = await Promise.all([
@@ -792,10 +794,8 @@ export async function updateGoodsReceipt(input: GoodsReceiptInput & { id: string
     prisma.branch.findUnique({ where: { id: input.branchId } }),
   ]);
   if (!supplier || !branch) return { ok: false, error: "Supplier or branch not found." };
-  if (branch.type === "branch") {
-    const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
-    if (newBranchError) return newBranchError;
-  }
+  const newBranchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, branch);
+  if (newBranchError) return newBranchError;
 
   const gr = await prisma.$transaction(async (tx) => {
     await tx.stockReceipt.deleteMany({ where: { goodsReceiptId: input.id } });
@@ -829,10 +829,8 @@ export async function deleteGoodsReceipt(id: string, password: string) {
   const gr = await prisma.goodsReceipt.findUnique({ where: { id }, include: { supplier: true, branch: true } });
   if (!gr) return { ok: false, error: "Goods receipt not found." };
   if (gr.locked) return { ok: false, error: "This goods receipt is approved and locked — unapprove it first to delete it." };
-  if (gr.branch.type === "branch") {
-    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, gr.branchId);
-    if (branchError) return branchError;
-  }
+  const branchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, gr.branch);
+  if (branchError) return branchError;
   await prisma.goodsReceipt.delete({ where: { id } });
   await audit(user.id, "delete", "GoodsReceipt", `${gr.supplier.name} → ${gr.branch.name}`, undefined, gr.branch.name);
   revalidateSuppliers();
@@ -850,10 +848,8 @@ export async function approveGoodsReceipt(id: string) {
   const existing = await prisma.goodsReceipt.findUnique({ where: { id }, include: { supplier: true, branch: true } });
   if (!existing) return { ok: false, error: "Goods receipt not found." };
   if (existing.status === "approved") return { ok: false, error: "This goods receipt is already approved." };
-  if (existing.branch.type === "branch") {
-    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
-    if (branchError) return branchError;
-  }
+  const branchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, existing.branch);
+  if (branchError) return branchError;
   // Compare-and-swap on status — protects against a double-submit (double-click, or two admins
   // approving the same receipt) racing the read-then-write gap above.
   const claim = await prisma.goodsReceipt.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
@@ -884,10 +880,8 @@ export async function unapproveGoodsReceipt(id: string) {
   const existing = await prisma.goodsReceipt.findUnique({ where: { id }, include: { supplier: true, branch: true } });
   if (!existing) return { ok: false, error: "Goods receipt not found." };
   if (existing.status === "pending") return { ok: false, error: "This goods receipt is already pending." };
-  if (existing.branch.type === "branch") {
-    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
-    if (branchError) return branchError;
-  }
+  const branchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, existing.branch);
+  if (branchError) return branchError;
   await prisma.goodsReceipt.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null } });
   await audit(user.id, "unapprove", "GoodsReceipt", `${existing.supplier.name} → ${existing.branch.name} unapproved`, undefined, existing.branch.name);
   revalidateSuppliers();
@@ -1690,10 +1684,18 @@ export async function generateReport(slug: string, filterState: Record<string, s
     return { ok: false as const, error: "Generating reports is restricted to Super Administrator and General Administrator." };
   }
   const usp = new URLSearchParams(Object.entries(filterState).filter(([, v]) => v));
-  const filters: ReportFilters = parseReportFilters(usp);
+  let filters: ReportFilters = parseReportFilters(usp);
   let table;
   try {
-    table = await getReportTable(slug, filters, await getBranchAccess(user.id, user.roleRef?.key));
+    // Resolved once, here, and reused for BOTH the table build and the save below — the
+    // table build must see the caller's real branch scope, and the save must persist that
+    // SAME resolved scope (not the raw, pre-resolution filters), or a later re-open of this
+    // exact snapshot (getGeneratedReport) checks a branchId/branchIds that was never actually
+    // set and incorrectly treats the report as unauthorized. See resolveReportBranchFilters's
+    // own doc comment in lib/reports.ts for the full story.
+    const access = await getBranchAccess(user.id, user.roleRef?.key);
+    filters = resolveReportBranchFilters(filters, access);
+    table = await getReportTable(slug, filters, access);
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return { ok: false as const, error: err.message };
     console.error(err);
@@ -2085,12 +2087,8 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
     prisma.product.findUnique({ where: { id: input.productId } }),
   ]);
   if (!branch || !product) return { ok: false, error: "Branch or product not found." };
-  // The warehouse itself stays unrestricted (shared central resource, not "another branch's
-  // data" — see the Inventory page's own comment) — only a regular branch target is checked.
-  if (branch.type === "branch") {
-    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
-    if (branchError) return branchError;
-  }
+  const branchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, branch);
+  if (branchError) return branchError;
   await prisma.stockMovement.create({
     data: { branchId: input.branchId, productId: input.productId, type: "adjustment", quantity: input.quantity, fromName: "Manual Adjustment", toName: branch.name, note: input.note || "", date: new Date() },
   });

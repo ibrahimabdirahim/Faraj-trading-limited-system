@@ -39,9 +39,11 @@ export default async function InventoryPage() {
   // branch-scoped module (see lib/branchAccess.ts).
   const access = await getBranchAccess(user.id, user.roleRef?.key);
 
-  const [metricsRaw, valuationsRaw, movements, recentDistributions, allBranches, allProducts, warehouses, regularBranches] = await Promise.all([
-    getBranchMetrics(),
-    prisma.inventoryValuation.findMany({ orderBy: { periodEnding: "desc" } }),
+  const [metrics, valuations, movements, recentDistributions, allBranches, allProducts, warehouses, regularBranches] = await Promise.all([
+    getBranchMetrics(access.allBranches ? undefined : access.branchIds),
+    // A null branchId is the warehouse's own valuation (see inventoryTable's `v.branchId ?? "wh"`
+    // convention in lib/reports.ts) — always visible, same as every other warehouse figure.
+    prisma.inventoryValuation.findMany({ where: access.allBranches ? {} : { OR: [{ branchId: null }, { branchId: { in: access.branchIds } }] }, orderBy: { periodEnding: "desc" } }),
     prisma.stockMovement.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, take: 12, include: { product: true, branch: true } }),
     getDistributions(access.allBranches ? {} : { branchIds: access.branchIds }),
     prisma.branch.findMany({ where: { active: true, OR: [{ type: "warehouse" }, branchIdWhere(access)] }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
@@ -49,8 +51,6 @@ export default async function InventoryPage() {
     getWarehouseBranches(),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
-  const metrics = access.allBranches ? metricsRaw : metricsRaw.filter((b) => access.branchIds.includes(b.id));
-  const valuations = access.allBranches ? valuationsRaw : valuationsRaw.filter((v) => v.branchId === null || access.branchIds.includes(v.branchId));
 
   const [warehouseStockMap, branchStockMap] = await Promise.all([
     getWarehouseStockRowsForWarehouses(warehouses.map((w) => w.id)),
