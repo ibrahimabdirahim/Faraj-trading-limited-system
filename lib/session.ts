@@ -1,6 +1,6 @@
 import "server-only";
 import { cache } from "react";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { randomBytes } from "crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
@@ -38,14 +38,20 @@ export async function createSession(userId: string, remember = true) {
   const expiresAt = new Date(Date.now() + HARD_EXPIRY * 1000);
   await prisma.session.create({ data: { token, userId, expiresAt } });
   const jar = await cookies();
+  // NODE_ENV alone is NOT a reliable signal for this — this app is also run in production mode
+  // (`next start`) directly on a LAN/local box over plain HTTP for testing, not only behind
+  // Render's TLS-terminating proxy. Marking the cookie Secure in that case makes the browser
+  // silently refuse to store it at all: the database-side login still succeeds (password check,
+  // session row, LoginAttempt record all correct), but the browser is never actually signed in,
+  // so every next request looks unauthenticated and bounces back to /login — indistinguishable
+  // from login being completely broken. x-forwarded-proto reflects the scheme the *browser*
+  // actually used (set by Render's proxy; see app/api/logout/route.ts for the same header used
+  // the same way), so this follows the real request instead of guessing from the environment.
+  const proto = (await headers()).get("x-forwarded-proto") ?? "http";
   jar.set(COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
-    // Production (Render) terminates TLS at its edge, so the app is genuinely served over
-    // HTTPS there — the cookie should never leave the client over plain HTTP. Locally (and on
-    // a LAN-only box accessed via plain http://<ip>, where NODE_ENV isn't "production"),
-    // `Secure` would make browsers refuse to store the cookie at all, so it stays off there.
-    secure: process.env.NODE_ENV === "production",
+    secure: proto === "https",
     // Omitting maxAge makes it a browser-session cookie (cleared on browser close) when "remember me" is off.
     ...(remember ? { maxAge: REMEMBER_MAX_AGE } : {}),
     path: "/",
