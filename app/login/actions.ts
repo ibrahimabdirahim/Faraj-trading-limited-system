@@ -5,8 +5,15 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/db";
 import { createSession, isDatabaseConnectionError } from "@/lib/session";
 import { requestMeta, audit } from "@/lib/audit";
+import { checkRateLimit } from "@/lib/rateLimit";
 
 const MAX_FAILED_ATTEMPTS = 10;
+// Per-account lockout (below) stops brute-forcing ONE known account, but does nothing to stop a
+// flood of attempts spread across many identifiers (real or made up) from the same source — each
+// one still costs a full user lookup + bcrypt compare against DUMMY_HASH. This bounds that
+// volume by source IP, independent of which identifier is being tried.
+const LOGIN_RATE_LIMIT = 20;
+const LOGIN_RATE_WINDOW_MS = 60_000;
 
 // A fixed, valid bcrypt hash with no corresponding real password — compared against on every
 // "no such user" path so that branch takes roughly the same time as a real bad-password check
@@ -30,6 +37,12 @@ export type LoginResult = { ok: false; error: string } | { ok: true };
 export async function login(identifier: string, password: string, remember: boolean): Promise<LoginResult> {
   identifier = identifier.trim().toLowerCase();
   if (!identifier || !password) return { ok: false, error: "Enter your username or email and password." };
+
+  const { ip } = await requestMeta();
+  const rateLimit = checkRateLimit(`login:${ip || "unknown"}`, LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW_MS);
+  if (!rateLimit.ok) {
+    return { ok: false, error: `Too many login attempts. Please wait ${rateLimit.retryAfterSeconds}s and try again.` };
+  }
 
   try {
     // Only the columns actually needed to authenticate — the full row (branch/permission

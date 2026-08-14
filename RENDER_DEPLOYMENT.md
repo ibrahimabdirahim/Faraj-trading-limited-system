@@ -45,6 +45,26 @@ DATABASE_URL="<render-postgres-external-url>" npx prisma migrate deploy --schema
 None of these should ever be committed — `.env` is gitignored, and `.env.example` documents
 the shape with placeholders only.
 
+### Database connection pool sizing
+
+The app uses one long-lived Prisma Client per running instance, whose connection pool defaults
+to `num_physical_cpus * 2 + 1` when `DATABASE_URL` doesn't say otherwise — on a small/shared
+Render instance that can be a poor fit for your actual Postgres plan's `max_connections`
+(visible on the database's own Render dashboard page). If usage grows and you start seeing
+connection-pool-timeout or "too many connections" errors (these now fail gracefully with a
+"try again" message instead of crashing, but they still mean real requests are failing), add
+explicit pool params to `DATABASE_URL`:
+
+```
+postgresql://...?connection_limit=5&pool_timeout=20
+```
+
+There's no single correct number here — it depends on your Postgres plan's `max_connections`
+and how many other things (if any) share that database — so this is a deliberate manual
+decision, not something set automatically. As a starting point: pick `connection_limit` low
+enough that it, times the number of running app instances (usually 1 here), stays comfortably
+under the database's `max_connections`.
+
 ## 4. First deploy
 
 1. Push this branch to trigger the first deploy.

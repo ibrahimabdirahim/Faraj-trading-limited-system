@@ -13,6 +13,7 @@ import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierD
 import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
 import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
+import { checkRateLimit } from "@/lib/rateLimit";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
 import { fmt, money, distributionNumber, companyExpenseNumber } from "@/lib/format";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
@@ -1682,6 +1683,13 @@ export async function generateReport(slug: string, filterState: Record<string, s
   // to generate (and permanently file into Report History) a report snapshot.
   if (!(await canAccessReportExport(slug, user.id, user.roleRef?.key))) {
     return { ok: false as const, error: "Generating reports is restricted to Super Administrator and General Administrator." };
+  }
+  // Report generation runs real, potentially-heavy queries and writes a full snapshot to the
+  // database — a generous per-user cap here is just a backstop against a runaway script/loop,
+  // not something a person clicking "Generate Report" would ever actually hit.
+  const rateLimit = checkRateLimit(`generate-report:${user.id}`, 30, 60_000);
+  if (!rateLimit.ok) {
+    return { ok: false as const, error: `Too many reports generated in a short time. Please wait ${rateLimit.retryAfterSeconds}s and try again.` };
   }
   const usp = new URLSearchParams(Object.entries(filterState).filter(([, v]) => v));
   let filters: ReportFilters = parseReportFilters(usp);

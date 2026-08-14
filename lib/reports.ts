@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getBranchMonthlyPerformance, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getBranchMonthlyPerformance, getOpeningCashBalance, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { fmt, fmtDate, money, reportNumber, companyExpenseNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
@@ -241,7 +241,13 @@ function reportingPeriodFromSubtitle(subtitle: string): string {
 // dashboard shows, independent of this report's own filters); every other figure here is
 // scoped to this report's own date/branch/supplier filters (all-time if no date range given).
 async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSummary> {
-  const dateWhere = filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {};
+  // Not every table builder resolves/sets a date range (inventoryTable and
+  // outstandingBalanceTable never touch dates at all — their Summary block previously ran this
+  // query genuinely unbounded whenever no filter was picked). Bounded here too, independent of
+  // whichever builder ran, so this can't silently become an unbounded fetch just because one
+  // particular report type doesn't have a natural date concept of its own.
+  const { from, to } = resolveUnboundedRange(filters);
+  const dateWhere = { date: { gte: from, lt: to } };
   const branchWhere = filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {};
   const reports = await prisma.dailyReport.findMany({
     where: { status: "approved", deletedAt: null, ...dateWhere, ...branchWhere },
@@ -294,6 +300,28 @@ function sum<T extends Record<string, unknown>>(list: T[], key: keyof T): number
 function rangeLabel(from: Date, to: Date): string {
   const lastDay = addDays(to, -1);
   return lastDay.getTime() === from.getTime() ? fmtDate(from) : `${fmtDate(from)} → ${fmtDate(lastDay)}`;
+}
+
+// A handful of report types (purchase/payment/goods-received/distribution/company-expense/cash,
+// plus getReportSummaryMetrics itself) previously ran genuinely unbounded — no date filter meant
+// "every matching row ever," fetched with no limit. That's fine on a young dataset; on a mature,
+// multi-year one it's a real out-of-memory/timeout risk, and for cashTable specifically a raw
+// row cap would silently corrupt its running-balance math (which needs the true full history to
+// be correct), so the fix is a bounded DEFAULT range, not a truncated fetch — exactly the same
+// "no filter still means a real, finite query" convention branchSummaryTable's own family
+// (daily/monthly/annual/custom/finance) already uses. 3 years comfortably covers "recent
+// history" for any realistic near-term dataset while staying a normal, correctly-computed query;
+// a user who genuinely needs a wider window can always pick an explicit Custom Date Range in the
+// toolbar, which is never bounded by this.
+const UNBOUNDED_REPORT_YEARS = 3;
+function resolveUnboundedRange(filters: ReportFilters): { from: Date; to: Date; defaulted: boolean } {
+  if (filters.from && filters.to) return { from: filters.from, to: filters.to, defaulted: false };
+  const to = addDays(startOfToday(), 1);
+  const from = new Date(to.getFullYear() - UNBOUNDED_REPORT_YEARS, to.getMonth(), to.getDate());
+  return { from, to, defaulted: true };
+}
+function unboundedSubtitle(prefix: string, from: Date, to: Date, defaulted: boolean): string {
+  return `${prefix} — ${defaulted ? `last ${UNBOUNDED_REPORT_YEARS} years (${rangeLabel(from, to)})` : rangeLabel(from, to)}`;
 }
 
 // Drops the CDF or USD half of any "X CDF" / "X USD" column pair when filters.currency
@@ -646,9 +674,10 @@ async function profitPerformanceTable(filters: ReportFilters): Promise<ReportTab
 // don't fit applyCurrencyFilter's column-substring convention — narrow by currency at the
 // query level instead, which is the correct shape for this kind of raw transaction ledger.
 async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
   const purchases = await prisma.supplierPurchase.findMany({
     where: {
-      ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
+      date: { gte: from, lt: to },
       ...(filters.supplierId ? { supplierId: filters.supplierId } : {}),
       ...(filters.currency ? { currency: filters.currency } : {}),
     },
@@ -664,15 +693,17 @@ async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
   for (const p of purchases) totalsByCurrency[p.currency] = (totalsByCurrency[p.currency] ?? 0) + p.totalAmount;
   const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
   return {
-    slug: "purchase", title: "Purchase Report", subtitle: `Supplier invoices — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,
+    slug: "purchase", title: "Purchase Report", subtitle: unboundedSubtitle("Supplier invoices", from, to, defaulted),
     generatedAt: new Date(), columns, rows, totals: ["Total", "", "", "", totalsLabel, "", "", "", ""], numericCols: [4],
+    resolvedFrom: from, resolvedTo: to,
   };
 }
 
 async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
   let payments = await prisma.supplierPayment.findMany({
     where: {
-      ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
+      date: { gte: from, lt: to },
       ...(filters.supplierId ? { supplierId: filters.supplierId } : {}),
       ...(filters.status ? { status: filters.status } : {}),
       ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
@@ -704,18 +735,20 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
   const totalCdf = approved.reduce((a, p) => a + p.amountCdf, 0);
   const totalConvertedCdf = approved.reduce((a, p) => a + (p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0), 0);
   return {
-    slug: "payment", title: "Payment Report", subtitle: `Supplier payments — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,
+    slug: "payment", title: "Payment Report", subtitle: unboundedSubtitle("Supplier payments", from, to, defaulted),
     generatedAt: new Date(), columns, rows,
     totals: ["Total (approved)", "", "", totalCdf, totalUsd, "", totalConvertedCdf, totalCdf + totalConvertedCdf, "", "", "", ""],
     numericCols: [3, 4, 5, 6, 7],
+    resolvedFrom: from, resolvedTo: to,
   };
 }
 
 async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
   const receipts = await prisma.stockReceipt.findMany({
     where: {
       goodsReceiptId: { not: null },
-      ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
+      date: { gte: from, lt: to },
       ...(filters.branchId ? { branchId: filters.branchId } : {}),
       ...(filters.supplierId ? { goodsReceipt: { supplierId: filters.supplierId } } : {}),
     },
@@ -729,8 +762,9 @@ async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBa
   ]);
   const totals = ["Total", "", "", "", rows.reduce((a, r) => a + (Number(r[4]) || 0), 0), "", "", ""];
   return {
-    slug: "goods-received", title: "Goods Received Report", subtitle: `Stock received from suppliers — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,
+    slug: "goods-received", title: "Goods Received Report", subtitle: unboundedSubtitle("Stock received from suppliers", from, to, defaulted),
     generatedAt: new Date(), columns, rows, totals, numericCols: [4],
+    resolvedFrom: from, resolvedTo: to,
   };
 }
 
@@ -738,12 +772,11 @@ async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBa
 // shape) — filters.branchId matches either the source warehouse or the destination branch,
 // since a Distribution Report can reasonably be viewed from either side.
 async function distributionTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
   const lines = await prisma.distributionLine.findMany({
     where: {
       ...(filters.branchId ? { OR: [{ distribution: { warehouseBranchId: filters.branchId } }, { destinationBranchId: filters.branchId }] } : {}),
-      distribution: {
-        ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
-      },
+      distribution: { date: { gte: from, lt: to } },
     },
     include: { product: true, destinationBranch: true, distribution: { include: { warehouseBranch: true, createdBy: true } } },
     orderBy: { distribution: { date: "desc" } },
@@ -756,8 +789,9 @@ async function distributionTable(filters: ReportFilters): Promise<ReportTableBas
   const totals = ["Total", "", "", "", rows.reduce((a, r) => a + (Number(r[4]) || 0), 0), rows.reduce((a, r) => a + (Number(r[5]) || 0), 0), "", ""];
   return {
     slug: "distribution", title: "Distribution Report",
-    subtitle: `Stock sent to branches — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,
+    subtitle: unboundedSubtitle("Stock sent to branches", from, to, defaulted),
     generatedAt: new Date(), columns, rows, totals, numericCols: [4, 5],
+    resolvedFrom: from, resolvedTo: to,
   };
 }
 
@@ -767,10 +801,11 @@ async function distributionTable(filters: ReportFilters): Promise<ReportTableBas
 // since CompanyExpense has a richer 5-state workflow than the toolbar's binary status filter —
 // rejected/cancelled rows are only visible under "Any".
 async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
   const statusWhere = filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {};
   const expenses = await prisma.companyExpense.findMany({
     where: {
-      ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
+      date: { gte: from, lt: to },
       ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
       ...(filters.currency ? { currency: filters.currency } : {}),
       ...statusWhere,
@@ -796,13 +831,27 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
   const totals = ["Total (approved)", "", "", "", "", "", "", totalsLabel, "", "", ""];
   return {
     slug: "company-expense", title: "Expense Management Report",
-    subtitle: `Head Office & company expenses — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,
+    subtitle: unboundedSubtitle("Head Office & company expenses", from, to, defaulted),
     generatedAt: new Date(), columns, rows, totals, numericCols: [7],
+    resolvedFrom: from, resolvedTo: to,
   };
 }
 
 async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const ledger = await getCashLedger({ from: filters.from, to: filters.to, branchId: filters.branchId, supplierId: filters.supplierId });
+  const resolved = resolveUnboundedRange(filters);
+  const { to, defaulted } = resolved;
+  let from = resolved.from;
+  if (defaulted && !filters.branchId && !filters.supplierId) {
+    // The whole-company ledger includes the Opening Cash Balance as its true starting point
+    // (see getCashLedger) — anchor "from" there instead of an arbitrary cutoff, so the running
+    // Balance CDF/USD total stays correct rather than silently excluding real history that
+    // predates the default window. A branch/supplier-scoped ledger has no such anchor
+    // (getCashLedger never includes the opening balance for those — it's a plain cumulative
+    // total for that slice, not a true running balance), so the shared default is fine there.
+    const opening = await getOpeningCashBalance();
+    if (opening) from = opening.effectiveDate;
+  }
+  const ledger = await getCashLedger({ from, to, branchId: filters.branchId, supplierId: filters.supplierId });
   const columns = ["Date", "Type", "Description", "In CDF", "Out CDF", "In USD", "Out USD", "Balance CDF", "Balance USD"];
   const rows = ledger.map((e) => [fmtDate(e.date), e.type, e.description, e.inCdf, e.outCdf, e.inUsd, e.outUsd, e.balanceCdf, e.balanceUsd]);
   const last = ledger[ledger.length - 1];
@@ -813,8 +862,9 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
     last?.balanceCdf ?? 0, last?.balanceUsd ?? 0,
   ];
   return {
-    slug: "cash", title: "Cash Report", subtitle: `Ledger of every cash movement — ${filters.from && filters.to ? rangeLabel(filters.from, filters.to) : "all time"}`,
+    slug: "cash", title: "Cash Report", subtitle: unboundedSubtitle("Ledger of every cash movement", from, to, defaulted),
     generatedAt: new Date(), columns, rows, totals, numericCols: [3, 4, 5, 6, 7, 8],
+    resolvedFrom: from, resolvedTo: to,
   };
 }
 
