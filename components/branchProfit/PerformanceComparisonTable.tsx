@@ -22,6 +22,19 @@ function profitSortValue(r: BranchMonthlyPerformanceRow): [number, number] {
   return r.monthlyProfit.currency === "USD" ? [0, r.monthlyProfit.amount] : [r.monthlyProfit.amount, 0];
 }
 
+// Total Profit = the branch's submitted Monthly Profit plus its Opening Balance, matched by
+// currency (a CDF profit entry adds Opening Balance CDF; a USD entry adds Opening Balance USD —
+// never mixed, same rule as everywhere else money is handled in this app). Null whenever no
+// Monthly Profit has been submitted for this branch/period — there's nothing to add the opening
+// balance to, so this deliberately doesn't fall back to showing the opening balance alone as if
+// it were profit.
+function totalProfit(r: BranchMonthlyPerformanceRow): { amount: number; currency: "CDF" | "USD" } | null {
+  if (!r.monthlyProfit) return null;
+  const currency = r.monthlyProfit.currency as "CDF" | "USD";
+  const opening = currency === "USD" ? r.openingBalanceUsd : r.openingBalanceCdf;
+  return { amount: r.monthlyProfit.amount + opening, currency };
+}
+
 const SORTERS: Record<SortKey, (a: BranchMonthlyPerformanceRow, b: BranchMonthlyPerformanceRow) => number> = {
   cash: (a, b) => (b.cashCdf - a.cashCdf) || (b.cashUsd - a.cashUsd),
   profit: (a, b) => (profitSortValue(b)[0] - profitSortValue(a)[0]) || (profitSortValue(b)[1] - profitSortValue(a)[1]),
@@ -81,8 +94,11 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
   }, [initialRows]);
 
   const ranked = [...rows].sort(SORTERS[sortBy]);
-  const exportColumns = ["#", "Branch", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Received", "Distributed", "Monthly Profit", "Performance Score", "Trend %"];
-  const exportRows = ranked.map((r, i) => [i + 1, r.branchName, r.cashCdf, r.cashUsd, r.expenseCdf, r.expenseUsd, r.productsReceivedQty, r.productsDistributedQty, r.monthlyProfit ? money(r.monthlyProfit.amount, r.monthlyProfit.currency as "CDF" | "USD") : "—", r.performanceScore, r.trendPct.toFixed(1)]);
+  const exportColumns = ["#", "Branch", "Opening Balance CDF", "Opening Balance USD", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Closing Balance CDF", "Closing Balance USD", "Received", "Distributed", "Monthly Profit", "Total Profit (Monthly Profit + Opening Balance)", "Performance Score", "Trend %"];
+  const exportRows = ranked.map((r, i) => {
+    const total = totalProfit(r);
+    return [i + 1, r.branchName, r.openingBalanceCdf, r.openingBalanceUsd, r.cashCdf, r.cashUsd, r.expenseCdf, r.expenseUsd, r.openingBalanceCdf + r.cashCdf - r.expenseCdf, r.openingBalanceUsd + r.cashUsd - r.expenseUsd, r.productsReceivedQty, r.productsDistributedQty, r.monthlyProfit ? money(r.monthlyProfit.amount, r.monthlyProfit.currency as "CDF" | "USD") : "—", total ? money(total.amount, total.currency) : "—", r.performanceScore, r.trendPct.toFixed(1)];
+  });
 
   return (
     <div className="card" style={{ padding: 12, opacity: loading ? 0.6 : 1, transition: "opacity .15s" }}>
@@ -106,13 +122,15 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
         <table className="dash-table">
           <thead>
             <tr>
-              <th>#</th><th>Branch</th><th>Cash CDF</th><th>Cash USD</th><th>Expenses</th>
-              <th>Received</th><th>Distributed</th><th>Monthly Profit</th><th>Perf.</th><th>Trend</th>
+              <th>#</th><th>Branch</th><th>Opening CDF</th><th>Opening USD</th><th>Cash CDF</th><th>Cash USD</th><th>Expenses</th>
+              <th>Closing CDF</th><th>Closing USD</th>
+              <th>Received</th><th>Distributed</th><th>Monthly Profit</th><th>Total Profit</th><th>Perf.</th><th>Trend</th>
             </tr>
           </thead>
           <tbody>
             {ranked.map((r, i) => {
               const trendUp = r.trendPct >= 0;
+              const total = totalProfit(r);
               return (
                 <tr key={r.branchId}>
                   <td className="num">{i + 1}</td>
@@ -122,12 +140,24 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
                       {r.branchName}
                     </span>
                   </td>
+                  <td className="num">{fmt(r.openingBalanceCdf)}</td>
+                  <td className="num">${fmt(r.openingBalanceUsd)}</td>
                   <td className="num">{fmt(r.cashCdf)}</td>
                   <td className="num">${fmt(r.cashUsd)}</td>
                   <td className="num">{fmt(r.expenseCdf)} CDF{r.expenseUsd > 0 ? ` · $${fmt(r.expenseUsd)}` : ""}</td>
+                  <td className="num"><b>{fmt(r.openingBalanceCdf + r.cashCdf - r.expenseCdf)}</b></td>
+                  <td className="num"><b>${fmt(r.openingBalanceUsd + r.cashUsd - r.expenseUsd)}</b></td>
                   <td className="num">{r.productsReceivedQty ? fmt(r.productsReceivedQty) : "—"}</td>
                   <td className="num">{r.productsDistributedQty ? fmt(r.productsDistributedQty) : "—"}</td>
-                  <td className="num">{r.monthlyProfit ? money(r.monthlyProfit.amount, r.monthlyProfit.currency as "CDF" | "USD") : "—"}</td>
+                  <td className="num">
+                    {r.monthlyProfit ? (
+                      <div style={{ lineHeight: 1.5 }}>
+                        <div className="t-sub" style={{ fontSize: 10.5 }}>Opening: {money(r.monthlyProfit.currency === "USD" ? r.openingBalanceUsd : r.openingBalanceCdf, r.monthlyProfit.currency as "CDF" | "USD")}</div>
+                        <div>Submitted: <b>{money(r.monthlyProfit.amount, r.monthlyProfit.currency as "CDF" | "USD")}</b></div>
+                      </div>
+                    ) : "—"}
+                  </td>
+                  <td className="num">{total ? <b>{money(total.amount, total.currency)}</b> : "—"}</td>
                   <td className="num"><b style={{ color: scoreColor(r.performanceScore) }}>{r.performanceScore}</b></td>
                   <td className="num" style={{ color: trendUp ? "var(--good)" : "var(--crit)" }}>
                     {trendUp ? "▲" : "▼"} {Math.abs(r.trendPct).toFixed(0)}%
@@ -149,6 +179,9 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
             {c.label}
           </button>
         ))}
+      </div>
+      <div style={{ marginTop: 8, fontSize: 10.5, color: "var(--muted)" }}>
+        Opening Balance is each branch&apos;s carried-forward position as of the 1st of {MONTH_NAMES[month - 1]} {year} — not this month&apos;s activity. Set per branch via &quot;Branch Opening Balances&quot; above. Closing Balance = Opening + Cash Collected − Expenses for the selected month. Total Profit = the submitted Monthly Profit + Opening Balance (same currency) — blank until a Monthly Profit has been recorded for that branch/period.
       </div>
       {ranked.some((r) => r.performanceScore > 0) && (
         <div style={{ marginTop: 8, fontSize: 10.5, color: "var(--muted)" }}>
