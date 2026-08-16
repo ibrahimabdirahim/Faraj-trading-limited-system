@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getBranchMonthlyPerformance, getOpeningCashBalance, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getBranchMonthlyPerformance, getOpeningCashBalance, branchRunningBalanceBefore, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { fmt, fmtDate, money, reportNumber, companyExpenseNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
@@ -991,29 +991,6 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     totals: ["Total", "", "", "", totalPaidCdf, totalPaidUsd, totalConvertedCdf, totalOutstandingCdf, totalOutstandingUsd, "", "", "", ""],
     numericCols: [4, 5, 6, 7, 8],
   };
-}
-
-// A branch's running cash balance strictly BEFORE the given date — the "Opening Balance" a
-// single day's statement carries forward. This is a NEW, separate metric from
-// getAvailableCash (which is a single company-wide figure, never per-branch): it sums every
-// APPROVED day's cash collected for this one branch, minus that day's expenses, across all
-// history before `asOf`. Only approved money counts, matching the "confirmed money" convention
-// used everywhere else in this file (getReportSummaryMetrics, getAvailableCash, etc.).
-// Supplier Payments are deliberately NOT subtracted here even when tagged with this branchId —
-// a payment's branchId records which branch's supplier relationship it relates to, but the cash
-// itself is always disbursed from Head Office's central Available Cash (getAvailableCash already
-// deducts every approved SupplierPayment company-wide, via getSupplierPaymentsTotal), never from
-// a branch's own collected cash. Branches never pay suppliers — see buildBranchStatement's
-// cashSummary for the same "shown for context, excluded from this branch's own total" treatment
-// already used for Currency Conversions.
-async function branchRunningBalanceBefore(branchId: string, asOf: Date): Promise<{ cdf: number; usd: number }> {
-  const reports = await prisma.dailyReport.findMany({ where: { branchId, status: "approved", deletedAt: null, date: { lt: asOf } }, include: { expenses: true } });
-  let cdf = 0, usd = 0;
-  for (const r of reports) {
-    cdf += r.cashCdf; usd += r.cashUsd;
-    for (const e of r.expenses) { if (e.currency === "USD") usd -= e.amount; else cdf -= e.amount; }
-  }
-  return { cdf, usd };
 }
 
 // Builds the single-branch "Daily Operations Report" (see BranchStatement) for exactly one

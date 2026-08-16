@@ -122,18 +122,31 @@ export default function ProfitEntryForm({ branches, row, trigger }: { branches: 
               {editing && <p className="t-sub" style={{ marginTop: 6 }}>Branch/month/year can&apos;t be changed on an existing entry — delete and re-record it instead.</p>}
 
               <div style={{ marginTop: 12, padding: "10px 12px", background: "var(--surface-2)", borderRadius: 10 }}>
-                <div className="field-label" style={{ marginBottom: 6 }}>Operational Summary — {MONTH_NAMES[f.month - 1]} {f.year} (calculated automatically, read-only)</div>
+                <div className="field-label" style={{ marginBottom: 2 }}>Branch: <b>{branches.find((b) => b.id === f.branchId)?.name ?? "—"}</b></div>
+                <div className="field-label" style={{ marginBottom: 6 }}>Month: <b>{MONTH_NAMES[f.month - 1]} {f.year}</b> (calculated automatically, read-only)</div>
                 {perfLoading ? (
                   <div className="t-sub">Loading…</div>
                 ) : perf ? (
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 16px", fontSize: 12.5 }}>
-                    <div>Cash Collected: <b>{fmt(perf.cashCdf)} CDF</b> · <b>${fmt(perf.cashUsd)}</b></div>
-                    <div>Branch Expenses: <b>{fmt(perf.expenseCdf)} CDF</b> · <b>${fmt(perf.expenseUsd)}</b></div>
-                    <div>Products Received: <b>{fmt(perf.productsReceivedQty)}</b></div>
-                    <div>Products Distributed: <b>{fmt(perf.productsDistributedQty)}</b></div>
-                    <div>Daily Reports Submitted: <b>{perf.reportsSubmitted} / {perf.expectedReports}</b></div>
-                    <div>Report Completion: <b>{perf.completionPct}%</b></div>
-                  </div>
+                  <>
+                    <div style={{ paddingBottom: 6, marginBottom: 6, borderBottom: "1px solid var(--border)" }}>
+                      <div className="t-sub" style={{ marginBottom: 2 }}>Opening Balance</div>
+                      <div style={{ fontSize: 12.5 }}>CDF: <b>{fmt(perf.openingBalanceCdf)}</b> &nbsp; USD: <b>${fmt(perf.openingBalanceUsd)}</b></div>
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 16px", fontSize: 12.5 }}>
+                      <div>Cash Collected: <b>{fmt(perf.cashCdf)} CDF</b> · <b>${fmt(perf.cashUsd)}</b></div>
+                      <div>Branch Expenses: <b>{fmt(perf.expenseCdf)} CDF</b> · <b>${fmt(perf.expenseUsd)}</b></div>
+                      <div>Products Received: <b>{fmt(perf.productsReceivedQty)}</b></div>
+                      <div>Products Distributed: <b>{fmt(perf.productsDistributedQty)}</b></div>
+                      <div>Daily Reports Submitted: <b>{perf.reportsSubmitted} / {perf.expectedReports}</b></div>
+                      <div>Report Completion: <b>{perf.completionPct}%</b></div>
+                    </div>
+                    <div style={{ paddingTop: 6, marginTop: 6, borderTop: "1px solid var(--border)" }}>
+                      <div className="t-sub" style={{ marginBottom: 2 }}>Closing Balance — {MONTH_NAMES[f.month - 1]} {f.year}</div>
+                      <div style={{ fontSize: 12.5 }}>
+                        CDF: <b>{fmt(perf.openingBalanceCdf + perf.cashCdf - perf.expenseCdf)}</b> &nbsp; USD: <b>${fmt(perf.openingBalanceUsd + perf.cashUsd - perf.expenseUsd)}</b>
+                      </div>
+                    </div>
+                  </>
                 ) : (
                   <div className="t-sub">No operational data yet for this branch/period.</div>
                 )}

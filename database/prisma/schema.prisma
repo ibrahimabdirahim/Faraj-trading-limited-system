@@ -65,6 +65,8 @@ model User {
   companyExpensesCancelled    CompanyExpense[]      @relation("CompanyExpenseCancelledBy")
   monthlyProfitsCreated       MonthlyBranchProfit[] @relation("MonthlyProfitCreatedBy")
   monthlyProfitsUpdated       MonthlyBranchProfit[] @relation("MonthlyProfitUpdatedBy")
+  branchOpeningBalancesCreated BranchOpeningBalance[] @relation("BranchOpeningBalanceCreatedBy")
+  branchOpeningBalancesUpdated BranchOpeningBalance[] @relation("BranchOpeningBalanceUpdatedBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -159,6 +161,7 @@ model Branch {
   distributionLines DistributionLine[]    @relation("DistributionLineToBranch")
   companyExpenses   CompanyExpense[]
   monthlyProfits    MonthlyBranchProfit[]
+  openingBalance    BranchOpeningBalance?
 }
 
 model Category {
@@ -597,6 +600,36 @@ model MonthlyBranchProfit {
   // key (mirrors DailyReport's branchId_date) to reject duplicates with a friendly message.
   @@unique([branchId, month, year])
   @@index([year, month])
+}
+
+// A branch's own starting cash position — the per-branch counterpart to the company-wide
+// OpeningCashBalance above, for the same reason: this system's Daily Report history for a
+// branch does not necessarily start from zero. A branch may have been operating (and
+// accumulating real cash) before it was ever entered into Faraj OS, so its true opening
+// position for any given month can't be derived purely by summing whatever Daily Reports
+// happen to exist before that month — it has to be a real, admin-entered starting figure,
+// same as the company one. `effectiveDate` is the date this figure is valid FROM; branch
+// opening balance for a given month = this amount + every approved Daily Report's net cash
+// dated on/after effectiveDate and before that month (see branchRunningBalanceBefore in
+// lib/metrics.ts) — Daily Reports dated before effectiveDate are assumed to already be baked
+// into this figure and are not summed again, exactly mirroring how getCashLedger treats the
+// company-wide OpeningCashBalance. One row per branch (branchId is unique) — unlike
+// OpeningCashBalance there is no single company-wide row to guard against; every active
+// branch gets its own.
+model BranchOpeningBalance {
+  id            String   @id @default(cuid())
+  branchId      String   @unique
+  branch        Branch   @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  amountCdf     Float    @default(0)
+  amountUsd     Float    @default(0)
+  effectiveDate DateTime
+  notes         String   @default("")
+  createdById   String?
+  createdBy     User?    @relation("BranchOpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById   String?
+  updatedBy     User?    @relation("BranchOpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 }
 
 // The financial/invoice side of buying from a supplier — increases outstanding balance.

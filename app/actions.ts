@@ -2559,6 +2559,53 @@ export async function deleteMonthlyBranchProfit(id: string, password: string) {
   return { ok: true };
 }
 
+// ============================================================================
+// BRANCH OPENING BALANCE — a branch's own starting cash position, the per-branch counterpart
+// to OpeningCashBalance above. Gated the same as every other Monthly Branch Profit action
+// (Super/General Administrator only, on top of the normal permission check) since it lives on
+// the same restricted Branch Performance page and feeds the same Opening Balance display —
+// see getBranchOpeningPosition in lib/metrics.ts for how it's used.
+// ============================================================================
+
+export type BranchOpeningBalanceInput = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string; notes: string };
+
+function branchOpeningBalanceSnapshot(row: { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string }) {
+  return { branchId: row.branchId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: row.effectiveDate.toISOString().slice(0, 10), notes: row.notes };
+}
+
+// One row per branch (branchId is unique on the model) — upsert rather than separate
+// create/update actions, so the UI doesn't need to know in advance whether a branch already
+// has an opening balance recorded. Amounts may legitimately be negative, same reasoning as
+// validateOpeningBalanceAmounts above (a branch can start with a liability, not just cash).
+export async function setBranchOpeningBalance(input: BranchOpeningBalanceInput) {
+  const user = await requirePermission("monthly-branch-profit", "edit");
+  if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false, error: "Only Super Administrator and General Administrator can set a branch's opening balance." };
+  if (!input.branchId) return { ok: false, error: "Branch is required." };
+  const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
+  if (!branch) return { ok: false, error: "Branch not found." };
+  const amountCdf = Number(input.amountCdf) || 0;
+  const amountUsd = Number(input.amountUsd) || 0;
+  if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid amounts." };
+  if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
+  const effectiveDate = new Date(input.effectiveDate + "T00:00:00");
+  const notes = input.notes || "";
+
+  const existing = await prisma.branchOpeningBalance.findUnique({ where: { branchId: input.branchId } });
+  const row = await prisma.branchOpeningBalance.upsert({
+    where: { branchId: input.branchId },
+    create: { branchId: input.branchId, amountCdf, amountUsd, effectiveDate, notes, createdById: user.id },
+    update: { amountCdf, amountUsd, effectiveDate, notes, updatedById: user.id },
+  });
+  await auditChange(
+    user.id, existing ? "update" : "create", "BranchOpeningBalance",
+    `${branch.name}: ${amountCdf} CDF / $${amountUsd} · effective ${input.effectiveDate}`,
+    existing ? branchOpeningBalanceSnapshot(existing) : null,
+    branchOpeningBalanceSnapshot({ branchId: input.branchId, amountCdf, amountUsd, effectiveDate, notes }),
+  );
+  revalidateMonthlyProfit();
+  return { ok: true, id: row.id };
+}
+
 // ---- Audit Log ----
 export type AuditLogFilters = { search?: string; userId?: string; action?: string; entity?: string; from?: string; to?: string };
 export type AuditLogRow = {

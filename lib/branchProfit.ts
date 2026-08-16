@@ -116,6 +116,38 @@ export async function getBranchProfitTrend(monthsBack = 12, branchIds?: string[]
   return { periods, series };
 }
 
+export type BranchOpeningBalanceRow = {
+  id: string | null; branchId: string; branchName: string; branchColor: string;
+  amountCdf: number; amountUsd: number; effectiveDate: Date | null; notes: string;
+  createdByName: string | null; createdAt: Date | null;
+  updatedByName: string | null; updatedAt: Date | null;
+};
+
+// One row per active branch — every branch appears even if an admin hasn't set its opening
+// balance yet (amountCdf/Usd default to 0, effectiveDate null), the same left-join-shaped
+// convention as getMonthlyBranchProfits above. Purely a read of what an admin entered — see
+// getBranchOpeningPosition in lib/metrics.ts for how this feeds into a specific month's
+// Opening Balance figure on the Branch Performance page.
+export const getBranchOpeningBalances = cache(async (branchIds?: string[]): Promise<BranchOpeningBalanceRow[]> => {
+  const [branches, rows] = await Promise.all([
+    prisma.branch.findMany({ where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, color: true } }),
+    prisma.branchOpeningBalance.findMany({
+      where: branchIds ? { branchId: { in: branchIds } } : {},
+      include: { createdBy: true, updatedBy: true },
+    }),
+  ]);
+  const byBranch = new Map(rows.map((r) => [r.branchId, r]));
+  return branches.map((b) => {
+    const r = byBranch.get(b.id);
+    return {
+      id: r?.id ?? null, branchId: b.id, branchName: b.name, branchColor: b.color,
+      amountCdf: r?.amountCdf ?? 0, amountUsd: r?.amountUsd ?? 0, effectiveDate: r?.effectiveDate ?? null, notes: r?.notes ?? "",
+      createdByName: r?.createdBy?.name ?? null, createdAt: r?.createdAt ?? null,
+      updatedByName: r?.updatedBy?.name ?? null, updatedAt: r?.updatedAt ?? null,
+    };
+  });
+});
+
 export type MonthlyProfitKpis = {
   totalCdf: number; totalUsd: number;
   highestBranch: { branchName: string; amount: number; currency: string } | null;

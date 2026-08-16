@@ -1,6 +1,6 @@
 import { checkPageAccess, hasPermission, canManageMonthlyProfit } from "@/lib/permissions";
 import { prisma } from "@/lib/db";
-import { getMonthlyBranchProfitList } from "@/lib/branchProfit";
+import { getMonthlyBranchProfitList, getBranchOpeningBalances } from "@/lib/branchProfit";
 import { getBranchMonthlyPerformance } from "@/lib/metrics";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -8,6 +8,7 @@ import PageHeader from "@/components/shared/PageHeader";
 import ProfitEntryForm from "@/components/branchProfit/ProfitEntryForm";
 import ProfitTable from "@/components/branchProfit/ProfitTable";
 import PerformanceComparisonTable from "@/components/branchProfit/PerformanceComparisonTable";
+import BranchOpeningBalanceForm from "@/components/branchProfit/BranchOpeningBalanceForm";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +29,7 @@ export default async function MonthlyBranchProfitPage() {
   // reach this page today. Threaded through anyway for defense-in-depth/consistency with every
   // other branch-scoped page, in case that hard rule is ever relaxed later.
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [canCreate, canEdit, canDelete, canExport, branches, rows, performanceRows] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canExport, branches, rows, performanceRows, openingBalances] = await Promise.all([
     hasPermission(user.id, "monthly-branch-profit", "create"),
     hasPermission(user.id, "monthly-branch-profit", "edit"),
     hasPermission(user.id, "monthly-branch-profit", "delete"),
@@ -36,6 +37,7 @@ export default async function MonthlyBranchProfitPage() {
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     getMonthlyBranchProfitList(access.allBranches ? {} : { branchIds: access.branchIds }),
     getBranchMonthlyPerformance(now.getMonth() + 1, now.getFullYear(), access.allBranches ? undefined : access.branchIds),
+    getBranchOpeningBalances(access.allBranches ? undefined : access.branchIds),
   ]);
 
   return (
@@ -43,7 +45,10 @@ export default async function MonthlyBranchProfitPage() {
       <PageHeader
         title="Monthly Branch Performance"
         subtitle="The official month-end profit each branch reports to Head Office, alongside its real operational activity"
-        actions={canCreate && <ProfitEntryForm branches={branches} />}
+        actions={<>
+          {canEdit && <BranchOpeningBalanceForm branches={branches} existing={openingBalances} />}
+          {canCreate && <ProfitEntryForm branches={branches} />}
+        </>}
       />
 
       <div style={{ marginBottom: 16 }}>

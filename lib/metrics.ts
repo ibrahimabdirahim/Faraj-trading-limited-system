@@ -341,6 +341,7 @@ export const getBranchComparison = cache(async (from: Date, to: Date, restrictTo
 
 export type BranchMonthlyPerformanceRow = {
   branchId: string; branchName: string; branchColor: string;
+  openingBalanceCdf: number; openingBalanceUsd: number;
   cashCdf: number; cashUsd: number;
   expenseCdf: number; expenseUsd: number;
   productsReceivedQty: number; productsDistributedQty: number;
@@ -355,9 +356,12 @@ export type BranchMonthlyPerformanceRow = {
 // new queries: getBranchComparison(monthStart, monthEnd) already returns revenueCdf/Usd,
 // expenseCdf/Usd, productsReceivedQty, reportsSubmitted, performanceScore, trendPct, AND
 // monthlyProfit (that last field only populates for a whole-calendar-month range — see
-// asWholeMonth above — which this call always is). The only genuinely new piece merged in here
-// is productsDistributedQty, from the same getDistributionVsReceivedByBranch already used by the
-// Dashboard's Distributed-vs-Received chart. Profit itself is never computed — only read back
+// asWholeMonth above — which this call always is). productsDistributedQty comes from the same
+// getDistributionVsReceivedByBranch already used by the Dashboard's Distributed-vs-Received
+// chart. openingBalanceCdf/Usd is each branch's getBranchOpeningPosition(monthStart) — the
+// admin-entered BranchOpeningBalance (if any) plus approved report activity since it, or the
+// pure derived-from-history figure otherwise; deliberately NOT getAvailableCash (company-wide,
+// current) or the running total as of "now". Profit itself is never computed — only read back
 // from what an Administrator already entered.
 // `branchIds`, when given, narrows to just those branches — see lib/branchAccess.ts. The
 // distribution-vs-received lookup below stays a full fetch (a Map keyed by branchId, only
@@ -375,9 +379,12 @@ export async function getBranchMonthlyPerformance(month: number, year: number, b
   // getDistributionVsReceivedByBranch filters out branches with zero distribution activity that
   // month — a missing map entry here correctly means 0 distributed, not a query gap.
   const distributedByBranch = new Map(distributionRows.map((r) => [r.branchId, r.distributedQty]));
+  const openingBalances = await Promise.all(comparisonRows.map((r) => getBranchOpeningPosition(r.id, from)));
+  const openingByBranch = new Map(comparisonRows.map((r, i) => [r.id, openingBalances[i]]));
 
   return comparisonRows.map((r) => ({
     branchId: r.id, branchName: r.name, branchColor: r.color,
+    openingBalanceCdf: openingByBranch.get(r.id)?.cdf ?? 0, openingBalanceUsd: openingByBranch.get(r.id)?.usd ?? 0,
     cashCdf: r.revenueCdf, cashUsd: r.revenueUsd,
     expenseCdf: r.expenseCdf, expenseUsd: r.expenseUsd,
     productsReceivedQty: r.productsReceivedQty, productsDistributedQty: distributedByBranch.get(r.id) ?? 0,
@@ -970,6 +977,52 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
     cdf: openingCdf + overallCash.cashCdf - allTimeExpenses.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf,
     usd: openingUsd + overallCash.cashUsd - allTimeExpenses.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd,
   };
+}
+
+async function branchNetApprovedCash(branchId: string, dateWhere: { gte?: Date; lt: Date }): Promise<{ cdf: number; usd: number }> {
+  const reports = await prisma.dailyReport.findMany({ where: { branchId, status: "approved", deletedAt: null, date: dateWhere }, include: { expenses: true } });
+  let cdf = 0, usd = 0;
+  for (const r of reports) {
+    cdf += r.cashCdf; usd += r.cashUsd;
+    for (const e of r.expenses) { if (e.currency === "USD") usd -= e.amount; else cdf -= e.amount; }
+  }
+  return { cdf, usd };
+}
+
+// A branch's running cash balance strictly BEFORE the given date, derived purely from Daily
+// Report history — the "Opening Balance" a single day's statement carries forward. This is a
+// NEW, separate metric from getAvailableCash (which is a single company-wide figure, never
+// per-branch): it sums every APPROVED day's cash collected for this one branch, minus that day's
+// expenses, across all history before `asOf`. Only approved money counts, matching the
+// "confirmed money" convention used everywhere else in this file. Supplier Payments are
+// deliberately NOT subtracted here even when tagged with this branchId — a payment's branchId
+// records which branch's supplier relationship it relates to, but the cash itself is always
+// disbursed from Head Office's central Available Cash (getAvailableCash already deducts every
+// approved SupplierPayment company-wide, via getSupplierPaymentsTotal), never from a branch's own
+// collected cash. Branches never pay suppliers. lib/reports.ts's buildBranchStatement (one
+// calendar day) calls this directly and is unaffected by BranchOpeningBalance below — the daily
+// branch statement's own opening figure is deliberately left exactly as it always was.
+export async function branchRunningBalanceBefore(branchId: string, asOf: Date): Promise<{ cdf: number; usd: number }> {
+  return branchNetApprovedCash(branchId, { lt: asOf });
+}
+
+// The per-branch counterpart to getOpeningCashBalance, layered the same way getCashLedger
+// layers the company-wide OpeningCashBalance on top of report history: this system's Daily
+// Report data for a branch doesn't necessarily start from zero — a branch may have been
+// operating, and accumulating real cash, before it was ever entered into Faraj OS. If an admin
+// has recorded a BranchOpeningBalance (see schema) that takes effect on/before `asOf`, that
+// figure plus every approved Daily Report's net cash from its effectiveDate up to `asOf` IS the
+// branch's opening position for that date — reports dated before effectiveDate are assumed
+// already baked into the entered figure and are not summed again. Without a recorded
+// BranchOpeningBalance (or one whose effectiveDate hasn't arrived yet as of `asOf`), this falls
+// back to branchRunningBalanceBefore's pure derived-from-history figure. Used only by
+// getBranchMonthlyPerformance below (the Branch Performance page) — every other existing caller
+// of branchRunningBalanceBefore is untouched.
+export async function getBranchOpeningPosition(branchId: string, asOf: Date): Promise<{ cdf: number; usd: number }> {
+  const manual = await prisma.branchOpeningBalance.findUnique({ where: { branchId } });
+  if (!manual || manual.effectiveDate > asOf) return branchRunningBalanceBefore(branchId, asOf);
+  const since = await branchNetApprovedCash(branchId, { gte: manual.effectiveDate, lt: asOf });
+  return { cdf: manual.amountCdf + since.cdf, usd: manual.amountUsd + since.usd };
 }
 // ============================================================================
 // END CASH CALCULATION SERVICE
