@@ -18,7 +18,7 @@ export default async function DailyReportsPage() {
     prisma.dailyReport.findMany({
       where: { deletedAt: null, ...branchWhere(access) },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
-      include: { branch: true, expenses: true, createdBy: true },
+      include: { branch: true, expenses: true, createdBy: true, receipts: { include: { product: true } } },
       take: 300,
     }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
@@ -49,6 +49,7 @@ export default async function DailyReportsPage() {
       createdByName: r.createdBy?.name ?? "—",
       note: r.note,
       expenses: r.expenses.map((e) => ({ id: e.id, description: e.description, amount: e.amount, currency: e.currency })),
+      receipts: r.receipts.map((rc) => ({ id: rc.id, productName: rc.product.name, unit: rc.product.unit, quantity: rc.quantity, supplier: rc.supplier, note: rc.note })),
     };
   });
 

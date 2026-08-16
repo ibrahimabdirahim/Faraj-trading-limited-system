@@ -38,6 +38,7 @@ export type DailyReportRow = {
   createdByName: string;
   note: string;
   expenses: { id: string; description: string; amount: number; currency: string }[];
+  receipts: { id: string; productName: string; unit: string; quantity: number; supplier: string; note: string }[];
 };
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "", branchId: "all", status: "all" };
@@ -192,7 +193,7 @@ export default function DailyReportsTable({
                     <td className="t-sub">{r.createdByName}</td>
                     <td>
                       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end", alignItems: "center" }}>
-                        {r.status === "pending" && canApprove && <ApproveButton id={r.id} name={r.branchName} />}
+                        {r.status === "pending" && canApprove && <ApproveButton id={r.id} name={r.branchName} receipts={r.receipts} />}
                         <ReportRowActions row={r} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
                       </div>
                     </td>

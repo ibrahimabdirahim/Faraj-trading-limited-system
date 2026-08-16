@@ -355,11 +355,24 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
             <>
               <div style={{ fontWeight: 640, fontSize: 15, marginBottom: 14 }}>Review — {date}</div>
               <div className="review-block">
-                <div className="review-line"><span className="rl">Products received (manual)</span><span className="rv">{hasStock ? `${receipts.filter((r) => r.productId && r.quantity).length} item(s)` : "None"}</span></div>
                 <div className="review-line"><span className="rl">Cash — CDF</span><span className="rv num">{fmt(parseNum(cashCdf))} FC</span></div>
                 <div className="review-line"><span className="rl">Cash — USD</span><span className="rv num">${fmt(parseNum(cashUsd))}</span></div>
                 <div className="review-line"><span className="rl">Expenses</span><span className="rv num">{fmt(expTotalCdf)} FC{expTotalUsd ? ` + $${fmt(expTotalUsd)}` : ""} · {expenses.filter((e) => e.description && e.amount).length} item(s)</span></div>
               </div>
+              {hasStock && receipts.filter((r) => r.productId && r.quantity).length > 0 && (
+                <div style={{ marginTop: 14 }}>
+                  <label className="field-label">Products received (manual)</label>
+                  {receipts.filter((r) => r.productId && r.quantity).map((r, i) => {
+                    const product = products.find((p) => p.id === r.productId);
+                    return (
+                      <div key={i} className="review-line">
+                        <span className="rl">{product?.name ?? "—"}{r.supplier ? ` — ${r.supplier}` : ""}</span>
+                        <span className="rv num">{r.quantity} {product?.unit ?? ""}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
               <div className="review-total"><span>Net cash</span><span className="num">{fmt(parseNum(cashCdf) - expTotalCdf)} FC + ${fmt(parseNum(cashUsd) - expTotalUsd)}</span></div>
               <div className="notice" style={{ background: "var(--good-soft)", borderColor: "color-mix(in srgb,var(--good) 30%,transparent)", margin: 0 }}>
                 <Icon name="checkCircle" className="ico" size={18} /><div>On submit this report is saved as <b>pending</b>. Approve it from Daily Reports to lock it.</div></div>

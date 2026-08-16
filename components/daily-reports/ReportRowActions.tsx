@@ -127,6 +127,17 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
                 <div className="review-line"><span className="rl">Status</span><span className="rv">{row.status === "approved" ? "Approved · Locked" : "Pending review"}</span></div>
                 <div className="review-line"><span className="rl">Created by</span><span className="rv">{row.createdByName}</span></div>
               </div>
+              {row.receipts.length > 0 && (
+                <div style={{ marginTop: 14 }}>
+                  <label className="field-label">Products received</label>
+                  {row.receipts.map((rc) => (
+                    <div key={rc.id} className="review-line">
+                      <span className="rl">{rc.productName}{rc.supplier ? ` — ${rc.supplier}` : ""}</span>
+                      <span className="rv num">{fmt(rc.quantity)} {rc.unit}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
               {row.expenses.length > 0 && (
                 <div style={{ marginTop: 14 }}>
                   <label className="field-label">Expense lines</label>
