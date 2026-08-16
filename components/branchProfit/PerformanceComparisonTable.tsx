@@ -100,6 +100,30 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
     return [i + 1, r.branchName, r.openingBalanceCdf, r.openingBalanceUsd, r.cashCdf, r.cashUsd, r.expenseCdf, r.expenseUsd, r.openingBalanceCdf + r.cashCdf - r.expenseCdf, r.openingBalanceUsd + r.cashUsd - r.expenseUsd, r.productsReceivedQty, r.productsDistributedQty, r.monthlyProfit ? money(r.monthlyProfit.amount, r.monthlyProfit.currency as "CDF" | "USD") : "—", total ? money(total.amount, total.currency) : "—", r.performanceScore, r.trendPct.toFixed(1)];
   });
 
+  // CDF and USD sums are kept separate throughout, same rule as every per-branch cell above —
+  // a branch reporting Monthly Profit in USD never gets folded into another branch's CDF total.
+  const sum = (f: (r: BranchMonthlyPerformanceRow) => number) => ranked.reduce((a, r) => a + f(r), 0);
+  const totalsRow = {
+    openingCdf: sum((r) => r.openingBalanceCdf), openingUsd: sum((r) => r.openingBalanceUsd),
+    cashCdf: sum((r) => r.cashCdf), cashUsd: sum((r) => r.cashUsd),
+    expenseCdf: sum((r) => r.expenseCdf), expenseUsd: sum((r) => r.expenseUsd),
+    received: sum((r) => r.productsReceivedQty), distributed: sum((r) => r.productsDistributedQty),
+    submittedCdf: sum((r) => r.monthlyProfit?.currency === "CDF" ? r.monthlyProfit.amount : 0),
+    submittedUsd: sum((r) => r.monthlyProfit?.currency === "USD" ? r.monthlyProfit.amount : 0),
+    totalProfitCdf: sum((r) => { const t = totalProfit(r); return t?.currency === "CDF" ? t.amount : 0; }),
+    totalProfitUsd: sum((r) => { const t = totalProfit(r); return t?.currency === "USD" ? t.amount : 0; }),
+    avgScore: ranked.length ? Math.round(sum((r) => r.performanceScore) / ranked.length) : 0,
+  };
+  const closingCdfTotal = totalsRow.openingCdf + totalsRow.cashCdf - totalsRow.expenseCdf;
+  const closingUsdTotal = totalsRow.openingUsd + totalsRow.cashUsd - totalsRow.expenseUsd;
+  const mixedCurrency = (cdf: number, usd: number) => cdf === 0 && usd === 0 ? "—" : [cdf !== 0 ? `${cdf} CDF` : "", usd !== 0 ? `$${usd}` : ""].filter(Boolean).join(" · ");
+  exportRows.push([
+    "", "TOTAL", totalsRow.openingCdf, totalsRow.openingUsd, totalsRow.cashCdf, totalsRow.cashUsd, totalsRow.expenseCdf, totalsRow.expenseUsd,
+    closingCdfTotal, closingUsdTotal, totalsRow.received, totalsRow.distributed,
+    mixedCurrency(totalsRow.submittedCdf, totalsRow.submittedUsd), mixedCurrency(totalsRow.totalProfitCdf, totalsRow.totalProfitUsd),
+    totalsRow.avgScore, "",
+  ]);
+
   return (
     <div className="card" style={{ padding: 12, opacity: loading ? 0.6 : 1, transition: "opacity .15s" }}>
       <div className="card-head" style={{ padding: 0, marginBottom: 6 }}>
@@ -150,12 +174,14 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
                   <td className="num">{r.productsReceivedQty ? fmt(r.productsReceivedQty) : "—"}</td>
                   <td className="num">{r.productsDistributedQty ? fmt(r.productsDistributedQty) : "—"}</td>
                   <td className="num">
-                    {r.monthlyProfit ? (
-                      <div style={{ lineHeight: 1.5 }}>
-                        <div className="t-sub" style={{ fontSize: 10.5 }}>Opening: {money(r.monthlyProfit.currency === "USD" ? r.openingBalanceUsd : r.openingBalanceCdf, r.monthlyProfit.currency as "CDF" | "USD")}</div>
-                        <div>Submitted: <b>{money(r.monthlyProfit.amount, r.monthlyProfit.currency as "CDF" | "USD")}</b></div>
+                    <div style={{ lineHeight: 1.5 }}>
+                      <div className="t-sub" style={{ fontSize: 10.5 }}>
+                        Opening: {r.monthlyProfit
+                          ? money(r.monthlyProfit.currency === "USD" ? r.openingBalanceUsd : r.openingBalanceCdf, r.monthlyProfit.currency as "CDF" | "USD")
+                          : `${fmt(r.openingBalanceCdf)} CDF · $${fmt(r.openingBalanceUsd)}`}
                       </div>
-                    ) : "—"}
+                      <div>Submitted: {r.monthlyProfit ? <b>{money(r.monthlyProfit.amount, r.monthlyProfit.currency as "CDF" | "USD")}</b> : "—"}</div>
+                    </div>
                   </td>
                   <td className="num">{total ? <b>{money(total.amount, total.currency)}</b> : "—"}</td>
                   <td className="num"><b style={{ color: scoreColor(r.performanceScore) }}>{r.performanceScore}</b></td>
@@ -166,7 +192,52 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
               );
             })}
           </tbody>
+          <tfoot className="report-totals-row">
+            <tr>
+              <td></td>
+              <td>Total — {ranked.length} branch{ranked.length === 1 ? "" : "es"}</td>
+              <td className="num">{fmt(totalsRow.openingCdf)}</td>
+              <td className="num">${fmt(totalsRow.openingUsd)}</td>
+              <td className="num">{fmt(totalsRow.cashCdf)}</td>
+              <td className="num">${fmt(totalsRow.cashUsd)}</td>
+              <td className="num">{fmt(totalsRow.expenseCdf)} CDF{totalsRow.expenseUsd > 0 ? ` · $${fmt(totalsRow.expenseUsd)}` : ""}</td>
+              <td className="num">{fmt(closingCdfTotal)}</td>
+              <td className="num">${fmt(closingUsdTotal)}</td>
+              <td className="num">{fmt(totalsRow.received)}</td>
+              <td className="num">{fmt(totalsRow.distributed)}</td>
+              <td className="num">
+                {totalsRow.submittedCdf === 0 && totalsRow.submittedUsd === 0 ? "—" : (
+                  <div style={{ lineHeight: 1.5 }}>
+                    {totalsRow.submittedCdf !== 0 && <div>{fmt(totalsRow.submittedCdf)} CDF</div>}
+                    {totalsRow.submittedUsd !== 0 && <div>${fmt(totalsRow.submittedUsd)}</div>}
+                  </div>
+                )}
+              </td>
+              <td className="num">
+                {totalsRow.totalProfitCdf === 0 && totalsRow.totalProfitUsd === 0 ? "—" : (
+                  <div style={{ lineHeight: 1.5 }}>
+                    {totalsRow.totalProfitCdf !== 0 && <div>{fmt(totalsRow.totalProfitCdf)} CDF</div>}
+                    {totalsRow.totalProfitUsd !== 0 && <div>${fmt(totalsRow.totalProfitUsd)}</div>}
+                  </div>
+                )}
+              </td>
+              <td className="num">{totalsRow.avgScore} <span className="t-sub">avg</span></td>
+              <td></td>
+            </tr>
+          </tfoot>
         </table>
+      </div>
+      <div style={{ marginTop: 10, padding: "10px 12px", background: "var(--brand-soft)", borderRadius: 10, display: "flex", gap: 20, alignItems: "baseline", flexWrap: "wrap" }}>
+        <span style={{ fontSize: 12.5, fontWeight: 650 }}>Total Profit — all branches, {MONTH_NAMES[month - 1]} {year}:</span>
+        {totalsRow.totalProfitCdf === 0 && totalsRow.totalProfitUsd === 0 ? (
+          <span className="t-sub">No Monthly Profit submitted yet this period.</span>
+        ) : (
+          <span style={{ fontSize: 15, fontWeight: 700 }}>
+            {totalsRow.totalProfitCdf !== 0 && <>{fmt(totalsRow.totalProfitCdf)} CDF</>}
+            {totalsRow.totalProfitCdf !== 0 && totalsRow.totalProfitUsd !== 0 && " · "}
+            {totalsRow.totalProfitUsd !== 0 && <>${fmt(totalsRow.totalProfitUsd)}</>}
+          </span>
+        )}
       </div>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
         <span className="t-sub" style={{ alignSelf: "center", marginRight: 4 }}>Sort by:</span>
