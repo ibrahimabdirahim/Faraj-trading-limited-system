@@ -71,13 +71,13 @@ export default function OpeningBalanceForm({ existing }: { existing: Existing })
                 <div>The company&apos;s one-time starting cash position. It feeds into Available Cash only — it never counts as Cash Collected Today, Total Cash Collected, or a Daily Report.</div>
               </div>
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
-                OPENING CASH — enter USD, CDF, or both. Type a minus sign (e.g. -164890000) if the company started with an outstanding liability instead of cash on hand.
+                OPENING CASH — enter CDF, USD, or both. Type a minus sign (e.g. -164890000) if the company started with an outstanding liability instead of cash on hand.
               </div>
               <div className="field-row" style={{ marginBottom: 16 }}>
-                <div className="fg"><label className="field-label">Opening Cash (USD)</label>
-                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
                 <div className="fg"><label className="field-label">Opening Cash (CDF)</label>
                   <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
+                <div className="fg"><label className="field-label">Opening Cash (USD)</label>
+                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
               </div>
               <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Effective date</label>
                 <input type="date" className="field num" value={effectiveDate} onChange={(e) => setEffectiveDate(e.target.value)} /></div>
