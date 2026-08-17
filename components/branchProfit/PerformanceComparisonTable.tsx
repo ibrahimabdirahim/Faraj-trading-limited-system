@@ -2,30 +2,14 @@
 import { useEffect, useRef, useState } from "react";
 import { fmt } from "@/lib/format";
 import type { BranchMonthlyPerformanceRow } from "@/lib/metrics";
+import type { AppSettings } from "@/lib/settings";
+import { MONTH_NAMES, buildBranchPerformanceReportModel } from "@/lib/branchPerformanceReport";
+import { StackedMoney, scoreColor } from "./StackedMoney";
 import ExportToolbar from "@/components/shared/ExportToolbar";
+import BranchPerformanceReportModal from "./BranchPerformanceReportModal";
+import Icon from "@/components/shared/Icon";
 
 type SortKey = "cash" | "profit" | "expenses" | "score";
-
-function scoreColor(score: number): string {
-  if (score >= 85) return "var(--good)";
-  if (score >= 65) return "var(--info)";
-  if (score >= 40) return "var(--warn)";
-  return "var(--crit)";
-}
-
-// Shared cell shape for Opening Balance / Monthly Profit/Loss / Balance After — CDF and USD
-// stacked in one cell (never blended into a single number), negative shown in red exactly like
-// every other money figure in this app. `signed` prefixes a "+" on a non-negative amount, for
-// the two columns that are explicitly a delta (Monthly Profit/Loss) rather than a balance.
-function StackedMoney({ cdf, usd, signed = false }: { cdf: number; usd: number; signed?: boolean }) {
-  const prefix = (n: number) => (signed && n >= 0 ? "+" : "");
-  return (
-    <div style={{ lineHeight: 1.5 }}>
-      <div style={{ color: cdf < 0 ? "var(--crit)" : undefined }}><b>{prefix(cdf)}{fmt(cdf)} CDF</b></div>
-      <div style={{ color: usd < 0 ? "var(--crit)" : undefined }}><b>{prefix(usd)}${fmt(usd)}</b></div>
-    </div>
-  );
-}
 
 // CDF and USD are never blended into one figure elsewhere in this app (no stored exchange
 // rate) — Monthly Profit ranks by CDF amount first, USD only as a tiebreak for branches with no
@@ -50,22 +34,38 @@ const COLUMN_HEADERS: { key: SortKey; label: string }[] = [
   { key: "score", label: "Performance Score" },
 ];
 
-const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
 // The "executive summary" table for the selected month — every active branch's real cash,
 // expenses, products received/distributed, official Monthly Profit, and performance score/trend
 // side by side. Deliberately its own table (not folded into the Dashboard's compact
 // TopBranchesTable, which is viewport-constrained) since this page already has room and its own
 // month/year context. Owns its own month/year picker (refetching via /api/monthly-performance-data
 // on change) — same self-contained pattern as the Dashboard's MonthlyProfitSection.
-export default function PerformanceComparisonTable({ initialMonth, initialYear, initialRows, canExport }: {
-  initialMonth: number; initialYear: number; initialRows: BranchMonthlyPerformanceRow[]; canExport?: boolean;
+export default function PerformanceComparisonTable({ initialMonth, initialYear, initialRows, canExport, settings }: {
+  initialMonth: number; initialYear: number; initialRows: BranchMonthlyPerformanceRow[]; canExport?: boolean; settings: AppSettings;
 }) {
   const [month, setMonth] = useState(initialMonth);
   const [year, setYear] = useState(initialYear);
   const [rows, setRows] = useState(initialRows);
   const [loading, setLoading] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>("score");
+  // The "Generate Report" preview is a deliberately separate snapshot from the live `rows` state
+  // above — clicking Generate re-fetches from the same permission/branch-access-checked
+  // /api/monthly-performance-data endpoint the on-screen table itself uses (never trusts
+  // already-in-memory client state as the "generated" figures), so the report is guaranteed
+  // fresh and correctly scoped at the moment it's generated, and stays stable afterward even if
+  // the on-screen table's own month/year selection changes while the report is still open.
+  const [report, setReport] = useState<{ rows: BranchMonthlyPerformanceRow[]; month: number; year: number; generatedAt: Date } | null>(null);
+  const [generating, setGenerating] = useState(false);
+
+  async function generateReport() {
+    setGenerating(true);
+    try {
+      const res = await fetch(`/api/monthly-performance-data?month=${month}&year=${year}`);
+      if (res.ok) setReport({ rows: (await res.json()).rows, month, year, generatedAt: new Date() });
+    } finally {
+      setGenerating(false);
+    }
+  }
 
   async function load(m: number, y: number) {
     setLoading(true);
@@ -96,79 +96,11 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
 
   const ranked = [...rows].sort(SORTERS[sortBy]);
 
-  // PDF/CSV/Excel column order and content — deliberately its own layout (Opening -> Cash ->
-  // Expenses -> Received/Distributed -> Monthly Profit/Loss -> Balance After -> Perf/Trend),
-  // independent of the on-screen table's own grouping above. Monthly Profit/Loss is one column,
-  // not split CDF/USD, because a branch's own submission is always a single currency (the
-  // MonthlyBranchProfit schema itself is one row per branch per month) — showing it as amount +
-  // its own currency label is the honest shape, not two mostly-empty numeric columns.
-  const monthlyProfitCell = (r: BranchMonthlyPerformanceRow) =>
-    r.monthlyProfit ? `${r.monthlyProfit.amount >= 0 ? "+" : ""}${r.monthlyProfit.amount.toLocaleString()} ${r.monthlyProfit.currency}` : "—";
-  const exportColumns = [
-    "#", "Branch",
-    "Opening Balance\nCDF", "Opening Balance\nUSD",
-    "Cash Collected\nCDF", "Cash Collected\nUSD",
-    "Expenses\nCDF", "Expenses\nUSD",
-    "Received", "Distributed",
-    "Monthly\nProfit/Loss",
-    "Balance After\nCDF", "Balance After\nUSD",
-    "Performance\nScore", "Trend %",
-  ];
-  const exportRows = ranked.map((r, i) => [
-    i + 1, r.branchName,
-    r.monthlyProfitOpeningCdf, r.monthlyProfitOpeningUsd,
-    r.cashCdf, r.cashUsd,
-    r.expenseCdf, r.expenseUsd,
-    r.productsReceivedQty, r.productsDistributedQty,
-    monthlyProfitCell(r),
-    r.totalBalanceCdf, r.totalBalanceUsd,
-    r.performanceScore, r.trendPct.toFixed(1),
-  ]);
-
-  // "All Branches Total" — every numeric column summed straight down its own column, CDF and
-  // USD always kept separate (same rule as every per-branch cell above; nothing here converts
-  // or blends the two). `ranked` is already exactly the branch set this viewer is authorized
-  // for (see getBranchMonthlyPerformance's branchIds scoping, threaded from this page's own
-  // branch access — restricted users never receive another branch's row to begin with, so
-  // summing "every row currently in the table" is already "every visible/authorized branch").
-  // A branch's negative Opening/Monthly/Closing figure is added as-is, same as any positive
-  // one — reduce() never special-cases sign, so a loss correctly pulls the total down.
-  const totals = {
-    monthlyProfitOpeningCdf: ranked.reduce((a, r) => a + r.monthlyProfitOpeningCdf, 0),
-    monthlyProfitOpeningUsd: ranked.reduce((a, r) => a + r.monthlyProfitOpeningUsd, 0),
-    cashCdf: ranked.reduce((a, r) => a + r.cashCdf, 0),
-    cashUsd: ranked.reduce((a, r) => a + r.cashUsd, 0),
-    expenseCdf: ranked.reduce((a, r) => a + r.expenseCdf, 0),
-    expenseUsd: ranked.reduce((a, r) => a + r.expenseUsd, 0),
-    received: ranked.reduce((a, r) => a + r.productsReceivedQty, 0),
-    distributed: ranked.reduce((a, r) => a + r.productsDistributedQty, 0),
-    monthlyCdf: ranked.reduce((a, r) => a + (r.monthlyProfit?.currency === "CDF" ? r.monthlyProfit.amount : 0), 0),
-    monthlyUsd: ranked.reduce((a, r) => a + (r.monthlyProfit?.currency === "USD" ? r.monthlyProfit.amount : 0), 0),
-    totalBalanceCdf: ranked.reduce((a, r) => a + r.totalBalanceCdf, 0),
-    totalBalanceUsd: ranked.reduce((a, r) => a + r.totalBalanceUsd, 0),
-    avgScore: ranked.length ? Math.round(ranked.reduce((a, r) => a + r.performanceScore, 0) / ranked.length) : 0,
-  };
-  const totalsMonthlyCell = totals.monthlyCdf === 0 && totals.monthlyUsd === 0
-    ? "—"
-    : [totals.monthlyCdf !== 0 ? `${totals.monthlyCdf.toLocaleString()} CDF` : "", totals.monthlyUsd !== 0 ? `${totals.monthlyUsd.toLocaleString()} USD` : ""].filter(Boolean).join(" · ");
-  exportRows.push([
-    "", "ALL BRANCHES TOTAL",
-    totals.monthlyProfitOpeningCdf, totals.monthlyProfitOpeningUsd,
-    totals.cashCdf, totals.cashUsd,
-    totals.expenseCdf, totals.expenseUsd,
-    totals.received, totals.distributed,
-    totalsMonthlyCell,
-    totals.totalBalanceCdf, totals.totalBalanceUsd,
-    totals.avgScore, "",
-  ]);
-  const pdfLayout = {
-    subtitle: `Period: ${MONTH_NAMES[month - 1]} ${year}`,
-    orientation: "landscape" as const,
-    columnWidthsPct: [3, 9, 7, 7, 6, 6, 6, 6, 6, 8, 9, 7, 7, 8, 5],
-    columnAlign: ["center", "left", "right", "right", "right", "right", "right", "right", "right", "right", "right", "right", "right", "center", "center"] as ("left" | "center" | "right")[],
-    negativeRedColumns: [2, 3, 10, 11, 12],
-    boldLastRow: true,
-  };
+  // Single shared builder (lib/branchPerformanceReport.ts) — the same function the "Generate
+  // Report" preview and its own PDF/Excel export use, so this table's own export and the
+  // generated report can never silently diverge in column shape, totals math, or formatting.
+  const reportModel = buildBranchPerformanceReportModel(ranked, month, year);
+  const { totals, exportColumns, exportRows, pdfLayout } = reportModel;
 
   return (
     <div className="card" style={{ padding: 12, opacity: loading ? 0.6 : 1, transition: "opacity .15s" }}>
@@ -181,7 +113,12 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
           <select className="field" style={{ width: "auto" }} value={year} onChange={(e) => onYearChange(Number(e.target.value))}>
             {years.map((y) => <option key={y} value={y}>{y}</option>)}
           </select>
-          {canExport && ranked.length > 0 && <ExportToolbar filename="branch-performance" title={`Branch Performance — ${MONTH_NAMES[month - 1]} ${year}`} columns={exportColumns} rows={exportRows} pdfLayout={pdfLayout} />}
+          {ranked.length > 0 && (
+            <button type="button" className="btn" disabled={generating} onClick={generateReport}>
+              <Icon name="file" size={14} className="ico" />{generating ? "Generating…" : "Generate Report"}
+            </button>
+          )}
+          {canExport && ranked.length > 0 && <ExportToolbar filename="branch-performance" title={reportModel.title} columns={exportColumns} rows={exportRows} pdfLayout={pdfLayout} />}
         </div>
       </div>
       {rows.length === 0 ? (
@@ -267,6 +204,14 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
         </div>
       )}
       </>
+      )}
+      {report && (
+        <BranchPerformanceReportModal
+          rows={report.rows} month={report.month} year={report.year} generatedAt={report.generatedAt}
+          settings={settings} canExport={canExport}
+          onClose={() => setReport(null)}
+          onRegenerate={generateReport}
+        />
       )}
     </div>
   );

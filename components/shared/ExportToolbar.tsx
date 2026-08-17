@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -22,15 +22,22 @@ type PdfLayout = {
   boldLastRow?: boolean;
 };
 
+type ExportFormat = "csv" | "excel" | "pdf" | "print";
+
 export default function ExportToolbar({
-  filename, title, columns, rows, pdfLayout,
+  filename, title, columns, rows, pdfLayout, formats,
 }: {
   filename: string;
   title?: string;
   columns: string[];
   rows: (string | number)[][];
   pdfLayout?: PdfLayout;
+  // Which buttons to show, in order — omitted shows all 4 (every existing caller). A caller
+  // that wants a specific subset (e.g. Print/PDF/Excel with no CSV) passes its own list; the
+  // underlying download()/print mechanism is unchanged either way.
+  formats?: ExportFormat[];
 }) {
+  const shown = formats ?? ["csv", "excel", "pdf", "print"];
   const [busy, setBusy] = useState<"csv" | "excel" | "pdf" | null>(null);
 
   async function download(format: "csv" | "excel" | "pdf") {
@@ -65,12 +72,16 @@ export default function ExportToolbar({
     }
   }
 
+  const BUTTONS: Record<ExportFormat, ReactNode> = {
+    csv: <button key="csv" className="btn" disabled={busy !== null} onClick={() => download("csv")}>{busy === "csv" ? "Exporting…" : "CSV"}</button>,
+    excel: <button key="excel" className="btn" disabled={busy !== null} onClick={() => download("excel")}>{busy === "excel" ? "Exporting…" : "Excel"}</button>,
+    pdf: <button key="pdf" className="btn" disabled={busy !== null} onClick={() => download("pdf")}>{busy === "pdf" ? "Exporting…" : "PDF"}</button>,
+    print: <button key="print" className="btn" onClick={() => window.print()}><Icon name="file" size={14} className="ico" />Print</button>,
+  };
+
   return (
     <div className="export-toolbar" style={{ display: "flex", gap: 8 }}>
-      <button className="btn" disabled={busy !== null} onClick={() => download("csv")}>{busy === "csv" ? "Exporting…" : "CSV"}</button>
-      <button className="btn" disabled={busy !== null} onClick={() => download("excel")}>{busy === "excel" ? "Exporting…" : "Excel"}</button>
-      <button className="btn" disabled={busy !== null} onClick={() => download("pdf")}>{busy === "pdf" ? "Exporting…" : "PDF"}</button>
-      <button className="btn" onClick={() => window.print()}><Icon name="file" size={14} className="ico" />Print</button>
+      {shown.map((f) => BUTTONS[f])}
     </div>
   );
 }

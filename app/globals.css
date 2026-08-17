@@ -1061,4 +1061,11 @@ tbody tr:hover{background:var(--surface-2)}
   .content{padding:0;max-width:none}
   .card{box-shadow:none;border:1px solid #ccc;break-inside:avoid}
   .table-wrap{overflow-x:visible}
+  /* Generated-report preview modal (BranchPerformanceReportModal) — printing while it's open
+     should print just the report itself, not the dashboard page sitting behind the overlay. */
+  .report-preview-overlay{position:static;background:none;backdrop-filter:none;padding:0;
+    display:block;inset:auto;z-index:auto}
+  .report-preview-overlay .modal{max-width:none;width:100%;box-shadow:none;border:none;border-radius:0}
+  .report-preview-overlay .modal-head{display:none}
+  .report-preview-overlay .modal-body{max-height:none;overflow:visible;padding:0}
 }
