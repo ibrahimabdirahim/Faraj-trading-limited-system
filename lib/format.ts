@@ -85,6 +85,38 @@ export function uppercaseTotalsCell(val: string | number, ci: number): string | 
   return ci === 0 && typeof val === "string" ? val.toUpperCase() : val;
 }
 
+// Sign-based text color for a single numeric figure — red for negative, undefined (inherit) for
+// zero/positive, so a positive value keeps its surrounding element's normal color instead of
+// forcing a "good" green everywhere. Never changes the number itself (never abs()/clamps).
+export function negColor(n: number): string | undefined {
+  return n < 0 ? "var(--crit)" : undefined;
+}
+
+// Splits a composite "CDF 150,000 · USD 200"-style totals label (see the `" · "`-joined
+// totalsLabel strings built in lib/reports.ts's profitMonthlyTable/profitBranchTable/
+// purchaseTable/companyExpenseTable, and the summaryPair() helpers in ReportDocument.tsx/the PDF
+// and Excel report routes) into its independent per-currency parts, each flagged by its own
+// sign — so CDF and USD are colored independently instead of one color (or none) for the whole
+// string. Returns null when the string isn't actually composite, so callers fall back to normal
+// single-value rendering.
+export function splitCurrencyParts(raw: string): { text: string; negative: boolean }[] | null {
+  if (!raw.includes(" · ")) return null;
+  const parts = raw.split(" · ").map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  return parts.map((text) => ({ text, negative: text.includes("-") }));
+}
+
+// CDF and USD as independently-signed parts (CDF always shown; USD only when non-zero) — for
+// callers that need to draw/color each currency separately (jsPDF, ExcelJS rich text) rather
+// than build one pre-joined display string. Mirrors the `${cur} ${amt}"` · "`-joined shape
+// splitCurrencyParts parses back out of lib/reports.ts's totalsLabel strings, but built directly
+// from the real numbers when they're already at hand.
+export function dualAmountParts(cdf: number, usd: number): { text: string; negative: boolean }[] {
+  const parts = [{ text: `${fmt(Math.round(cdf))} CDF`, negative: cdf < 0 }];
+  if (usd !== 0) parts.push({ text: `$${fmt(usd, 2)} USD`, negative: usd < 0 });
+  return parts;
+}
+
 export function timeAgo(d: Date | string): string {
   const date = typeof d === "string" ? new Date(d) : d;
   const s = Math.floor((Date.now() - date.getTime()) / 1000);

@@ -1,6 +1,6 @@
 "use client";
 import { useMemo } from "react";
-import { fmt, fmtDate } from "@/lib/format";
+import { fmtDate, money, negColor } from "@/lib/format";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
@@ -85,7 +85,10 @@ export default function SuppliersTable({ suppliers, canCreate, canEdit, canDelet
                   <td className="t-sub">{s.phone || "—"}</td>
                   <td><StatusBadge status={s.status} tone={s.status === "Active" ? "approved" : "missing"} /></td>
                   <td><StatusBadge status={payment} tone={PAYMENT_TONE[payment]} label={PAYMENT_LABEL[payment]} /></td>
-                  <td className="num">{fmt(s.balanceCdf)} FC{s.balanceUsd ? ` · $${fmt(s.balanceUsd)}` : ""}</td>
+                  <td className="num">
+                    <span style={{ color: negColor(s.balanceCdf) }}>{money(s.balanceCdf, "CDF")}</span>
+                    {s.balanceUsd ? <> · <span style={{ color: negColor(s.balanceUsd) }}>{money(s.balanceUsd, "USD")}</span></> : null}
+                  </td>
                   <td className="num">{s.lastPurchaseAt ? fmtDate(s.lastPurchaseAt) : "—"}</td>
                   <td><SupplierRowActions supplier={s} canEdit={canEdit} canDelete={canDelete} /></td>
                 </tr>

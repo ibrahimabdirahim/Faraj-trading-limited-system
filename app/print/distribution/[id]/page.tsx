@@ -43,19 +43,21 @@ export default async function PrintDistributionPage({ params }: { params: Promis
       <div className="no-print" style={{ height: 14 }} />
 
       <div style={{ fontFamily: "var(--sans, system-ui, sans-serif)", color: DOC_THEME.text }}>
-        <div style={{ background: `linear-gradient(135deg, ${DOC_THEME.brand}, ${DOC_THEME.brandDark})`, borderRadius: 10, padding: "18px 22px", display: "flex", alignItems: "center", gap: 16, color: "#fff", marginBottom: 16 }}>
-          {settings.companyLogo ? <img src={settings.companyLogo} alt={settings.companyName} style={{ width: 48, height: 48, objectFit: "contain", background: "#fff", borderRadius: 8, padding: 4 }} /> : null}
-          <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 18, fontWeight: 700 }}>{settings.companyName}</div>
-            <div style={{ fontSize: 11, opacity: 0.9, marginTop: 2 }}>
-              {[settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join("  ·  ")}
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, borderBottom: `2px solid ${DOC_THEME.brand}`, paddingBottom: 14, marginBottom: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            {settings.companyLogo ? <img src={settings.companyLogo} alt={settings.companyName} style={{ width: 46, height: 46, objectFit: "contain", background: DOC_THEME.bandFill, borderRadius: 8, padding: 4 }} /> : null}
+            <div>
+              <div style={{ fontSize: 17, fontWeight: 750, color: DOC_THEME.text }}>{settings.companyName}</div>
+              <div style={{ fontSize: 10.5, color: DOC_THEME.muted, marginTop: 2 }}>
+                {[settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join("  ·  ")}
+              </div>
             </div>
           </div>
-          <div style={{ textAlign: "right", fontSize: 11, opacity: 0.95 }}>
-            <div style={{ fontSize: 14, fontWeight: 700 }}>Distribution Note</div>
-            <div style={{ marginTop: 3 }}>No: {distributionNumber(d.seq)}</div>
-            <div>Date: {fmtDate(d.date)}</div>
-            <div>Status: {STATUS_LABEL[d.status] ?? d.status}</div>
+          <div style={{ textAlign: "right", fontSize: 11.5, color: DOC_THEME.text }}>
+            <div style={{ fontSize: 14.5, fontWeight: 700, marginBottom: 4 }}>Distribution Note</div>
+            <div>No: <b>{distributionNumber(d.seq)}</b></div>
+            <div>Date: <b>{fmtDate(d.date)}</b></div>
+            <div>Status: <b>{STATUS_LABEL[d.status] ?? d.status}</b></div>
           </div>
         </div>
 

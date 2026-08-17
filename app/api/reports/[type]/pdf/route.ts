@@ -1,5 +1,5 @@
 import { jsPDF } from "jspdf";
-import autoTable from "jspdf-autotable";
+import autoTable, { type CellHookData } from "jspdf-autotable";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings, type AppSettings } from "@/lib/settings";
@@ -8,10 +8,10 @@ import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
-import { docColor, DOC_THEME } from "@/lib/docTheme";
-import { fmt, fmtDate, fmtTime, uppercaseTotalsCell } from "@/lib/format";
+import { docColor, DOC_THEME, drawColoredCompositeLines } from "@/lib/docTheme";
+import { dualAmountParts, fmt, fmtDate, fmtTime, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
 
-function hexToRgb(hex: string): [number, number, number] {
+export function hexToRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.replace("#", ""), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
@@ -20,9 +20,38 @@ function uppercaseTotalsRow(totals: (string | number)[]): string[] {
   return totals.map((v, i) => String(uppercaseTotalsCell(v, i)));
 }
 
+// Colors negative numeric cells red (body and foot rows alike), and — for a foot-row cell whose
+// text is a composite "CDF x · USD y" totals label (see lib/reports.ts's totalsLabel-building
+// report types) — colors each currency independently by its own sign instead of the whole cell
+// taking one color. `numericCols` is the same index list already used for right-alignment via
+// columnStyles, so this only ever touches the columns that are actually numeric.
+export function negativeAndCompositeCellHooks(doc: jsPDF, numericCols: number[]) {
+  const critHex = "#DC2626";
+  return {
+    didParseCell: (data: CellHookData) => {
+      if (data.section === "head" || !numericCols.includes(data.column.index)) return;
+      const raw = String(data.cell.raw);
+      if (data.section === "foot") {
+        const parts = splitCurrencyParts(raw);
+        if (parts) {
+          data.cell.text = parts.map(() => "");
+          return;
+        }
+      }
+      if (raw.trim().startsWith("-")) data.cell.styles.textColor = critHex;
+    },
+    didDrawCell: (data: CellHookData) => {
+      if (data.section !== "foot" || !numericCols.includes(data.column.index)) return;
+      const parts = splitCurrencyParts(String(data.cell.raw));
+      if (!parts) return;
+      drawColoredCompositeLines(doc, data.cell.getTextPos(), data.cell.styles, parts, critHex, DOC_THEME.brandDark);
+    },
+  };
+}
+
 // Fixed light-theme tone palette for the statement's highlight cards — mirrors
 // components/reports/ReportDocument.tsx exactly, so PDF/Excel/print/preview all agree.
-const TONE: Record<string, { bg: [number, number, number]; fg: [number, number, number] }> = {
+export const TONE: Record<string, { bg: [number, number, number]; fg: [number, number, number] }> = {
   neutral: { bg: [241, 245, 249], fg: [71, 85, 105] },
   good: { bg: [230, 245, 236], fg: [22, 163, 74] },
   warn: { bg: [251, 240, 222], fg: [199, 115, 0] },
@@ -118,12 +147,28 @@ function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; setting
   }
 }
 
-function summaryPair(cdf: number, usd: number): string {
-  return `${fmt(Math.round(cdf))} CDF${usd ? ` · $${fmt(usd, 2)}` : ""}`;
+// Draws " · "-joined parts ending flush at rightX, each in its own color — right-to-left so
+// every segment's width is measured (via the currently-active font/size) before it's placed,
+// keeping the whole line's right edge exactly at rightX regardless of how many parts it has.
+export function drawColoredInline(doc: jsPDF, rightX: number, y: number, parts: { text: string; negative: boolean }[], critColor: [number, number, number], normalColor: [number, number, number]) {
+  let cursorX = rightX;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    doc.setTextColor(...(parts[i].negative ? critColor : normalColor));
+    doc.text(parts[i].text, cursorX, y, { align: "right" });
+    cursorX -= doc.getTextWidth(parts[i].text);
+    if (i > 0) {
+      doc.setTextColor(...normalColor);
+      doc.text(" · ", cursorX, y, { align: "right" });
+      cursorX -= doc.getTextWidth(" · ");
+    }
+  }
 }
 
-// One CDF/USD highlight card — Opening Balance, Cash Collected, Closing Balance, etc.
-function drawStatCard(doc: jsPDF, x: number, y: number, w: number, label: string, cdf: number, usd: number, tone: keyof typeof TONE): number {
+// One CDF/USD highlight card — Opening Balance, Cash Collected, Closing Balance, etc. CDF and
+// USD each color by their OWN sign (falling back to the card's tone color when non-negative),
+// matching StatCard in ReportPreview.tsx/ReportDocument.tsx — a negative figure in one currency
+// never tints the other, and never flips the whole card's tone/background.
+export function drawStatCard(doc: jsPDF, x: number, y: number, w: number, label: string, cdf: number, usd: number, tone: keyof typeof TONE): number {
   const h = 22;
   const t = TONE[tone];
   doc.setFillColor(...t.bg);
@@ -133,9 +178,11 @@ function drawStatCard(doc: jsPDF, x: number, y: number, w: number, label: string
   doc.setTextColor(...t.fg);
   doc.text(label.toUpperCase(), x + 4, y + 6);
   doc.setFontSize(11);
+  doc.setTextColor(...(cdf < 0 ? TONE.crit.fg : t.fg));
   doc.text(`${fmt(Math.round(cdf))} CDF`, x + 4, y + 13);
   doc.setFontSize(8);
   doc.setFont("helvetica", "normal");
+  doc.setTextColor(...(usd < 0 ? TONE.crit.fg : t.fg));
   doc.text(`$${fmt(usd, 2)} USD`, x + 4, y + 19);
   return h;
 }
@@ -167,28 +214,28 @@ function drawFinalTotals(doc: jsPDF, y: number, brandDark: [number, number, numb
   doc.text("Final Totals", 10, y);
   doc.setFont("helvetica", "normal");
 
-  const rows: [string, string][] = [
-    ["Total Cash Collected", summaryPair(bs.cashCollectedCdf, bs.cashCollectedUsd)],
-    ["Total Expenses", summaryPair(bs.expensesCdf, bs.expensesUsd)],
-    ["Total Supplier Payments", summaryPair(bs.paymentsCdf, bs.paymentsUsd)],
-    ["Closing Cash Balance (CDF)", `${fmt(Math.round(bs.closingCdf))} CDF`],
-    ["Closing Cash Balance (USD)", `$${fmt(bs.closingUsd, 2)}`],
+  const rows: [string, { text: string; negative: boolean }[]][] = [
+    ["Total Cash Collected", dualAmountParts(bs.cashCollectedCdf, bs.cashCollectedUsd)],
+    ["Total Expenses", dualAmountParts(bs.expensesCdf, bs.expensesUsd)],
+    ["Total Supplier Payments", dualAmountParts(bs.paymentsCdf, bs.paymentsUsd)],
+    ["Closing Cash Balance (CDF)", [{ text: `${fmt(Math.round(bs.closingCdf))} CDF`, negative: bs.closingCdf < 0 }]],
+    ["Closing Cash Balance (USD)", [{ text: `$${fmt(bs.closingUsd, 2)}`, negative: bs.closingUsd < 0 }]],
   ];
 
+  const textColor = hexToRgb(DOC_THEME.text);
+  const critColor = hexToRgb("#DC2626");
   const colW = (pageWidth - 20) / 2;
   doc.setFontSize(8.5);
-  doc.setTextColor(...hexToRgb(DOC_THEME.text));
-  rows.forEach(([label, value], i) => {
+  rows.forEach(([label, parts], i) => {
     const col = i % 2;
     const row = Math.floor(i / 2);
     const x = 10 + col * colW;
     const rowY = y + 7 + row * 6;
     doc.setTextColor(...hexToRgb(DOC_THEME.muted));
-    doc.text(label, x, rowY);
-    doc.setTextColor(...hexToRgb(DOC_THEME.text));
-    doc.setFont("helvetica", "bold");
-    doc.text(value, x + colW - 4, rowY, { align: "right" });
     doc.setFont("helvetica", "normal");
+    doc.text(label, x, rowY);
+    doc.setFont("helvetica", "bold");
+    drawColoredInline(doc, x + colW - 4, rowY, parts, critColor, textColor);
   });
   return y + 7 + Math.ceil(rows.length / 2) * 6 + 6;
 }
@@ -208,6 +255,7 @@ function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: numb
     return y + 14;
   }
 
+  const cellHooks = negativeAndCompositeCellHooks(doc, section.numericCols);
   autoTable(doc, {
     startY: y + 4,
     head: [section.columns],
@@ -220,6 +268,8 @@ function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: numb
     columnStyles: Object.fromEntries(section.numericCols.map((i) => [i, { halign: "right" }])),
     margin: { left: 10, right: 10, top: headerHeight(table) + 6, bottom: FOOTER_RESERVE },
     didDrawPage: () => drawHeader(doc, { brand, settings, table, userName, filterLabel }),
+    didParseCell: cellHooks.didParseCell,
+    didDrawCell: cellHooks.didDrawCell,
   });
   return (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
 }
@@ -296,7 +346,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
       ["Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good"],
       ["Expenses", bs.expensesCdf, bs.expensesUsd, "crit"],
       ["Supplier Payments", bs.paymentsCdf, bs.paymentsUsd, "warn"],
-      ["Currency Conversions", bs.conversionsCdf, bs.conversionsUsd, bs.conversionsCdf >= 0 && bs.conversionsUsd >= 0 ? "good" : "crit"],
+      ["Currency Conversions", bs.conversionsCdf, bs.conversionsUsd, "neutral"],
       ["Closing Cash", bs.closingCdf, bs.closingUsd, "brand"],
     ];
     execCards.forEach(([label, cdf, usd, tone], i) => {
@@ -351,6 +401,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
       doc.text("Date: ______________________", xn, y + 23);
     });
   } else {
+    const cellHooks = negativeAndCompositeCellHooks(doc, table.numericCols);
     autoTable(doc, {
       startY: topMargin,
       head: [table.columns],
@@ -363,6 +414,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
       columnStyles: Object.fromEntries(table.numericCols.map((i) => [i, { halign: "right" }])),
       margin: { left: 10, right: 10, top: topMargin, bottom: FOOTER_RESERVE },
       didDrawPage: () => drawHeader(doc, headerOpts),
+      didParseCell: cellHooks.didParseCell,
+      didDrawCell: cellHooks.didDrawCell,
     });
 
     let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;

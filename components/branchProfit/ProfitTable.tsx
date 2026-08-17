@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { fmtDate, money } from "@/lib/format";
+import { fmtDate, money, negColor } from "@/lib/format";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import EntityFilter from "@/components/shared/EntityFilter";
@@ -75,7 +75,7 @@ export default function ProfitTable({ rows, branches, canEdit, canDelete, canExp
               <tr key={r.id}>
                 <td className="t-name"><span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 7, height: 7, borderRadius: 2, background: r.branchColor, display: "inline-block", flexShrink: 0 }} />{r.branchName}</span></td>
                 <td className="t-sub">{MONTH_NAMES[r.month - 1]} {r.year}</td>
-                <td className="num">{money(r.amount, r.currency as "CDF" | "USD")}</td>
+                <td className="num" style={{ color: negColor(r.amount) }}>{money(r.amount, r.currency as "CDF" | "USD")}</td>
                 <td className="t-sub">{r.notes || "—"}</td>
                 <td className="t-sub">{r.createdByName}</td>
                 <td className="t-sub">{r.updatedAt ? `${r.updatedByName ?? "—"} · ${fmtDate(r.updatedAt)}` : "—"}</td>

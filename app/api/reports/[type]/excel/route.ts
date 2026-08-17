@@ -8,14 +8,38 @@ import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
-import { fmt, fmtDate, uppercaseTotalsCell } from "@/lib/format";
+import { dualAmountParts, fmt, fmtDate, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
+
+const CRIT_ARGB = "FFDC2626";
+
+// A negative-numbered cell's font color — red for negative, unset (inherit) otherwise. Never
+// changes the number itself (numFmt still shows the "-" sign; no abs()/clamping).
+function negFont(n: unknown, extra: Partial<ExcelJS.Font> = {}): Partial<ExcelJS.Font> {
+  if (typeof n !== "number" || n >= 0) return extra;
+  return { ...extra, color: { argb: CRIT_ARGB } };
+}
+
+// Turns independently-signed parts (see lib/format.ts's dualAmountParts/splitCurrencyParts)
+// into ExcelJS rich text runs — each currency's own run gets its own color, instead of the
+// whole cell taking one color (or none).
+function partsToRichText(parts: { text: string; negative: boolean }[], normalArgb: string, bold: boolean): { richText: { text: string; font: Partial<ExcelJS.Font> }[] } {
+  const runs: { text: string; font: Partial<ExcelJS.Font> }[] = [];
+  parts.forEach((p, i) => {
+    if (i > 0) runs.push({ text: " · ", font: { bold, color: { argb: normalArgb } } });
+    runs.push({ text: p.text, font: { bold, color: { argb: p.negative ? CRIT_ARGB : normalArgb } } });
+  });
+  return { richText: runs };
+}
+
+// Renders a composite "CDF x · USD y" totals-label string as rich text. Returns null when the
+// string isn't actually composite, so callers fall back to a plain value.
+function richComposite(raw: string, normalArgb: string, bold: boolean): { richText: { text: string; font: Partial<ExcelJS.Font> }[] } | null {
+  const parts = splitCurrencyParts(raw);
+  return parts ? partsToRichText(parts, normalArgb, bold) : null;
+}
 
 function argb(hex: string): string {
   return "FF" + hex.replace("#", "").toUpperCase();
-}
-
-function summaryPair(cdf: number, usd: number): string {
-  return `${fmt(Math.round(cdf))} CDF${usd ? ` · $${fmt(usd, 2)}` : ""}`;
 }
 
 // Fixed light-theme tone palette for the statement's highlight rows — mirrors
@@ -28,14 +52,17 @@ const TONE: Record<string, { bg: string; fg: string }> = {
   brand: { bg: "#E2F1ED", fg: "#0A5D50" },
 };
 
+// CDF and USD each color by their OWN sign (falling back to the row's tone color when
+// non-negative), matching StatCard/drawStatCard — a negative figure in one currency never tints
+// the other, and never flips the whole row's tone/fill.
 function writeStatRow(ws: ExcelJS.Worksheet, cursor: number, label: string, cdf: number, usd: number, tone: keyof typeof TONE, colCount: number): number {
   const t = TONE[tone];
   ws.getCell(cursor, 1).value = label;
   ws.getCell(cursor, 1).font = { bold: true, color: { argb: argb(t.fg) } };
   ws.getCell(cursor, 2).value = `${fmt(Math.round(cdf))} CDF`;
-  ws.getCell(cursor, 2).font = { bold: true, color: { argb: argb(t.fg) } };
+  ws.getCell(cursor, 2).font = { bold: true, color: { argb: cdf < 0 ? CRIT_ARGB : argb(t.fg) } };
   ws.getCell(cursor, 3).value = `$${fmt(usd, 2)} USD`;
-  ws.getCell(cursor, 3).font = { bold: true, color: { argb: argb(t.fg) } };
+  ws.getCell(cursor, 3).font = { bold: true, color: { argb: usd < 0 ? CRIT_ARGB : argb(t.fg) } };
   for (let c = 1; c <= colCount; c++) ws.getCell(cursor, c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(t.bg) } };
   ws.getRow(cursor).height = 20;
   return cursor + 1;
@@ -69,7 +96,10 @@ function writeSection(ws: ExcelJS.Worksheet, cursor: number, section: StatementS
     row.forEach((val, ci) => {
       const cell = excelRow.getCell(ci + 1);
       cell.value = val;
-      if (section.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
+      if (section.numericCols.includes(ci) && typeof val === "number") {
+        cell.numFmt = "#,##0";
+        cell.font = negFont(val);
+      }
       if (ri % 2 === 1) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(DOC_THEME.bandFill) } };
       cell.border = { bottom: { style: "hair", color: { argb: "FFE6EAE8" } } };
     });
@@ -79,8 +109,14 @@ function writeSection(ws: ExcelJS.Worksheet, cursor: number, section: StatementS
   const totalsRow = ws.getRow(cursor);
   section.totals.forEach((val, ci) => {
     const cell = totalsRow.getCell(ci + 1);
-    cell.value = uppercaseTotalsCell(val, ci);
-    cell.font = { bold: true };
+    const uv = uppercaseTotalsCell(val, ci);
+    const rich = typeof uv === "string" ? richComposite(uv, "FF000000", true) : null;
+    if (rich) {
+      cell.value = rich;
+    } else {
+      cell.value = uv;
+      cell.font = negFont(uv, { bold: true });
+    }
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2F1ED" } };
     if (section.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
     cell.border = { top: { style: "thin", color: { argb: argb(brand) } } };
@@ -107,18 +143,17 @@ function writeFinalTotals(ws: ExcelJS.Worksheet, cursor: number, bs: NonNullable
   ws.getCell(cursor, 1).value = "Final Totals";
   ws.getCell(cursor, 1).font = { bold: true, size: 12, color: { argb: argb(DOC_THEME.brandDark) } };
   cursor += 1;
-  const rows: [string, string][] = [
-    ["Total Cash Collected", summaryPair(bs.cashCollectedCdf, bs.cashCollectedUsd)],
-    ["Total Expenses", summaryPair(bs.expensesCdf, bs.expensesUsd)],
-    ["Total Supplier Payments", summaryPair(bs.paymentsCdf, bs.paymentsUsd)],
-    ["Closing Cash Balance (CDF)", `${fmt(Math.round(bs.closingCdf))} CDF`],
-    ["Closing Cash Balance (USD)", `$${fmt(bs.closingUsd, 2)}`],
+  const rows: [string, { text: string; negative: boolean }[]][] = [
+    ["Total Cash Collected", dualAmountParts(bs.cashCollectedCdf, bs.cashCollectedUsd)],
+    ["Total Expenses", dualAmountParts(bs.expensesCdf, bs.expensesUsd)],
+    ["Total Supplier Payments", dualAmountParts(bs.paymentsCdf, bs.paymentsUsd)],
+    ["Closing Cash Balance (CDF)", [{ text: `${fmt(Math.round(bs.closingCdf))} CDF`, negative: bs.closingCdf < 0 }]],
+    ["Closing Cash Balance (USD)", [{ text: `$${fmt(bs.closingUsd, 2)}`, negative: bs.closingUsd < 0 }]],
   ];
-  for (const [label, value] of rows) {
+  for (const [label, parts] of rows) {
     ws.getCell(cursor, 1).value = label;
     ws.getCell(cursor, 1).font = { color: { argb: "FF69766F" } };
-    ws.getCell(cursor, 2).value = value;
-    ws.getCell(cursor, 2).font = { bold: true };
+    ws.getCell(cursor, 2).value = partsToRichText(parts, "FF000000", true);
     cursor += 1;
   }
   return cursor;
@@ -256,7 +291,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     metaCursor = writeStatRow(ws, metaCursor, "Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good", colCount);
     metaCursor = writeStatRow(ws, metaCursor, "Expenses", bs.expensesCdf, bs.expensesUsd, "crit", colCount);
     metaCursor = writeStatRow(ws, metaCursor, "Supplier Payments", bs.paymentsCdf, bs.paymentsUsd, "warn", colCount);
-    metaCursor = writeStatRow(ws, metaCursor, "Currency Conversions", bs.conversionsCdf, bs.conversionsUsd, bs.conversionsCdf >= 0 && bs.conversionsUsd >= 0 ? "good" : "crit", colCount);
+    metaCursor = writeStatRow(ws, metaCursor, "Currency Conversions", bs.conversionsCdf, bs.conversionsUsd, "neutral", colCount);
     metaCursor = writeStatRow(ws, metaCursor, "Closing Cash", bs.closingCdf, bs.closingUsd, "brand", colCount);
     metaCursor += 1;
     metaCursor = writeMiniStatRow(ws, metaCursor, "Products Received", bs.productsReceivedQty);
@@ -323,7 +358,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     row.forEach((val, ci) => {
       const cell = excelRow.getCell(ci + 1);
       cell.value = val;
-      if (table.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
+      if (table.numericCols.includes(ci) && typeof val === "number") {
+        cell.numFmt = "#,##0";
+        cell.font = negFont(val);
+      }
       if (ri % 2 === 1) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(DOC_THEME.bandFill) } };
       cell.border = { bottom: { style: "hair", color: { argb: "FFE6EAE8" } } };
     });
@@ -334,8 +372,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     const totalsRow = ws.getRow(cursor);
     table.totals.forEach((val, ci) => {
       const cell = totalsRow.getCell(ci + 1);
-      cell.value = uppercaseTotalsCell(val, ci);
-      cell.font = { bold: true };
+      const uv = uppercaseTotalsCell(val, ci);
+      const rich = typeof uv === "string" ? richComposite(uv, "FF000000", true) : null;
+      if (rich) {
+        cell.value = rich;
+      } else {
+        cell.value = uv;
+        cell.font = negFont(uv, { bold: true });
+      }
       cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2F1ED" } };
       if (table.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
       cell.border = { top: { style: "thin", color: { argb: argb(brand) } } };

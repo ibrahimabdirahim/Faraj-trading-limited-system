@@ -1,7 +1,7 @@
 "use client";
 import { useRef, useState } from "react";
 import Icon from "@/components/shared/Icon";
-import { fmt, fmtDate, fmtTime, money, uppercaseTotalsCell } from "@/lib/format";
+import { fmt, fmtDate, fmtTime, money, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
 import { buildChartSpecs } from "@/lib/reportCharts";
 import { profitMarginPct } from "@/lib/reportDerived";
 import type { ReportTable, StatementSection } from "@/lib/reports";
@@ -25,13 +25,16 @@ const TONE: Record<string, { bg: string; fg: string }> = {
   brand: { bg: "var(--brand-soft)", fg: "var(--brand-2)" },
 };
 
+// CDF and USD each color by their OWN sign (falling back to the card's tone color when
+// non-negative) — a negative USD in an otherwise-positive card (or vice versa) never tints the
+// other currency's figure, and never flips the whole card's tone/background.
 function StatCard({ label, cdf, usd, tone }: { label: string; cdf: number; usd: number; tone: keyof typeof TONE }) {
   const t = TONE[tone];
   return (
     <div style={{ flex: 1, minWidth: 150, background: t.bg, borderRadius: 10, padding: "12px 16px" }}>
       <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: t.fg, opacity: 0.9 }}>{label}</div>
-      <div style={{ fontSize: 17, fontWeight: 800, color: t.fg, marginTop: 5 }}>{money(Math.round(cdf), "CDF")}</div>
-      <div style={{ fontSize: 12.5, fontWeight: 600, color: t.fg, opacity: 0.85 }}>{money(usd, "USD")}</div>
+      <div style={{ fontSize: 17, fontWeight: 800, color: negColor(cdf) ?? t.fg, marginTop: 5 }}>{money(Math.round(cdf), "CDF")}</div>
+      <div style={{ fontSize: 12.5, fontWeight: 600, color: negColor(usd) ?? t.fg, opacity: negColor(usd) ? 1 : 0.85 }}>{money(usd, "USD")}</div>
     </div>
   );
 }
@@ -47,9 +50,10 @@ function DataTable({ columns, rows, totals, numericCols }: { columns: string[]; 
           ) : rows.map((row, ri) => (
             <tr key={ri}>{row.map((val, ci) => {
               const isStatus = columns[ci] === "Status" && typeof val === "string";
+              const isNumeric = numericCols.includes(ci) && typeof val === "number";
               return (
-                <td key={ci} className={numericCols.includes(ci) ? "num" : ""} style={{ textAlign: numericCols.includes(ci) ? "right" : "left" }}>
-                  {isStatus ? <StatusPill value={val as string} /> : numericCols.includes(ci) && typeof val === "number" ? fmt(val) : String(val)}
+                <td key={ci} className={numericCols.includes(ci) ? "num" : ""} style={{ textAlign: numericCols.includes(ci) ? "right" : "left", color: isNumeric ? negColor(val as number) : undefined }}>
+                  {isStatus ? <StatusPill value={val as string} /> : isNumeric ? fmt(val as number) : String(val)}
                 </td>
               );
             })}</tr>
@@ -58,7 +62,15 @@ function DataTable({ columns, rows, totals, numericCols }: { columns: string[]; 
         {totals && (
           <tfoot className="report-totals-row"><tr>{totals.map((val, ci) => {
             const v = uppercaseTotalsCell(val, ci);
-            return <td key={ci} style={{ textAlign: numericCols.includes(ci) ? "right" : "left" }}>{numericCols.includes(ci) && typeof v === "number" ? fmt(v) : String(v)}</td>;
+            const parts = typeof v === "string" ? splitCurrencyParts(v) : null;
+            const isNumeric = numericCols.includes(ci) && typeof v === "number";
+            return (
+              <td key={ci} style={{ textAlign: numericCols.includes(ci) ? "right" : "left", color: isNumeric ? negColor(v as number) : undefined }}>
+                {parts ? parts.map((p, pi) => (
+                  <span key={pi} style={{ color: p.negative ? "var(--crit)" : undefined }}>{pi > 0 ? " · " : ""}{p.text}</span>
+                )) : isNumeric ? fmt(v as number) : String(v)}
+              </td>
+            );
           })}</tr></tfoot>
         )}
       </table>
@@ -318,7 +330,7 @@ export default function ReportPreview({ data, filterLabel }: { data: ReportPrevi
               <StatCard label="Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
               <StatCard label="Expenses" cdf={bs.expensesCdf} usd={bs.expensesUsd} tone="crit" />
               <StatCard label="Supplier Payments" cdf={bs.paymentsCdf} usd={bs.paymentsUsd} tone="warn" />
-              <StatCard label="Currency Conversions" cdf={bs.conversionsCdf} usd={bs.conversionsUsd} tone={bs.conversionsCdf >= 0 && bs.conversionsUsd >= 0 ? "good" : "crit"} />
+              <StatCard label="Currency Conversions" cdf={bs.conversionsCdf} usd={bs.conversionsUsd} tone="neutral" />
               <StatCard label="Closing Cash" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
             </div>
             <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 22 }}>

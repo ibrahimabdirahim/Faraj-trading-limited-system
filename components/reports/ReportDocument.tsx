@@ -1,7 +1,7 @@
 import { DOC_THEME, docColor } from "@/lib/docTheme";
 import type { AppSettings } from "@/lib/settings";
 import type { ReportMeta, ReportTable, StatementSection } from "@/lib/reports";
-import { fmt, fmtDate, fmtTime, uppercaseTotalsCell } from "@/lib/format";
+import { fmt, fmtDate, fmtTime, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
 import { buildChartSpecs } from "@/lib/reportCharts";
 import ReportCharts from "./ReportCharts";
 
@@ -26,28 +26,47 @@ const TONE: Record<string, { bg: string; fg: string }> = {
   brand: { bg: "#E2F1ED", fg: "#0A5D50" },
 };
 
-function cellText(val: string | number, isNumeric: boolean): string {
-  if (isNumeric && typeof val === "number") return fmt(val);
-  return String(val);
+// Renders one cell's value: a negative number gets red text; a composite "CDF x · USD y"
+// totals-label string (only ever built by lib/reports.ts's totals rows — see
+// splitCurrencyParts's own comment) is split so each currency is colored by its own sign
+// instead of the whole string taking one color. `allowComposite` is only passed true for totals
+// cells, matching where these composite strings actually occur.
+function CellValue({ val, isNumeric, allowComposite }: { val: string | number; isNumeric: boolean; allowComposite?: boolean }) {
+  if (isNumeric && typeof val === "number") {
+    return <span style={{ color: negColor(val) }}>{fmt(val)}</span>;
+  }
+  if (allowComposite && typeof val === "string") {
+    const parts = splitCurrencyParts(val);
+    if (parts) {
+      return <>{parts.map((p, i) => <span key={i} style={{ color: p.negative ? "#DC2626" : undefined }}>{i > 0 ? " · " : ""}{p.text}</span>)}</>;
+    }
+  }
+  return <>{String(val)}</>;
 }
 
-function totalsCellText(val: string | number, ci: number, isNumeric: boolean): string {
-  return cellText(uppercaseTotalsCell(val, ci), isNumeric);
+// CDF and USD rendered as one line, each colored by its own sign — used by the Final Totals
+// recap where the underlying figures (not a pre-built string) are available directly.
+function DualAmount({ cdf, usd }: { cdf: number; usd: number }) {
+  return (
+    <>
+      <span style={{ color: negColor(cdf) }}>{fmt(Math.round(cdf))} CDF</span>
+      {usd !== 0 && <> · <span style={{ color: negColor(usd) }}>${fmt(usd, 2)} USD</span></>}
+    </>
+  );
 }
 
-function summaryPair(cdf: number, usd: number): string {
-  return `${fmt(Math.round(cdf))} CDF${usd ? ` · $${fmt(usd, 2)}` : ""}`;
-}
 
-
-// One CDF/USD highlight card — Opening Balance, Cash Collected, Closing Balance, etc.
+// One CDF/USD highlight card — Opening Balance, Cash Collected, Closing Balance, etc. CDF and
+// USD each color by their OWN sign (falling back to the card's tone color when non-negative),
+// matching ReportPreview.tsx's StatCard — a negative figure in one currency never tints the
+// other, and never flips the whole card's tone/background.
 function StatCard({ label, cdf, usd, tone }: { label: string; cdf: number; usd: number; tone: keyof typeof TONE }) {
   const t = TONE[tone];
   return (
     <div style={{ flex: 1, minWidth: 150, background: t.bg, borderRadius: 10, padding: "12px 16px" }}>
       <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: t.fg, opacity: 0.85 }}>{label}</div>
-      <div style={{ fontSize: 17, fontWeight: 800, color: t.fg, marginTop: 5 }}>{fmt(Math.round(cdf))} <span style={{ fontSize: 11, fontWeight: 600 }}>CDF</span></div>
-      <div style={{ fontSize: 12.5, fontWeight: 600, color: t.fg, opacity: 0.85 }}>${fmt(usd, 2)} <span style={{ fontSize: 10, fontWeight: 500 }}>USD</span></div>
+      <div style={{ fontSize: 17, fontWeight: 800, color: negColor(cdf) ?? t.fg, marginTop: 5 }}>{fmt(Math.round(cdf))} <span style={{ fontSize: 11, fontWeight: 600 }}>CDF</span></div>
+      <div style={{ fontSize: 12.5, fontWeight: 600, color: negColor(usd) ?? t.fg, opacity: negColor(usd) ? 1 : 0.85 }}>${fmt(usd, 2)} <span style={{ fontSize: 10, fontWeight: 500 }}>USD</span></div>
     </div>
   );
 }
@@ -85,7 +104,7 @@ function SectionTable({ section, brand }: { section: StatementSection; brand: st
               <tr key={ri} style={{ background: ri % 2 === 1 ? DOC_THEME.bandFill : "transparent" }}>
                 {row.map((val, ci) => (
                   <td key={ci} style={{ padding: "7px 10px", textAlign: section.numericCols.includes(ci) ? "right" : "left", borderBottom: `1px solid ${DOC_THEME.border}`, color: DOC_THEME.text }}>
-                    {cellText(val, section.numericCols.includes(ci))}
+                    <CellValue val={val} isNumeric={section.numericCols.includes(ci)} />
                   </td>
                 ))}
               </tr>
@@ -95,7 +114,7 @@ function SectionTable({ section, brand }: { section: StatementSection; brand: st
             <tr>
               {section.totals.map((val, ci) => (
                 <td key={ci} style={{ padding: "9px 10px", textAlign: section.numericCols.includes(ci) ? "right" : "left", background: "#E2F1ED", color: DOC_THEME.brandDark, fontWeight: 700, borderTop: `2px solid ${brand}` }}>
-                  {totalsCellText(val, ci, section.numericCols.includes(ci))}
+                  <CellValue val={uppercaseTotalsCell(val, ci)} isNumeric={section.numericCols.includes(ci)} allowComposite />
                 </td>
               ))}
             </tr>
@@ -187,7 +206,7 @@ export default function ReportDocument({ table, settings, meta, userName, filter
                     const isStatus = table.columns[ci] === "Status" && typeof val === "string" && STATUS_COLOR[val];
                     return (
                       <td key={ci} style={{ padding: "8px 12px", textAlign: table.numericCols.includes(ci) ? "right" : "left", borderBottom: `1px solid ${DOC_THEME.border}`, color: isStatus ? STATUS_COLOR[val as string] : DOC_THEME.text, fontWeight: isStatus ? 600 : 400, textTransform: isStatus ? "capitalize" : "none" }}>
-                        {cellText(val, table.numericCols.includes(ci))}
+                        <CellValue val={val} isNumeric={table.numericCols.includes(ci)} />
                       </td>
                     );
                   })}
@@ -199,7 +218,7 @@ export default function ReportDocument({ table, settings, meta, userName, filter
                 <tr>
                   {table.totals.map((val, ci) => (
                     <td key={ci} style={{ padding: "10px 12px", textAlign: table.numericCols.includes(ci) ? "right" : "left", background: "#E2F1ED", color: DOC_THEME.brandDark, fontWeight: 700, borderTop: `2px solid ${brand}` }}>
-                      {totalsCellText(val, ci, table.numericCols.includes(ci))}
+                      <CellValue val={uppercaseTotalsCell(val, ci)} isNumeric={table.numericCols.includes(ci)} allowComposite />
                     </td>
                   ))}
                 </tr>
@@ -216,7 +235,7 @@ export default function ReportDocument({ table, settings, meta, userName, filter
             <StatCard label="Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
             <StatCard label="Expenses" cdf={bs.expensesCdf} usd={bs.expensesUsd} tone="crit" />
             <StatCard label="Supplier Payments" cdf={bs.paymentsCdf} usd={bs.paymentsUsd} tone="warn" />
-            <StatCard label="Currency Conversions" cdf={bs.conversionsCdf} usd={bs.conversionsUsd} tone={bs.conversionsCdf >= 0 && bs.conversionsUsd >= 0 ? "good" : "crit"} />
+            <StatCard label="Currency Conversions" cdf={bs.conversionsCdf} usd={bs.conversionsUsd} tone="neutral" />
             <StatCard label="Closing Cash" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
           </div>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
@@ -243,11 +262,11 @@ export default function ReportDocument({ table, settings, meta, userName, filter
           {/* 8. Final Totals */}
           <div style={{ fontSize: 13, fontWeight: 700, margin: "22px 0 8px", color: DOC_THEME.brandDark }}>Final Totals</div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 24px", border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "12px 14px" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Cash Collected</span><span style={{ fontWeight: 700 }}>{summaryPair(bs.cashCollectedCdf, bs.cashCollectedUsd)}</span></div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Expenses</span><span style={{ fontWeight: 700 }}>{summaryPair(bs.expensesCdf, bs.expensesUsd)}</span></div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Supplier Payments</span><span style={{ fontWeight: 700 }}>{summaryPair(bs.paymentsCdf, bs.paymentsUsd)}</span></div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Closing Cash Balance (CDF)</span><span style={{ fontWeight: 700 }}>{fmt(Math.round(bs.closingCdf))} CDF</span></div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Closing Cash Balance (USD)</span><span style={{ fontWeight: 700 }}>${fmt(bs.closingUsd, 2)}</span></div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Cash Collected</span><span style={{ fontWeight: 700 }}><DualAmount cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} /></span></div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Expenses</span><span style={{ fontWeight: 700 }}><DualAmount cdf={bs.expensesCdf} usd={bs.expensesUsd} /></span></div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Supplier Payments</span><span style={{ fontWeight: 700 }}><DualAmount cdf={bs.paymentsCdf} usd={bs.paymentsUsd} /></span></div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Closing Cash Balance (CDF)</span><span style={{ fontWeight: 700, color: negColor(bs.closingCdf) }}>{fmt(Math.round(bs.closingCdf))} CDF</span></div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Closing Cash Balance (USD)</span><span style={{ fontWeight: 700, color: negColor(bs.closingUsd) }}>${fmt(bs.closingUsd, 2)}</span></div>
           </div>
 
           <div style={{ display: "flex", gap: 40, marginTop: 16, flexWrap: "wrap" }}>
