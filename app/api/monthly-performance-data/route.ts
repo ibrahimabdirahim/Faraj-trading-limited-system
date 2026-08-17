@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { hasPermission, canManageMonthlyProfit } from "@/lib/permissions";
 import { getBranchMonthlyPerformance } from "@/lib/metrics";
+import { getBranchAccess } from "@/lib/branchAccess";
 
 // Feeds two consumers for one resolved (month, year): the Monthly Profit entry form's read-only
 // operational summary (client picks out the one branch it needs) and the Branch Performance
@@ -22,6 +23,13 @@ export async function GET(req: Request) {
   if (!Number.isInteger(month) || month < 1 || month > 12) return NextResponse.json({ error: "Invalid month." }, { status: 400 });
   if (!Number.isInteger(year) || year < 2000 || year > now.getFullYear() + 1) return NextResponse.json({ error: "Invalid year." }, { status: 400 });
 
-  const rows = await getBranchMonthlyPerformance(month, year);
+  // canManageMonthlyProfit already restricts this whole endpoint to Super/General Administrator
+  // — both admin-tier, so this always resolves allBranches:true for anyone who can reach it
+  // today. Threaded through anyway to match the page's own initial-load scoping (see
+  // app/(app)/monthly-branch-profit/page.tsx) — the month/year refetch this endpoint serves
+  // must never return a broader branch set than the page's first render did, in case that hard
+  // rule is ever relaxed later.
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const rows = await getBranchMonthlyPerformance(month, year, access.allBranches ? undefined : access.branchIds);
   return NextResponse.json({ rows });
 }

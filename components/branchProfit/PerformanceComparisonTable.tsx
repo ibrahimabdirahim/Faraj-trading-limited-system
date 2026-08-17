@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { fmt, money } from "@/lib/format";
+import { fmt } from "@/lib/format";
 import type { BranchMonthlyPerformanceRow } from "@/lib/metrics";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 
@@ -11,6 +11,20 @@ function scoreColor(score: number): string {
   if (score >= 65) return "var(--info)";
   if (score >= 40) return "var(--warn)";
   return "var(--crit)";
+}
+
+// Shared cell shape for Opening Balance / Monthly Profit/Loss / Balance After — CDF and USD
+// stacked in one cell (never blended into a single number), negative shown in red exactly like
+// every other money figure in this app. `signed` prefixes a "+" on a non-negative amount, for
+// the two columns that are explicitly a delta (Monthly Profit/Loss) rather than a balance.
+function StackedMoney({ cdf, usd, signed = false }: { cdf: number; usd: number; signed?: boolean }) {
+  const prefix = (n: number) => (signed && n >= 0 ? "+" : "");
+  return (
+    <div style={{ lineHeight: 1.5 }}>
+      <div style={{ color: cdf < 0 ? "var(--crit)" : undefined }}><b>{prefix(cdf)}{fmt(cdf)} CDF</b></div>
+      <div style={{ color: usd < 0 ? "var(--crit)" : undefined }}><b>{prefix(usd)}${fmt(usd)}</b></div>
+    </div>
+  );
 }
 
 // CDF and USD are never blended into one figure elsewhere in this app (no stored exchange
@@ -81,22 +95,49 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
   }, [initialRows]);
 
   const ranked = [...rows].sort(SORTERS[sortBy]);
-  const exportColumns = ["#", "Branch", "Opening Balance CDF", "Opening Balance USD", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Cash Closing Balance CDF", "Cash Closing Balance USD", "Received", "Distributed", "Monthly Profit", "Total Branch Balance CDF", "Total Branch Balance USD", "Performance Score", "Trend %"];
+  const exportColumns = ["#", "Branch", "Opening Balance CDF", "Opening Balance USD", "Monthly Profit/Loss CDF", "Monthly Profit/Loss USD", "Balance After CDF", "Balance After USD", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Cash Closing Balance CDF", "Cash Closing Balance USD", "Received", "Distributed", "Performance Score", "Trend %"];
   const exportRows = ranked.map((r, i) => [
-    i + 1, r.branchName, r.openingBalanceCdf, r.openingBalanceUsd, r.cashCdf, r.cashUsd, r.expenseCdf, r.expenseUsd,
+    i + 1, r.branchName, r.openingBalanceCdf, r.openingBalanceUsd,
+    r.monthlyProfit?.currency === "CDF" ? r.monthlyProfit.amount : 0, r.monthlyProfit?.currency === "USD" ? r.monthlyProfit.amount : 0,
+    r.totalBalanceCdf, r.totalBalanceUsd,
+    r.cashCdf, r.cashUsd, r.expenseCdf, r.expenseUsd,
     r.openingBalanceCdf + r.cashCdf - r.expenseCdf, r.openingBalanceUsd + r.cashUsd - r.expenseUsd,
     r.productsReceivedQty, r.productsDistributedQty,
-    r.monthlyProfit ? money(r.monthlyProfit.amount, r.monthlyProfit.currency as "CDF" | "USD") : "—",
-    r.totalBalanceCdf, r.totalBalanceUsd,
     r.performanceScore, r.trendPct.toFixed(1),
   ]);
 
-  // Each branch's own running balance (Opening Balance + every submitted Monthly Profit result
-  // through the selected month, signed — see getBranchTotalPosition) summed across branches.
-  // CDF and USD stay separate, same rule as every per-branch cell above.
-  const totalBalanceCdf = ranked.reduce((a, r) => a + r.totalBalanceCdf, 0);
-  const totalBalanceUsd = ranked.reduce((a, r) => a + r.totalBalanceUsd, 0);
-  exportRows.push(["", "CLOSING / TOTAL BALANCE — all branches", "", "", "", "", "", "", "", "", "", "", "", totalBalanceCdf, totalBalanceUsd, "", ""]);
+  // "All Branches Total" — every numeric column summed straight down its own column, CDF and
+  // USD always kept separate (same rule as every per-branch cell above; nothing here converts
+  // or blends the two). `ranked` is already exactly the branch set this viewer is authorized
+  // for (see getBranchMonthlyPerformance's branchIds scoping, threaded from this page's own
+  // branch access — restricted users never receive another branch's row to begin with, so
+  // summing "every row currently in the table" is already "every visible/authorized branch").
+  // A branch's negative Opening/Monthly/Closing figure is added as-is, same as any positive
+  // one — reduce() never special-cases sign, so a loss correctly pulls the total down.
+  const totals = {
+    openingCdf: ranked.reduce((a, r) => a + r.openingBalanceCdf, 0),
+    openingUsd: ranked.reduce((a, r) => a + r.openingBalanceUsd, 0),
+    cashCdf: ranked.reduce((a, r) => a + r.cashCdf, 0),
+    cashUsd: ranked.reduce((a, r) => a + r.cashUsd, 0),
+    expenseCdf: ranked.reduce((a, r) => a + r.expenseCdf, 0),
+    expenseUsd: ranked.reduce((a, r) => a + r.expenseUsd, 0),
+    received: ranked.reduce((a, r) => a + r.productsReceivedQty, 0),
+    distributed: ranked.reduce((a, r) => a + r.productsDistributedQty, 0),
+    monthlyCdf: ranked.reduce((a, r) => a + (r.monthlyProfit?.currency === "CDF" ? r.monthlyProfit.amount : 0), 0),
+    monthlyUsd: ranked.reduce((a, r) => a + (r.monthlyProfit?.currency === "USD" ? r.monthlyProfit.amount : 0), 0),
+    totalBalanceCdf: ranked.reduce((a, r) => a + r.totalBalanceCdf, 0),
+    totalBalanceUsd: ranked.reduce((a, r) => a + r.totalBalanceUsd, 0),
+    avgScore: ranked.length ? Math.round(ranked.reduce((a, r) => a + r.performanceScore, 0) / ranked.length) : 0,
+  };
+  const cashClosingCdf = totals.openingCdf + totals.cashCdf - totals.expenseCdf;
+  const cashClosingUsd = totals.openingUsd + totals.cashUsd - totals.expenseUsd;
+  exportRows.push([
+    "", "ALL BRANCHES TOTAL", totals.openingCdf, totals.openingUsd,
+    totals.monthlyCdf, totals.monthlyUsd, totals.totalBalanceCdf, totals.totalBalanceUsd,
+    totals.cashCdf, totals.cashUsd, totals.expenseCdf, totals.expenseUsd,
+    cashClosingCdf, cashClosingUsd, totals.received, totals.distributed,
+    totals.avgScore, "",
+  ]);
 
   return (
     <div className="card" style={{ padding: 12, opacity: loading ? 0.6 : 1, transition: "opacity .15s" }}>
@@ -120,14 +161,17 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
         <table className="dash-table">
           <thead>
             <tr>
-              <th>#</th><th>Branch</th><th>Opening CDF</th><th>Opening USD</th><th>Cash CDF</th><th>Cash USD</th><th>Expenses</th>
+              <th>#</th><th>Branch</th><th>Opening Balance</th><th>Monthly Profit/Loss</th><th>Balance After</th>
+              <th>Cash CDF</th><th>Cash USD</th><th>Expenses</th>
               <th>Cash Closing CDF</th><th>Cash Closing USD</th>
-              <th>Received</th><th>Distributed</th><th>Monthly Profit</th><th>Total Branch Balance</th><th>Perf.</th><th>Trend</th>
+              <th>Received</th><th>Distributed</th><th>Perf.</th><th>Trend</th>
             </tr>
           </thead>
           <tbody>
             {ranked.map((r, i) => {
               const trendUp = r.trendPct >= 0;
+              const monthlyCdf = r.monthlyProfit?.currency === "CDF" ? r.monthlyProfit.amount : 0;
+              const monthlyUsd = r.monthlyProfit?.currency === "USD" ? r.monthlyProfit.amount : 0;
               return (
                 <tr key={r.branchId}>
                   <td className="num">{i + 1}</td>
@@ -137,8 +181,9 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
                       {r.branchName}
                     </span>
                   </td>
-                  <td className="num">{fmt(r.openingBalanceCdf)}</td>
-                  <td className="num">${fmt(r.openingBalanceUsd)}</td>
+                  <td className="num"><StackedMoney cdf={r.openingBalanceCdf} usd={r.openingBalanceUsd} /></td>
+                  <td className="num">{r.monthlyProfit ? <StackedMoney cdf={monthlyCdf} usd={monthlyUsd} signed /> : <span className="t-sub">Not submitted</span>}</td>
+                  <td className="num"><StackedMoney cdf={r.totalBalanceCdf} usd={r.totalBalanceUsd} /></td>
                   <td className="num">{fmt(r.cashCdf)}</td>
                   <td className="num">${fmt(r.cashUsd)}</td>
                   <td className="num">{fmt(r.expenseCdf)} CDF{r.expenseUsd > 0 ? ` · $${fmt(r.expenseUsd)}` : ""}</td>
@@ -146,22 +191,6 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
                   <td className="num"><b>${fmt(r.openingBalanceUsd + r.cashUsd - r.expenseUsd)}</b></td>
                   <td className="num">{r.productsReceivedQty ? fmt(r.productsReceivedQty) : "—"}</td>
                   <td className="num">{r.productsDistributedQty ? fmt(r.productsDistributedQty) : "—"}</td>
-                  <td className="num">
-                    <div style={{ lineHeight: 1.5 }}>
-                      <div className="t-sub" style={{ fontSize: 10.5 }}>
-                        Opening: {r.monthlyProfit
-                          ? money(r.monthlyProfit.currency === "USD" ? r.openingBalanceUsd : r.openingBalanceCdf, r.monthlyProfit.currency as "CDF" | "USD")
-                          : `${fmt(r.openingBalanceCdf)} CDF · $${fmt(r.openingBalanceUsd)}`}
-                      </div>
-                      <div>Submitted: {r.monthlyProfit ? <b style={{ color: r.monthlyProfit.amount < 0 ? "var(--crit)" : undefined }}>{r.monthlyProfit.amount >= 0 ? "+" : ""}{money(r.monthlyProfit.amount, r.monthlyProfit.currency as "CDF" | "USD")}</b> : "—"}</div>
-                    </div>
-                  </td>
-                  <td className="num">
-                    <div style={{ lineHeight: 1.5 }}>
-                      <div><b style={{ color: r.totalBalanceCdf < 0 ? "var(--crit)" : undefined }}>{fmt(r.totalBalanceCdf)}</b></div>
-                      <div><b style={{ color: r.totalBalanceUsd < 0 ? "var(--crit)" : undefined }}>${fmt(r.totalBalanceUsd)}</b></div>
-                    </div>
-                  </td>
                   <td className="num"><b style={{ color: scoreColor(r.performanceScore) }}>{r.performanceScore}</b></td>
                   <td className="num" style={{ color: trendUp ? "var(--good)" : "var(--crit)" }}>
                     {trendUp ? "▲" : "▼"} {Math.abs(r.trendPct).toFixed(0)}%
@@ -170,15 +199,25 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
               );
             })}
           </tbody>
+          <tfoot className="report-totals-row">
+            <tr>
+              <td></td>
+              <td>ALL BRANCHES TOTAL — {ranked.length} branch{ranked.length === 1 ? "" : "es"}</td>
+              <td className="num"><StackedMoney cdf={totals.openingCdf} usd={totals.openingUsd} /></td>
+              <td className="num"><StackedMoney cdf={totals.monthlyCdf} usd={totals.monthlyUsd} signed /></td>
+              <td className="num"><StackedMoney cdf={totals.totalBalanceCdf} usd={totals.totalBalanceUsd} /></td>
+              <td className="num">{fmt(totals.cashCdf)}</td>
+              <td className="num">${fmt(totals.cashUsd)}</td>
+              <td className="num">{fmt(totals.expenseCdf)} CDF{totals.expenseUsd > 0 ? ` · $${fmt(totals.expenseUsd)}` : ""}</td>
+              <td className="num" style={{ color: cashClosingCdf < 0 ? "var(--crit)" : undefined }}>{fmt(cashClosingCdf)}</td>
+              <td className="num" style={{ color: cashClosingUsd < 0 ? "var(--crit)" : undefined }}>${fmt(cashClosingUsd)}</td>
+              <td className="num">{fmt(totals.received)}</td>
+              <td className="num">{fmt(totals.distributed)}</td>
+              <td className="num">{totals.avgScore} <span className="t-sub">avg</span></td>
+              <td></td>
+            </tr>
+          </tfoot>
         </table>
-      </div>
-      <div style={{ marginTop: 10, padding: "10px 12px", background: "var(--brand-soft)", borderRadius: 10, display: "flex", gap: 20, alignItems: "baseline", flexWrap: "wrap" }}>
-        <span style={{ fontSize: 12.5, fontWeight: 650 }}>Total Branch Balance — all branches, {MONTH_NAMES[month - 1]} {year}:</span>
-        <span style={{ fontSize: 15, fontWeight: 700 }}>
-          <span style={{ color: totalBalanceCdf < 0 ? "var(--crit)" : undefined }}>{fmt(totalBalanceCdf)} CDF</span>
-          {" · "}
-          <span style={{ color: totalBalanceUsd < 0 ? "var(--crit)" : undefined }}>${fmt(totalBalanceUsd)}</span>
-        </span>
       </div>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
         <span className="t-sub" style={{ alignSelf: "center", marginRight: 4 }}>Sort by:</span>
@@ -193,7 +232,7 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
         ))}
       </div>
       <div style={{ marginTop: 8, fontSize: 10.5, color: "var(--muted)" }}>
-        Opening Balance is each branch&apos;s carried-forward position as of the 1st of {MONTH_NAMES[month - 1]} {year} — not this month&apos;s activity. Set per branch via &quot;Branch Opening Balances&quot; above. Cash Closing Balance = Opening + Cash Collected − Expenses for the selected month. Total Branch Balance = Opening Balance plus every submitted Monthly Profit result from the Opening Balance&apos;s effective month through the selected month — a running balance, not just this month alone. A loss (negative Monthly Profit) reduces it; consecutive losses keep reducing it, and it&apos;s allowed to go negative.
+        Opening Balance is each branch&apos;s carried-forward position as of the 1st of {MONTH_NAMES[month - 1]} {year} — not this month&apos;s activity. Set per branch via &quot;Branch Opening Balances&quot; above. Balance After = Opening Balance plus every submitted Monthly Profit/Loss from the Opening Balance&apos;s effective month through the selected month — a running balance, not just this month alone. A loss reduces it, a profit increases it; consecutive losses keep reducing it, and it&apos;s allowed to go negative. Cash Closing Balance (a separate, cash-only figure) = Opening + Cash Collected − Expenses for the selected month.
       </div>
       {ranked.some((r) => r.performanceScore > 0) && (
         <div style={{ marginTop: 8, fontSize: 10.5, color: "var(--muted)" }}>
