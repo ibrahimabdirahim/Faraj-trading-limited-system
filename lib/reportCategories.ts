@@ -48,8 +48,6 @@ export const REPORT_CATEGORY_ENTRIES: ReportCategoryEntry[] = [
   // Supplier
   { slug: "outstanding-balance", categories: ["supplier"], icon: "alert", accent: "warning" },
   { slug: "purchase", categories: ["supplier"], icon: "file", accent: "revenue" },
-  // Management
-  { slug: "profit-performance", categories: ["management"], icon: "trophy", accent: "performance" },
 ];
 
 const entryBySlug = new Map(REPORT_CATEGORY_ENTRIES.map((e) => [e.slug, e]));

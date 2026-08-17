@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getBranchMonthlyPerformance, getOpeningCashBalance, branchRunningBalanceBefore, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { fmt, fmtDate, money, reportNumber, companyExpenseNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
@@ -34,7 +34,6 @@ export const REPORTS: ReportMeta[] = [
   { slug: "profit-monthly", title: "Monthly Profit Report", subtitle: "Official month-end profit, per branch", color: "var(--good)" },
   { slug: "profit-branch", title: "Branch Profit Report", subtitle: "One branch's profit history over time", color: "var(--brand)" },
   { slug: "profit-annual", title: "Annual Profit Summary", subtitle: "Every branch, every month, one year", color: "var(--cdf)" },
-  { slug: "profit-performance", title: "Monthly Branch Performance Report", subtitle: "Cash, expenses, distribution & profit, combined", color: "var(--crit)" },
 ];
 
 export function reportMeta(slug: string): ReportMeta {
@@ -51,7 +50,7 @@ export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "
 // the export-gate carve-out in each app/api/reports/[type]/*/route.ts and app/print/[type]/page.tsx,
 // which checks this module's own "export" permission instead of the hardcoded admin-tier-only
 // canExportReports() rule every other slug still uses.
-export const MONTHLY_PROFIT_REPORT_SLUGS = ["profit-monthly", "profit-branch", "profit-annual", "profit-performance"];
+export const MONTHLY_PROFIT_REPORT_SLUGS = ["profit-monthly", "profit-branch", "profit-annual"];
 
 export function reportRequiredModule(slug: string): "suppliers" | "reports" | "expense-management" | "monthly-branch-profit" {
   if (slug === "company-expense") return "expense-management";
@@ -633,43 +632,6 @@ async function profitAnnualTable(filters: ReportFilters): Promise<ReportTableBas
   };
 }
 
-// The consolidated "executive summary" report — one row per branch, combining every
-// automatically-calculated operational figure (cash, expenses, products received/distributed,
-// reports submitted) with the manually-entered Monthly Profit and the Administrator's own notes,
-// for one resolved calendar month. Reuses getBranchMonthlyPerformance directly (the same
-// composing function behind the Dashboard's Cash-vs-Profit chart and the module page's Branch
-// Performance Comparison table) plus a small merge-in of each branch's notes from
-// getMonthlyBranchProfits, since notes aren't part of that shared performance shape.
-async function profitPerformanceTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { month, year, label } = resolveProfitPeriod(filters);
-  const [allRows, profitRows] = await Promise.all([
-    getBranchMonthlyPerformance(month, year, filters.branchIds),
-    getMonthlyBranchProfits(month, year),
-  ]);
-  const rows = filters.branchId ? allRows.filter((r) => r.branchId === filters.branchId) : allRows;
-  const notesByBranch = new Map(profitRows.map((r) => [r.branchId, r.notes]));
-
-  const columns = [
-    "Branch", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD",
-    "Products Received", "Products Distributed", "Monthly Profit", "Currency",
-    "Performance Score", "Trend %", "Notes",
-  ];
-  const tableRows = rows.map((r) => [
-    r.branchName, r.cashCdf, r.cashUsd, r.expenseCdf, r.expenseUsd,
-    r.productsReceivedQty, r.productsDistributedQty,
-    r.monthlyProfit?.amount ?? 0, r.monthlyProfit?.currency ?? "—",
-    r.performanceScore, Math.round(r.trendPct * 10) / 10, notesByBranch.get(r.branchId) || "",
-  ]);
-  const totals: (string | number)[] = ["Total"];
-  for (const i of [1, 2, 3, 4, 5, 6, 7]) totals.push(tableRows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
-  totals.push("", "", "", "");
-  return {
-    slug: "profit-performance", title: "Monthly Branch Performance Report", subtitle: `Cash, expenses, distribution & profit — ${label}`,
-    generatedAt: new Date(), columns, rows: tableRows, totals, numericCols: [1, 2, 3, 4, 5, 6, 7, 9, 10],
-    resolvedFrom: new Date(year, month - 1, 1), resolvedTo: new Date(year, month, 1),
-  };
-}
-
 // Purchase/Payment rows are each in a single currency (not a CDF+USD pair per row), so they
 // don't fit applyCurrencyFilter's column-substring convention — narrow by currency at the
 // query level instead, which is the correct shape for this kind of raw transaction ledger.
@@ -1219,7 +1181,6 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     case "profit-monthly": table = await profitMonthlyTable(filters); break;
     case "profit-branch": table = await profitBranchTable(filters); break;
     case "profit-annual": table = await profitAnnualTable(filters); break;
-    case "profit-performance": table = await profitPerformanceTable(filters); break;
     default: table = await dailyTable(filters);
   }
   const summaryFilters: ReportFilters = { ...filters, from: table.resolvedFrom ?? filters.from, to: table.resolvedTo ?? filters.to };

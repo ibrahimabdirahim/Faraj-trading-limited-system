@@ -287,13 +287,6 @@ export function buildChartSpecs(table: ReportTable): ChartSeries[] {
       if (b1) specs.push(b1);
       break;
     }
-    case "profit-performance": {
-      const b1 = breakdownFromColumns(table, col("Branch"), col("Cash CDF"), "Cash Collected (CDF)");
-      if (b1) specs.push(b1);
-      const b2 = breakdownFromColumns(table, col("Branch"), col("Monthly Profit"), "Monthly Profit");
-      if (b2) specs.push(b2);
-      break;
-    }
   }
 
   if (!specs.length) {
