@@ -10,13 +10,26 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 // {columns, rows} shape a table already has for rendering, so no separate export-specific query
 // is needed. Print uses the browser's own print dialog against the app/globals.css `@media
 // print` rules (hides sidebar/toolbar/buttons, leaves the table), not a new print view.
+// pdfLayout is entirely optional and PDF-only — a table that doesn't pass it (the vast
+// majority) gets exactly the same PDF output as before; see app/api/export/route.ts's
+// ExportPayload comment for what each field controls.
+type PdfLayout = {
+  subtitle?: string;
+  orientation?: "portrait" | "landscape";
+  columnWidthsPct?: number[];
+  columnAlign?: ("left" | "center" | "right")[];
+  negativeRedColumns?: number[];
+  boldLastRow?: boolean;
+};
+
 export default function ExportToolbar({
-  filename, title, columns, rows,
+  filename, title, columns, rows, pdfLayout,
 }: {
   filename: string;
   title?: string;
   columns: string[];
   rows: (string | number)[][];
+  pdfLayout?: PdfLayout;
 }) {
   const [busy, setBusy] = useState<"csv" | "excel" | "pdf" | null>(null);
 
@@ -27,7 +40,7 @@ export default function ExportToolbar({
       const res = await fetch("/api/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ format, filename, title, columns, rows }),
+        body: JSON.stringify({ format, filename, title, columns, rows, ...(format === "pdf" ? pdfLayout : {}) }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));

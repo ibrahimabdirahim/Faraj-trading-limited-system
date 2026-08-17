@@ -95,13 +95,33 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
   }, [initialRows]);
 
   const ranked = [...rows].sort(SORTERS[sortBy]);
-  const exportColumns = ["#", "Branch", "Opening Balance CDF", "Opening Balance USD", "Monthly Profit/Loss CDF", "Monthly Profit/Loss USD", "Balance After CDF", "Balance After USD", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Received", "Distributed", "Performance Score", "Trend %"];
+
+  // PDF/CSV/Excel column order and content — deliberately its own layout (Opening -> Cash ->
+  // Expenses -> Received/Distributed -> Monthly Profit/Loss -> Balance After -> Perf/Trend),
+  // independent of the on-screen table's own grouping above. Monthly Profit/Loss is one column,
+  // not split CDF/USD, because a branch's own submission is always a single currency (the
+  // MonthlyBranchProfit schema itself is one row per branch per month) — showing it as amount +
+  // its own currency label is the honest shape, not two mostly-empty numeric columns.
+  const monthlyProfitCell = (r: BranchMonthlyPerformanceRow) =>
+    r.monthlyProfit ? `${r.monthlyProfit.amount >= 0 ? "+" : ""}${r.monthlyProfit.amount.toLocaleString()} ${r.monthlyProfit.currency}` : "—";
+  const exportColumns = [
+    "#", "Branch",
+    "Opening Balance\nCDF", "Opening Balance\nUSD",
+    "Cash Collected\nCDF", "Cash Collected\nUSD",
+    "Expenses\nCDF", "Expenses\nUSD",
+    "Received", "Distributed",
+    "Monthly\nProfit/Loss",
+    "Balance After\nCDF", "Balance After\nUSD",
+    "Performance\nScore", "Trend %",
+  ];
   const exportRows = ranked.map((r, i) => [
-    i + 1, r.branchName, r.monthlyProfitOpeningCdf, r.monthlyProfitOpeningUsd,
-    r.monthlyProfit?.currency === "CDF" ? r.monthlyProfit.amount : 0, r.monthlyProfit?.currency === "USD" ? r.monthlyProfit.amount : 0,
-    r.totalBalanceCdf, r.totalBalanceUsd,
-    r.cashCdf, r.cashUsd, r.expenseCdf, r.expenseUsd,
+    i + 1, r.branchName,
+    r.monthlyProfitOpeningCdf, r.monthlyProfitOpeningUsd,
+    r.cashCdf, r.cashUsd,
+    r.expenseCdf, r.expenseUsd,
     r.productsReceivedQty, r.productsDistributedQty,
+    monthlyProfitCell(r),
+    r.totalBalanceCdf, r.totalBalanceUsd,
     r.performanceScore, r.trendPct.toFixed(1),
   ]);
 
@@ -128,13 +148,27 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
     totalBalanceUsd: ranked.reduce((a, r) => a + r.totalBalanceUsd, 0),
     avgScore: ranked.length ? Math.round(ranked.reduce((a, r) => a + r.performanceScore, 0) / ranked.length) : 0,
   };
+  const totalsMonthlyCell = totals.monthlyCdf === 0 && totals.monthlyUsd === 0
+    ? "—"
+    : [totals.monthlyCdf !== 0 ? `${totals.monthlyCdf.toLocaleString()} CDF` : "", totals.monthlyUsd !== 0 ? `${totals.monthlyUsd.toLocaleString()} USD` : ""].filter(Boolean).join(" · ");
   exportRows.push([
-    "", "ALL BRANCHES TOTAL", totals.monthlyProfitOpeningCdf, totals.monthlyProfitOpeningUsd,
-    totals.monthlyCdf, totals.monthlyUsd, totals.totalBalanceCdf, totals.totalBalanceUsd,
-    totals.cashCdf, totals.cashUsd, totals.expenseCdf, totals.expenseUsd,
+    "", "ALL BRANCHES TOTAL",
+    totals.monthlyProfitOpeningCdf, totals.monthlyProfitOpeningUsd,
+    totals.cashCdf, totals.cashUsd,
+    totals.expenseCdf, totals.expenseUsd,
     totals.received, totals.distributed,
+    totalsMonthlyCell,
+    totals.totalBalanceCdf, totals.totalBalanceUsd,
     totals.avgScore, "",
   ]);
+  const pdfLayout = {
+    subtitle: `Period: ${MONTH_NAMES[month - 1]} ${year}`,
+    orientation: "landscape" as const,
+    columnWidthsPct: [3, 9, 7, 7, 6, 6, 6, 6, 6, 8, 9, 7, 7, 8, 5],
+    columnAlign: ["center", "left", "right", "right", "right", "right", "right", "right", "right", "right", "right", "right", "right", "center", "center"] as ("left" | "center" | "right")[],
+    negativeRedColumns: [2, 3, 10, 11, 12],
+    boldLastRow: true,
+  };
 
   return (
     <div className="card" style={{ padding: 12, opacity: loading ? 0.6 : 1, transition: "opacity .15s" }}>
@@ -147,7 +181,7 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
           <select className="field" style={{ width: "auto" }} value={year} onChange={(e) => onYearChange(Number(e.target.value))}>
             {years.map((y) => <option key={y} value={y}>{y}</option>)}
           </select>
-          {canExport && ranked.length > 0 && <ExportToolbar filename="branch-performance" title={`Branch Performance — ${MONTH_NAMES[month - 1]} ${year}`} columns={exportColumns} rows={exportRows} />}
+          {canExport && ranked.length > 0 && <ExportToolbar filename="branch-performance" title={`Branch Performance — ${MONTH_NAMES[month - 1]} ${year}`} columns={exportColumns} rows={exportRows} pdfLayout={pdfLayout} />}
         </div>
       </div>
       {rows.length === 0 ? (
