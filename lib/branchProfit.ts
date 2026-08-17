@@ -126,8 +126,8 @@ export type BranchOpeningBalanceRow = {
 // One row per active branch — every branch appears even if an admin hasn't set its opening
 // balance yet (amountCdf/Usd default to 0, effectiveDate null), the same left-join-shaped
 // convention as getMonthlyBranchProfits above. Purely a read of what an admin entered — see
-// getBranchOpeningPosition in lib/metrics.ts for how this feeds into a specific month's
-// Opening Balance figure on the Branch Performance page.
+// getBranchOpeningPositionForMonthlyProfit in lib/metrics.ts for how this feeds into a
+// specific month's Opening Balance figure on the Branch Performance page.
 export const getBranchOpeningBalances = cache(async (branchIds?: string[]): Promise<BranchOpeningBalanceRow[]> => {
   const [branches, rows] = await Promise.all([
     prisma.branch.findMany({ where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, color: true } }),

@@ -2723,7 +2723,8 @@ export async function deleteMonthlyBranchProfit(id: string, password: string) {
 // to OpeningCashBalance above. Gated the same as every other Monthly Branch Profit action
 // (Super/General Administrator only, on top of the normal permission check) since it lives on
 // the same restricted Branch Performance page and feeds the same Opening Balance display —
-// see getBranchOpeningPosition in lib/metrics.ts for how it's used.
+// see getBranchOpeningPositionForMonthlyProfit/getBranchTotalPosition in lib/metrics.ts for how
+// it's used.
 // ============================================================================
 
 export type BranchOpeningBalanceInput = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string; notes: string };

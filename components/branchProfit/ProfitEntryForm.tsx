@@ -152,12 +152,6 @@ export default function ProfitEntryForm({ branches, row, trigger }: { branches: 
                       <div>Report Completion: <b>{perf.completionPct}%</b></div>
                     </div>
                     <div style={{ paddingTop: 6, marginTop: 6, borderTop: "1px solid var(--border)" }}>
-                      <div className="t-sub" style={{ marginBottom: 2 }}>Cash Closing Balance — {MONTH_NAMES[f.month - 1]} {f.year}</div>
-                      <div style={{ fontSize: 12.5 }}>
-                        CDF: <b>{fmt(perf.openingBalanceCdf + perf.cashCdf - perf.expenseCdf)}</b> &nbsp; USD: <b>${fmt(perf.openingBalanceUsd + perf.cashUsd - perf.expenseUsd)}</b>
-                      </div>
-                    </div>
-                    <div style={{ paddingTop: 6, marginTop: 6, borderTop: "1px solid var(--border)" }}>
                       <div className="t-sub" style={{ marginBottom: 2 }}>Monthly Performance — {MONTH_NAMES[f.month - 1]} {f.year}</div>
                       <div style={{ fontSize: 12.5 }}>
                         {perf.monthlyProfit
