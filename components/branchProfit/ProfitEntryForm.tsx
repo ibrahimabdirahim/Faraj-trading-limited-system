@@ -6,7 +6,7 @@ import { toast } from "@/lib/toast";
 import { createMonthlyBranchProfit, updateMonthlyBranchProfit } from "@/app/actions";
 import { resizeToDataUrl, fileToDataUrl } from "@/lib/image";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
-import { fmt } from "@/lib/format";
+import { fmt, money } from "@/lib/format";
 import type { BranchMonthlyPerformanceRow } from "@/lib/metrics";
 
 type Branch = { id: string; name: string };
@@ -15,7 +15,15 @@ type ProfitRow = { id: string; branchId: string; month: number; year: number; am
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const today = new Date();
 const EMPTY = { branchId: "", month: today.getMonth() + 1, year: today.getFullYear(), amount: "", currency: "CDF", notes: "", attachment: "" };
-const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
+// A month can be a genuine loss, not just a profit — a leading "-" is preserved (e.g.
+// "-15000000"), same convention as OpeningBalanceForm's own parseNum for the same reason.
+const parseNum = (s: string) => {
+  const str = String(s).trim();
+  const negative = str.startsWith("-");
+  const digits = str.replace(/[^0-9.]/g, "");
+  const n = Number(digits) || 0;
+  return negative ? -n : n;
+};
 
 export default function ProfitEntryForm({ branches, row, trigger }: { branches: Branch[]; row?: ProfitRow; trigger?: React.ReactNode }) {
   const router = useRouter();
@@ -67,7 +75,7 @@ export default function ProfitEntryForm({ branches, row, trigger }: { branches: 
   async function save() {
     setError(null);
     const amount = parseNum(f.amount);
-    if (!f.branchId || !amount) { setError("Branch and a profit amount greater than zero are required."); return; }
+    if (!f.branchId || !amount) { setError("Branch and a profit amount are required — enter a negative number for a loss."); return; }
     setSaving(true);
     try {
       const input = { branchId: f.branchId, month: f.month, year: f.year, amount, currency: f.currency, notes: f.notes, attachment: f.attachment || undefined };
@@ -141,9 +149,24 @@ export default function ProfitEntryForm({ branches, row, trigger }: { branches: 
                       <div>Report Completion: <b>{perf.completionPct}%</b></div>
                     </div>
                     <div style={{ paddingTop: 6, marginTop: 6, borderTop: "1px solid var(--border)" }}>
-                      <div className="t-sub" style={{ marginBottom: 2 }}>Closing Balance — {MONTH_NAMES[f.month - 1]} {f.year}</div>
+                      <div className="t-sub" style={{ marginBottom: 2 }}>Cash Closing Balance — {MONTH_NAMES[f.month - 1]} {f.year}</div>
                       <div style={{ fontSize: 12.5 }}>
                         CDF: <b>{fmt(perf.openingBalanceCdf + perf.cashCdf - perf.expenseCdf)}</b> &nbsp; USD: <b>${fmt(perf.openingBalanceUsd + perf.cashUsd - perf.expenseUsd)}</b>
+                      </div>
+                    </div>
+                    <div style={{ paddingTop: 6, marginTop: 6, borderTop: "1px solid var(--border)" }}>
+                      <div className="t-sub" style={{ marginBottom: 2 }}>Monthly Performance — {MONTH_NAMES[f.month - 1]} {f.year}</div>
+                      <div style={{ fontSize: 12.5 }}>
+                        {perf.monthlyProfit
+                          ? <b style={{ color: perf.monthlyProfit.amount < 0 ? "var(--crit)" : "var(--good)" }}>
+                              {perf.monthlyProfit.amount >= 0 ? "+" : ""}{money(perf.monthlyProfit.amount, perf.monthlyProfit.currency as "CDF" | "USD")}
+                            </b>
+                          : <span className="t-sub">Not yet submitted for this branch/period.</span>}
+                      </div>
+                      <div className="t-sub" style={{ marginTop: 6, marginBottom: 2 }}>Closing / Total Branch Balance</div>
+                      <div style={{ fontSize: 12.5 }}>
+                        CDF: <b style={{ color: perf.totalBalanceCdf < 0 ? "var(--crit)" : undefined }}>{fmt(perf.totalBalanceCdf)}</b>
+                        &nbsp; USD: <b style={{ color: perf.totalBalanceUsd < 0 ? "var(--crit)" : undefined }}>${fmt(perf.totalBalanceUsd)}</b>
                       </div>
                     </div>
                   </>
@@ -156,7 +179,8 @@ export default function ProfitEntryForm({ branches, row, trigger }: { branches: 
                 <div className="fg" style={{ maxWidth: 140 }}><label className="field-label">Currency</label>
                   <select className="field" value={f.currency} onChange={(e) => set("currency", e.target.value)}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>
                 <div className="fg"><label className="field-label">Net Profit</label>
-                  <input className="field num" value={f.amount} onChange={(e) => set("amount", e.target.value)} placeholder="0" /></div>
+                  <input className="field num" value={f.amount} onChange={(e) => set("amount", e.target.value)} placeholder="0" />
+                  <p className="t-sub" style={{ marginTop: 4 }}>Type a minus sign (e.g. -15000000) if this branch had a loss this month.</p></div>
               </div>
 
               <label className="field-label" style={{ marginTop: 10 }}>Notes (optional)</label>

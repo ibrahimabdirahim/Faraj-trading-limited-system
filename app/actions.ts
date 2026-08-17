@@ -2646,7 +2646,11 @@ async function validateMonthlyBranchProfitInput(input: MonthlyBranchProfitInput)
   if (!Number.isInteger(input.month) || input.month < 1 || input.month > 12) return { error: "Enter a valid month." };
   const thisYear = new Date().getFullYear();
   if (!Number.isInteger(input.year) || input.year < thisYear - 15 || input.year > thisYear + 1) return { error: "Enter a valid year." };
-  if (!Number.isFinite(input.amount) || input.amount <= 0) return { error: "Enter a profit amount greater than zero." };
+  // A month can be a genuine loss, not just a profit — negative is allowed (a real branch
+  // result, not clamped or stored as an absolute value), same "may legitimately be negative"
+  // rule already applied to Opening Cash Balance/Branch Opening Balance. Only exactly zero is
+  // still rejected, matching the original "must actually report something" intent.
+  if (!Number.isFinite(input.amount) || input.amount === 0) return { error: "Enter a profit amount — positive for a profit, negative for a loss." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
   const attachmentError = validateProfitAttachment(input.attachment);
   if (attachmentError) return attachmentError;

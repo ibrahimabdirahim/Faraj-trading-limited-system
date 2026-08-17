@@ -347,6 +347,9 @@ export type BranchMonthlyPerformanceRow = {
   productsReceivedQty: number; productsDistributedQty: number;
   reportsSubmitted: number; expectedReports: number; completionPct: number;
   monthlyProfit: { amount: number; currency: string } | null;
+  // Opening Balance + every submitted Monthly Profit result (signed, never clamped) from the
+  // Opening Balance's effective month through this row's month — see getBranchTotalPosition.
+  totalBalanceCdf: number; totalBalanceUsd: number;
   performanceScore: number; trendPct: number;
 };
 
@@ -379,8 +382,12 @@ export async function getBranchMonthlyPerformance(month: number, year: number, b
   // getDistributionVsReceivedByBranch filters out branches with zero distribution activity that
   // month — a missing map entry here correctly means 0 distributed, not a query gap.
   const distributedByBranch = new Map(distributionRows.map((r) => [r.branchId, r.distributedQty]));
-  const openingBalances = await Promise.all(comparisonRows.map((r) => getBranchOpeningPosition(r.id, from)));
+  const [openingBalances, totalBalances] = await Promise.all([
+    Promise.all(comparisonRows.map((r) => getBranchOpeningPosition(r.id, from))),
+    Promise.all(comparisonRows.map((r) => getBranchTotalPosition(r.id, month, year))),
+  ]);
   const openingByBranch = new Map(comparisonRows.map((r, i) => [r.id, openingBalances[i]]));
+  const totalByBranch = new Map(comparisonRows.map((r, i) => [r.id, totalBalances[i]]));
 
   return comparisonRows.map((r) => ({
     branchId: r.id, branchName: r.name, branchColor: r.color,
@@ -391,6 +398,7 @@ export async function getBranchMonthlyPerformance(month: number, year: number, b
     reportsSubmitted: r.reportsSubmitted, expectedReports,
     completionPct: expectedReports ? Math.round((r.reportsSubmitted / expectedReports) * 100) : 0,
     monthlyProfit: r.monthlyProfit,
+    totalBalanceCdf: totalByBranch.get(r.id)?.cdf ?? 0, totalBalanceUsd: totalByBranch.get(r.id)?.usd ?? 0,
     performanceScore: r.performanceScore, trendPct: r.trendPct,
   }));
 }
@@ -1038,6 +1046,38 @@ export async function getBranchOpeningPosition(branchId: string, asOf: Date): Pr
   if (!manual || manual.effectiveDate > asOf) return branchRunningBalanceBefore(branchId, asOf);
   const since = await branchNetApprovedCash(branchId, { gte: manual.effectiveDate, lt: asOf });
   return { cdf: manual.amountCdf + since.cdf, usd: manual.amountUsd + since.usd };
+}
+
+// A running balance, not a single-month combination: the branch's Opening Balance plus every
+// submitted Monthly Profit result from the Opening Balance's effective month through the
+// selected month (inclusive), summed by currency. A month's result is added or subtracted
+// exactly as entered — MonthlyBranchProfit.amount is signed and never clamped or abs()'d here,
+// so a loss (a negative amount, now allowed at entry — see validateMonthlyBranchProfitInput in
+// app/actions.ts) genuinely reduces the running total, several consecutive losses keep
+// reducing it, and the result is allowed to go negative if losses exceed what came before.
+// Reuses BranchOpeningBalance (the same record getBranchOpeningPosition reads) rather than a
+// second opening-balance concept, and MonthlyBranchProfit.amount directly rather than
+// re-deriving a competing profit figure. Without a recorded BranchOpeningBalance, the running
+// total simply starts from whatever Monthly Profit history exists, with no assumed starting
+// point — the same "no manual balance → fall back to derived-from-history" shape used
+// throughout this file. MonthlyBranchProfit is a small, bounded-by-real-time table (one row per
+// branch per month, @@unique enforced) — fetching a branch's entire history and summing in JS
+// is cheap and avoids a fragile compound (year,month) range condition in SQL.
+export async function getBranchTotalPosition(branchId: string, month: number, year: number): Promise<{ cdf: number; usd: number }> {
+  const [opening, allProfits] = await Promise.all([
+    prisma.branchOpeningBalance.findUnique({ where: { branchId } }),
+    prisma.monthlyBranchProfit.findMany({ where: { branchId }, select: { month: true, year: true, amount: true, currency: true } }),
+  ]);
+  const selectedPeriod = year * 12 + month;
+  const startPeriod = opening ? opening.effectiveDate.getFullYear() * 12 + (opening.effectiveDate.getMonth() + 1) : -Infinity;
+  let cdf = opening?.amountCdf ?? 0;
+  let usd = opening?.amountUsd ?? 0;
+  for (const p of allProfits) {
+    const period = p.year * 12 + p.month;
+    if (period < startPeriod || period > selectedPeriod) continue;
+    if (p.currency === "USD") usd += p.amount; else cdf += p.amount;
+  }
+  return { cdf, usd };
 }
 // ============================================================================
 // END CASH CALCULATION SERVICE
