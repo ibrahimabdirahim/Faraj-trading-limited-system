@@ -138,7 +138,10 @@ export default function ProfitEntryForm({ branches, row, trigger }: { branches: 
                   <>
                     <div style={{ paddingBottom: 6, marginBottom: 6, borderBottom: "1px solid var(--border)" }}>
                       <div className="t-sub" style={{ marginBottom: 2 }}>Opening Balance</div>
-                      <div style={{ fontSize: 12.5 }}>CDF: <b>{fmt(perf.openingBalanceCdf)}</b> &nbsp; USD: <b>${fmt(perf.openingBalanceUsd)}</b></div>
+                      <div style={{ fontSize: 12.5 }}>
+                        CDF: <b style={{ color: perf.monthlyProfitOpeningCdf < 0 ? "var(--crit)" : undefined }}>{fmt(perf.monthlyProfitOpeningCdf)}</b>
+                        &nbsp; USD: <b style={{ color: perf.monthlyProfitOpeningUsd < 0 ? "var(--crit)" : undefined }}>${fmt(perf.monthlyProfitOpeningUsd)}</b>
+                      </div>
                     </div>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 16px", fontSize: 12.5 }}>
                       <div>Cash Collected: <b>{fmt(perf.cashCdf)} CDF</b> · <b>${fmt(perf.cashUsd)}</b></div>

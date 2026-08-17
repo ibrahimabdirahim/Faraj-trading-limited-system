@@ -97,7 +97,12 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
   const ranked = [...rows].sort(SORTERS[sortBy]);
   const exportColumns = ["#", "Branch", "Opening Balance CDF", "Opening Balance USD", "Monthly Profit/Loss CDF", "Monthly Profit/Loss USD", "Balance After CDF", "Balance After USD", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Cash Closing Balance CDF", "Cash Closing Balance USD", "Received", "Distributed", "Performance Score", "Trend %"];
   const exportRows = ranked.map((r, i) => [
-    i + 1, r.branchName, r.openingBalanceCdf, r.openingBalanceUsd,
+    // Opening Balance CDF/USD here is the Monthly Profit/Loss running chain
+    // (monthlyProfitOpeningCdf/Usd — see getBranchOpeningPositionForMonthlyProfit), matching
+    // what the on-screen Opening Balance column shows. Cash Closing Balance below is a
+    // separate, cash-based figure and deliberately still uses openingBalanceCdf/Usd (Daily
+    // Report cash-derived) — unchanged from before this fix.
+    i + 1, r.branchName, r.monthlyProfitOpeningCdf, r.monthlyProfitOpeningUsd,
     r.monthlyProfit?.currency === "CDF" ? r.monthlyProfit.amount : 0, r.monthlyProfit?.currency === "USD" ? r.monthlyProfit.amount : 0,
     r.totalBalanceCdf, r.totalBalanceUsd,
     r.cashCdf, r.cashUsd, r.expenseCdf, r.expenseUsd,
@@ -114,9 +119,16 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
   // summing "every row currently in the table" is already "every visible/authorized branch").
   // A branch's negative Opening/Monthly/Closing figure is added as-is, same as any positive
   // one — reduce() never special-cases sign, so a loss correctly pulls the total down.
+  //
+  // openingCdf/Usd (cash-based, Daily-Report-derived) is kept ONLY to feed cashClosingCdf/Usd
+  // below — the Cash Closing Balance column's own, separate, unchanged figure.
+  // monthlyProfitOpeningCdf/Usd is the Branch Performance running-balance chain's own Opening
+  // Balance total, shown in the Opening Balance column — never fed by Daily Report cash.
   const totals = {
     openingCdf: ranked.reduce((a, r) => a + r.openingBalanceCdf, 0),
     openingUsd: ranked.reduce((a, r) => a + r.openingBalanceUsd, 0),
+    monthlyProfitOpeningCdf: ranked.reduce((a, r) => a + r.monthlyProfitOpeningCdf, 0),
+    monthlyProfitOpeningUsd: ranked.reduce((a, r) => a + r.monthlyProfitOpeningUsd, 0),
     cashCdf: ranked.reduce((a, r) => a + r.cashCdf, 0),
     cashUsd: ranked.reduce((a, r) => a + r.cashUsd, 0),
     expenseCdf: ranked.reduce((a, r) => a + r.expenseCdf, 0),
@@ -132,7 +144,7 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
   const cashClosingCdf = totals.openingCdf + totals.cashCdf - totals.expenseCdf;
   const cashClosingUsd = totals.openingUsd + totals.cashUsd - totals.expenseUsd;
   exportRows.push([
-    "", "ALL BRANCHES TOTAL", totals.openingCdf, totals.openingUsd,
+    "", "ALL BRANCHES TOTAL", totals.monthlyProfitOpeningCdf, totals.monthlyProfitOpeningUsd,
     totals.monthlyCdf, totals.monthlyUsd, totals.totalBalanceCdf, totals.totalBalanceUsd,
     totals.cashCdf, totals.cashUsd, totals.expenseCdf, totals.expenseUsd,
     cashClosingCdf, cashClosingUsd, totals.received, totals.distributed,
@@ -181,7 +193,7 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
                       {r.branchName}
                     </span>
                   </td>
-                  <td className="num"><StackedMoney cdf={r.openingBalanceCdf} usd={r.openingBalanceUsd} /></td>
+                  <td className="num"><StackedMoney cdf={r.monthlyProfitOpeningCdf} usd={r.monthlyProfitOpeningUsd} /></td>
                   <td className="num">{r.monthlyProfit ? <StackedMoney cdf={monthlyCdf} usd={monthlyUsd} signed /> : <span className="t-sub">Not submitted</span>}</td>
                   <td className="num"><StackedMoney cdf={r.totalBalanceCdf} usd={r.totalBalanceUsd} /></td>
                   <td className="num">{fmt(r.cashCdf)}</td>
@@ -203,7 +215,7 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
             <tr>
               <td></td>
               <td>ALL BRANCHES TOTAL — {ranked.length} branch{ranked.length === 1 ? "" : "es"}</td>
-              <td className="num"><StackedMoney cdf={totals.openingCdf} usd={totals.openingUsd} /></td>
+              <td className="num"><StackedMoney cdf={totals.monthlyProfitOpeningCdf} usd={totals.monthlyProfitOpeningUsd} /></td>
               <td className="num"><StackedMoney cdf={totals.monthlyCdf} usd={totals.monthlyUsd} signed /></td>
               <td className="num"><StackedMoney cdf={totals.totalBalanceCdf} usd={totals.totalBalanceUsd} /></td>
               <td className="num">{fmt(totals.cashCdf)}</td>
@@ -232,7 +244,7 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
         ))}
       </div>
       <div style={{ marginTop: 8, fontSize: 10.5, color: "var(--muted)" }}>
-        Opening Balance is each branch&apos;s carried-forward position as of the 1st of {MONTH_NAMES[month - 1]} {year} — not this month&apos;s activity. Set per branch via &quot;Branch Opening Balances&quot; above. Balance After = Opening Balance plus every submitted Monthly Profit/Loss from the Opening Balance&apos;s effective month through the selected month — a running balance, not just this month alone. A loss reduces it, a profit increases it; consecutive losses keep reducing it, and it&apos;s allowed to go negative. Cash Closing Balance (a separate, cash-only figure) = Opening + Cash Collected − Expenses for the selected month.
+        Opening Balance is this branch&apos;s running Monthly Profit/Loss chain — for the first reporting month it&apos;s the configured Branch Opening Balance (set via &quot;Branch Opening Balances&quot; above); every month after that, it&apos;s the previous month&apos;s own Balance After. Balance After = Opening Balance + this month&apos;s Monthly Profit/Loss. A loss reduces it, a profit increases it; consecutive losses keep reducing it, and it&apos;s allowed to go negative. Daily Report cash activity never affects this chain. Cash Closing Balance (a separate, cash-only figure, unrelated to Monthly Profit/Loss) = Opening + Cash Collected − Expenses for the selected month.
       </div>
       {ranked.some((r) => r.performanceScore > 0) && (
         <div style={{ marginTop: 8, fontSize: 10.5, color: "var(--muted)" }}>

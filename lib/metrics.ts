@@ -341,12 +341,20 @@ export const getBranchComparison = cache(async (from: Date, to: Date, restrictTo
 
 export type BranchMonthlyPerformanceRow = {
   branchId: string; branchName: string; branchColor: string;
+  // Daily-Report-cash-derived opening figure (see getBranchOpeningPosition) — kept only for the
+  // Cash Closing Balance column's own formula (openingBalanceCdf/Usd + cashCdf/Usd - expenseCdf/
+  // Usd), a legitimate, separate, cash-based figure. NOT the Branch Performance running balance
+  // — see monthlyProfitOpeningCdf/Usd below for that.
   openingBalanceCdf: number; openingBalanceUsd: number;
   cashCdf: number; cashUsd: number;
   expenseCdf: number; expenseUsd: number;
   productsReceivedQty: number; productsDistributedQty: number;
   reportsSubmitted: number; expectedReports: number; completionPct: number;
   monthlyProfit: { amount: number; currency: string } | null;
+  // The Branch Performance "Opening Balance" — the same Monthly Profit/Loss running chain
+  // totalBalanceCdf/Usd belongs to, evaluated one month earlier (the previous month's Balance
+  // After IS this month's Opening Balance). See getBranchOpeningPositionForMonthlyProfit.
+  monthlyProfitOpeningCdf: number; monthlyProfitOpeningUsd: number;
   // Opening Balance + every submitted Monthly Profit result (signed, never clamped) from the
   // Opening Balance's effective month through this row's month — see getBranchTotalPosition.
   totalBalanceCdf: number; totalBalanceUsd: number;
@@ -382,11 +390,13 @@ export async function getBranchMonthlyPerformance(month: number, year: number, b
   // getDistributionVsReceivedByBranch filters out branches with zero distribution activity that
   // month — a missing map entry here correctly means 0 distributed, not a query gap.
   const distributedByBranch = new Map(distributionRows.map((r) => [r.branchId, r.distributedQty]));
-  const [openingBalances, totalBalances] = await Promise.all([
+  const [openingBalances, monthlyProfitOpenings, totalBalances] = await Promise.all([
     Promise.all(comparisonRows.map((r) => getBranchOpeningPosition(r.id, from))),
+    Promise.all(comparisonRows.map((r) => getBranchOpeningPositionForMonthlyProfit(r.id, month, year))),
     Promise.all(comparisonRows.map((r) => getBranchTotalPosition(r.id, month, year))),
   ]);
   const openingByBranch = new Map(comparisonRows.map((r, i) => [r.id, openingBalances[i]]));
+  const monthlyProfitOpeningByBranch = new Map(comparisonRows.map((r, i) => [r.id, monthlyProfitOpenings[i]]));
   const totalByBranch = new Map(comparisonRows.map((r, i) => [r.id, totalBalances[i]]));
 
   return comparisonRows.map((r) => ({
@@ -398,6 +408,7 @@ export async function getBranchMonthlyPerformance(month: number, year: number, b
     reportsSubmitted: r.reportsSubmitted, expectedReports,
     completionPct: expectedReports ? Math.round((r.reportsSubmitted / expectedReports) * 100) : 0,
     monthlyProfit: r.monthlyProfit,
+    monthlyProfitOpeningCdf: monthlyProfitOpeningByBranch.get(r.id)?.cdf ?? 0, monthlyProfitOpeningUsd: monthlyProfitOpeningByBranch.get(r.id)?.usd ?? 0,
     totalBalanceCdf: totalByBranch.get(r.id)?.cdf ?? 0, totalBalanceUsd: totalByBranch.get(r.id)?.usd ?? 0,
     performanceScore: r.performanceScore, trendPct: r.trendPct,
   }));
@@ -1078,6 +1089,26 @@ export async function getBranchTotalPosition(branchId: string, month: number, ye
     if (p.currency === "USD") usd += p.amount; else cdf += p.amount;
   }
   return { cdf, usd };
+}
+
+// The Branch Performance "Opening Balance" for a given month — the SAME running Monthly
+// Profit/Loss chain getBranchTotalPosition computes, evaluated at the PREVIOUS month, because a
+// running balance's opening figure for month M is, by definition, month M-1's closing figure
+// (Balance After). Deliberately not a second calculation: this just resolves the previous
+// (month, year) and delegates straight to getBranchTotalPosition — no independent summing here.
+// For the very first reporting month (the month the Branch Opening Balance's own effectiveDate
+// falls in, or earlier), no MonthlyBranchProfit entry has a period before it, so
+// getBranchTotalPosition(prevMonth) correctly resolves to exactly the manually configured
+// BranchOpeningBalance.amount, with nothing added — matching "first month's Opening Balance IS
+// the configured Branch Opening Balance" exactly, with no special-casing needed here.
+//
+// Deliberately NOT getBranchOpeningPosition (Daily Report cash-based) — that remains its own,
+// separate, legitimate calculation (Cash Closing Balance, lib/reports.ts's branch statement) and
+// is never read by this chain. Daily Report cash activity must never influence this figure.
+export async function getBranchOpeningPositionForMonthlyProfit(branchId: string, month: number, year: number): Promise<{ cdf: number; usd: number }> {
+  const prevMonth = month === 1 ? 12 : month - 1;
+  const prevYear = month === 1 ? year - 1 : year;
+  return getBranchTotalPosition(branchId, prevMonth, prevYear);
 }
 // ============================================================================
 // END CASH CALCULATION SERVICE
