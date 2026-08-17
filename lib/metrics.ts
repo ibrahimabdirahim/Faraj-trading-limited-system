@@ -748,25 +748,18 @@ export async function getSupplierPaymentSummary(): Promise<SupplierPaymentSummar
 // aggregates in the database instead of loading every purchase/payment row into memory, so it
 // stays cheap as purchase/payment history grows (unlike calling getSuppliersWithBalances on
 // every paginated "Load more" click).
+// Deliberately delegates to getSuppliersWithBalances (the one canonical balance formula) rather
+// than re-summing purchases/payments here — a prior version used groupBy._sum directly on
+// SupplierPayment.amountCdf/amountUsd, which skips settleSupplierPayments' usdSettlesCdf/
+// exchangeRate conversion entirely. That silently under-counted how much a mixed-currency
+// payment (USD cash settling a CDF debt) actually paid off, so a fully-settled supplier could
+// still show up here as carrying a balance. Reusing the canonical function costs a heavier
+// query (full purchase/payment rows instead of a grouped aggregate) but guarantees this can
+// never again disagree with the Suppliers page's own numbers — worth it at this app's scale.
 export async function getSupplierIdsWithBalance(): Promise<Set<string>> {
-  const [purchased, paid] = await Promise.all([
-    prisma.supplierPurchase.groupBy({ by: ["supplierId", "currency"], _sum: { totalAmount: true } }),
-    prisma.supplierPayment.groupBy({ by: ["supplierId"], where: { status: "approved" }, _sum: { amountCdf: true, amountUsd: true } }),
-  ]);
-  const balances = new Map<string, { cdf: number; usd: number }>();
-  for (const p of purchased) {
-    const b = balances.get(p.supplierId) ?? { cdf: 0, usd: 0 };
-    if (p.currency === "USD") b.usd += p._sum.totalAmount ?? 0; else b.cdf += p._sum.totalAmount ?? 0;
-    balances.set(p.supplierId, b);
-  }
-  for (const p of paid) {
-    const b = balances.get(p.supplierId) ?? { cdf: 0, usd: 0 };
-    b.cdf -= p._sum.amountCdf ?? 0;
-    b.usd -= p._sum.amountUsd ?? 0;
-    balances.set(p.supplierId, b);
-  }
+  const balances = await getSuppliersWithBalances();
   const result = new Set<string>();
-  for (const [id, b] of balances) if (b.cdf > 0 || b.usd > 0) result.add(id);
+  for (const b of balances) if (b.balanceCdf > 0 || b.balanceUsd > 0) result.add(b.id);
   return result;
 }
 
@@ -973,14 +966,36 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
   const OTHER_COMPANY_EXPENSES_CDF = otherCompanyExpenses.cdf;
   const OTHER_COMPANY_EXPENSES_USD = otherCompanyExpenses.usd;
 
+  // Daily Reports (and their own Daily Report expenses) dated before the Opening Cash
+  // Balance's effectiveDate are assumed already baked into that entered figure — the exact
+  // same boundary rule getBranchOpeningPosition below already applies per branch, applied here
+  // company-wide via the same branchNetApprovedCash helper (branchId omitted = every branch),
+  // not a second formula. Supplier Payments/Company Expenses/Currency Conversions stay
+  // unconditional (all-time) either way — the branch-level equivalent doesn't bound those
+  // either (see branchRunningBalanceBefore's own comment on why payments are excluded there),
+  // and the user-facing ask here is specifically about Daily Reports.
+  //
+  // Without a recorded Opening Balance, or one whose effectiveDate hasn't arrived yet, this
+  // falls back to the original unbounded arithmetic — overallCash/allTimeExpenses exactly as
+  // every caller already computed them — so a deployment with no Opening Balance set (or one
+  // dated in the future) sees zero change in behavior, value, or query shape from before.
+  const reportsNet = opening && opening.effectiveDate <= new Date()
+    ? await branchNetApprovedCash(undefined, { gte: opening.effectiveDate })
+    : { cdf: overallCash.cashCdf - allTimeExpenses.cdf, usd: overallCash.cashUsd - allTimeExpenses.usd };
+
   return {
-    cdf: openingCdf + overallCash.cashCdf - allTimeExpenses.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf,
-    usd: openingUsd + overallCash.cashUsd - allTimeExpenses.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd,
+    cdf: openingCdf + reportsNet.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf,
+    usd: openingUsd + reportsNet.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd,
   };
 }
 
-async function branchNetApprovedCash(branchId: string, dateWhere: { gte?: Date; lt: Date }): Promise<{ cdf: number; usd: number }> {
-  const reports = await prisma.dailyReport.findMany({ where: { branchId, status: "approved", deletedAt: null, date: dateWhere }, include: { expenses: true } });
+// `branchId` narrows to one branch (branchRunningBalanceBefore/getBranchOpeningPosition below);
+// omitted, this sums approved Daily Report net cash (revenue minus that report's own expenses)
+// across EVERY branch — reused by getAvailableCash above for its own effectiveDate-bounded sum,
+// rather than a second, separately-maintained formula for the same "approved reports' net cash
+// in a date window" computation.
+async function branchNetApprovedCash(branchId: string | undefined, dateWhere: { gte?: Date; lt?: Date }): Promise<{ cdf: number; usd: number }> {
+  const reports = await prisma.dailyReport.findMany({ where: { ...(branchId ? { branchId } : {}), status: "approved", deletedAt: null, date: dateWhere }, include: { expenses: true } });
   let cdf = 0, usd = 0;
   for (const r of reports) {
     cdf += r.cashCdf; usd += r.cashUsd;

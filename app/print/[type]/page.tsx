@@ -32,7 +32,7 @@ export default async function PrintReportPage({ params, searchParams }: { params
   const usp = new URLSearchParams(Object.entries(sp).flatMap(([k, v]) => (v === undefined ? [] : [[k, Array.isArray(v) ? v[0] : v] as [string, string]])));
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const historyId = usp.get("historyId");
-  const historical = historyId ? await getGeneratedReport(historyId, access) : null;
+  const historical = historyId ? await getGeneratedReport(historyId, access, type) : null;
   if (historyId && !historical) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason="This report is no longer available." hint={false} /></div>;
 
   const filters = parseReportFilters(usp);

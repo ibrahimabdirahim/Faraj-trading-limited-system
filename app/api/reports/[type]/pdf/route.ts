@@ -243,7 +243,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const historyId = searchParams.get("historyId");
   // A historyId re-renders the exact locked snapshot from Report History instead of
   // recomputing against (possibly since-changed) live data — see lib/reportHistory.ts.
-  const historical = historyId ? await getGeneratedReport(historyId, access) : null;
+  const historical = historyId ? await getGeneratedReport(historyId, access, type) : null;
   if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
 
   const filters = parseReportFilters(searchParams);

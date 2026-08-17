@@ -48,13 +48,27 @@ export type GeneratedReportRow = {
 // — not just their permission to view this report type. A saved snapshot outlives the moment
 // it was generated: the generating user's branch assignment (or the viewer opening it now) can
 // differ, so this is re-checked on every open/export, never trusted from who created it.
-// Unauthorized is treated identically to "row doesn't exist" (returns null) — every one of
-// this function's callers already has a "historical is null" 404/AccessDenied path, so no
-// report data, branch name, or figure is ever assembled into a response before this check
-// runs, let alone sent to the client.
-export async function getGeneratedReport(id: string, access?: BranchAccess): Promise<{ table: ReportTable; generatedByName: string; generatedAt: Date; filterLabel: string } | null> {
+//
+// `expectedSlug`, when given, re-checks the snapshot's OWN report type against whatever the
+// caller's own authorization check (canAccessReportExport) was actually run against — the
+// PDF/Excel/CSV/JSON/print routes all resolve `historyId` under a URL `[type]` segment that's
+// independent of the row it's fetching. Without this, a caller authorized only for a
+// low-privilege report type (e.g. "company-expense") could pass the `historyId` of a
+// higher-privilege snapshot (e.g. a Finance/Cash report, admin-only per
+// REPORT_EXPORT_ROLE_KEYS) and receive its real figures: the export-gate check would pass
+// (checked against the URL's type, which the caller IS authorized for) while the returned
+// document is for a completely different, more sensitive report type. The History detail page
+// (`app/(app)/reports/history/[id]/page.tsx`) has no separate "expected type" — the id itself
+// is the source of truth there — so it doesn't pass this.
+//
+// Unauthorized (either check) is treated identically to "row doesn't exist" (returns null) —
+// every one of this function's callers already has a "historical is null" 404/AccessDenied
+// path, so no report data, branch name, or figure is ever assembled into a response before
+// this check runs, let alone sent to the client.
+export async function getGeneratedReport(id: string, access?: BranchAccess, expectedSlug?: string): Promise<{ table: ReportTable; generatedByName: string; generatedAt: Date; filterLabel: string } | null> {
   const row = await prisma.generatedReport.findFirst({ where: { id, deletedAt: null }, include: { generatedBy: true } });
   if (!row) return null;
+  if (expectedSlug && row.slug !== expectedSlug) return null;
   if (access) {
     let snapshotFilters: ReportFilters;
     try {

@@ -4,6 +4,7 @@ import { getEffectivePermissions } from "./permissions";
 import type { PermissionMap } from "./permissionTypes";
 import { REPORTS } from "./reports";
 import { distributionNumber, companyExpenseNumber, fmtDate } from "./format";
+import { getBranchAccess, branchWhere } from "./branchAccess";
 
 // Global search — every query below reads straight from the database on each call (no
 // cache, no denormalized search index to keep in sync). For this dataset's size that is
@@ -48,12 +49,18 @@ function rankOf(title: string, keywords: string[], createdAt: Date | null): numb
 
 const TAKE = 8;
 
-export async function globalSearch(rawQuery: string, userId: string): Promise<SearchResult[]> {
+export async function globalSearch(rawQuery: string, userId: string, roleKey: string | null | undefined): Promise<SearchResult[]> {
   const keywords = parseKeywords(rawQuery);
   if (keywords.length === 0) return [];
 
   const perms: PermissionMap = await getEffectivePermissions(userId);
   const can = (m: keyof PermissionMap) => perms[m]?.view;
+  // Branch-level row security is a second, independent dimension on top of the module RBAC
+  // above (see lib/branchAccess.ts) — every query below that touches a branch-owned table
+  // mirrors the exact same branchWhere/OR shape its own list page already applies, so a
+  // branch-restricted user can never surface through search a row they couldn't see on that
+  // page directly.
+  const access = await getBranchAccess(userId, roleKey);
 
   const tasks: Promise<SearchResult[]>[] = [];
 
@@ -108,10 +115,10 @@ export async function globalSearch(rawQuery: string, userId: string): Promise<Se
 
     tasks.push(
       prisma.supplierPayment.findMany({
-        where: keywordWhere(keywords, (k) => [
+        where: { ...branchWhere(access), ...keywordWhere(keywords, (k) => [
           { supplier: { name: ci(k) } }, { referenceNumber: ci(k) },
           { notes: ci(k) }, { method: ci(k) },
-        ]),
+        ]) },
         include: { supplier: true },
         take: TAKE,
       }).then((rows) => rows.map((p) => ({
@@ -144,9 +151,9 @@ export async function globalSearch(rawQuery: string, userId: string): Promise<Se
 
     tasks.push(
       prisma.goodsReceipt.findMany({
-        where: keywordWhere(keywords, (k) => [
+        where: { ...branchWhere(access), ...keywordWhere(keywords, (k) => [
           { supplier: { name: ci(k) } }, { branch: { name: ci(k) } }, { note: ci(k) },
-        ]),
+        ]) },
         include: { supplier: true, branch: true, purchases: { select: { id: true } } },
         take: TAKE,
       }).then((rows) => rows.map((g) => ({
@@ -165,7 +172,7 @@ export async function globalSearch(rawQuery: string, userId: string): Promise<Se
   if (can("daily-reports")) {
     tasks.push(
       prisma.dailyReport.findMany({
-        where: { deletedAt: null, ...keywordWhere(keywords, (k) => [
+        where: { deletedAt: null, ...branchWhere(access), ...keywordWhere(keywords, (k) => [
           { branch: { name: ci(k) } }, { note: ci(k) },
         ]) },
         include: { branch: true },
@@ -182,7 +189,7 @@ export async function globalSearch(rawQuery: string, userId: string): Promise<Se
     // permission, surfaced under the Finance page where they're actually shown.
     tasks.push(
       prisma.expense.findMany({
-        where: { report: { deletedAt: null }, ...keywordWhere(keywords, (k) => [{ description: ci(k) }]) },
+        where: { report: { deletedAt: null, ...branchWhere(access) }, ...keywordWhere(keywords, (k) => [{ description: ci(k) }]) },
         include: { report: { include: { branch: true } } },
         take: TAKE,
       }).then((rows) => rows.map((e) => ({
@@ -197,9 +204,9 @@ export async function globalSearch(rawQuery: string, userId: string): Promise<Se
   if (can("inventory")) {
     tasks.push(
       prisma.stockMovement.findMany({
-        where: keywordWhere(keywords, (k) => [
+        where: { ...branchWhere(access), ...keywordWhere(keywords, (k) => [
           { product: { name: ci(k) } }, { branch: { name: ci(k) } }, { type: ci(k) },
-        ]),
+        ]) },
         include: { product: true, branch: true },
         take: TAKE,
       }).then((rows) => rows.map((m) => ({
@@ -212,13 +219,20 @@ export async function globalSearch(rawQuery: string, userId: string): Promise<Se
   }
 
   if (can("product-distribution")) {
+    // Distributions have no single branchId — a distribution touches a caller's authorized
+    // branches if it's FROM their warehouse or has a line TO one of their branches, the exact
+    // same OR shape getDistributions (lib/distribution.ts) already uses for its own branchIds
+    // filter.
+    const distributionBranchFilter = access.allBranches ? {} : {
+      OR: [{ warehouseBranchId: { in: access.branchIds } }, { lines: { some: { destinationBranchId: { in: access.branchIds } } } }],
+    };
     tasks.push(
       prisma.distribution.findMany({
-        where: keywordWhere(keywords, (k) => [
+        where: { ...distributionBranchFilter, ...keywordWhere(keywords, (k) => [
           { warehouseBranch: { name: ci(k) } }, { lines: { some: { destinationBranch: { name: ci(k) } } } },
           { status: ci(k) }, { note: ci(k) },
           { lines: { some: { product: { name: ci(k) } } } },
-        ]),
+        ]) },
         include: { warehouseBranch: true, lines: { include: { destinationBranch: true } } },
         take: TAKE,
       }).then((rows) => rows.map((d) => {
@@ -236,11 +250,14 @@ export async function globalSearch(rawQuery: string, userId: string): Promise<Se
   }
 
   if (can("expense-management")) {
+    // Same exclusion as getCompanyExpenses(lib/expenses.ts): a branch-restricted caller never
+    // sees a branchId=null "company-wide" expense either — {in:[...]} doesn't match null.
+    const companyExpenseBranchFilter = access.allBranches ? {} : { branchId: { in: access.branchIds } };
     tasks.push(
       prisma.companyExpense.findMany({
-        where: keywordWhere(keywords, (k) => [
+        where: { ...companyExpenseBranchFilter, ...keywordWhere(keywords, (k) => [
           { description: ci(k) }, { vendorName: ci(k) }, { category: { name: ci(k) } }, { notes: ci(k) },
-        ]),
+        ]) },
         include: { category: true },
         take: TAKE,
       }).then((rows) => rows.map((e) => ({

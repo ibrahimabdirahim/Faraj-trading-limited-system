@@ -2,7 +2,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { getSettings } from "@/lib/settings";
 import { checkPageAccess } from "@/lib/permissions";
-import { getCashResetPreview } from "@/app/actions";
+import { getCashResetPreview, getSystemResetPreview } from "@/app/actions";
 import { timeAgo } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import SettingsForm from "@/components/settings/SettingsForm";
@@ -11,6 +11,7 @@ import EditBranchForm from "@/components/branches/EditBranchForm";
 import LogoUpload from "@/components/settings/LogoUpload";
 import ChangePasswordForm from "@/components/settings/ChangePasswordForm";
 import CashResetPanel from "@/components/settings/CashResetPanel";
+import SystemResetPanel from "@/components/settings/SystemResetPanel";
 import AuditChangeViewer from "@/components/settings/AuditChangeViewer";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -29,6 +30,7 @@ export default async function SettingsPage() {
   const branches = canViewSettings ? await prisma.branch.findMany({ orderBy: { sortOrder: "asc" } }) : [];
   const logs = canViewSettings ? await prisma.auditLog.findMany({ orderBy: { createdAt: "desc" }, take: 12, include: { user: true } }) : [];
   const resetPreview = isSuperAdmin ? await getCashResetPreview() : null;
+  const systemResetPreview = isSuperAdmin ? await getSystemResetPreview() : null;
 
   const NAV = [
     ...(canViewSettings ? [["#company", "Company & Currencies", "building"], ["#branches", "Branches", "branch"]] : []),
@@ -105,10 +107,11 @@ export default async function SettingsPage() {
             </>
           )}
 
-          {isSuperAdmin && resetPreview && (
+          {isSuperAdmin && resetPreview && systemResetPreview && (
             <section id="danger-zone" style={{ marginTop: 32 }}>
               <h3 style={{ fontSize: 16, marginBottom: 8 }}>Danger Zone</h3>
               <CashResetPanel preview={resetPreview} />
+              <SystemResetPanel preview={systemResetPreview} />
             </section>
           )}
         </div>

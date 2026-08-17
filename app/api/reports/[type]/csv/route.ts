@@ -38,7 +38,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const searchParams = new URL(req.url).searchParams;
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const historyId = searchParams.get("historyId");
-  const historical = historyId ? await getGeneratedReport(historyId, access) : null;
+  const historical = historyId ? await getGeneratedReport(historyId, access, type) : null;
   if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
 
   const filters = parseReportFilters(searchParams);

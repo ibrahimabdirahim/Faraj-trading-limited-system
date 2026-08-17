@@ -27,7 +27,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const searchParams = new URL(req.url).searchParams;
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const historyId = searchParams.get("historyId");
-  const historical = historyId ? await getGeneratedReport(historyId, access) : null;
+  const historical = historyId ? await getGeneratedReport(historyId, access, type) : null;
   if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
 
   const filters = parseReportFilters(searchParams);
@@ -42,8 +42,29 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     if (err instanceof ReportBranchAccessError) return NextResponse.json({ error: err.message }, { status: 403 });
     throw err;
   }
+  // table.summary always carries real revenue/cash/expense/payment totals, computed
+  // unconditionally by getReportTable for every report type — including "company-expense",
+  // whose own export gate above is permission-driven, not admin-only. The in-app preview
+  // component never renders these fields today, but that's a UI choice, not a guarantee: this
+  // is a network response, inspectable by the same authenticated caller regardless of what the
+  // page happens to render. Mask them here the same way maskRevenue (lib/metrics.ts) already
+  // masks the Dashboard's figures for a viewer without finance:view — never ship real revenue
+  // over the wire to someone who isn't authorized to see it, even if nothing currently draws it.
+  const canViewFinance = await hasPermission(user.id, "finance", "view");
+  const responseTable = canViewFinance ? table : {
+    ...table,
+    summary: {
+      ...table.summary,
+      totalRevenueCdf: 0, totalRevenueUsd: 0,
+      totalAvailableCashCdf: 0, totalAvailableCashUsd: 0,
+      totalExpensesCdf: 0, totalExpensesUsd: 0,
+      totalSupplierPaymentsCdf: 0, totalSupplierPaymentsUsd: 0,
+      totalConvertedToUsd: 0,
+      netCashPositionCdf: 0, netCashPositionUsd: 0,
+    },
+  };
   // userName = who originally generated this report (the historical snapshot's author, if
   // reopening one from Report History); viewerName = whoever is looking at it right now —
   // the two can differ, which is exactly what the Audit Information "Printed By" row needs.
-  return NextResponse.json({ table, settings, meta, userName: historical ? historical.generatedByName : user.name, viewerName: user.name });
+  return NextResponse.json({ table: responseTable, settings, meta, userName: historical ? historical.generatedByName : user.name, viewerName: user.name });
 }

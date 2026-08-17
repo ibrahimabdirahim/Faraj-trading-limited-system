@@ -124,21 +124,33 @@ export async function createDailyReport(input: ReportInput) {
   const existing = await prisma.dailyReport.findUnique({ where: { branchId_date: { branchId: input.branchId, date } } });
   if (existing?.locked) return { ok: false, error: "This report is already approved and locked." };
   if (existing?.deletedAt) return { ok: false, error: "A report for this branch and date is in the Trash. Restore or permanently delete it first." };
-  if (existing) await prisma.dailyReport.delete({ where: { id: existing.id } });
 
-  const report = await prisma.dailyReport.create({
-    data: {
-      branchId: input.branchId,
-      date,
-      cashCdf: input.cashCdf || 0,
-      cashUsd: input.cashUsd || 0,
-      note: input.note || "",
-      status: "pending",
-      createdById: user.id,
-      expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
-      receipts: { create: input.receipts.filter((r) => r.productId && r.quantity > 0).map((r) => ({ branchId: input.branchId, productId: r.productId, quantity: r.quantity, supplier: r.supplier, note: r.note, date })) },
-    },
-    include: { branch: true, receipts: true },
+  // Resubmitting the same branch/date (existing is still pending) replaces the prior attempt
+  // outright — but StockReceipt.reportId is onDelete: SetNull, not Cascade (see schema), so a
+  // bare dailyReport.delete() would leave the old submission's product receipts orphaned with
+  // reportId=null instead of gone, permanently double-counting toward branch/warehouse stock
+  // (getBranchStockRowsForBranches sums every StockReceipt with no reportId/existence filter).
+  // Explicitly deleting them first, in the same transaction as the delete+recreate, closes that
+  // gap — mirroring the cleanup updateGoodsReceipt already does for its own StockReceipt rows.
+  const report = await prisma.$transaction(async (tx) => {
+    if (existing) {
+      await tx.stockReceipt.deleteMany({ where: { reportId: existing.id } });
+      await tx.dailyReport.delete({ where: { id: existing.id } });
+    }
+    return tx.dailyReport.create({
+      data: {
+        branchId: input.branchId,
+        date,
+        cashCdf: input.cashCdf || 0,
+        cashUsd: input.cashUsd || 0,
+        note: input.note || "",
+        status: "pending",
+        createdById: user.id,
+        expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
+        receipts: { create: input.receipts.filter((r) => r.productId && r.quantity > 0).map((r) => ({ branchId: input.branchId, productId: r.productId, quantity: r.quantity, supplier: r.supplier, note: r.note, date })) },
+      },
+      include: { branch: true, receipts: true },
+    });
   });
 
   if (report.receipts.length > 0) {
@@ -269,7 +281,13 @@ export async function permanentlyDeleteReport(id: string, password: string) {
   if (!existing.deletedAt) return { ok: false, error: "Only reports already in the Trash can be permanently deleted." };
   const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  await prisma.dailyReport.delete({ where: { id } });
+  // Same orphan risk as createDailyReport's resubmit path — StockReceipt.report is
+  // onDelete: SetNull, not Cascade, so a bare delete() would leave this report's product
+  // receipts behind (reportId: null) still counting toward branch/warehouse stock forever.
+  await prisma.$transaction(async (tx) => {
+    await tx.stockReceipt.deleteMany({ where: { reportId: id } });
+    await tx.dailyReport.delete({ where: { id } });
+  });
   await audit(admin.id, "permanent-delete", "DailyReport", existing.branch.name, undefined, existing.branch.name);
   revalidatePath("/");
   revalidatePath("/reports-daily/trash");
@@ -832,7 +850,19 @@ export async function deleteGoodsReceipt(id: string, password: string) {
   if (gr.locked) return { ok: false, error: "This goods receipt is approved and locked — unapprove it first to delete it." };
   const branchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, gr.branch);
   if (branchError) return branchError;
-  await prisma.goodsReceipt.delete({ where: { id } });
+  // StockReceipt.goodsReceipt/StockMovement.goodsReceipt are both onDelete: SetNull, not
+  // Cascade — a bare goodsReceipt.delete() would leave their rows behind with
+  // goodsReceiptId: null instead of gone. getWarehouseStockMaps (lib/distribution.ts) treats a
+  // null goodsReceiptId as unconditional "direct" stock (already counted), while a
+  // goodsReceiptId-linked row only counts once that receipt is approved — so orphaning these
+  // rows on delete would flip a never-approved (pending-only; locked ones can't reach this
+  // point) receipt's stock from "not yet counted" to "permanently counted", the opposite of
+  // deleting it. Explicit cleanup first, same pattern updateGoodsReceipt already uses.
+  await prisma.$transaction(async (tx) => {
+    await tx.stockReceipt.deleteMany({ where: { goodsReceiptId: id } });
+    await tx.stockMovement.deleteMany({ where: { goodsReceiptId: id } });
+    await tx.goodsReceipt.delete({ where: { id } });
+  });
   await audit(user.id, "delete", "GoodsReceipt", `${gr.supplier.name} → ${gr.branch.name}`, undefined, gr.branch.name);
   revalidateSuppliers();
   revalidatePath("/products");
@@ -1670,6 +1700,131 @@ export async function resetFinancialData(input: {
     ok: true, deletedReports: reportsCount, deletedExpenses: expensesCount, deletedPayments: paymentsCount,
     deletedPurchases: purchasesCount, zeroedOpeningBalance: openingBalanceCount, deletedConversions: conversionsCount, totalDeleted,
   };
+}
+
+// ============================================================================
+// COMPLETE SYSTEM RESET — Super Administrator only. The "factory reset" counterpart to the
+// scoped Financial Data Reset above: one action that wipes every operational/transactional
+// table in the schema (see database/prisma/schema.prisma — every model here was checked
+// against it directly, not guessed), while leaving the application itself fully configured
+// and usable:
+//   PRESERVED — User, Session, Role, UserPermission, UserBranch, LoginAttempt, Branch,
+//   Category, Product, BranchPrice, Supplier, ExpenseCategory, Setting. These are catalog/
+//   configuration/authentication data, not business transactions — the same distinction the
+//   schema itself already draws: DailyReport/StockReceipt/StockMovement/BranchOpeningBalance/
+//   MonthlyBranchProfit all use onDelete: Restrict on their Branch relation specifically so a
+//   branch can never be deleted out from under its own history, which only makes sense if
+//   Branch (and by the same logic Product/Supplier/ExpenseCategory) is meant to be permanent
+//   structure, not something this reset touches.
+//   WIPED — every table in the "genuinely operational" list below.
+// Audit Log is deliberately its own opt-in flag (default OFF), not bundled into the single
+// action — it's the only category where wiping it removes accountability for what just
+// happened, so an admin has to choose that specifically rather than get it silently as part of
+// "reset everything".
+// ============================================================================
+
+export type SystemResetPreview = {
+  dailyReports: number; expenses: number; stockReceipts: number; stockMovements: number;
+  distributions: number; distributionLines: number;
+  goodsReceipts: number; supplierPurchases: number; supplierPayments: number;
+  companyExpenses: number; monthlyBranchProfits: number; currencyConversions: number;
+  generatedReports: number; notifications: number; auditLogs: number;
+  branchOpeningBalancesSet: number; openingCashBalanceSet: number;
+  total: number; // excludes auditLogs — shown/added separately since it's opt-in
+};
+
+export async function getSystemResetPreview(): Promise<SystemResetPreview> {
+  await requireSuperAdmin();
+  const [
+    dailyReports, expenses, stockReceipts, stockMovements, distributions, distributionLines,
+    goodsReceipts, supplierPurchases, supplierPayments, companyExpenses, monthlyBranchProfits,
+    currencyConversions, generatedReports, notifications, auditLogs,
+    branchOpeningBalances, openingCashBalance,
+  ] = await Promise.all([
+    prisma.dailyReport.count(), prisma.expense.count(), prisma.stockReceipt.count(), prisma.stockMovement.count(),
+    prisma.distribution.count(), prisma.distributionLine.count(),
+    prisma.goodsReceipt.count(), prisma.supplierPurchase.count(), prisma.supplierPayment.count(),
+    prisma.companyExpense.count(), prisma.monthlyBranchProfit.count(),
+    prisma.currencyConversion.count(), prisma.generatedReport.count(), prisma.notification.count(), prisma.auditLog.count(),
+    prisma.branchOpeningBalance.findMany({ select: { amountCdf: true, amountUsd: true } }),
+    prisma.openingCashBalance.findFirst(),
+  ]);
+  const branchOpeningBalancesSet = branchOpeningBalances.filter((b) => b.amountCdf !== 0 || b.amountUsd !== 0).length;
+  const openingCashBalanceSet = openingCashBalance && (openingCashBalance.amountCdf !== 0 || openingCashBalance.amountUsd !== 0) ? 1 : 0;
+  const total = dailyReports + expenses + stockReceipts + stockMovements + distributions + goodsReceipts
+    + supplierPurchases + supplierPayments + companyExpenses + monthlyBranchProfits + currencyConversions
+    + generatedReports + notifications + branchOpeningBalancesSet + openingCashBalanceSet;
+  return {
+    dailyReports, expenses, stockReceipts, stockMovements, distributions, distributionLines,
+    goodsReceipts, supplierPurchases, supplierPayments, companyExpenses, monthlyBranchProfits,
+    currencyConversions, generatedReports, notifications, auditLogs,
+    branchOpeningBalancesSet, openingCashBalanceSet, total,
+  };
+}
+
+const SYSTEM_RESET_CONFIRM_PHRASE = "DELETE ALL DATA";
+
+export async function resetSystemData(input: {
+  confirmPhrase: string;
+  password: string;
+  includeAuditLog: boolean;
+  reason?: string;
+}): Promise<{ ok: true; preview: SystemResetPreview } | { ok: false; error: string }> {
+  const user = await requireSuperAdmin();
+
+  if (input.confirmPhrase !== SYSTEM_RESET_CONFIRM_PHRASE) return { ok: false, error: `Type "${SYSTEM_RESET_CONFIRM_PHRASE}" exactly to confirm.` };
+  const passwordOk = await bcrypt.compare(input.password, user.passwordHash);
+  if (!passwordOk) return { ok: false, error: "Password is incorrect." };
+
+  // Recomputed fresh here, not trusted from the client, and captured BEFORE the delete — this
+  // is what actually gets removed and what goes in the audit log/return value.
+  const preview = await getSystemResetPreview();
+
+  await prisma.$transaction(async (tx) => {
+    if (input.includeAuditLog) await tx.auditLog.deleteMany({});
+    await tx.notification.deleteMany({});
+    await tx.generatedReport.deleteMany({});
+    // StockReceipt/StockMovement first — both are pure leaf tables (nothing has a required FK
+    // into them) but deleting them ahead of the rows that optionally reference them (DailyReport
+    // via reportId, GoodsReceipt via goodsReceiptId, DistributionLine via distributionLineId —
+    // all SetNull, never Cascade) means those parents never even briefly hold a dangling
+    // reference mid-transaction.
+    await tx.stockReceipt.deleteMany({});
+    await tx.stockMovement.deleteMany({});
+    await tx.distribution.deleteMany({}); // cascades DistributionLine
+    await tx.supplierPurchase.deleteMany({}); // cascades SupplierPurchaseLine
+    await tx.supplierPayment.deleteMany({});
+    await tx.goodsReceipt.deleteMany({});
+    await tx.companyExpense.deleteMany({});
+    await tx.monthlyBranchProfit.deleteMany({});
+    await tx.currencyConversion.deleteMany({});
+    await tx.dailyReport.deleteMany({}); // cascades Expense
+    // Zeroed, not deleted — same "record kept, amount cleared" convention resetFinancialData
+    // already uses for the company-wide OpeningCashBalance, applied consistently here to its
+    // per-branch counterpart too. The row (effective date, notes, who set it) stays intact and
+    // auditable; it simply no longer contributes anything to any Opening Balance figure.
+    await tx.branchOpeningBalance.updateMany({ data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
+    await tx.openingCashBalance.updateMany({ data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
+  });
+
+  const detail = `Complete system reset — ${preview.total} record(s): ${preview.dailyReports} daily report(s), ${preview.expenses} expense(s), `
+    + `${preview.stockReceipts} stock receipt(s), ${preview.stockMovements} stock movement(s), ${preview.distributions} distribution(s), `
+    + `${preview.goodsReceipts} goods receipt(s), ${preview.supplierPurchases} supplier purchase(s), ${preview.supplierPayments} supplier payment(s), `
+    + `${preview.companyExpenses} company expense(s), ${preview.monthlyBranchProfits} monthly profit record(s), ${preview.currencyConversions} currency conversion(s), `
+    + `${preview.generatedReports} generated report(s), ${preview.notifications} notification(s), `
+    + `${preview.branchOpeningBalancesSet} branch opening balance(s) zeroed, ${preview.openingCashBalanceSet} opening cash balance zeroed`
+    + (input.includeAuditLog ? `, ${preview.auditLogs} audit log entrie(s)` : "")
+    + `.${input.reason ? ` Reason: ${input.reason}` : ""}`;
+  await audit(user.id, "system-reset", "SystemData", detail);
+
+  for (const path of [
+    "/", "/reports-daily", "/reports-daily/trash", "/finance", "/finance/expenses", "/finance/expenses/categories",
+    "/reports", "/reports/history", "/suppliers", "/suppliers/payments", "/suppliers/purchases", "/suppliers/reports",
+    "/suppliers/goods-received", "/inventory", "/product-distribution", "/products", "/branches",
+    "/monthly-branch-profit", "/settings", "/audit-log", "/users",
+  ]) revalidatePath(path);
+
+  return { ok: true, preview };
 }
 
 // Generates a report from the Report Toolbar's filter state and immediately files it into
