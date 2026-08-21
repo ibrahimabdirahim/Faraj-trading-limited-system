@@ -853,19 +853,23 @@ async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTa
   for (const p of overduePurchases) {
     if (!oldestOverdueBySupplier.has(p.supplierId)) oldestOverdueBySupplier.set(p.supplierId, p.dueDate!);
   }
-  const columns = ["Supplier", "Company", "Purchases CDF", "Payments CDF", "Outstanding CDF", "Purchases USD", "Payments USD", "Outstanding USD", "Days Overdue (oldest unpaid invoice, approx.)"];
+  // Opening Balance -> Purchases -> Payments -> Outstanding, CDF and USD each independently —
+  // purchasedCdf/Usd are the true lifetime purchase totals (see SupplierBalance's own comment),
+  // never reverse-derived as balance+paid, which would silently fold a supplier's opening balance
+  // back into "purchases" once that supplier has one.
+  const columns = ["Supplier", "Company", "Opening CDF", "Purchases CDF", "Payments CDF", "Outstanding CDF", "Opening USD", "Purchases USD", "Payments USD", "Outstanding USD", "Days Overdue (oldest unpaid invoice, approx.)"];
   const rows = balances.map((b) => {
     const oldest = oldestOverdueBySupplier.get(b.id);
     const daysOverdue = oldest ? Math.floor((Date.now() - oldest.getTime()) / 86_400_000) : "";
-    return [b.name, b.company || "—", b.balanceCdf + b.paidCdf, b.paidCdf, b.balanceCdf, b.balanceUsd + b.paidUsd, b.paidUsd, b.balanceUsd, daysOverdue];
+    return [b.name, b.company || "—", b.openingCdf, b.purchasedCdf, b.paidCdf, b.balanceCdf, b.openingUsd, b.purchasedUsd, b.paidUsd, b.balanceUsd, daysOverdue];
   });
   const totals: (string | number)[] = ["Total", ""];
-  for (let i = 2; i <= 7; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
+  for (let i = 2; i <= 9; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
   totals.push("");
   return {
     slug: "outstanding-balance", title: "Outstanding Balance Report",
     subtitle: `As of ${fmtDate(new Date())} — "Days Overdue" is approximate (payments aren't tracked per invoice)`,
-    generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7, 8],
+    generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7, 8, 9],
   };
 }
 

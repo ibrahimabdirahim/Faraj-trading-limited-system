@@ -7,7 +7,19 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { updateSupplier, deleteSupplier } from "@/app/actions";
 import SupplierDetailModal from "./SupplierDetailModal";
 import type { SupplierBalance } from "@/lib/metrics";
+import { fmtDateInput } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+
+// A supplier's outstanding balance can legitimately be negative (overpayment) — see
+// SuppliersTable's negColor() — so its opening balance may start negative too, same convention
+// as BranchOpeningBalanceForm's own parseNum.
+function parseNum(s: string): number {
+  const str = String(s).trim();
+  const negative = str.startsWith("-");
+  const digits = str.replace(/[^0-9.]/g, "");
+  const n = Number(digits) || 0;
+  return negative ? -n : n;
+}
 
 export default function SupplierRowActions({ supplier, canEdit, canDelete }: { supplier: SupplierBalance; canEdit: boolean; canDelete: boolean }) {
   const router = useRouter();
@@ -16,13 +28,21 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete }: { s
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [f, setF] = useState({ name: supplier.name, company: supplier.company, contactPerson: supplier.contactPerson, phone: supplier.phone, status: supplier.status, notes: supplier.notes });
+  const [f, setF] = useState({
+    name: supplier.name, company: supplier.company, contactPerson: supplier.contactPerson, phone: supplier.phone, status: supplier.status, notes: supplier.notes,
+    openingBalanceCdf: supplier.openingCdf ? String(supplier.openingCdf) : "", openingBalanceUsd: supplier.openingUsd ? String(supplier.openingUsd) : "",
+    openingBalanceEffectiveDate: supplier.openingEffectiveDate ? fmtDateInput(supplier.openingEffectiveDate) : "", openingBalanceNote: supplier.openingNote,
+  });
   const set = (k: keyof typeof f, v: string) => setF((p) => ({ ...p, [k]: v }));
 
   async function save() {
     setBusy(true); setError(null);
     try {
-      const res = await updateSupplier({ id: supplier.id, ...f });
+      const res = await updateSupplier({
+        id: supplier.id, name: f.name, company: f.company, contactPerson: f.contactPerson, phone: f.phone, status: f.status, notes: f.notes,
+        openingBalanceCdf: parseNum(f.openingBalanceCdf), openingBalanceUsd: parseNum(f.openingBalanceUsd),
+        openingBalanceEffectiveDate: f.openingBalanceEffectiveDate, openingBalanceNote: f.openingBalanceNote,
+      });
       if (res.ok) { setEdit(false); toast("Supplier updated", f.name); router.refresh(); }
       else setError(res.error ?? "Could not update supplier.");
     } catch (err) {
@@ -64,6 +84,23 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete }: { s
               </div>
               <label className="field-label">Notes</label>
               <textarea className="field" rows={2} value={f.notes} onChange={(e) => set("notes", e.target.value)} />
+
+              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", margin: "16px 0 6px", letterSpacing: ".04em" }}>
+                OPENING BALANCE (optional) — balance carried forward from before this supplier was entered into Faraj OS
+              </div>
+              <div className="field-row">
+                <div className="fg"><label className="field-label">CDF</label>
+                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={f.openingBalanceCdf} onChange={(e) => set("openingBalanceCdf", e.target.value)} placeholder="0" /></div></div>
+                <div className="fg"><label className="field-label">USD</label>
+                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={f.openingBalanceUsd} onChange={(e) => set("openingBalanceUsd", e.target.value)} placeholder="0" /></div></div>
+              </div>
+              <div className="field-row">
+                <div className="fg"><label className="field-label">Effective date</label>
+                  <input type="date" className="field num" value={f.openingBalanceEffectiveDate} onChange={(e) => set("openingBalanceEffectiveDate", e.target.value)} /></div>
+              </div>
+              <label className="field-label">Opening balance note (optional)</label>
+              <input className="field" value={f.openingBalanceNote} onChange={(e) => set("openingBalanceNote", e.target.value)} placeholder="e.g. Balance carried forward" />
+
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
             <div className="modal-foot"><button className="btn" onClick={() => setEdit(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={busy || !f.name.trim()} onClick={save}>{busy ? "Saving…" : "Save changes"}</button></div>

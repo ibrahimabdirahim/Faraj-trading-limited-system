@@ -25,48 +25,50 @@ model User {
   auditLogs    AuditLog[] @relation("AuditActor")
   targetOfLogs AuditLog[] @relation("AuditTarget")
 
-  roleId                      String
-  roleRef                     Role                  @relation(fields: [roleId], references: [id])
-  allBranches                 Boolean               @default(false)
-  branches                    UserBranch[]
-  permissions                 UserPermission[]
-  locked                      Boolean               @default(false)
-  lockedAt                    DateTime?
-  lockReason                  String                @default("")
-  failedLoginAttempts         Int                   @default(0)
-  lastLoginAt                 DateTime?
-  loginAttempts               LoginAttempt[]
-  reportsCreated              DailyReport[]         @relation("ReportCreatedBy")
-  reportsApproved             DailyReport[]         @relation("ReportApprovedBy")
-  reportsDeleted              DailyReport[]         @relation("ReportDeletedBy")
-  goodsReceiptsCreated        GoodsReceipt[]        @relation("GoodsReceiptCreatedBy")
-  goodsReceiptsApproved       GoodsReceipt[]        @relation("GoodsReceiptApprovedBy")
-  purchasesCreated            SupplierPurchase[]
-  paymentsCreated             SupplierPayment[]
-  openingBalancesCreated      OpeningCashBalance[]  @relation("OpeningBalanceCreatedBy")
-  openingBalancesUpdated      OpeningCashBalance[]  @relation("OpeningBalanceUpdatedBy")
-  productsUpdated             Product[]             @relation("ProductUpdatedBy")
-  currencyConversionsCreated  CurrencyConversion[]  @relation("ConversionCreatedBy")
-  currencyConversionsUpdated  CurrencyConversion[]  @relation("ConversionUpdatedBy")
-  currencyConversionsDeleted  CurrencyConversion[]  @relation("ConversionDeletedBy")
-  currencyConversionsApproved CurrencyConversion[]  @relation("ConversionApprovedBy")
-  generatedReports            GeneratedReport[]     @relation("GeneratedReportGeneratedBy")
-  generatedReportsDeleted     GeneratedReport[]     @relation("GeneratedReportDeletedBy")
-  distributionsCreated        Distribution[]        @relation("DistributionCreatedBy")
-  distributionsApproved       Distribution[]        @relation("DistributionApprovedBy")
-  distributionsCancelled      Distribution[]        @relation("DistributionCancelledBy")
-  distributionLinesConfirmed  DistributionLine[]    @relation("DistributionLineConfirmedBy")
-  notifications               Notification[]
-  expenseCategoriesCreated    ExpenseCategory[]     @relation("ExpenseCategoryCreatedBy")
-  expenseCategoriesUpdated    ExpenseCategory[]     @relation("ExpenseCategoryUpdatedBy")
-  companyExpensesCreated      CompanyExpense[]      @relation("CompanyExpenseCreatedBy")
-  companyExpensesApproved     CompanyExpense[]      @relation("CompanyExpenseApprovedBy")
-  companyExpensesRejected     CompanyExpense[]      @relation("CompanyExpenseRejectedBy")
-  companyExpensesCancelled    CompanyExpense[]      @relation("CompanyExpenseCancelledBy")
-  monthlyProfitsCreated       MonthlyBranchProfit[] @relation("MonthlyProfitCreatedBy")
-  monthlyProfitsUpdated       MonthlyBranchProfit[] @relation("MonthlyProfitUpdatedBy")
-  branchOpeningBalancesCreated BranchOpeningBalance[] @relation("BranchOpeningBalanceCreatedBy")
-  branchOpeningBalancesUpdated BranchOpeningBalance[] @relation("BranchOpeningBalanceUpdatedBy")
+  roleId                         String
+  roleRef                        Role                     @relation(fields: [roleId], references: [id])
+  allBranches                    Boolean                  @default(false)
+  branches                       UserBranch[]
+  permissions                    UserPermission[]
+  locked                         Boolean                  @default(false)
+  lockedAt                       DateTime?
+  lockReason                     String                   @default("")
+  failedLoginAttempts            Int                      @default(0)
+  lastLoginAt                    DateTime?
+  loginAttempts                  LoginAttempt[]
+  reportsCreated                 DailyReport[]            @relation("ReportCreatedBy")
+  reportsApproved                DailyReport[]            @relation("ReportApprovedBy")
+  reportsDeleted                 DailyReport[]            @relation("ReportDeletedBy")
+  goodsReceiptsCreated           GoodsReceipt[]           @relation("GoodsReceiptCreatedBy")
+  goodsReceiptsApproved          GoodsReceipt[]           @relation("GoodsReceiptApprovedBy")
+  purchasesCreated               SupplierPurchase[]
+  paymentsCreated                SupplierPayment[]
+  openingBalancesCreated         OpeningCashBalance[]     @relation("OpeningBalanceCreatedBy")
+  openingBalancesUpdated         OpeningCashBalance[]     @relation("OpeningBalanceUpdatedBy")
+  productsUpdated                Product[]                @relation("ProductUpdatedBy")
+  currencyConversionsCreated     CurrencyConversion[]     @relation("ConversionCreatedBy")
+  currencyConversionsUpdated     CurrencyConversion[]     @relation("ConversionUpdatedBy")
+  currencyConversionsDeleted     CurrencyConversion[]     @relation("ConversionDeletedBy")
+  currencyConversionsApproved    CurrencyConversion[]     @relation("ConversionApprovedBy")
+  generatedReports               GeneratedReport[]        @relation("GeneratedReportGeneratedBy")
+  generatedReportsDeleted        GeneratedReport[]        @relation("GeneratedReportDeletedBy")
+  distributionsCreated           Distribution[]           @relation("DistributionCreatedBy")
+  distributionsApproved          Distribution[]           @relation("DistributionApprovedBy")
+  distributionsCancelled         Distribution[]           @relation("DistributionCancelledBy")
+  distributionLinesConfirmed     DistributionLine[]       @relation("DistributionLineConfirmedBy")
+  notifications                  Notification[]
+  expenseCategoriesCreated       ExpenseCategory[]        @relation("ExpenseCategoryCreatedBy")
+  expenseCategoriesUpdated       ExpenseCategory[]        @relation("ExpenseCategoryUpdatedBy")
+  companyExpensesCreated         CompanyExpense[]         @relation("CompanyExpenseCreatedBy")
+  companyExpensesApproved        CompanyExpense[]         @relation("CompanyExpenseApprovedBy")
+  companyExpensesRejected        CompanyExpense[]         @relation("CompanyExpenseRejectedBy")
+  companyExpensesCancelled       CompanyExpense[]         @relation("CompanyExpenseCancelledBy")
+  monthlyProfitsCreated          MonthlyBranchProfit[]    @relation("MonthlyProfitCreatedBy")
+  monthlyProfitsUpdated          MonthlyBranchProfit[]    @relation("MonthlyProfitUpdatedBy")
+  branchOpeningBalancesCreated   BranchOpeningBalance[]   @relation("BranchOpeningBalanceCreatedBy")
+  branchOpeningBalancesUpdated   BranchOpeningBalance[]   @relation("BranchOpeningBalanceUpdatedBy")
+  supplierOpeningBalancesCreated SupplierOpeningBalance[] @relation("SupplierOpeningBalanceCreatedBy")
+  supplierOpeningBalancesUpdated SupplierOpeningBalance[] @relation("SupplierOpeningBalanceUpdatedBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -348,9 +350,30 @@ model Supplier {
   notes         String   @default("")
   createdAt     DateTime @default(now())
 
-  purchases     SupplierPurchase[]
-  payments      SupplierPayment[]
-  goodsReceipts GoodsReceipt[]
+  purchases      SupplierPurchase[]
+  payments       SupplierPayment[]
+  goodsReceipts  GoodsReceipt[]
+  openingBalance SupplierOpeningBalance?
+}
+
+// A supplier's balance carried forward as of a given date — not a fake purchase/payment. See
+// getSupplierTotalPosition (lib/metrics.ts): the outstanding balance is this opening figure plus
+// every purchase/payment dated on or after effectiveDate (purchases/payments before that date
+// are assumed already included in the opening figure, same convention as BranchOpeningBalance).
+model SupplierOpeningBalance {
+  id            String   @id @default(cuid())
+  supplierId    String   @unique
+  supplier      Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  amountCdf     Float    @default(0)
+  amountUsd     Float    @default(0)
+  effectiveDate DateTime
+  notes         String   @default("")
+  createdById   String?
+  createdBy     User?    @relation("SupplierOpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById   String?
+  updatedBy     User?    @relation("SupplierOpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 }
 
 // A batch of goods physically received from a supplier into a branch — line items are
@@ -453,8 +476,8 @@ model DistributionLine {
   // inventory TRANSFER record, and its Stock Value must stay accurate forever even if the
   // product's catalog cost changes later. Current-state views (Warehouse Stock, Branch Stock)
   // use live Product.baseCost instead — see lib/distribution.ts.
-  unitCost         Float  @default(0)
-  unitCostCurrency String @default("CDF")
+  unitCost            Float        @default(0)
+  unitCostCurrency    String       @default("CDF")
   // Null until this line's destination branch confirms. May be less than quantitySent (partial —
   // sets the parent Distribution's hasDiscrepancy) or 0 (rejected). The un-confirmed remainder is
   // NOT automatically returned to warehouse stock — an admin reconciles it manually via a

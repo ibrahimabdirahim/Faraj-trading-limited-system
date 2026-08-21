@@ -703,14 +703,68 @@ function revalidateSuppliers() {
   revalidatePath("/suppliers/reports");
 }
 
-export type SupplierInput = { name: string; company: string; contactPerson: string; phone: string; status: string; notes: string };
+export type SupplierInput = {
+  name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
+  // A supplier's balance carried forward as of a date — optional (most suppliers start at zero).
+  // Never becomes a fake SupplierPurchase/SupplierPayment; stored as its own
+  // SupplierOpeningBalance row (see parseOpeningBalanceInput/lib/metrics.ts's
+  // getSuppliersWithBalances and friends, which all fold it into the outstanding balance).
+  openingBalanceCdf?: number; openingBalanceUsd?: number; openingBalanceEffectiveDate?: string; openingBalanceNote?: string;
+};
+
+type ParsedOpeningBalance = { amountCdf: number; amountUsd: number; effectiveDate: Date; effectiveDateStr: string; notes: string };
+
+// Pure validation, no DB access — called before any write so a bad opening-balance field can
+// never leave a supplier half-created (Supplier row written but its opening balance rejected).
+// Returns `data: null` when there's genuinely nothing to save (both amounts zero, no date given)
+// — an opening balance is optional, not every supplier needs one.
+function parseOpeningBalanceInput(input: Pick<SupplierInput, "openingBalanceCdf" | "openingBalanceUsd" | "openingBalanceEffectiveDate" | "openingBalanceNote">): { ok: true; data: ParsedOpeningBalance | null } | { ok: false; error: string } {
+  const amountCdf = Number(input.openingBalanceCdf) || 0;
+  const amountUsd = Number(input.openingBalanceUsd) || 0;
+  if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid opening balance amounts." };
+  const effectiveDateStr = input.openingBalanceEffectiveDate || "";
+  if (amountCdf === 0 && amountUsd === 0 && !effectiveDateStr) return { ok: true, data: null };
+  if (!effectiveDateStr) return { ok: false, error: "Opening balance effective date is required." };
+  const effectiveDate = new Date(effectiveDateStr + "T00:00:00");
+  if (Number.isNaN(effectiveDate.getTime())) return { ok: false, error: "Enter a valid opening balance effective date." };
+  return { ok: true, data: { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes: input.openingBalanceNote || "" } };
+}
+
+function supplierOpeningBalanceSnapshot(row: { supplierId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string }) {
+  return { supplierId: row.supplierId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: row.effectiveDate.toISOString().slice(0, 10), notes: row.notes };
+}
+
+// Upserts (never duplicates — supplierId is @unique) the one opening-balance row for a supplier,
+// with an auditChange entry mirroring setBranchOpeningBalance's own convention. `userId` is
+// already permission-checked by the caller (createSupplier/updateSupplier both require
+// "suppliers":"create"/"edit" before this ever runs — enforced server-side, not just a hidden
+// UI field).
+async function saveSupplierOpeningBalance(userId: string, supplierId: string, supplierName: string, data: ParsedOpeningBalance) {
+  const { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes } = data;
+  const existing = await prisma.supplierOpeningBalance.findUnique({ where: { supplierId } });
+  await prisma.supplierOpeningBalance.upsert({
+    where: { supplierId },
+    create: { supplierId, amountCdf, amountUsd, effectiveDate, notes, createdById: userId },
+    update: { amountCdf, amountUsd, effectiveDate, notes, updatedById: userId },
+  });
+  await auditChange(
+    userId, existing ? "update" : "create", "SupplierOpeningBalance",
+    `${supplierName}: ${amountCdf.toLocaleString()} CDF / $${amountUsd.toLocaleString()} · effective ${effectiveDateStr}`,
+    existing ? supplierOpeningBalanceSnapshot(existing) : null,
+    supplierOpeningBalanceSnapshot({ supplierId, amountCdf, amountUsd, effectiveDate, notes }),
+  );
+}
 
 export async function createSupplier(input: SupplierInput) {
   const user = await requirePermission("suppliers", "create");
   if (!input.name.trim()) return { ok: false, error: "Supplier name is required." };
+  const parsedOpening = parseOpeningBalanceInput(input);
+  if (!parsedOpening.ok) return parsedOpening;
+
   const s = await prisma.supplier.create({
     data: { name: input.name.trim(), company: input.company.trim(), contactPerson: input.contactPerson.trim(), phone: input.phone.trim(), status: input.status || "Active", notes: input.notes || "" },
   });
+  if (parsedOpening.data) await saveSupplierOpeningBalance(user.id, s.id, s.name, parsedOpening.data);
   await audit(user.id, "create", "Supplier", s.name);
   revalidateSuppliers();
   return { ok: true, id: s.id };
@@ -721,10 +775,14 @@ export type SupplierUpdateInput = SupplierInput & { id: string };
 export async function updateSupplier(input: SupplierUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
   if (!input.name.trim()) return { ok: false, error: "Supplier name is required." };
+  const parsedOpening = parseOpeningBalanceInput(input);
+  if (!parsedOpening.ok) return parsedOpening;
+
   const s = await prisma.supplier.update({
     where: { id: input.id },
     data: { name: input.name.trim(), company: input.company.trim(), contactPerson: input.contactPerson.trim(), phone: input.phone.trim(), status: input.status || "Active", notes: input.notes || "" },
   });
+  if (parsedOpening.data) await saveSupplierOpeningBalance(user.id, s.id, s.name, parsedOpening.data);
   await audit(user.id, "update", "Supplier", s.name);
   revalidateSuppliers();
   return { ok: true, id: s.id };

@@ -35,6 +35,12 @@ export default function SupplierDetailModal({ supplierId, onClose }: { supplierI
                 <div className="review-line"><span className="rl">Contact person</span><span className="rv">{detail.contactPerson || "—"}</span></div>
                 <div className="review-line"><span className="rl">Phone</span><span className="rv">{detail.phone || "—"}</span></div>
                 <div className="review-line"><span className="rl">Status</span><span className={`rv status ${detail.status === "Active" ? "approved" : "missing"}`}><i />{detail.status}</span></div>
+                {(detail.openingCdf !== 0 || detail.openingUsd !== 0) && (
+                  <div className="review-line">
+                    <span className="rl">Opening balance{detail.openingEffectiveDate ? ` (as of ${fmtDate(detail.openingEffectiveDate)})` : ""}</span>
+                    <span className="rv num">{fmt(detail.openingCdf)} CDF{detail.openingUsd ? ` · $${fmt(detail.openingUsd)}` : ""}</span>
+                  </div>
+                )}
                 <div className="review-line"><span className="rl">Outstanding balance</span><span className="rv num">{fmt(detail.balanceCdf)} CDF{detail.balanceUsd ? ` · $${fmt(detail.balanceUsd)}` : ""}</span></div>
               </div>
 

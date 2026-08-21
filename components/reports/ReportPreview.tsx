@@ -212,19 +212,20 @@ function BranchRankedTable({ table }: { table: ReportTable }) {
   );
 }
 
-// outstandingBalanceTable()'s columns: Supplier, Company, Purchases CDF, Payments CDF,
-// Outstanding CDF, Purchases USD, Payments USD, Outstanding USD, Days Overdue (see
-// lib/reports.ts) — shows the 4 columns the Supplier Report spec asks for (no "Opening Balance":
-// no such field exists anywhere in the schema, see lib/reportCategories.ts's design notes).
+// outstandingBalanceTable()'s columns: Supplier, Company, Opening CDF, Purchases CDF,
+// Payments CDF, Outstanding CDF, Opening USD, Purchases USD, Payments USD, Outstanding USD,
+// Days Overdue (see lib/reports.ts) — this on-screen preview stays CDF-only/compact, same as
+// before Opening Balance existed; the full CDF+USD breakdown is in the PDF/Excel/CSV export.
 function SupplierBalanceTable({ table }: { table: ReportTable }) {
   const totals = table.totals;
-  const sorted = [...table.rows].sort((a, b) => Number(b[4]) - Number(a[4]));
+  const sorted = [...table.rows].sort((a, b) => Number(b[5]) - Number(a[5]));
   return (
     <div className="table-wrap report-table-zebra">
       <table>
         <thead>
           <tr>
             <th>Supplier</th>
+            <th style={{ textAlign: "right" }}>Opening (CDF)</th>
             <th style={{ textAlign: "right" }}>Purchases (CDF)</th>
             <th style={{ textAlign: "right" }}>Paid (CDF)</th>
             <th style={{ textAlign: "right" }}>Outstanding (CDF)</th>
@@ -232,14 +233,16 @@ function SupplierBalanceTable({ table }: { table: ReportTable }) {
         </thead>
         <tbody>
           {sorted.length === 0 ? (
-            <tr><td colSpan={4} className="t-sub" style={{ textAlign: "center", padding: "20px 0" }}>No supplier balances for this selection.</td></tr>
+            <tr><td colSpan={5} className="t-sub" style={{ textAlign: "center", padding: "20px 0" }}>No supplier balances for this selection.</td></tr>
           ) : sorted.map((row, i) => {
-            const outstanding = Number(row[4]);
+            const opening = Number(row[2]);
+            const outstanding = Number(row[5]);
             return (
               <tr key={i}>
                 <td className="t-name">{String(row[0])}</td>
-                <td className="num">{money(Math.round(Number(row[2])), "CDF")}</td>
-                <td className="num" style={{ color: "var(--good)" }}>{money(Math.round(Number(row[3])), "CDF")}</td>
+                <td className="num" style={{ color: opening < 0 ? "var(--crit)" : undefined }}>{money(Math.round(opening), "CDF")}</td>
+                <td className="num">{money(Math.round(Number(row[3])), "CDF")}</td>
+                <td className="num" style={{ color: "var(--good)" }}>{money(Math.round(Number(row[4])), "CDF")}</td>
                 <td className="num" style={{ fontWeight: 700, color: outstanding > 0 ? "var(--crit)" : "var(--good)" }}>{money(Math.round(outstanding), "CDF")}</td>
               </tr>
             );
@@ -249,9 +252,10 @@ function SupplierBalanceTable({ table }: { table: ReportTable }) {
           <tfoot className="report-totals-row">
             <tr>
               <td>TOTAL</td>
-              <td className="num">{money(Math.round(Number(totals[2])), "CDF")}</td>
-              <td className="num" style={{ color: "var(--good)" }}>{money(Math.round(Number(totals[3])), "CDF")}</td>
-              <td className="num" style={{ color: Number(totals[4]) > 0 ? "var(--crit)" : "var(--good)" }}>{money(Math.round(Number(totals[4])), "CDF")}</td>
+              <td className="num" style={{ color: Number(totals[2]) < 0 ? "var(--crit)" : undefined }}>{money(Math.round(Number(totals[2])), "CDF")}</td>
+              <td className="num">{money(Math.round(Number(totals[3])), "CDF")}</td>
+              <td className="num" style={{ color: "var(--good)" }}>{money(Math.round(Number(totals[4])), "CDF")}</td>
+              <td className="num" style={{ color: Number(totals[5]) > 0 ? "var(--crit)" : "var(--good)" }}>{money(Math.round(Number(totals[5])), "CDF")}</td>
             </tr>
           </tfoot>
         )}
@@ -282,9 +286,10 @@ export default function ReportPreview({ data, filterLabel }: { data: ReportPrevi
   const flagshipExpCdf = Number(totals?.[5] ?? 0);
   const flagshipProfitCdf = Number(totals?.[6] ?? 0);
   const flagshipMargin = profitMarginPct(flagshipCashCdf, flagshipProfitCdf);
-  const supplierPurchasesCdf = Number(totals?.[2] ?? 0);
-  const supplierPaidCdf = Number(totals?.[3] ?? 0);
-  const supplierOutstandingCdf = Number(totals?.[4] ?? 0);
+  const supplierOpeningCdf = Number(totals?.[2] ?? 0);
+  const supplierPurchasesCdf = Number(totals?.[3] ?? 0);
+  const supplierPaidCdf = Number(totals?.[4] ?? 0);
+  const supplierOutstandingCdf = Number(totals?.[5] ?? 0);
   const now = new Date();
   const contactLine = [settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join(" · ");
 
@@ -376,6 +381,7 @@ export default function ReportPreview({ data, filterLabel }: { data: ReportPrevi
             {isSupplierReport && (
               <>
                 <div className="report-kpi-grid" style={{ marginBottom: 16 }}>
+                  <KpiCard icon="building" label="Opening Balance" value={money(Math.round(supplierOpeningCdf), "CDF")} accent="var(--chart-3)" />
                   <KpiCard icon="file" label="Total Purchases" value={money(Math.round(supplierPurchasesCdf), "CDF")} accent="var(--chart-6)" />
                   <KpiCard icon="transfer" label="Total Paid" value={money(Math.round(supplierPaidCdf), "CDF")} accent="var(--chart-1)" />
                   <KpiCard icon="alert" label="Total Outstanding" value={money(Math.round(supplierOutstandingCdf), "CDF")} accent="var(--chart-8)" />

@@ -618,26 +618,59 @@ function settleSupplierPayments(rows: { amountCdf: number; amountUsd: number; us
   return { cdf, usd };
 }
 
+export type SupplierOpeningBalanceRow = { amountCdf: number; amountUsd: number; effectiveDate: Date | null; notes: string };
+
+// THE canonical "opening + purchases − payments = outstanding" composition — mirrors
+// getBranchTotalPosition's own opening+delta pattern. Every supplier-balance function below
+// (getSuppliersWithBalances, getSupplierBalanceOnly, getSupplierPaymentSummary,
+// getSupplierDetail) calls this instead of re-deriving the formula, so they can never disagree.
+// Purchases/payments dated BEFORE the opening balance's effectiveDate are excluded — they're
+// assumed already included in that opening figure (same convention as BranchOpeningBalance; a
+// supplier with no opening balance row has no such cutoff, so its full history counts exactly as
+// it always has — existing suppliers' balances are unaffected by this feature).
+function foldOpeningBalance(
+  purchases: { totalAmount: number; currency: string; date: Date }[],
+  payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; exchangeRate: number | null; date: Date }[],
+  opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
+): { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; purchasedCdf: number; purchasedUsd: number } {
+  const relevantPurchases = opening ? purchases.filter((p) => p.date >= opening.effectiveDate) : purchases;
+  const relevantPayments = opening ? payments.filter((p) => p.date >= opening.effectiveDate) : payments;
+  const purchased = sumByCurrency(relevantPurchases);
+  const paid = settleSupplierPayments(relevantPayments);
+  return {
+    balanceCdf: (opening?.amountCdf ?? 0) + purchased.cdf - paid.cdf,
+    balanceUsd: (opening?.amountUsd ?? 0) + purchased.usd - paid.usd,
+    paidCdf: paid.cdf, paidUsd: paid.usd,
+    purchasedCdf: purchased.cdf, purchasedUsd: purchased.usd,
+  };
+}
+
 export type SupplierBalance = {
   id: string; name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
   balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; lastPurchaseAt: Date | null;
+  openingCdf: number; openingUsd: number; openingEffectiveDate: Date | null; openingNote: string;
+  // True lifetime purchase totals (never includes the opening balance) — needed by reports that
+  // show Opening + Purchases − Payments = Outstanding as 4 distinct figures. Do not reverse-derive
+  // "purchases" as balance + paid once an opening balance exists — that would silently fold the
+  // opening amount back into "purchases", which it isn't.
+  purchasedCdf: number; purchasedUsd: number;
 };
 
 export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
   const suppliers = await prisma.supplier.findMany({
     orderBy: { name: "asc" },
-    include: { purchases: true, payments: true },
+    include: { purchases: true, payments: true, openingBalance: true },
   });
   return suppliers.map((s) => {
-    const purchased = sumByCurrency(s.purchases);
     // Only approved payments reduce the balance — a pending payment doesn't count until approved.
-    const paid = settleSupplierPayments(s.payments.filter((p) => p.status === "approved"));
+    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd } = foldOpeningBalance(s.purchases, s.payments.filter((p) => p.status === "approved"), s.openingBalance);
     const lastPurchase = s.purchases.reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null);
     return {
       id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
-      balanceCdf: purchased.cdf - paid.cdf, balanceUsd: purchased.usd - paid.usd,
-      paidCdf: paid.cdf, paidUsd: paid.usd,
+      balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd,
       lastPurchaseAt: lastPurchase,
+      openingCdf: s.openingBalance?.amountCdf ?? 0, openingUsd: s.openingBalance?.amountUsd ?? 0,
+      openingEffectiveDate: s.openingBalance?.effectiveDate ?? null, openingNote: s.openingBalance?.notes ?? "",
     };
   });
 }
@@ -649,13 +682,13 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
 // authoritative check, re-read inside its advisory lock via the `client` param — see
 // LOCK.SUPPLIER_BALANCE in lib/txRetry.ts) and for that same function's audit before/after.
 export async function getSupplierBalanceOnly(supplierId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
-  const [purchases, payments] = await Promise.all([
-    client.supplierPurchase.findMany({ where: { supplierId }, select: { totalAmount: true, currency: true } }),
-    client.supplierPayment.findMany({ where: { supplierId, status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, exchangeRate: true } }),
+  const [purchases, payments, opening] = await Promise.all([
+    client.supplierPurchase.findMany({ where: { supplierId }, select: { totalAmount: true, currency: true, date: true } }),
+    client.supplierPayment.findMany({ where: { supplierId, status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, exchangeRate: true, date: true } }),
+    client.supplierOpeningBalance.findUnique({ where: { supplierId } }),
   ]);
-  const purchased = sumByCurrency(purchases);
-  const paid = settleSupplierPayments(payments);
-  return { balanceCdf: purchased.cdf - paid.cdf, balanceUsd: purchased.usd - paid.usd };
+  const { balanceCdf, balanceUsd } = foldOpeningBalance(purchases, payments, opening);
+  return { balanceCdf, balanceUsd };
 }
 
 // The single categorization rule behind the Dashboard's Supplier Payment Summary widget AND the
@@ -722,19 +755,17 @@ function averagePaymentDays(purchaseDates: Date[], paymentDates: Date[]): number
 // per-purchase/per-payment dates for purchaseCount/lastPaymentAt/avgPaymentDays, not just the
 // aggregated balance that function returns.
 export async function getSupplierPaymentSummary(): Promise<SupplierPaymentSummary> {
-  const suppliers = await prisma.supplier.findMany({ include: { purchases: true, payments: true } });
+  const suppliers = await prisma.supplier.findMany({ include: { purchases: true, payments: true, openingBalance: true } });
 
   const rows: SupplierPaymentSummaryRow[] = suppliers.map((s) => {
-    const purchased = sumByCurrency(s.purchases);
     const approvedPayments = s.payments.filter((p) => p.status === "approved");
-    const paid = settleSupplierPayments(approvedPayments);
-    const balanceCdf = purchased.cdf - paid.cdf, balanceUsd = purchased.usd - paid.usd;
+    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd } = foldOpeningBalance(s.purchases, approvedPayments, s.openingBalance);
     return {
       id: s.id, name: s.name,
-      totalPurchaseCdf: purchased.cdf, totalPurchaseUsd: purchased.usd,
-      totalPaidCdf: paid.cdf, totalPaidUsd: paid.usd,
+      totalPurchaseCdf: purchasedCdf, totalPurchaseUsd: purchasedUsd,
+      totalPaidCdf: paidCdf, totalPaidUsd: paidUsd,
       balanceCdf, balanceUsd,
-      status: supplierPaymentStatus({ balanceCdf, balanceUsd, paidCdf: paid.cdf, paidUsd: paid.usd }),
+      status: supplierPaymentStatus({ balanceCdf, balanceUsd, paidCdf, paidUsd }),
       purchaseCount: s.purchases.length,
       lastPurchaseAt: s.purchases.reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null),
       lastPaymentAt: approvedPayments.reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null),
@@ -781,6 +812,7 @@ export async function getSupplierIdsWithBalance(): Promise<Set<string>> {
 export type SupplierDetail = {
   id: string; name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
   balanceCdf: number; balanceUsd: number;
+  openingCdf: number; openingUsd: number; openingEffectiveDate: Date | null; openingNote: string;
   purchases: {
     id: string; date: Date; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
     dueDate: Date | null; hasAttachment: boolean;
@@ -802,15 +834,17 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
       purchases: { orderBy: { date: "desc" }, include: { goodsReceipt: { include: { branch: true } }, lines: { include: { product: true } } } },
       payments: { orderBy: { date: "desc" }, include: { branch: true, createdBy: true } },
       goodsReceipts: { orderBy: { date: "desc" }, include: { branch: true, receipts: { include: { product: true } }, purchases: true } },
+      openingBalance: true,
     },
   });
   if (!s) return null;
-  const purchased = sumByCurrency(s.purchases);
   // Only approved payments reduce the balance — pending ones still show in history below.
-  const paid = settleSupplierPayments(s.payments.filter((p) => p.status === "approved"));
+  const { balanceCdf, balanceUsd } = foldOpeningBalance(s.purchases, s.payments.filter((p) => p.status === "approved"), s.openingBalance);
   return {
     id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
-    balanceCdf: purchased.cdf - paid.cdf, balanceUsd: purchased.usd - paid.usd,
+    balanceCdf, balanceUsd,
+    openingCdf: s.openingBalance?.amountCdf ?? 0, openingUsd: s.openingBalance?.amountUsd ?? 0,
+    openingEffectiveDate: s.openingBalance?.effectiveDate ?? null, openingNote: s.openingBalance?.notes ?? "",
     purchases: s.purchases.map((p) => ({
       id: p.id, date: p.date, invoiceNumber: p.invoiceNumber, totalAmount: p.totalAmount, currency: p.currency, notes: p.notes,
       dueDate: p.dueDate, hasAttachment: !!p.attachment,

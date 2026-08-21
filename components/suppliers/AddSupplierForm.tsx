@@ -6,7 +6,18 @@ import { toast } from "@/lib/toast";
 import { createSupplier } from "@/app/actions";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
-const EMPTY = { name: "", company: "", contactPerson: "", phone: "", status: "Active", notes: "" };
+const EMPTY = { name: "", company: "", contactPerson: "", phone: "", status: "Active", notes: "", openingBalanceCdf: "", openingBalanceUsd: "", openingBalanceEffectiveDate: "", openingBalanceNote: "" };
+
+// A supplier's outstanding balance can legitimately be negative (overpayment) — see
+// SuppliersTable's negColor() — so its opening balance may start negative too, same convention
+// as BranchOpeningBalanceForm's own parseNum.
+function parseNum(s: string): number {
+  const str = String(s).trim();
+  const negative = str.startsWith("-");
+  const digits = str.replace(/[^0-9.]/g, "");
+  const n = Number(digits) || 0;
+  return negative ? -n : n;
+}
 
 export default function AddSupplierForm() {
   const router = useRouter();
@@ -20,7 +31,11 @@ export default function AddSupplierForm() {
     setSaving(true);
     setError(null);
     try {
-      const res = await createSupplier(f);
+      const res = await createSupplier({
+        name: f.name, company: f.company, contactPerson: f.contactPerson, phone: f.phone, status: f.status, notes: f.notes,
+        openingBalanceCdf: parseNum(f.openingBalanceCdf), openingBalanceUsd: parseNum(f.openingBalanceUsd),
+        openingBalanceEffectiveDate: f.openingBalanceEffectiveDate, openingBalanceNote: f.openingBalanceNote,
+      });
       if (res.ok) {
         setOpen(false);
         setF(EMPTY);
@@ -38,7 +53,7 @@ export default function AddSupplierForm() {
 
   return (
     <>
-      <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Add supplier</button>
+      <button className="btn btn-primary" onClick={() => { setF(EMPTY); setOpen(true); }}><Icon name="plus" className="ico" size={16} />Add supplier</button>
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal" style={{ maxWidth: 480 }}>
@@ -59,6 +74,23 @@ export default function AddSupplierForm() {
               </div>
               <label className="field-label">Notes</label>
               <textarea className="field" rows={2} value={f.notes} onChange={(e) => set("notes", e.target.value)} />
+
+              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", margin: "16px 0 6px", letterSpacing: ".04em" }}>
+                OPENING BALANCE (optional) — balance carried forward from before this supplier was entered into Faraj OS
+              </div>
+              <div className="field-row">
+                <div className="fg"><label className="field-label">CDF</label>
+                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={f.openingBalanceCdf} onChange={(e) => set("openingBalanceCdf", e.target.value)} placeholder="0" /></div></div>
+                <div className="fg"><label className="field-label">USD</label>
+                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={f.openingBalanceUsd} onChange={(e) => set("openingBalanceUsd", e.target.value)} placeholder="0" /></div></div>
+              </div>
+              <div className="field-row">
+                <div className="fg"><label className="field-label">Effective date</label>
+                  <input type="date" className="field num" value={f.openingBalanceEffectiveDate} onChange={(e) => set("openingBalanceEffectiveDate", e.target.value)} /></div>
+              </div>
+              <label className="field-label">Opening balance note (optional)</label>
+              <input className="field" value={f.openingBalanceNote} onChange={(e) => set("openingBalanceNote", e.target.value)} placeholder="e.g. Balance carried forward" />
+
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
             <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || !f.name.trim()} onClick={save}>{saving ? "Adding…" : "Add supplier"}</button></div>
