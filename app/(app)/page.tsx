@@ -5,6 +5,7 @@ import {
   getSupplierPaymentSummary,
 } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
+import { getConfiguredTimezone, formatLocalDateLabel, getGreeting } from "@/lib/timezone";
 import { checkPageAccess, hasPermission, canManageMonthlyProfit } from "@/lib/permissions";
 import { getWarehouseStockTotal } from "@/lib/distribution";
 import { getDashboardFilteredData } from "@/lib/dashboardData";
@@ -59,9 +60,9 @@ async function LowStockSection() {
   return <LowStockAlerts alerts={alerts} />;
 }
 
-async function ActivitySection() {
+async function ActivitySection({ tz }: { tz: string }) {
   const activity = await getRecentActivity();
-  return <ActivityTimeline activity={activity} />;
+  return <ActivityTimeline activity={activity} tz={tz} />;
 }
 
 // Server-fetches the current month's data up front (same default-then-client-refetch pattern as
@@ -109,15 +110,15 @@ export default async function DashboardPage() {
 
   // Only what the immediately-visible hero needs — cheap counts, not the full filtered bundle —
   // so the page shell paints before the heavier sections below resolve.
-  const [settings, submitted, totalBranches] = await Promise.all([
+  const [settings, submitted, totalBranches, tz] = await Promise.all([
     getSettings(),
     getSubmittedTodayCount(),
     getActiveBranchCount(),
+    getConfiguredTimezone(),
   ]);
 
-  const hour = new Date().getHours();
-  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
-  const dateLabel = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const greeting = getGreeting(tz);
+  const dateLabel = formatLocalDateLabel(tz);
 
   return (
     <>
@@ -125,7 +126,7 @@ export default async function DashboardPage() {
         <div className="dash-fit-hero">
           <DashboardHero
             companyName={settings.companyName}
-            userName={user.name} greeting={greeting} dateLabel={dateLabel}
+            userName={user.name} greeting={greeting} dateLabel={dateLabel} tz={tz}
             submitted={submitted} totalBranches={totalBranches}
           />
         </div>
@@ -148,7 +149,7 @@ export default async function DashboardPage() {
             <div className="card-head" style={{ padding: 0, marginBottom: 4, flex: "none" }}><div><h3 style={{ fontSize: 13 }}>Recent Business Activity</h3><div className="sub" style={{ fontSize: 10.5 }}>Latest 10</div></div></div>
             <div className="dash-panel-scroll">
               <Suspense fallback={<ActivitySkeleton />}>
-                <ActivitySection />
+                <ActivitySection tz={tz} />
               </Suspense>
             </div>
           </div>

@@ -4,14 +4,15 @@ import { useRouter } from "next/navigation";
 import { updateSettings } from "@/app/actions";
 import { toast } from "@/lib/toast";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import { TIMEZONE_OPTIONS } from "@/lib/timezone";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
-export default function SettingsForm({ initial }: { initial: { companyName: string; companyAddress: string; companyPhone: string; companyEmail: string; companyRegistrationNumber: string; companyTaxNumber: string; fxRate: number; primaryCurrency: string; rounding: string } }) {
+export default function SettingsForm({ initial }: { initial: { companyName: string; companyAddress: string; companyPhone: string; companyEmail: string; companyRegistrationNumber: string; companyTaxNumber: string; companyTimezone: string; fxRate: number; primaryCurrency: string; rounding: string } }) {
   const router = useRouter();
   const [f, setF] = useState({
     companyName: initial.companyName, companyAddress: initial.companyAddress, companyPhone: initial.companyPhone, companyEmail: initial.companyEmail,
-    companyRegistrationNumber: initial.companyRegistrationNumber, companyTaxNumber: initial.companyTaxNumber,
+    companyRegistrationNumber: initial.companyRegistrationNumber, companyTaxNumber: initial.companyTaxNumber, companyTimezone: initial.companyTimezone,
     fxRate: String(initial.fxRate), primaryCurrency: initial.primaryCurrency, rounding: initial.rounding,
   });
   const [saving, setSaving] = useState(false);
@@ -22,7 +23,7 @@ export default function SettingsForm({ initial }: { initial: { companyName: stri
     try {
       await updateSettings({
         companyName: f.companyName, companyAddress: f.companyAddress, companyPhone: f.companyPhone, companyEmail: f.companyEmail,
-        companyRegistrationNumber: f.companyRegistrationNumber, companyTaxNumber: f.companyTaxNumber,
+        companyRegistrationNumber: f.companyRegistrationNumber, companyTaxNumber: f.companyTaxNumber, companyTimezone: f.companyTimezone,
         fxRate: String(parseNum(f.fxRate)), primaryCurrency: f.primaryCurrency, rounding: f.rounding,
       });
       toast("Settings saved", "Currency & company updated"); router.refresh();
@@ -51,6 +52,10 @@ export default function SettingsForm({ initial }: { initial: { companyName: stri
         <input className="field" style={{ maxWidth: 200 }} value={f.companyRegistrationNumber} onChange={(e) => set("companyRegistrationNumber", e.target.value)} placeholder="e.g. CD/KOL/RCCM/…" /></div>
       <div className="set-row"><div className="info"><h4>Tax number</h4><p>Optional — shown in report headers when set</p></div>
         <input className="field" style={{ maxWidth: 200 }} value={f.companyTaxNumber} onChange={(e) => set("companyTaxNumber", e.target.value)} placeholder="e.g. NIF …" /></div>
+      <div className="set-row"><div className="info"><h4>Timezone</h4><p>Used for every displayed timestamp — the top-bar clock, Recent Business Activity, Audit Log, exports</p></div>
+        <select className="field" style={{ maxWidth: 260 }} value={f.companyTimezone} onChange={(e) => set("companyTimezone", e.target.value)}>
+          {TIMEZONE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select></div>
       <div className="set-row"><div className="info"><h4>Base currencies</h4><p>Always recorded separately — no automatic mixing</p></div>
         <span className="prod-cat" style={{ color: "var(--cdf)", borderColor: "var(--cdf)", background: "var(--cdf-soft)" }}>CDF</span>
         <span className="prod-cat" style={{ color: "var(--usd)", borderColor: "var(--usd)", background: "var(--usd-soft)" }}>USD</span></div>

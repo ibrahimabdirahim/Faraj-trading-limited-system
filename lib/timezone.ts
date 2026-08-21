@@ -1,0 +1,108 @@
+import { getSettings } from "./settings";
+
+// The single centralized timezone utility — every displayed timestamp (top-bar clock, greeting,
+// Recent Business Activity, Audit Log, exports, ...) must resolve its timezone through
+// getConfiguredTimezone() and format through the functions below, never through the server
+// process's or the viewer's browser's own local timezone. Database timestamps are always
+// stored/queried in UTC (unchanged) — only display is converted.
+
+export const DEFAULT_TIMEZONE = "Africa/Lubumbashi";
+
+export const TIMEZONE_OPTIONS: { value: string; label: string }[] = [
+  { value: "Africa/Lubumbashi", label: "Lubumbashi — CAT (UTC+2)" },
+  { value: "Africa/Kinshasa", label: "Kinshasa — WAT (UTC+1)" },
+  { value: "Africa/Nairobi", label: "Nairobi — EAT (UTC+3)" },
+];
+
+// Fixed abbreviations for the timezones this app actually configures — Intl's own
+// `timeZoneName: "short"` renders African zones as "GMT+2" rather than "CAT"/"EAT"/"WAT" (most
+// ICU data only catalogs abbreviations for zones that observe DST), so these are supplied
+// directly. Any other IANA zone (if ever configured) falls back to a computed "UTC+N" instead.
+const TZ_ABBREVIATIONS: Record<string, string> = {
+  "Africa/Lubumbashi": "CAT",
+  "Africa/Nairobi": "EAT",
+  "Africa/Kinshasa": "WAT",
+};
+
+// Reads the configured company timezone (Settings → Company & Currencies). There is no
+// per-user override in this app (no timezone field on User) — every viewer sees the same
+// company-configured local time, which is what "Otherwise use the Faraj OS company timezone"
+// reduces to when no per-user setting exists.
+export async function getConfiguredTimezone(): Promise<string> {
+  const settings = await getSettings();
+  return settings.companyTimezone || DEFAULT_TIMEZONE;
+}
+
+function tzAbbreviation(tz: string, date: Date): string {
+  if (TZ_ABBREVIATIONS[tz]) return TZ_ABBREVIATIONS[tz];
+  const part = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "shortOffset" }).formatToParts(date).find((p) => p.type === "timeZoneName");
+  return (part?.value ?? "").replace("GMT", "UTC") || tz;
+}
+
+function civilDateInZone(date: Date, tz: string): { y: number; m: number; d: number } {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  return { y: get("year"), m: get("month"), d: get("day") };
+}
+
+// "21 Aug 2026" — matches lib/format.ts's fmtDate output shape, but resolved in `tz` instead of
+// the runtime's own local timezone. For call sites (like Audit Log's export) that need the date
+// and time as separate columns rather than formatLocalDateTime's combined compact form.
+export function formatLocalDate(date: Date | string, tz: string): string {
+  const d = typeof date === "string" ? new Date(date) : date;
+  return new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: tz }).format(d);
+}
+
+// "9:26 AM", or "9:26 AM CAT" with withZone — always resolved in `tz` via Intl's own `timeZone`
+// option, regardless of which process (browser or Node server) happens to execute this.
+export function formatLocalTime(date: Date | string, tz: string, opts?: { withZone?: boolean }): string {
+  const d = typeof date === "string" ? new Date(date) : date;
+  const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: tz }).format(d);
+  return opts?.withZone ? `${time} ${tzAbbreviation(tz, d)}` : time;
+}
+
+// Compact activity/audit timestamp: "9:26 AM" if `date`'s civil day in `tz` is today, "Aug 20,
+// 9:26 AM" if it's another day this year, "Aug 20, 2026, 9:26 AM" if older — "today" is always
+// decided by the calendar date IN `tz`, never the server's or browser's own timezone.
+export function formatLocalDateTime(date: Date | string, tz: string, opts?: { withZone?: boolean }): string {
+  const d = typeof date === "string" ? new Date(date) : date;
+  const time = formatLocalTime(d, tz, opts);
+  const dc = civilDateInZone(d, tz);
+  const nc = civilDateInZone(new Date(), tz);
+  if (dc.y === nc.y && dc.m === nc.m && dc.d === nc.d) return time;
+  const monthDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: tz }).format(d);
+  if (dc.y === nc.y) return `${monthDay}, ${time}`;
+  return `${monthDay}, ${dc.y}, ${time}`;
+}
+
+// "Friday, 21 August 2026" — the dashboard hero's date label, in the configured timezone.
+export function formatLocalDateLabel(tz: string): string {
+  return new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: tz }).format(new Date());
+}
+
+export function getGreeting(tz: string): string {
+  const hour = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(new Date()));
+  return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+}
+
+// Reconstructs the real UTC instant for a given Y-M-D 00:00:00 wall-clock reading IN `tz` — the
+// reverse of what Intl's `timeZone` option does for display. Standard offset-correction: guess
+// the UTC instant, read what wall-clock time that guess actually shows in `tz`, and correct by
+// however far off the guess was. No timezone library needed for this one conversion.
+function zonedMidnightToUtc(y: number, m: number, d: number, tz: string): Date {
+  const guess = Date.UTC(y, m - 1, d, 0, 0, 0);
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date(guess));
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  const asIfUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+  return new Date(guess - (asIfUtc - guess));
+}
+
+// Start of "today" in `tz`, as a real UTC Date — for range-filtering queries (e.g.
+// getRecentActivity in lib/metrics.ts) that must decide "today" using the company timezone.
+// Deliberately separate from lib/metrics.ts's own startOfToday(), which is shared by Daily
+// Reports/branch metrics that are out of scope for this fix and must keep their existing
+// (server-local) behavior unchanged.
+export function startOfTodayInZone(tz: string): Date {
+  const { y, m, d } = civilDateInZone(new Date(), tz);
+  return zonedMidnightToUtc(y, m, d, tz);
+}

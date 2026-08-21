@@ -9,6 +9,7 @@ export type AppSettings = {
   companyEmail: string;
   companyRegistrationNumber: string; // optional — omitted from report headers when empty
   companyTaxNumber: string; // optional — omitted from report headers when empty
+  companyTimezone: string; // IANA zone — see lib/timezone.ts, the single source every displayed timestamp resolves through
   fxRate: number; // 1 USD = fxRate CDF
   primaryCurrency: "CDF" | "USD";
   rounding: string;
@@ -22,6 +23,10 @@ const DEFAULTS: AppSettings = {
   companyEmail: "",
   companyRegistrationNumber: "",
   companyTaxNumber: "",
+  // Kept as a literal here (not imported from lib/timezone.ts) to avoid a circular import —
+  // that file imports getSettings from this one. lib/timezone.ts's own DEFAULT_TIMEZONE const
+  // is the same value; if the company default timezone ever changes, update both.
+  companyTimezone: "Africa/Lubumbashi",
   fxRate: 2850,
   primaryCurrency: "CDF",
   rounding: "100",
@@ -41,6 +46,7 @@ export const getSettings = cache(async (): Promise<AppSettings> => {
     companyEmail: map.companyEmail ?? DEFAULTS.companyEmail,
     companyRegistrationNumber: map.companyRegistrationNumber ?? DEFAULTS.companyRegistrationNumber,
     companyTaxNumber: map.companyTaxNumber ?? DEFAULTS.companyTaxNumber,
+    companyTimezone: map.companyTimezone || DEFAULTS.companyTimezone,
     fxRate: map.fxRate ? Number(map.fxRate) : DEFAULTS.fxRate,
     primaryCurrency: (map.primaryCurrency as "CDF" | "USD") ?? DEFAULTS.primaryCurrency,
     rounding: map.rounding ?? DEFAULTS.rounding,

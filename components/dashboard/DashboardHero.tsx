@@ -6,9 +6,9 @@ function firstName(fullName: string): string {
 }
 
 export default function DashboardHero({
-  companyName, userName, greeting, dateLabel, submitted, totalBranches,
+  companyName, userName, greeting, dateLabel, tz, submitted, totalBranches,
 }: {
-  companyName: string; userName: string; greeting: string; dateLabel: string;
+  companyName: string; userName: string; greeting: string; dateLabel: string; tz: string;
   submitted: number; totalBranches: number;
 }) {
   const pending = Math.max(0, totalBranches - submitted);
@@ -19,7 +19,7 @@ export default function DashboardHero({
       <div className="dash-greet-body">
         <div className="dash-greet-eyebrow">{companyName}</div>
         <div className="dash-greet-title">{greeting}, {firstName(userName)} 👋</div>
-        <div className="dash-greet-sub">{dateLabel} · <LiveClock /></div>
+        <div className="dash-greet-sub">{dateLabel} · <LiveClock tz={tz} /></div>
       </div>
 
       <div className="dash-greet-reports">

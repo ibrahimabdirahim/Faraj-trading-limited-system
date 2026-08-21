@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { getMonthlyBranchProfits } from "./branchProfit";
 import { getDistributionVsReceivedByBranch } from "./distribution";
+import { getConfiguredTimezone, startOfTodayInZone } from "./timezone";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
@@ -117,8 +118,12 @@ export async function getBranchMetrics(restrictToBranchIds?: string[]): Promise<
 // Latest 10 audit log entries, today only — feeds the Dashboard's "Recent Business Activity"
 // feed. Deliberately its own lightweight query rather than bundled with a heavier per-branch
 // computation (see getBranchMetrics), since the activity feed is the only thing that needs it.
+// "Today" here is deliberately computed in the configured company timezone (startOfTodayInZone),
+// not lib/metrics.ts's own startOfToday() (server-local) — that function is shared by Daily
+// Reports/branch metrics which are out of scope for this fix and must keep their existing
+// behavior unchanged.
 export const getRecentActivity = cache(async () => {
-  const today = startOfToday();
+  const today = startOfTodayInZone(await getConfiguredTimezone());
   return prisma.auditLog.findMany({ where: { createdAt: { gte: today } }, orderBy: { createdAt: "desc" }, take: 10, include: { user: true } });
 });
 

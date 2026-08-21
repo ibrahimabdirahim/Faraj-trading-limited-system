@@ -1,8 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
-import { fmtTime } from "@/lib/format";
+import { formatLocalTime } from "@/lib/timezone";
 
-export default function LiveClock() {
+// Always shows the time in the configured company timezone (`tz`, passed down from a Server
+// Component that resolved it via getConfiguredTimezone()) — deliberately NOT the viewer's own
+// browser timezone, which is what a bare `new Date().toLocaleTimeString()` would show instead.
+export default function LiveClock({ tz }: { tz: string }) {
   const [now, setNow] = useState<Date | null>(null);
 
   useEffect(() => {
@@ -16,5 +19,5 @@ export default function LiveClock() {
   }, []);
 
   if (!now) return null;
-  return <>{fmtTime(now)}</>;
+  return <>{formatLocalTime(now, tz, { withZone: true })}</>;
 }

@@ -11,7 +11,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { toast } from "@/lib/toast";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import { getAuditLogPage, type AuditLogRow } from "@/app/actions";
-import { fmtDate, fmtTime } from "@/lib/format";
+import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 
 const ACTION_TONE: Record<string, "approved" | "pending" | "blocked" | "missing"> = {
   create: "approved", approve: "approved", confirm: "approved",
@@ -22,10 +22,11 @@ const ACTION_TONE: Record<string, "approved" | "pending" | "blocked" | "missing"
 const FILTER_DEFAULTS = { q: "", userId: "all", action: "all", entity: "all", from: "", to: "" };
 
 export default function AuditLogTable({
-  initialItems, initialHasMore, users, actionOptions, entityOptions,
+  initialItems, initialHasMore, users, actionOptions, entityOptions, tz,
 }: {
   initialItems: AuditLogRow[]; initialHasMore: boolean;
   users: { id: string; name: string }[]; actionOptions: string[]; entityOptions: string[];
+  tz: string;
 }) {
   const [{ q, userId, action, entity, from, to }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const [items, setItems] = useState(initialItems);
@@ -78,7 +79,7 @@ export default function AuditLogTable({
 
   const active = !!(q || userId !== "all" || action !== "all" || entity !== "all" || from || to);
   const exportColumns = ["Date", "Time", "Actor", "Role", "Action", "Entity", "Detail", "Target User", "Branch", "IP Address"];
-  const exportRows = items.map((r) => [fmtDate(r.createdAt), fmtTime(r.createdAt), r.actorName, r.role || "—", r.action, r.entity || "—", r.detail, r.targetUserName || "—", r.branchName || "—", r.ipAddress || "—"]);
+  const exportRows = items.map((r) => [formatLocalDate(r.createdAt, tz), formatLocalTime(r.createdAt, tz, { withZone: true }), r.actorName, r.role || "—", r.action, r.entity || "—", r.detail, r.targetUserName || "—", r.branchName || "—", r.ipAddress || "—"]);
 
   return (
     <>
@@ -122,7 +123,7 @@ export default function AuditLogTable({
             <tbody>
               {items.map((r) => (
                 <tr key={r.id}>
-                  <td className="t-sub" style={{ whiteSpace: "nowrap" }}>{fmtDate(r.createdAt)}<div className="t-sub" style={{ fontSize: 10.5 }}>{fmtTime(r.createdAt)}</div></td>
+                  <td className="t-sub" style={{ whiteSpace: "nowrap" }}>{formatLocalDate(r.createdAt, tz)}<div className="t-sub" style={{ fontSize: 10.5 }}>{formatLocalTime(r.createdAt, tz, { withZone: true })}</div></td>
                   <td className="t-name">{r.actorName}{r.targetUserName && <div className="t-sub">→ {r.targetUserName}</div>}</td>
                   <td className="t-sub">{r.role || "—"}</td>
                   <td><StatusBadge status={r.action} tone={ACTION_TONE[r.action] ?? "missing"} label={r.action.charAt(0).toUpperCase() + r.action.slice(1)} /></td>

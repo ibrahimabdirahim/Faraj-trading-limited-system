@@ -1,5 +1,5 @@
 import { FileText, CheckCircle2, Package, Boxes, Settings2, UserCog, Building2, CircleDollarSign, Activity, PackageCheck, Truck, Receipt, HandCoins } from "lucide-react";
-import { fmtTime } from "@/lib/format";
+import { formatLocalDateTime } from "@/lib/timezone";
 
 type ActivityItem = { id: string; action: string; entity: string; detail: string; branchName: string | null; createdAt: Date; user: { name: string } | null };
 
@@ -52,7 +52,7 @@ function labelFor(a: ActivityItem): string {
   return a.action;
 }
 
-export default function ActivityTimeline({ activity }: { activity: ActivityItem[] }) {
+export default function ActivityTimeline({ activity, tz }: { activity: ActivityItem[]; tz: string }) {
   if (!activity.length) {
     return (
       <div className="timeline">
@@ -77,7 +77,7 @@ export default function ActivityTimeline({ activity }: { activity: ActivityItem[
               <div className="timeline-txt">
                 <b>{labelFor(a)}</b>{a.branchName ? ` · ${a.branchName}` : ""}{a.detail && a.detail !== a.branchName ? ` · ${a.detail}` : ""}{a.user ? ` · by ${a.user.name}` : ""}
               </div>
-              <div className="timeline-time">{fmtTime(a.createdAt)}</div>
+              <div className="timeline-time">{formatLocalDateTime(a.createdAt, tz, { withZone: true })}</div>
             </div>
           </div>
         );
