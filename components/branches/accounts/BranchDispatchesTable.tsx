@@ -1,0 +1,86 @@
+"use client";
+import { useMemo } from "react";
+import EmptyState from "@/components/shared/EmptyState";
+import SearchInput from "@/components/shared/SearchInput";
+import StatusBadge from "@/components/shared/StatusBadge";
+import SortableHeader from "@/components/shared/SortableHeader";
+import ExportToolbar from "@/components/shared/ExportToolbar";
+import { useUrlFilters } from "@/lib/useUrlFilters";
+import { useSortableRows } from "@/lib/useSortableRows";
+import { fmtDate, fmt, branchDispatchNumber } from "@/lib/format";
+import BranchDispatchRowActions, { type BranchDispatchRow } from "./BranchDispatchRowActions";
+
+type Branch = { id: string; name: string };
+type Product = { id: string; name: string; unit: string };
+
+const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
+const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approved", rejected: "blocked", cancelled: "blocked" } as const;
+
+const FILTER_DEFAULTS = { q: "", status: "" };
+const SORTERS = { date: (r: BranchDispatchRow) => new Date(r.date).getTime(), value: (r: BranchDispatchRow) => r.totalValue };
+
+export default function BranchDispatchesTable({
+  rows, branches, products, canEdit, canApprove, canDelete, canExport,
+}: {
+  rows: BranchDispatchRow[]; branches: Branch[]; products: Product[];
+  canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
+}) {
+  const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
+
+  const filtered = useMemo(() => rows.filter((r) => {
+    if (status && r.status !== status) return false;
+    if (q && !`${r.branchName} ${r.notes}`.toLowerCase().includes(q.toLowerCase())) return false;
+    return true;
+  }), [rows, status, q]);
+
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<BranchDispatchRow, "date" | "value">(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const exportColumns = ["Reference", "Date", "Branch", "Value", "Currency", "Line Items", "Status", "Notes"];
+  const exportRows = sorted.map((r) => [branchDispatchNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.totalValue, r.currency, r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]);
+
+  if (rows.length === 0) {
+    return <EmptyState icon="truck" title="No goods dispatched yet" description="Record a Goods Dispatch when the warehouse sends products to a branch." />;
+  }
+
+  return (
+    <>
+      <div style={{ display: "flex", gap: 10, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
+        {["", "draft", "submitted", "approved", "rejected", "cancelled"].map((s) => (
+          <button key={s || "all"} className={`btn ${status === s ? "btn-primary" : ""}`} style={{ padding: "6px 12px", fontSize: 12.5 }} onClick={() => setFilter("status", s)}>
+            {s ? STATUS_LABEL[s] : "All"}
+          </button>
+        ))}
+        <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search branch, notes…" width={260} />
+        {canExport && sorted.length > 0 && <ExportToolbar filename="branch-goods-dispatch" title="Branch Goods Dispatch" columns={exportColumns} rows={exportRows} />}
+      </div>
+      {sorted.length === 0 ? (
+        <EmptyState icon="search" title="No dispatches match these filters" />
+      ) : (
+        <div className="card table-wrap">
+          <table>
+            <thead><tr>
+              <th>Reference</th>
+              <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Branch</th>
+              <SortableHeader label="Value" sortKey="value" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Line Items</th><th>Status</th><th></th>
+            </tr></thead>
+            <tbody>
+              {sorted.map((r) => (
+                <tr key={r.id}>
+                  <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{branchDispatchNumber(r.seq)}</td>
+                  <td className="num">{fmtDate(new Date(r.date))}</td>
+                  <td className="t-sub">{r.branchName}</td>
+                  <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
+                  <td className="t-sub">{r.lines.length}</td>
+                  <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
+                  <td><BranchDispatchRowActions row={r} branches={branches} products={products} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}

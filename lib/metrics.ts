@@ -839,7 +839,7 @@ export type SupplierDetail = {
   payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; usdSettlesCdf: boolean; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
   goodsSettlements: {
     id: string; seq: number; date: Date; branchName: string; currency: string; totalValue: number; notes: string; status: string;
-    lines: { productName: string; quantity: number; unitValue: number; lineTotal: number }[];
+    lines: { productName: string; quantity: number | null; lineTotal: number }[];
   }[];
   goodsReceipts: {
     id: string; date: Date; branchName: string; note: string; status: string; hasAttachment: boolean;
@@ -878,13 +878,178 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
     payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
     goodsSettlements: s.goodsSettlements.map((g) => ({
       id: g.id, seq: g.seq, date: g.date, branchName: g.branch.name, currency: g.currency, totalValue: g.totalValue, notes: g.notes, status: g.status,
-      lines: g.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitValue: l.unitValue, lineTotal: l.lineTotal })),
+      lines: g.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, lineTotal: l.lineTotal })),
     })),
     goodsReceipts: s.goodsReceipts.map((g) => ({
       id: g.id, date: g.date, branchName: g.branch.name, note: g.note, status: g.status, hasAttachment: !!g.attachment,
       linkedPurchaseIds: g.purchases.map((p) => p.id),
       lines: g.receipts.map((r) => ({ productName: r.product.name, quantity: r.quantity })),
     })),
+  };
+}
+
+// ============================================================================
+// BRANCH GOODS DISPATCH / PAYMENT — a branch's outstanding balance for goods received from the
+// warehouse, reduced by what it has paid back. Deliberately separate from
+// getBranchTotalPosition/BranchOpeningBalance above (Monthly Branch Profit's own cash-P&L
+// running balance) — that model is one row per branch already load-bearing for a different
+// feature; this is its own ledger, own opening-balance model (BranchGoodsOpeningBalance), own
+// canonical fold function, mirroring foldOpeningBalance's Supplier-side shape but intentionally
+// NOT sharing code with it (different business domain, would couple two unrelated features to
+// one shared function that either could need to change independently of the other).
+// ============================================================================
+
+// THE canonical "opening − dispatched + paid = outstanding" composition for a branch's goods
+// account — every branch-goods-balance function below calls this instead of re-deriving the
+// formula, so they can never disagree. Outstanding is from the BRANCH's own point of view, like
+// a running account balance: goods dispatched to the branch are a charge against it (subtract —
+// receiving goods on credit deepens what it owes, so a negative balance grows more negative),
+// and a payment is a credit to it (add — moves the balance back toward/through zero). Negative
+// = the branch owes the company; positive = the branch is in credit. Never ABS()'d or clamped —
+// the sign IS the meaning. Dispatches/payments dated BEFORE the opening balance's effectiveDate
+// are excluded — assumed already included in that opening figure (same convention as
+// SupplierOpeningBalance/BranchOpeningBalance); a branch with no opening balance row has no such
+// cutoff, so its full history counts.
+function foldBranchGoodsBalance(
+  dispatches: { totalValue: number; currency: string; date: Date }[],
+  payments: { amountCdf: number; amountUsd: number; date: Date }[],
+  opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
+): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number } {
+  const relevantDispatches = opening ? dispatches.filter((d) => d.date >= opening.effectiveDate) : dispatches;
+  const relevantPayments = opening ? payments.filter((p) => p.date >= opening.effectiveDate) : payments;
+  const dispatchedCdf = relevantDispatches.reduce((a, d) => a + (d.currency === "CDF" ? d.totalValue : 0), 0);
+  const dispatchedUsd = relevantDispatches.reduce((a, d) => a + (d.currency === "USD" ? d.totalValue : 0), 0);
+  const paidCdf = relevantPayments.reduce((a, p) => a + p.amountCdf, 0);
+  const paidUsd = relevantPayments.reduce((a, p) => a + p.amountUsd, 0);
+  return {
+    balanceCdf: (opening?.amountCdf ?? 0) - dispatchedCdf + paidCdf,
+    balanceUsd: (opening?.amountUsd ?? 0) - dispatchedUsd + paidUsd,
+    dispatchedCdf, dispatchedUsd, paidCdf, paidUsd,
+  };
+}
+
+export type BranchGoodsBalance = {
+  id: string; name: string; manager: string;
+  balanceCdf: number; balanceUsd: number;
+  dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number;
+  openingCdf: number; openingUsd: number; openingEffectiveDate: Date | null; openingNote: string;
+};
+
+export async function getBranchesWithGoodsBalances(branchIds?: string[]): Promise<BranchGoodsBalance[]> {
+  const branches = await prisma.branch.findMany({
+    where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) },
+    orderBy: { sortOrder: "asc" },
+    include: {
+      goodsDispatches: { where: { status: "approved" }, select: { totalValue: true, currency: true, date: true } },
+      payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true } },
+      goodsOpeningBalance: true,
+    },
+  });
+  return branches.map((b) => {
+    const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance);
+    return {
+      id: b.id, name: b.name, manager: b.manager,
+      balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd,
+      openingCdf: b.goodsOpeningBalance?.amountCdf ?? 0, openingUsd: b.goodsOpeningBalance?.amountUsd ?? 0,
+      openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ?? null, openingNote: b.goodsOpeningBalance?.notes ?? "",
+    };
+  });
+}
+
+// Balance only, for the Goods Dispatch/Payment forms' live display and for the authoritative
+// re-check inside approveBranchPayment's advisory lock (re-read via the `client` param — see
+// LOCK.BRANCH_GOODS_BALANCE in lib/txRetry.ts).
+export async function getBranchGoodsBalanceOnly(branchId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
+  const [dispatches, payments, opening] = await Promise.all([
+    client.branchGoodsDispatch.findMany({ where: { branchId, status: "approved" }, select: { totalValue: true, currency: true, date: true } }),
+    client.branchPayment.findMany({ where: { branchId, status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true } }),
+    client.branchGoodsOpeningBalance.findUnique({ where: { branchId } }),
+  ]);
+  const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(dispatches, payments, opening);
+  return { balanceCdf, balanceUsd };
+}
+
+export type BranchGoodsDetail = {
+  id: string; name: string; manager: string;
+  balanceCdf: number; balanceUsd: number;
+  openingCdf: number; openingUsd: number; openingEffectiveDate: Date | null; openingNote: string;
+  dispatches: {
+    id: string; seq: number; date: Date; currency: string; totalValue: number; notes: string; status: string;
+    lines: { productName: string; quantity: number | null; lineTotal: number }[];
+  }[];
+  payments: { id: string; seq: number; date: Date; amountCdf: number; amountUsd: number; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; createdByName: string }[];
+};
+
+export async function getBranchGoodsDetail(branchId: string): Promise<BranchGoodsDetail | null> {
+  const b = await prisma.branch.findUnique({
+    where: { id: branchId },
+    include: {
+      goodsDispatches: { orderBy: { date: "desc" }, include: { lines: { include: { product: true } } } },
+      payments: { orderBy: { date: "desc" }, include: { createdBy: true } },
+      goodsOpeningBalance: true,
+    },
+  });
+  if (!b) return null;
+  const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(
+    b.goodsDispatches.filter((d) => d.status === "approved"), b.payments.filter((p) => p.status === "approved"), b.goodsOpeningBalance,
+  );
+  return {
+    id: b.id, name: b.name, manager: b.manager,
+    balanceCdf, balanceUsd,
+    openingCdf: b.goodsOpeningBalance?.amountCdf ?? 0, openingUsd: b.goodsOpeningBalance?.amountUsd ?? 0,
+    openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ?? null, openingNote: b.goodsOpeningBalance?.notes ?? "",
+    dispatches: b.goodsDispatches.map((d) => ({
+      id: d.id, seq: d.seq, date: d.date, currency: d.currency, totalValue: d.totalValue, notes: d.notes, status: d.status,
+      lines: d.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, lineTotal: l.lineTotal })),
+    })),
+    payments: b.payments.map((p) => ({
+      id: p.id, seq: p.seq, date: p.date, amountCdf: p.amountCdf, amountUsd: p.amountUsd, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
+      status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
+    })),
+  };
+}
+
+// Company-wide (or access-scoped) Outstanding CDF trend, for the Branches Overview dashboard's
+// chart — NOT a new balance formula: every point is the exact same foldBranchGoodsBalance used
+// everywhere else, just evaluated "as of" a series of past cutoff dates and summed across
+// branches, from the real dispatch/payment/opening rows (nothing fabricated). CDF only, per the
+// app-wide rule that CDF and USD are never combined into one chart. Today = a 2-point view
+// (yesterday close vs. now — there's no intraday granularity to show); Week = last 7 days;
+// Month = last 30 days.
+export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Promise<{ today: number[]; week: number[]; month: number[] }> {
+  const branches = await prisma.branch.findMany({ where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) }, select: { id: true } });
+  const ids = branches.map((b) => b.id);
+  if (ids.length === 0) return { today: [0, 0], week: Array(7).fill(0), month: Array(30).fill(0) };
+
+  const [dispatches, payments, openings] = await Promise.all([
+    prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, totalValue: true, currency: true, date: true } }),
+    prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, amountCdf: true, amountUsd: true, date: true } }),
+    prisma.branchGoodsOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
+  ]);
+  const openingByBranch = new Map(openings.map((o) => [o.branchId, o]));
+  const dispatchesByBranch = new Map<string, typeof dispatches>();
+  const paymentsByBranch = new Map<string, typeof payments>();
+  for (const id of ids) { dispatchesByBranch.set(id, []); paymentsByBranch.set(id, []); }
+  for (const d of dispatches) dispatchesByBranch.get(d.branchId)?.push(d);
+  for (const p of payments) paymentsByBranch.get(p.branchId)?.push(p);
+
+  function totalAsOf(cutoff: Date): number {
+    let total = 0;
+    for (const id of ids) {
+      const bDispatches = dispatchesByBranch.get(id)!.filter((d) => d.date <= cutoff);
+      const bPayments = paymentsByBranch.get(id)!.filter((p) => p.date <= cutoff);
+      total += foldBranchGoodsBalance(bDispatches, bPayments, openingByBranch.get(id) ?? null).balanceCdf;
+    }
+    return total;
+  }
+
+  const now = new Date();
+  const endOfDaysAgo = (n: number) => { const d = new Date(now); d.setDate(d.getDate() - n); d.setHours(23, 59, 59, 999); return d; };
+
+  return {
+    today: [endOfDaysAgo(1), now].map(totalAsOf),
+    week: Array.from({ length: 7 }, (_, i) => endOfDaysAgo(6 - i)).map(totalAsOf),
+    month: Array.from({ length: 30 }, (_, i) => endOfDaysAgo(29 - i)).map(totalAsOf),
   };
 }
 

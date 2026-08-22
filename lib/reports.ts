@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { fmt, fmtDate, money, reportNumber, companyExpenseNumber, goodsSettlementNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
@@ -29,6 +29,7 @@ export const REPORTS: ReportMeta[] = [
   { slug: "payment", title: "Payment report", subtitle: "Supplier payment history", color: "var(--good)" },
   { slug: "goods-received", title: "Goods received report", subtitle: "Stock received from suppliers", color: "var(--cdf)" },
   { slug: "outstanding-balance", title: "Outstanding balance report", subtitle: "What's owed, per supplier", color: "var(--brand)" },
+  { slug: "branch-settlement", title: "Branch Settlement Report", subtitle: "Goods dispatched, payments & outstanding balance, per branch", color: "var(--cdf)" },
   { slug: "distribution", title: "Distribution report", subtitle: "Stock sent from warehouse to branches", color: "var(--cdf)" },
   { slug: "company-expense", title: "Expense management report", subtitle: "Head Office & company expenses", color: "var(--crit)" },
   { slug: "profit-monthly", title: "Monthly Profit Report", subtitle: "Official month-end profit, per branch", color: "var(--good)" },
@@ -46,15 +47,20 @@ export function reportMeta(slug: string): ReportMeta {
 // regardless of which page the request actually came from.
 export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "outstanding-balance"];
 
+// "branch-settlement" lives behind /branches/accounts/report (gated on "branches" view) — same
+// carve-out pattern as SUPPLIER_REPORT_SLUGS above, just for the Branch Accounts module instead.
+export const BRANCH_ACCOUNTS_REPORT_SLUGS = ["branch-settlement"];
+
 // "company-expense" is the one deliberate exception to the flat suppliers/reports split — see
 // the export-gate carve-out in each app/api/reports/[type]/*/route.ts and app/print/[type]/page.tsx,
 // which checks this module's own "export" permission instead of the hardcoded admin-tier-only
 // canExportReports() rule every other slug still uses.
 export const MONTHLY_PROFIT_REPORT_SLUGS = ["profit-monthly", "profit-branch", "profit-annual"];
 
-export function reportRequiredModule(slug: string): "suppliers" | "reports" | "expense-management" | "monthly-branch-profit" {
+export function reportRequiredModule(slug: string): "suppliers" | "reports" | "expense-management" | "monthly-branch-profit" | "branches" {
   if (slug === "company-expense") return "expense-management";
   if (MONTHLY_PROFIT_REPORT_SLUGS.includes(slug)) return "monthly-branch-profit";
+  if (BRANCH_ACCOUNTS_REPORT_SLUGS.includes(slug)) return "branches";
   return SUPPLIER_REPORT_SLUGS.includes(slug) ? "suppliers" : "reports";
 }
 
@@ -873,6 +879,25 @@ async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTa
   };
 }
 
+// Branch Accounts' Settlement Report — one canonical source (getBranchesWithGoodsBalances,
+// same function the Branch List/Branch Detail/dispatch/payment forms all read) for Opening ->
+// Dispatched -> Payments -> Outstanding, CDF and USD each independently. Branch access is
+// already resolved into filters.branchIds by resolveReportBranchFilters before this runs —
+// never trusts a client-supplied branch list.
+async function branchSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
+  let balances = await getBranchesWithGoodsBalances(filters.branchIds);
+  if (filters.branchId) balances = balances.filter((b) => b.id === filters.branchId);
+  const columns = ["Branch", "Opening CDF", "Dispatched CDF", "Payments CDF", "Outstanding CDF", "Opening USD", "Dispatched USD", "Payments USD", "Outstanding USD"];
+  const rows = balances.map((b) => [b.name, b.openingCdf, b.dispatchedCdf, b.paidCdf, b.balanceCdf, b.openingUsd, b.dispatchedUsd, b.paidUsd, b.balanceUsd]);
+  const totals: (string | number)[] = ["Total"];
+  for (let i = 1; i <= 8; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
+  return {
+    slug: "branch-settlement", title: "Branch Settlement Report",
+    subtitle: `As of ${fmtDate(new Date())} — Opening + Goods Dispatched − Payments = Outstanding Balance`,
+    generatedAt: new Date(), columns, rows, totals, numericCols: [1, 2, 3, 4, 5, 6, 7, 8],
+  };
+}
+
 // Short, readable internal reference for records that don't carry a dedicated reference field
 // of their own (SupplierPurchase and GoodsReceipt) — derived from the record's own id, not a
 // new persisted number, matching this file's existing "compute, don't store" convention.
@@ -1198,6 +1223,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     case "payment": table = await paymentTable(filters); break;
     case "goods-received": table = await goodsReceivedTable(filters); break;
     case "outstanding-balance": table = await outstandingBalanceTable(filters); break;
+    case "branch-settlement": table = await branchSettlementTable(filters); break;
     case "distribution": table = await distributionTable(filters); break;
     case "company-expense": table = await companyExpenseTable(filters); break;
     case "profit-monthly": table = await profitMonthlyTable(filters); break;

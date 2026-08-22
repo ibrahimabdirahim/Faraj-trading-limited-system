@@ -9,13 +9,13 @@ import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, canMa
 import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
-import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, type ConversionType } from "@/lib/metrics";
-import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
-import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions, getBranchStockRows } from "@/lib/distribution";
+import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, type ConversionType } from "@/lib/metrics";
+import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
+import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
-import { fmt, money, distributionNumber, companyExpenseNumber, goodsSettlementNumber } from "@/lib/format";
+import { fmt, money, distributionNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber } from "@/lib/format";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
 import { revalidatePath } from "next/cache";
@@ -101,7 +101,11 @@ export type ReportInput = {
   cashCdf: number;
   cashUsd: number;
   note: string;
-  receipts: { productId: string; quantity: number; supplier: string; note: string }[];
+  // Free-text manual entry — productName is the source of truth (see DailyReportReceiptLine's
+  // schema comment). Never validated against the Products table, never creates a Product, a
+  // StockReceipt, or a StockMovement — this is a Daily Report record only, not an inventory
+  // operation.
+  receipts: { productName: string; quantity: number; supplier: string }[];
   expenses: { description: string; amount: number; currency: string }[];
 };
 
@@ -114,11 +118,6 @@ export async function createDailyReport(input: ReportInput) {
   if (!branch) return { ok: false, error: "Branch not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (branchError) return branchError;
-  const receiptProductIds = [...new Set(input.receipts.filter((r) => r.productId && r.quantity > 0).map((r) => r.productId))];
-  if (receiptProductIds.length > 0) {
-    const foundCount = await prisma.product.count({ where: { id: { in: receiptProductIds } } });
-    if (foundCount !== receiptProductIds.length) return { ok: false, error: "One or more products in the receipts list were not found." };
-  }
   const date = new Date(input.date + "T00:00:00");
 
   const existing = await prisma.dailyReport.findUnique({ where: { branchId_date: { branchId: input.branchId, date } } });
@@ -127,11 +126,12 @@ export async function createDailyReport(input: ReportInput) {
 
   // Resubmitting the same branch/date (existing is still pending) replaces the prior attempt
   // outright — but StockReceipt.reportId is onDelete: SetNull, not Cascade (see schema), so a
-  // bare dailyReport.delete() would leave the old submission's product receipts orphaned with
+  // bare dailyReport.delete() would leave an OLDER submission's product receipts orphaned with
   // reportId=null instead of gone, permanently double-counting toward branch/warehouse stock
   // (getBranchStockRowsForBranches sums every StockReceipt with no reportId/existence filter).
   // Explicitly deleting them first, in the same transaction as the delete+recreate, closes that
   // gap — mirroring the cleanup updateGoodsReceipt already does for its own StockReceipt rows.
+  // (DailyReportReceiptLine needs no equivalent cleanup — it's onDelete: Cascade.)
   const report = await prisma.$transaction(async (tx) => {
     if (existing) {
       await tx.stockReceipt.deleteMany({ where: { reportId: existing.id } });
@@ -147,17 +147,11 @@ export async function createDailyReport(input: ReportInput) {
         status: "pending",
         createdById: user.id,
         expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
-        receipts: { create: input.receipts.filter((r) => r.productId && r.quantity > 0).map((r) => ({ branchId: input.branchId, productId: r.productId, quantity: r.quantity, supplier: r.supplier, note: r.note, date })) },
+        receiptLines: { create: input.receipts.filter((r) => r.productName.trim() && r.quantity > 0).map((r) => ({ productName: r.productName.trim(), quantity: r.quantity, supplier: r.supplier || "" })) },
       },
-      include: { branch: true, receipts: true },
+      include: { branch: true },
     });
   });
-
-  if (report.receipts.length > 0) {
-    await prisma.stockMovement.createMany({
-      data: report.receipts.map((r) => ({ branchId: input.branchId, productId: r.productId, type: "receipt", quantity: r.quantity, toName: report.branch.name, fromName: r.supplier || "Supplier", note: "Received via daily report", date })),
-    });
-  }
 
   await audit(user.id, "create", "DailyReport", `${report.branch.name} · ${input.date}`, undefined, report.branch.name);
   revalidatePath("/");
@@ -1291,19 +1285,18 @@ export async function unapproveSupplierPayment(id: string) {
 // "the supplier comes to the store", so getWarehouseStockMaps is never touched by this feature.
 // `value` is the agreed monetary value of goods taken for that product — entered directly by
 // the user, never computed as quantity × unit price (a settlement's value is whatever was
-// agreed with the supplier, not a catalogue price calculation). `quantity` is captured
-// separately, purely so approval can deduct the exact physical quantity from inventory (see
-// approveSupplierGoodsSettlement) — it never multiplies against `value`. SupplierGoodsSettlementLine's
-// `unitValue` column is derived from these two (value / quantity) purely for record-keeping
-// symmetry with SupplierPurchaseLine's shape; nothing ever reads it back to compute anything.
-export type SupplierGoodsSettlementLineInput = { productId: string; quantity: number; value: number };
+// agreed with the supplier, not a catalogue price calculation). `quantity` is optional and
+// purely informational/record-keeping: it is never checked against branch stock, never deducts
+// inventory on approval, and never feeds the value calculation — this feature is a pure
+// financial record, not an inventory system.
+export type SupplierGoodsSettlementLineInput = { productId: string; quantity?: number; value: number };
 export type SupplierGoodsSettlementInput = {
   supplierId: string; branchId: string; date: string; currency: string; notes: string;
   lines: SupplierGoodsSettlementLineInput[];
 };
 
 function settlementLineData(l: SupplierGoodsSettlementLineInput) {
-  return { productId: l.productId, quantity: l.quantity, unitValue: l.quantity > 0 ? l.value / l.quantity : 0, lineTotal: l.value };
+  return { productId: l.productId, quantity: l.quantity ?? null, lineTotal: l.value };
 }
 
 // Pure shape/field validation only — no balance/inventory sufficiency checks here (those are
@@ -1314,10 +1307,10 @@ async function validateGoodsSettlementInput(input: SupplierGoodsSettlementInput)
   if (!input.date) return { error: "Date is required." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
   const lines = (input.lines ?? []).filter((l) => l.productId);
-  if (lines.length === 0) return { error: "Add at least one line item." };
+  if (lines.length === 0) return { error: "Add at least one product with a settlement value." };
   for (const l of lines) {
-    if (!Number.isFinite(l.quantity) || l.quantity <= 0) return { error: "Each line's quantity must be greater than zero." };
-    if (!Number.isFinite(l.value) || l.value <= 0) return { error: "Each line's value must be greater than zero." };
+    if (!Number.isFinite(l.value) || l.value <= 0) return { error: "Each product's settlement value must be greater than zero." };
+    if (l.quantity !== undefined && (!Number.isFinite(l.quantity) || l.quantity < 0)) return { error: "Quantity can't be negative." };
   }
   const totalValue = lines.reduce((a, l) => a + l.value, 0);
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
@@ -1325,9 +1318,12 @@ async function validateGoodsSettlementInput(input: SupplierGoodsSettlementInput)
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { error: "Branch not found." };
   if (branch.type !== "branch") return { error: "Goods settlements can only be recorded against a regular branch, not a warehouse." };
+  // Every product must already exist in the catalogue — this form never creates one (unlike
+  // SupplierSelect's inline-add escape hatch), so any mismatch here means a stale/tampered
+  // client request, never a legitimate case the UI itself could produce.
   const productIds = [...new Set(lines.map((l) => l.productId))];
   const products = await prisma.product.findMany({ where: { id: { in: productIds } } });
-  if (products.length !== productIds.length) return { error: "One or more products could not be found." };
+  if (products.length !== productIds.length) return { error: "Product not found. Please add this product first." };
   return { date: new Date(input.date + "T00:00:00"), lines, totalValue, supplier, branch };
 }
 
@@ -1404,24 +1400,22 @@ export async function submitSupplierGoodsSettlement(id: string) {
   return { ok: true };
 }
 
-// The real inventory-and-balance commitment point — a submitted settlement has no effect on
-// either until this runs. Guards BOTH the supplier's outstanding balance and that ONE branch's
-// stock inside a single advisory-locked transaction (fixed lock order: SUPPLIER_BALANCE then
-// BRANCH_STOCK — see lib/txRetry.ts) so a fresh re-check of both, the status compare-and-swap,
-// the inventory deduction, its movement record, and the audit log all commit or roll back
-// together — never a balance change with inventory unchanged, or vice versa (the spec's
-// "Financial Integrity" requirement).
+// The real balance commitment point — a submitted settlement has no effect on the supplier's
+// outstanding balance until this runs. Purely financial: a Goods Settlement never checks or
+// touches inventory/stock at all — only that the balance re-check (inside the advisory lock, so
+// two settlements approved in the same instant can't jointly overdraw the same supplier) and the
+// status compare-and-swap succeed together.
 export async function approveSupplierGoodsSettlement(id: string) {
   const user = await requirePermission("suppliers", "approve");
-  const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true, branch: true, lines: { include: { product: true } } } });
+  const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true, lines: true } });
   if (!existing) return { ok: false, error: "Settlement not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
 
   let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
   try {
-    await withAdvisoryLocks([[LOCK.SUPPLIER_BALANCE, existing.supplierId], [LOCK.BRANCH_STOCK, existing.branchId]], async (tx) => {
-      const current = await tx.supplierGoodsSettlement.findUnique({ where: { id }, include: { lines: true } });
+    await withAdvisoryLock(LOCK.SUPPLIER_BALANCE, existing.supplierId, async (tx) => {
+      const current = await tx.supplierGoodsSettlement.findUnique({ where: { id } });
       if (!current) throw new RejectedError("Settlement not found.");
       if (current.status !== "submitted") throw new RejectedError("Only submitted settlements can be approved.");
 
@@ -1429,28 +1423,8 @@ export async function approveSupplierGoodsSettlement(id: string) {
       const balanceInCurrency = current.currency === "USD" ? balanceBefore.balanceUsd : balanceBefore.balanceCdf;
       if (current.totalValue > balanceInCurrency) throw new RejectedError("Settlement exceeds the supplier's outstanding balance.");
 
-      const stockRows = await getBranchStockRows(current.branchId, tx);
-      const stockByProduct = new Map(stockRows.map((r) => [r.productId, r]));
-      for (const line of current.lines) {
-        const row = stockByProduct.get(line.productId);
-        const available = row?.quantity ?? 0;
-        if (line.quantity > available) {
-          throw new RejectedError(`Insufficient stock for ${row?.productName ?? "a product"} — ${fmt(available)} available, ${fmt(line.quantity)} requested.`);
-        }
-      }
-
       const claim = await tx.supplierGoodsSettlement.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This settlement was already processed by someone else.");
-
-      const reference = goodsSettlementNumber(current.seq);
-      await tx.stockMovement.createMany({
-        data: current.lines.map((line) => ({
-          branchId: current.branchId, productId: line.productId, type: "supplier-settlement", quantity: -line.quantity,
-          fromName: existing.branch.name, toName: existing.supplier.name,
-          note: `Supplier Goods Settlement ${reference} — ${existing.supplier.name}`, date: new Date(),
-          supplierGoodsSettlementId: id,
-        })),
-      });
     });
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
@@ -1467,7 +1441,6 @@ export async function approveSupplierGoodsSettlement(id: string) {
     `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} · ${money(existing.totalValue, cur)} · ${describeSettlementLines(existing.lines)} · Outstanding ${cur}: ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`,
   );
   revalidateSuppliers();
-  revalidatePath("/inventory");
   return { ok: true };
 }
 
@@ -3053,6 +3026,481 @@ export async function setBranchOpeningBalance(input: BranchOpeningBalanceInput) 
   );
   revalidateMonthlyProfit();
   return { ok: true, id: row.id };
+}
+
+// ============================================================================
+// BRANCH GOODS DISPATCH / PAYMENT ("Branch Accounts") — tracks goods sent from the warehouse to
+// a branch as a financial commitment the branch owes for, and the branch's payments against it.
+// Gated under the existing "branches" permission module (create/edit/approve/delete/export) —
+// no new access-control system, reusing checkBranchAccess/getBranchAccess/branchWhere/
+// branchIdWhere exactly as every other branch-scoped feature does. Purely financial: never
+// checks/touches real inventory — see BranchGoodsDispatchLine's schema comment.
+// ============================================================================
+
+function revalidateBranchAccounts() {
+  revalidatePath("/");
+  revalidatePath("/branches/accounts");
+  revalidatePath("/branches/accounts/dispatch");
+  revalidatePath("/branches/accounts/payments");
+  revalidatePath("/branches/accounts/report");
+}
+
+export type BranchGoodsOpeningBalanceInput = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string; notes: string };
+
+function branchGoodsOpeningBalanceSnapshot(row: { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string }) {
+  return { branchId: row.branchId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: row.effectiveDate.toISOString().slice(0, 10), notes: row.notes };
+}
+
+// One row per branch (branchId is unique on the model) — upsert, same convention as
+// setBranchOpeningBalance. A branch's goods-account opening figure may legitimately be negative
+// (it started already owing more than it had paid) — never clamped or abs()'d.
+export async function setBranchGoodsOpeningBalance(input: BranchGoodsOpeningBalanceInput) {
+  const user = await requirePermission("branches", "edit");
+  if (!input.branchId) return { ok: false, error: "Branch is required." };
+  const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
+  if (!branch) return { ok: false, error: "Branch not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+  if (branchError) return branchError;
+  const amountCdf = Number(input.amountCdf) || 0;
+  const amountUsd = Number(input.amountUsd) || 0;
+  if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid amounts." };
+  if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
+  const effectiveDate = new Date(input.effectiveDate + "T00:00:00");
+  const notes = input.notes || "";
+
+  const existing = await prisma.branchGoodsOpeningBalance.findUnique({ where: { branchId: input.branchId } });
+  const row = await prisma.branchGoodsOpeningBalance.upsert({
+    where: { branchId: input.branchId },
+    create: { branchId: input.branchId, amountCdf, amountUsd, effectiveDate, notes, createdById: user.id },
+    update: { amountCdf, amountUsd, effectiveDate, notes, updatedById: user.id },
+  });
+  await auditChange(
+    user.id, existing ? "update" : "create", "BranchGoodsOpeningBalance",
+    `${branch.name}: ${money(amountCdf, "CDF")}${amountUsd ? ` / ${money(amountUsd, "USD")}` : ""} · effective ${input.effectiveDate}`,
+    existing ? branchGoodsOpeningBalanceSnapshot(existing) : null,
+    branchGoodsOpeningBalanceSnapshot({ branchId: input.branchId, amountCdf, amountUsd, effectiveDate, notes }),
+  );
+  revalidateBranchAccounts();
+  return { ok: true, id: row.id };
+}
+
+// Powers the Goods Dispatch/Payment forms' live "Current Outstanding Balance" display — fetched
+// the moment a branch is selected, from the exact same canonical balance function every other
+// Branch Accounts screen reads (getBranchGoodsBalanceOnly), never a separate calculation. A
+// Server Action is directly callable with any branchId regardless of what the branch dropdown
+// offers client-side, so this re-checks access itself — same pattern as getBranchDetail.
+export async function getBranchGoodsBalanceForForm(branchId: string) {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  if (!canAccessBranch(access, branchId)) return { balanceCdf: 0, balanceUsd: 0 };
+  return getBranchGoodsBalanceOnly(branchId);
+}
+
+// ---- Branch Goods Dispatch ----
+
+// `value` is the agreed monetary value of goods dispatched for that product — entered directly
+// by the user, same convention as Supplier Goods Settlement, NEVER computed as quantity × unit
+// value. `quantity` is optional and purely informational/record-keeping: it must never affect
+// Goods Dispatched Total, Branch Outstanding, reports, or exports.
+export type BranchGoodsDispatchLineInput = { productId: string; quantity?: number; value: number };
+export type BranchGoodsDispatchInput = {
+  branchId: string; date: string; currency: string; notes: string;
+  lines: BranchGoodsDispatchLineInput[];
+};
+
+function branchDispatchLineData(l: BranchGoodsDispatchLineInput) {
+  return { productId: l.productId, quantity: l.quantity ?? null, lineTotal: l.value };
+}
+
+function describeBranchDispatchLines(lines: unknown[]): string {
+  return `${lines.length} line item${lines.length === 1 ? "" : "s"}`;
+}
+
+async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
+  if (!input.branchId) return { error: "Branch is required." };
+  if (!input.date) return { error: "Date is required." };
+  if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
+  const lines = (input.lines ?? []).filter((l) => l.productId);
+  if (lines.length === 0) return { error: "Add at least one product with a value." };
+  for (const l of lines) {
+    if (!Number.isFinite(l.value) || l.value <= 0) return { error: "Each product's value must be greater than zero." };
+    if (l.quantity !== undefined && (!Number.isFinite(l.quantity) || l.quantity < 0)) return { error: "Quantity can't be negative." };
+  }
+  // Goods Dispatched Total = SUM(line.value) ONLY — quantity never participates.
+  const totalValue = lines.reduce((a, l) => a + l.value, 0);
+  const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
+  if (!branch) return { error: "Branch not found." };
+  if (branch.type !== "branch") return { error: "Goods can only be dispatched to a regular branch, not a warehouse." };
+  const productIds = [...new Set(lines.map((l) => l.productId))];
+  const products = await prisma.product.findMany({ where: { id: { in: productIds } } });
+  if (products.length !== productIds.length) return { error: "One or more products could not be found." };
+  return { date: new Date(input.date + "T00:00:00"), lines, totalValue, branch };
+}
+
+export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput) {
+  const user = await requirePermission("branches", "create");
+  const v = await validateBranchDispatchInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
+  if (branchError) return branchError;
+
+  const d = await prisma.branchGoodsDispatch.create({
+    data: {
+      branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+      createdById: user.id,
+      lines: { create: v.lines.map(branchDispatchLineData) },
+    },
+  });
+  await audit(user.id, "create", "BranchGoodsDispatch", `${branchDispatchNumber(d.seq)}: ${v.branch.name} · ${money(v.totalValue, input.currency as "CDF" | "USD")} (draft) · ${describeBranchDispatchLines(v.lines)}`);
+  revalidateBranchAccounts();
+  return { ok: true, id: d.id };
+}
+
+function branchGoodsDispatchSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; notes: string; lines: { productId: string; quantity: number | null; lineTotal: number }[] }) {
+  return {
+    branchId: row.branchId, date: row.date.toISOString().slice(0, 10), currency: row.currency, totalValue: row.totalValue, notes: row.notes,
+    lines: row.lines.map((l) => ({ productId: l.productId, quantity: l.quantity, lineTotal: l.lineTotal })),
+  };
+}
+
+export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput & { id: string }) {
+  const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id: input.id }, include: { lines: true } });
+  if (!existing) return { ok: false, error: "Dispatch not found." };
+  if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected dispatches can be edited." };
+  const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (existingBranchError) return existingBranchError;
+  const v = await validateBranchDispatchInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
+  if (newBranchError) return newBranchError;
+
+  const d = await prisma.$transaction(async (tx) => {
+    await tx.branchGoodsDispatchLine.deleteMany({ where: { dispatchId: input.id } });
+    return tx.branchGoodsDispatch.update({
+      where: { id: input.id },
+      data: {
+        branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+        status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
+        lines: { create: v.lines.map(branchDispatchLineData) },
+      },
+      include: { lines: true },
+    });
+  });
+  await auditChange(
+    user.id, "update", "BranchGoodsDispatch",
+    `${branchDispatchNumber(d.seq)}: ${v.branch.name} · ${money(v.totalValue, input.currency as "CDF" | "USD")} · ${describeBranchDispatchLines(v.lines)}`,
+    branchGoodsDispatchSnapshot(existing), branchGoodsDispatchSnapshot(d),
+  );
+  revalidateBranchAccounts();
+  return { ok: true, id: d.id };
+}
+
+export async function submitBranchGoodsDispatch(id: string) {
+  const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Dispatch not found." };
+  if (existing.status !== "draft") return { ok: false, error: "Only draft dispatches can be submitted." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.branchGoodsDispatch.update({ where: { id }, data: { status: "submitted", submittedAt: new Date() } });
+  await audit(user.id, "submit", "BranchGoodsDispatch", `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} submitted for approval`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+// The real balance commitment point — a submitted dispatch has no effect on the branch's
+// outstanding balance until this runs. Purely financial: never checks or touches inventory/stock
+// — only the status compare-and-swap needs to succeed (no balance sufficiency check either,
+// since a dispatch only ever INCREASES what a branch owes, unlike a payment).
+export async function approveBranchGoodsDispatch(id: string) {
+  const user = await requirePermission("branches", "approve");
+  const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id }, include: { branch: true, lines: true } });
+  if (!existing) return { ok: false, error: "Dispatch not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+
+  let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
+  try {
+    await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.branchId, async (tx) => {
+      const current = await tx.branchGoodsDispatch.findUnique({ where: { id } });
+      if (!current) throw new RejectedError("Dispatch not found.");
+      if (current.status !== "submitted") throw new RejectedError("Only submitted dispatches can be approved.");
+      balanceBefore = await getBranchGoodsBalanceOnly(current.branchId, tx);
+      const claim = await tx.branchGoodsDispatch.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
+      if (claim.count === 0) throw new RejectedError("This dispatch was already processed by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+
+  const balanceAfter = await getBranchGoodsBalanceOnly(existing.branchId);
+  const cur = existing.currency as "CDF" | "USD";
+  const beforeInCurrency = cur === "USD" ? balanceBefore.balanceUsd : balanceBefore.balanceCdf;
+  const afterInCurrency = cur === "USD" ? balanceAfter.balanceUsd : balanceAfter.balanceCdf;
+  await audit(
+    user.id, "approve", "BranchGoodsDispatch",
+    `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} · ${money(existing.totalValue, cur)} · ${describeBranchDispatchLines(existing.lines)} · Outstanding ${cur}: ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`,
+  );
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+// Reverses approveBranchGoodsDispatch — gated by "branches:edit" (not "approve"), same asymmetry
+// as CompanyExpense/BranchPayment: reopening an approved record for correction is a lower bar
+// than approving one in the first place. Reverts to "submitted", not directly to "draft" — the
+// existing Reject step (branches:approve) is still what makes it editable again, so no new
+// lifecycle transition is invented, just the same unapprove→reject→edit path CompanyExpense uses.
+export async function unapproveBranchGoodsDispatch(id: string) {
+  const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id }, include: { branch: true, lines: true } });
+  if (!existing) return { ok: false, error: "Dispatch not found." };
+  if (existing.status !== "approved") return { ok: false, error: "Only approved dispatches can be unapproved." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+
+  let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
+  try {
+    await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.branchId, async (tx) => {
+      const current = await tx.branchGoodsDispatch.findUnique({ where: { id } });
+      if (!current) throw new RejectedError("Dispatch not found.");
+      if (current.status !== "approved") throw new RejectedError("Only approved dispatches can be unapproved.");
+      balanceBefore = await getBranchGoodsBalanceOnly(current.branchId, tx);
+      const claim = await tx.branchGoodsDispatch.updateMany({ where: { id, status: "approved" }, data: { status: "submitted", approvedById: null, approvedAt: null } });
+      if (claim.count === 0) throw new RejectedError("This dispatch was already changed by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+
+  const balanceAfter = await getBranchGoodsBalanceOnly(existing.branchId);
+  const cur = existing.currency as "CDF" | "USD";
+  const beforeInCurrency = cur === "USD" ? balanceBefore.balanceUsd : balanceBefore.balanceCdf;
+  const afterInCurrency = cur === "USD" ? balanceAfter.balanceUsd : balanceAfter.balanceCdf;
+  await audit(
+    user.id, "unapprove", "BranchGoodsDispatch",
+    `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} · ${money(existing.totalValue, cur)} restored to editable (reject then edit to change it) · Outstanding ${cur}: ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`,
+  );
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+export async function rejectBranchGoodsDispatch(id: string, reason?: string) {
+  const user = await requirePermission("branches", "approve");
+  const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Dispatch not found." };
+  if (existing.status !== "submitted") return { ok: false, error: "Only submitted dispatches can be rejected." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.branchGoodsDispatch.update({ where: { id }, data: { status: "rejected", rejectedById: user.id, rejectedAt: new Date(), rejectionReason: reason || "" } });
+  await audit(user.id, "reject", "BranchGoodsDispatch", `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} rejected${reason ? ` — ${reason}` : ""}`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+export async function cancelBranchGoodsDispatch(id: string, reason?: string) {
+  const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Dispatch not found." };
+  if (!["draft", "submitted"].includes(existing.status)) return { ok: false, error: "Only draft or submitted dispatches can be cancelled." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.branchGoodsDispatch.update({ where: { id }, data: { status: "cancelled", cancelledById: user.id, cancelledAt: new Date(), cancellationReason: reason || "" } });
+  await audit(user.id, "cancel", "BranchGoodsDispatch", `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} cancelled${reason ? ` — ${reason}` : ""}`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+export async function deleteBranchGoodsDispatch(id: string, password: string) {
+  const user = await requirePermission("branches", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Dispatch not found." };
+  if (!["draft", "rejected", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft, rejected, or cancelled dispatches can be deleted." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.branchGoodsDispatch.delete({ where: { id } });
+  await audit(user.id, "delete", "BranchGoodsDispatch", `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} deleted`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+// ---- Branch Payment ----
+
+export type BranchPaymentInput = {
+  branchId: string; date: string; amountCdf: number; amountUsd: number; method: string; referenceNumber: string; notes: string;
+};
+
+function describeBranchPaymentAmounts(amountCdf: number, amountUsd: number): string {
+  const parts: string[] = [];
+  if (amountCdf > 0) parts.push(`${fmt(amountCdf)} CDF`);
+  if (amountUsd > 0) parts.push(`$${fmt(amountUsd)}`);
+  return parts.join(" + ") || "0";
+}
+
+function validateBranchPaymentAmounts(amountCdf: number, amountUsd: number): string | null {
+  if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return "Enter valid amounts.";
+  if (amountCdf < 0 || amountUsd < 0) return "Amounts cannot be negative.";
+  if (amountCdf <= 0 && amountUsd <= 0) return "Enter a CDF amount, a USD amount, or both — at least one must be greater than zero.";
+  return null;
+}
+
+// A payment may never settle more than the branch actually owes, in either currency — best-
+// effort here (the balance can shift before approval); the authoritative re-check happens
+// inside approveBranchPayment's advisory lock, using the same math. Outstanding is negative
+// when the branch owes money (see foldBranchGoodsBalance) and payment ADDS to it, so "owes more
+// than this payment" is just "adding it would push the balance past zero into credit" — one
+// linear inequality, no ABS()/branching on the sign.
+function checkNotOverpayingBranch(balance: { balanceCdf: number; balanceUsd: number }, amountCdf: number, amountUsd: number): string | null {
+  if (amountCdf > 0 && balance.balanceCdf + amountCdf > 0) return "Payment exceeds the current branch outstanding balance.";
+  if (amountUsd > 0 && balance.balanceUsd + amountUsd > 0) return "Payment exceeds the current branch outstanding balance.";
+  return null;
+}
+
+export async function createBranchPayment(input: BranchPaymentInput) {
+  const user = await requirePermission("branches", "create");
+  const amountCdf = Number(input.amountCdf) || 0;
+  const amountUsd = Number(input.amountUsd) || 0;
+  if (!input.branchId) return { ok: false, error: "Branch is required." };
+  const amountError = validateBranchPaymentAmounts(amountCdf, amountUsd);
+  if (amountError) return { ok: false, error: amountError };
+  const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
+  if (!branch) return { ok: false, error: "Branch not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+  if (branchError) return branchError;
+  const balance = await getBranchGoodsBalanceOnly(input.branchId);
+  const overpayError = checkNotOverpayingBranch(balance, amountCdf, amountUsd);
+  if (overpayError) return { ok: false, error: overpayError };
+
+  const p = await prisma.branchPayment.create({
+    data: {
+      branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd,
+      method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
+    },
+  });
+  await audit(user.id, "create", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}`);
+  revalidateBranchAccounts();
+  return { ok: true, id: p.id };
+}
+
+export type BranchPaymentUpdateInput = BranchPaymentInput & { id: string };
+
+function branchPaymentSnapshot(row: { branchId: string; date: Date; amountCdf: number; amountUsd: number; method: string; referenceNumber: string; notes: string }) {
+  return {
+    branchId: row.branchId, date: row.date.toISOString().slice(0, 10), amountCdf: row.amountCdf, amountUsd: row.amountUsd,
+    method: row.method, referenceNumber: row.referenceNumber, notes: row.notes,
+  };
+}
+
+export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
+  const user = await requirePermission("branches", "edit");
+  const amountCdf = Number(input.amountCdf) || 0;
+  const amountUsd = Number(input.amountUsd) || 0;
+  if (!input.branchId) return { ok: false, error: "Branch is required." };
+  const amountError = validateBranchPaymentAmounts(amountCdf, amountUsd);
+  if (amountError) return { ok: false, error: amountError };
+  const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
+  if (!branch) return { ok: false, error: "Branch not found." };
+  const existing = await prisma.branchPayment.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Payment not found." };
+  if (existing.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
+  const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (existingBranchError) return existingBranchError;
+  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+  if (newBranchError) return newBranchError;
+  const balance = await getBranchGoodsBalanceOnly(input.branchId);
+  const overpayError = checkNotOverpayingBranch(balance, amountCdf, amountUsd);
+  if (overpayError) return { ok: false, error: overpayError };
+  const p = await prisma.branchPayment.update({
+    where: { id: input.id },
+    data: { branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "" },
+    include: { branch: true },
+  });
+  await auditChange(
+    user.id, "update", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${p.branch.name} · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`,
+    branchPaymentSnapshot(existing), branchPaymentSnapshot(p),
+  );
+  revalidateBranchAccounts();
+  return { ok: true, id: p.id };
+}
+
+export async function deleteBranchPayment(id: string, password: string) {
+  const user = await requirePermission("branches", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const p = await prisma.branchPayment.findUnique({ where: { id }, include: { branch: true } });
+  if (!p) return { ok: false, error: "Payment not found." };
+  if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, p.branchId);
+  if (branchError) return branchError;
+  await prisma.branchPayment.delete({ where: { id } });
+  await audit(user.id, "delete", "BranchPayment", `${p.branch.name} · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+// Approving a payment is what actually reduces the branch's Outstanding Balance — recording one
+// only puts it in the pending queue. Mirrors approveSupplierPayment's status+locked+approvedAt
+// pattern exactly.
+export async function approveBranchPayment(id: string) {
+  const user = await requirePermission("branches", "approve");
+  const existing = await prisma.branchPayment.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Payment not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+
+  let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
+  try {
+    await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.branchId, async (tx) => {
+      const current = await tx.branchPayment.findUnique({ where: { id } });
+      if (!current) throw new RejectedError("Payment not found.");
+      if (current.status === "approved") throw new RejectedError("This payment was already approved.");
+
+      balanceBefore = await getBranchGoodsBalanceOnly(current.branchId, tx);
+      const overpayError = checkNotOverpayingBranch(balanceBefore, current.amountCdf, current.amountUsd);
+      if (overpayError) throw new RejectedError(overpayError);
+
+      const claim = await tx.branchPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedById: user.id, approvedAt: new Date() } });
+      if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+
+  const balanceAfter = await getBranchGoodsBalanceOnly(existing.branchId);
+  await audit(
+    user.id, "approve", "BranchPayment",
+    `${branchPaymentNumber(existing.seq)}: ${existing.branch.name} · ${describeBranchPaymentAmounts(existing.amountCdf, existing.amountUsd)} · Outstanding CDF: ${money(balanceBefore.balanceCdf, "CDF")} → ${money(balanceAfter.balanceCdf, "CDF")}`,
+  );
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+export async function unapproveBranchPayment(id: string) {
+  const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branchPayment.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Payment not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  const p = await prisma.branchPayment.update({ where: { id }, data: { status: "pending", locked: false, approvedById: null, approvedAt: null }, include: { branch: true } });
+  await audit(user.id, "unapprove", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${p.branch.name} · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+// Same reasoning as getBranchGoodsBalanceForForm above — a Server Action call isn't limited to
+// the branch IDs the UI happens to offer, so re-check access here rather than trusting the
+// caller, mirroring getBranchDetail's own "look like not-found" response for a denied branch.
+export async function getBranchGoodsDetailAction(branchId: string) {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  if (!canAccessBranch(access, branchId)) return null;
+  return getBranchGoodsDetail(branchId);
 }
 
 // ---- Audit Log ----

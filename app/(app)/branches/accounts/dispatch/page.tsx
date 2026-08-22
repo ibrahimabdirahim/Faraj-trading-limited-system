@@ -1,0 +1,49 @@
+import { prisma } from "@/lib/db";
+import { checkPageAccess, hasPermission } from "@/lib/permissions";
+import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
+import BranchAccountsTabs from "@/components/branches/accounts/BranchAccountsTabs";
+import RecordBranchDispatchForm from "@/components/branches/accounts/RecordBranchDispatchForm";
+import BranchDispatchesTable from "@/components/branches/accounts/BranchDispatchesTable";
+import type { BranchDispatchRow } from "@/components/branches/accounts/BranchDispatchRowActions";
+import AccessDenied from "@/components/shared/AccessDenied";
+
+export const dynamic = "force-dynamic";
+
+export default async function BranchGoodsDispatchPage() {
+  const { user, allowed } = await checkPageAccess("branches", "view");
+  if (!allowed) return <AccessDenied module="Goods Dispatched" />;
+  const [canCreate, canEdit, canDelete, canApprove, canExport] = await Promise.all([
+    hasPermission(user.id, "branches", "create"),
+    hasPermission(user.id, "branches", "edit"),
+    hasPermission(user.id, "branches", "delete"),
+    hasPermission(user.id, "branches", "approve"),
+    hasPermission(user.id, "branches", "export"),
+  ]);
+
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const [dispatches, branches, products] = await Promise.all([
+    prisma.branchGoodsDispatch.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, lines: true }, take: 300 }),
+    prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
+  ]);
+
+  const rows: BranchDispatchRow[] = dispatches.map((d) => ({
+    id: d.id, seq: d.seq, branchId: d.branchId, branchName: d.branch.name,
+    date: d.date.toISOString().slice(0, 10), currency: d.currency, totalValue: d.totalValue, notes: d.notes, status: d.status,
+    lines: d.lines.map((l) => ({ productId: l.productId, quantity: l.quantity, value: l.lineTotal })),
+  }));
+
+  return (
+    <>
+      <div className="page-head">
+        <div><div className="page-title">Goods Dispatched</div><div className="page-sub">Goods sent from the warehouse to a branch</div></div>
+        <div className="head-actions">{canCreate && <RecordBranchDispatchForm branches={branches} products={products} />}</div>
+      </div>
+      <BranchAccountsTabs />
+      {branches.length === 0 && (
+        <div className="notice" style={{ marginBottom: 16 }}>No branch assigned to your account — goods dispatches can&apos;t be recorded here.</div>
+      )}
+      <BranchDispatchesTable rows={rows} branches={branches} products={products} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} />
+    </>
+  );
+}

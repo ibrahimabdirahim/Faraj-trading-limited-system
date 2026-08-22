@@ -16,7 +16,7 @@ type Product = { id: string; name: string; unit: string };
 export type GoodsSettlementRow = {
   id: string; seq: number; supplierId: string; supplierName: string; branchId: string; date: string;
   currency: string; totalValue: number; notes: string; status: string;
-  lines: { productId: string; quantity: number; value: number }[];
+  lines: { productId: string; quantity: number | null; value: number }[];
 };
 
 // Same local ReasonModal shape as ExpenseRowActions — reason always optional, same reject/cancel
@@ -97,7 +97,7 @@ export default function GoodsSettlementRowActions({
     setBusy(true);
     try {
       const res = await approveSupplierGoodsSettlement(row.id);
-      if (res.ok) { toast("Settlement approved", "Balance and inventory updated"); router.refresh(); }
+      if (res.ok) { toast("Settlement approved", "Supplier balance updated"); router.refresh(); }
       else toast("Could not approve", res.error, "err");
     } catch (err) {
       if (isNextRedirectError(err)) throw err;

@@ -3,15 +3,15 @@ import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createDailyReport, createProduct, getPendingConfirmationsForBranchAction, confirmDistributionReceipt } from "@/app/actions";
+import { createDailyReport, getPendingConfirmationsForBranchAction, confirmDistributionReceipt } from "@/app/actions";
 import { fmt, distributionNumber } from "@/lib/format";
-import { PRODUCT_UNITS, OTHER_UNIT } from "@/lib/units";
 import type { PendingConfirmation } from "@/lib/distribution";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string; manager: string };
-type Product = { id: string; name: string; unit: string };
-type Receipt = { productId: string; quantity: string; supplier: string; note: string };
+// Free-text manual entry — productName is typed directly, never looked up against the Products
+// table (see DailyReportReceiptLine's schema comment). No productId anywhere in this form.
+type Receipt = { productName: string; quantity: string; supplier: string };
 type Expense = { description: string; amount: string; currency: string };
 
 const STEP_LABELS = ["Setup", "Stock In", "Cash", "Expenses", "Review"];
@@ -104,24 +104,18 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
 
   // Manual "did stock arrive?" entry — a fallback alongside Product Distribution confirmation
   // above, for stock that reached the branch some other way (not sent as a tracked Distribution).
-  const [products, setProducts] = useState<Product[]>([]);
+  // Free-text rows only — no product picker, no lookup, no product creation; see Receipt's own
+  // comment above and DailyReportReceiptLine's schema comment.
   const [hasStock, setHasStock] = useState(false);
-  const [receipts, setReceipts] = useState<Receipt[]>([{ productId: "", quantity: "", supplier: "", note: "" }]);
-  const [newProductRow, setNewProductRow] = useState<number | null>(null);
-  const [newProductName, setNewProductName] = useState("");
-  const [newProductUnit, setNewProductUnit] = useState<string>("Piece");
-  const [newProductCustomUnit, setNewProductCustomUnit] = useState("");
-  const [creatingProduct, setCreatingProduct] = useState(false);
-  const [openPickerRow, setOpenPickerRow] = useState<number | null>(null);
-  const [pickerQuery, setPickerQuery] = useState("");
+  const [receipts, setReceipts] = useState<Receipt[]>([{ productName: "", quantity: "", supplier: "" }]);
+  const [stockError, setStockError] = useState<string | null>(null);
 
   const reset = useCallback(() => {
     setStep(0); setBranchId(branches[0]?.id ?? ""); setDate(today());
     setNote(""); setCashCdf(""); setCashUsd(""); setExpenses([{ description: "", amount: "", currency: "CDF" }]);
     setPendingDistributions([]);
-    setHasStock(false); setReceipts([{ productId: "", quantity: "", supplier: "", note: "" }]);
-    setNewProductRow(null); setNewProductName(""); setNewProductUnit("Piece"); setNewProductCustomUnit("");
-    setOpenPickerRow(null); setPickerQuery("");
+    setHasStock(false); setReceipts([{ productName: "", quantity: "", supplier: "" }]);
+    setStockError(null);
   }, [branches]);
 
   useEffect(() => {
@@ -130,7 +124,6 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
       reset();
       if (d?.branchId) setBranchId(d.branchId);
       setOpen(true);
-      fetch("/api/products").then((r) => r.json()).then((j) => setProducts(j.products || [])).catch(() => setProducts([]));
     };
     window.addEventListener("faraj:new-report", handler);
     return () => window.removeEventListener("faraj:new-report", handler);
@@ -149,31 +142,26 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
   const expTotalCdf = expenses.filter((e) => e.currency === "CDF").reduce((a, e) => a + parseNum(e.amount), 0);
   const expTotalUsd = expenses.filter((e) => e.currency === "USD").reduce((a, e) => a + parseNum(e.amount), 0);
 
-  // Lets the admin add a missing product without leaving the wizard — creates it in the
-  // catalogue and immediately selects it on the receipt line that triggered "+ Add new product".
-  async function createInlineProduct(rowIndex: number) {
-    if (!newProductName.trim()) { toast("Name required", "Enter a product name", "err"); return; }
-    const unit = newProductUnit === OTHER_UNIT ? newProductCustomUnit.trim() : newProductUnit;
-    if (!unit) { toast("Unit required", "Enter a unit of measure", "err"); return; }
-    setCreatingProduct(true);
-    try {
-      const res = await createProduct({ name: newProductName.trim(), unit, baseCost: 0, currency: "CDF", status: "Active" });
-      if (res.ok && res.id) {
-        const created = { id: res.id, name: newProductName.trim(), unit };
-        setProducts((p) => [...p, created]);
-        setReceipts((p) => p.map((x, j) => j === rowIndex ? { ...x, productId: created.id } : x));
-        setNewProductRow(null); setNewProductName(""); setNewProductUnit("Piece"); setNewProductCustomUnit("");
-        toast("Product added", created.name);
-      } else {
-        toast("Could not add product", res.error || "Please try again", "err");
-      }
-    } catch (err) {
-      if (isNextRedirectError(err)) throw err;
-      if (isStaleActionError(err)) return reloadForStaleAction();
-      toast("Could not add product", "Something went wrong. Please try again.", "err");
-    } finally {
-      setCreatingProduct(false);
+  // Preserves a leading "-" (unlike the shared parseNum above, which strips signs — fine for
+  // cash/expense amounts, wrong here since a negative quantity must fail validation rather than
+  // silently become positive).
+  const parseQty = (s: string) => { const n = Number(s.replace(/[^0-9.-]/g, "")); return Number.isFinite(n) ? n : 0; };
+  const validReceiptRows = receipts.filter((r) => r.productName.trim() && parseQty(r.quantity) > 0);
+
+  // A row counts as "started" the moment either field has content — a fully blank trailing row
+  // (the ever-present "type here to add another") is never an error, matching every other
+  // line-item form in this app. No product lookup here at all — see Receipt's own comment.
+  function validateStockRows(): string | null {
+    if (!hasStock) return null;
+    for (const r of receipts) {
+      const hasName = r.productName.trim().length > 0;
+      const hasQtyText = r.quantity.trim().length > 0;
+      if (!hasName && !hasQtyText) continue;
+      if (!hasName) return "Enter a product or description for every row.";
+      const qty = parseQty(r.quantity);
+      if (!hasQtyText || qty <= 0) return "Quantity must be greater than 0 for every product row.";
     }
+    return null;
   }
 
   async function submit() {
@@ -183,7 +171,7 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
         branchId, date, cashCdf: parseNum(cashCdf), cashUsd: parseNum(cashUsd), note,
         // Distribution-confirmed stock (see the panel above) is its own independent action —
         // this is only for stock that reached the branch some other way.
-        receipts: hasStock ? receipts.filter((r) => r.productId && r.quantity).map((r) => ({ productId: r.productId, quantity: parseNum(r.quantity), supplier: r.supplier, note: r.note })) : [],
+        receipts: hasStock ? validReceiptRows.map((r) => ({ productName: r.productName.trim(), quantity: parseQty(r.quantity), supplier: r.supplier })) : [],
         expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: parseNum(e.amount), currency: e.currency })),
       });
       if (res.ok) {
@@ -202,7 +190,15 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
     }
   }
 
-  const next = () => (step === 4 ? submit() : setStep((s) => Math.min(4, s + 1)));
+  function next() {
+    if (step === 1) {
+      const err = validateStockRows();
+      if (err) { setStockError(err); return; }
+      setStockError(null);
+    }
+    if (step === 4) { submit(); return; }
+    setStep((s) => Math.min(4, s + 1));
+  }
 
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
@@ -252,71 +248,37 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
 
               <label className="field-label" style={{ marginTop: 16 }}>Did this branch receive products today?</label>
               <div className="choice-row">
-                <div className={`choice ${hasStock ? "sel" : ""}`} onClick={() => setHasStock(true)}><div className="big">Yes, stock came in</div><div className="sm">Record what arrived</div></div>
-                <div className={`choice ${!hasStock ? "sel" : ""}`} onClick={() => setHasStock(false)}><div className="big">No products</div><div className="sm">Skip to cash</div></div>
+                <div className={`choice ${hasStock ? "sel" : ""}`} onClick={() => { setHasStock(true); setStockError(null); }}><div className="big">Yes, stock came in</div><div className="sm">Record what arrived</div></div>
+                <div className={`choice ${!hasStock ? "sel" : ""}`} onClick={() => { setHasStock(false); setStockError(null); }}><div className="big">No products</div><div className="sm">Skip to cash</div></div>
               </div>
               {hasStock && (
                 <div style={{ marginTop: 8 }}>
-                  {products.length === 0 && (
-                    <div className="notice" style={{ marginBottom: 12 }}><Icon name="info" className="ico" size={18} />
-                      <div>No products in the catalogue yet — add one below to get started.</div></div>
-                  )}
-                  {receipts.map((r, i) => {
-                    const selectedName = products.find((p) => p.id === r.productId)?.name ?? "";
-                    const pickerOpen = openPickerRow === i;
-                    const filteredProducts = products.filter((p) => p.name.toLowerCase().includes(pickerQuery.trim().toLowerCase()));
-                    return (
-                    <div key={i}>
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 90px 1fr 30px", gap: 8, marginBottom: 8, alignItems: "center" }}>
+                  <div className="rcpt-row rcpt-head">
+                    <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>SUPPLIER</div><div />
+                  </div>
+                  {/* Bounded height + its own scroll, independent of the modal body, so 10+ rows
+                      never push the Continue/Back footer out of view (see globals.css). */}
+                  <div className="rcpt-rows-scroll">
+                    {receipts.map((r, i) => (
+                      <div className="rcpt-row" key={i}>
                         <input
-                          className="field"
-                          placeholder="Search product…"
-                          value={pickerOpen ? pickerQuery : selectedName}
-                          onFocus={() => { setOpenPickerRow(i); setPickerQuery(""); }}
-                          onChange={(e) => setPickerQuery(e.target.value)}
-                          onKeyDown={(e) => { if (e.key === "Escape") { setOpenPickerRow(null); (e.target as HTMLInputElement).blur(); } }}
-                          onBlur={() => setOpenPickerRow((cur) => (cur === i ? null : cur))}
+                          className="field" placeholder="e.g. Bunga, Cement, Diesel…" value={r.productName}
+                          onChange={(e) => { setReceipts((p) => p.map((x, j) => j === i ? { ...x, productName: e.target.value } : x)); setStockError(null); }}
                         />
-                        <input className="field num" placeholder="Qty" value={r.quantity} onChange={(e) => setReceipts((p) => p.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
-                        <input className="field" placeholder="Supplier" value={r.supplier} onChange={(e) => setReceipts((p) => p.map((x, j) => j === i ? { ...x, supplier: e.target.value } : x))} />
-                        <button className="rm-line" onClick={() => { setReceipts((p) => p.filter((_, j) => j !== i)); if (newProductRow === i) setNewProductRow(null); }}><Icon name="x" size={15} /></button>
+                        <input
+                          className="field num" placeholder="0" inputMode="numeric" value={r.quantity}
+                          onChange={(e) => { setReceipts((p) => p.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setStockError(null); }}
+                        />
+                        <input
+                          className="field" placeholder="Optional" value={r.supplier}
+                          onChange={(e) => setReceipts((p) => p.map((x, j) => j === i ? { ...x, supplier: e.target.value } : x))}
+                        />
+                        <button className="rm-line" onClick={() => { setReceipts((p) => p.filter((_, j) => j !== i)); setStockError(null); }}><Icon name="x" size={15} /></button>
                       </div>
-                      {pickerOpen && (
-                        <div className="prod-picker-menu">
-                          {filteredProducts.length === 0 && <div className="prod-picker-empty">{pickerQuery ? "No matching products" : "No products in the catalogue yet"}</div>}
-                          {filteredProducts.map((p) => (
-                            <div key={p.id} className="prod-picker-item" onMouseDown={(e) => {
-                              e.preventDefault();
-                              setReceipts((prev) => prev.map((x, j) => j === i ? { ...x, productId: p.id } : x));
-                              setNewProductRow((cur) => (cur === i ? null : cur));
-                              setOpenPickerRow(null);
-                            }}>{p.name}</div>
-                          ))}
-                          <div className="prod-picker-item prod-picker-add" onMouseDown={(e) => { e.preventDefault(); setNewProductRow(i); setOpenPickerRow(null); }}>
-                            <Icon name="plus" size={13} stroke={2.2} />Add new product…
-                          </div>
-                        </div>
-                      )}
-                      {newProductRow === i && (
-                        <div style={{ background: "var(--surface-2)", padding: 10, borderRadius: 10, marginBottom: 8 }}>
-                          <div style={{ display: "grid", gridTemplateColumns: "1fr 140px auto auto", gap: 8, alignItems: "center" }}>
-                            <input className="field" placeholder="New product name" value={newProductName} onChange={(e) => setNewProductName(e.target.value)} autoFocus />
-                            <select className="field" value={newProductUnit} onChange={(e) => setNewProductUnit(e.target.value)}>
-                              {PRODUCT_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
-                              <option value={OTHER_UNIT}>Other…</option>
-                            </select>
-                            <button className="btn btn-primary" disabled={creatingProduct || !newProductName.trim()} onClick={() => createInlineProduct(i)}>{creatingProduct ? "Adding…" : "Add"}</button>
-                            <button className="btn" onClick={() => { setNewProductRow(null); setNewProductName(""); setNewProductUnit("Piece"); setNewProductCustomUnit(""); }}>Cancel</button>
-                          </div>
-                          {newProductUnit === OTHER_UNIT && (
-                            <input className="field" style={{ marginTop: 8 }} placeholder="Custom unit (e.g. Barrel)" value={newProductCustomUnit} onChange={(e) => setNewProductCustomUnit(e.target.value)} />
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    );
-                  })}
-                  <button className="add-line" onClick={() => setReceipts((p) => [...p, { productId: "", quantity: "", supplier: "", note: "" }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
+                    ))}
+                  </div>
+                  <button className="add-line" onClick={() => setReceipts((p) => [...p, { productName: "", quantity: "", supplier: "" }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
+                  {stockError && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 8 }}>{stockError}</p>}
                 </div>
               )}
             </>
@@ -359,18 +321,15 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
                 <div className="review-line"><span className="rl">Cash — USD</span><span className="rv num">${fmt(parseNum(cashUsd))}</span></div>
                 <div className="review-line"><span className="rl">Expenses</span><span className="rv num">{fmt(expTotalCdf)} FC{expTotalUsd ? ` + $${fmt(expTotalUsd)}` : ""} · {expenses.filter((e) => e.description && e.amount).length} item(s)</span></div>
               </div>
-              {hasStock && receipts.filter((r) => r.productId && r.quantity).length > 0 && (
+              {hasStock && validReceiptRows.length > 0 && (
                 <div style={{ marginTop: 14 }}>
                   <label className="field-label">Products received (manual)</label>
-                  {receipts.filter((r) => r.productId && r.quantity).map((r, i) => {
-                    const product = products.find((p) => p.id === r.productId);
-                    return (
-                      <div key={i} className="review-line">
-                        <span className="rl">{product?.name ?? "—"}{r.supplier ? ` — ${r.supplier}` : ""}</span>
-                        <span className="rv num">{r.quantity} {product?.unit ?? ""}</span>
-                      </div>
-                    );
-                  })}
+                  {validReceiptRows.map((r, i) => (
+                    <div key={i} className="review-line">
+                      <span className="rl">{r.productName.trim()}{r.supplier ? ` — ${r.supplier}` : ""}</span>
+                      <span className="rv num">{parseQty(r.quantity)}</span>
+                    </div>
+                  ))}
                 </div>
               )}
               <div className="review-total"><span>Net cash</span><span className="num">{fmt(parseNum(cashCdf) - expTotalCdf)} FC + ${fmt(parseNum(cashUsd) - expTotalUsd)}</span></div>

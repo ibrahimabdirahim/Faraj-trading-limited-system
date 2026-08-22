@@ -290,28 +290,6 @@ tbody tr:hover{background:var(--surface-2)}
 .mini-btn{font-size:12px;font-weight:600;color:var(--brand-2);padding:5px 10px;border-radius:7px;border:1px solid var(--border);background:var(--surface)}
 .mini-btn:hover{background:var(--brand-tint)}
 
-.branch-grid{grid-template-columns:repeat(3,1fr)}
-.branch-card{padding:17px 18px;position:relative;overflow:hidden}
-.bc-top{display:flex;align-items:center;gap:11px;margin-bottom:14px}
-.bc-logo{width:40px;height:40px;border-radius:11px;flex:none;display:grid;place-items:center;
-  font-weight:750;color:#fff;font-size:14px}
-.bc-name{font-weight:670;font-size:15px}
-.bc-mgr{font-size:11.5px;color:var(--muted)}
-.bc-rank{margin-left:auto;font-size:11px;font-weight:700;padding:4px 9px;border-radius:8px;
-  background:var(--brand-tint);color:var(--brand-2)}
-.bc-stats{display:grid;grid-template-columns:1fr 1fr;gap:2px 16px;padding:12px 0;
-  border-top:1px solid var(--border);border-bottom:1px solid var(--border);margin-bottom:12px}
-.bc-stat .l{font-size:11px;color:var(--muted)}
-.bc-stat .v{font-size:14.5px;font-weight:680;letter-spacing:-.02em;margin-top:1px}
-.bc-foot{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.health{display:flex;align-items:center;gap:9px}
-.health-ring{width:38px;height:38px;border-radius:50%;
-  background:conic-gradient(var(--hc,var(--brand)) calc(var(--p,0)*1%),var(--border) 0);display:grid;place-items:center;position:relative}
-.health-ring::after{content:"";position:absolute;inset:4px;border-radius:50%;background:var(--surface)}
-.health-ring b{position:relative;font-size:11px;font-weight:700}
-.health-lab{font-size:11px;color:var(--muted);line-height:1.3}
-.health-lab b{display:block;font-size:12.5px;color:var(--text)}
-
 .prod-cat{display:inline-flex;font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:7px;
   background:var(--surface-2);color:var(--text-2);border:1px solid var(--border)}
 .dot-unit{color:var(--muted);font-size:12px}
@@ -392,6 +370,38 @@ tbody tr:hover{background:var(--surface-2)}
   display:flex;align-items:center;border-right:1px solid var(--border);color:var(--muted)}
 .cur-input input{border:none;background:none;padding:9px 12px;font-size:15px;font-weight:600;outline:none;color:var(--text);width:100%;font-variant-numeric:tabular-nums}
 .exp-line{display:grid;grid-template-columns:1fr 130px 80px 34px;gap:8px;margin-bottom:8px;align-items:center}
+/* Goods Settlement line rows (RecordGoodsSettlementForm) — Product + a deliberately wide Value
+   column so a full comma-formatted amount (up to tens of billions) is never cut off; collapses
+   to a single column on narrow screens instead of squeezing the currency input unreadably. */
+.gs-line-row{display:grid;grid-template-columns:1fr 80px 220px 30px;gap:8px;margin-bottom:8px;align-items:center}
+.gs-line-head{margin-bottom:4px;font-size:10.5px;color:var(--muted);font-weight:700;letter-spacing:.03em}
+@media (max-width:640px){
+  .gs-line-row{grid-template-columns:1fr;gap:4px;margin-bottom:14px}
+  .gs-line-row .rm-line{justify-self:end}
+  .gs-line-head{display:none}
+}
+/* Branch Goods Dispatch line rows (RecordBranchDispatchForm) — Product, optional Qty
+   (informational only), and the directly-entered Value — same shape as Goods Settlement's
+   line rows, deliberately no computed Total column (no Quantity × Value calculation exists). */
+.bd-line-row{display:grid;grid-template-columns:1fr 80px 220px 30px;gap:8px;margin-bottom:8px;align-items:center}
+.bd-line-head{margin-bottom:4px;font-size:10.5px;color:var(--muted);font-weight:700;letter-spacing:.03em}
+@media (max-width:640px){
+  .bd-line-row{grid-template-columns:1fr;gap:4px;margin-bottom:14px}
+  .bd-line-row .rm-line{justify-self:end}
+  .bd-line-head{display:none}
+}
+
+/* Daily Report wizard's manual "stock came in" rows (ReportWizard) — free-text Product/
+   Description + Qty + optional Supplier, no picker, no product lookup. The rows list scrolls
+   on its own (bounded height) so 10+ products never push the wizard's footer out of view. */
+.rcpt-row{display:grid;grid-template-columns:1fr 80px 150px 30px;gap:8px;margin-bottom:8px;align-items:center}
+.rcpt-head{margin-bottom:4px;font-size:10.5px;color:var(--muted);font-weight:700;letter-spacing:.03em}
+.rcpt-rows-scroll{max-height:260px;overflow-y:auto;padding-right:2px}
+@media (max-width:640px){
+  .rcpt-row{grid-template-columns:1fr;gap:4px;margin-bottom:14px}
+  .rcpt-row .rm-line{justify-self:end}
+  .rcpt-head{display:none}
+}
 .add-line{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--brand-2);padding:7px 0;margin-top:2px}
 .rm-line{color:var(--muted);width:30px;height:30px;border-radius:8px;display:grid;place-items:center}
 .rm-line:hover{background:var(--crit-soft);color:var(--crit)}
@@ -564,7 +574,7 @@ tbody tr:hover{background:var(--surface-2)}
   .mobile-nav-check:checked ~ .mobile-nav-backdrop{display:block;position:fixed;inset:0;z-index:190;background:rgba(10,15,13,.55);backdrop-filter:blur(2px)}
   .mobile-nav-check:checked ~ .app .sidebar{display:flex}
   .kpis,.mini-stats{grid-template-columns:repeat(2,1fr)}
-  .dash{grid-template-columns:1fr} .branch-grid{grid-template-columns:1fr}
+  .dash{grid-template-columns:1fr}
   .search{display:none} .set-grid{grid-template-columns:1fr} .exp-line{grid-template-columns:1fr 1fr 60px 30px}
 }
 
@@ -850,10 +860,11 @@ tbody tr:hover{background:var(--surface-2)}
 .timeline-txt b{color:var(--text);font-weight:620}
 .timeline-time{font-size:9.5px;color:var(--faint);margin-top:1px}
 
-/* ---- Supplier module sub-nav ---- */
-.supplier-tabs{display:flex;gap:4px;margin-bottom:18px;border-bottom:1px solid var(--border)}
+/* ---- Supplier module sub-nav (also reused by Branch Accounts' 5-tab bar) ---- */
+.supplier-tabs{display:flex;gap:4px;margin-bottom:18px;border-bottom:1px solid var(--border);
+  overflow-x:auto}
 .supplier-tab{padding:10px 15px;font-size:13px;font-weight:620;color:var(--muted);border-radius:9px 9px 0 0;
-  position:relative;top:1px;border-bottom:2px solid transparent}
+  position:relative;top:1px;border-bottom:2px solid transparent;white-space:nowrap;flex:none}
 .supplier-tab:hover{color:var(--text);background:var(--surface-2)}
 .supplier-tab.active{color:var(--brand-2);border-bottom-color:var(--brand)}
 
@@ -957,6 +968,19 @@ tbody tr:hover{background:var(--surface-2)}
    on-screen) — scoped via this class rather than touching the app-wide table rule. */
 .report-table-zebra tbody tr:nth-child(even) td{background:color-mix(in srgb, var(--surface-2) 70%, var(--surface))}
 .report-table-zebra tbody tr:hover td{background:var(--surface-2)}
+
+/* ---- Branches Overview dashboard (Branches → Overview tab only) ---- */
+/* 3-panel financial/risk row: trend chart gets more room than the two compact side panels,
+   same 1.3fr/1fr/1fr split as the main Dashboard's own chart row, just a standalone class so
+   this page never inherits .dash-fit's page-wide viewport-lock (.content:has(.dash-fit)). */
+.branch-ov-panels{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:10px;height:230px}
+.branch-ov-panels > *{min-height:0}
+@media (max-width:900px){ .branch-ov-panels{grid-template-columns:1fr;height:auto} .branch-ov-panels > *{height:210px} }
+
+/* Denser rows than the app's default table (A4/report-like density per the redesign brief) —
+   scoped to the Branch Performance Overview table only. */
+.ov-perf-table th{padding:7px 10px;font-size:10.5px}
+.ov-perf-table td{padding:7px 10px;font-size:12px}
 
 /* Branch statement's own identity strip (Branch/Report Date/Status/Prepared By/Approved By) —
    sits directly under the report header, no heading of its own. */

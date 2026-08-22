@@ -73,6 +73,14 @@ model User {
   goodsSettlementsApproved       SupplierGoodsSettlement[] @relation("GoodsSettlementApprovedBy")
   goodsSettlementsRejected       SupplierGoodsSettlement[] @relation("GoodsSettlementRejectedBy")
   goodsSettlementsCancelled      SupplierGoodsSettlement[] @relation("GoodsSettlementCancelledBy")
+  branchGoodsOpeningBalancesCreated BranchGoodsOpeningBalance[] @relation("BranchGoodsOpeningBalanceCreatedBy")
+  branchGoodsOpeningBalancesUpdated BranchGoodsOpeningBalance[] @relation("BranchGoodsOpeningBalanceUpdatedBy")
+  branchDispatchesCreated        BranchGoodsDispatch[]     @relation("BranchDispatchCreatedBy")
+  branchDispatchesApproved       BranchGoodsDispatch[]     @relation("BranchDispatchApprovedBy")
+  branchDispatchesRejected       BranchGoodsDispatch[]     @relation("BranchDispatchRejectedBy")
+  branchDispatchesCancelled      BranchGoodsDispatch[]     @relation("BranchDispatchCancelledBy")
+  branchPaymentsCreated          BranchPayment[]           @relation("BranchPaymentCreatedBy")
+  branchPaymentsApproved         BranchPayment[]           @relation("BranchPaymentApprovedBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -169,6 +177,9 @@ model Branch {
   monthlyProfits    MonthlyBranchProfit[]
   openingBalance    BranchOpeningBalance?
   goodsSettlements  SupplierGoodsSettlement[]
+  goodsOpeningBalance BranchGoodsOpeningBalance?
+  goodsDispatches   BranchGoodsDispatch[]
+  payments          BranchPayment[]
 }
 
 model Category {
@@ -198,6 +209,8 @@ model Product {
   distributionLines    DistributionLine[]
   purchaseLines        SupplierPurchaseLine[]
   goodsSettlementLines SupplierGoodsSettlementLine[]
+  branchDispatchLines  BranchGoodsDispatchLine[]
+  dailyReportReceiptLines DailyReportReceiptLine[]
 }
 
 // Each branch sets its own selling price per product
@@ -240,14 +253,39 @@ model DailyReport {
   deletedById  String?
   deletedBy    User?     @relation("ReportDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
 
-  receipts StockReceipt[]
-  expenses Expense[]
+  receipts     StockReceipt[]
+  receiptLines DailyReportReceiptLine[]
+  expenses     Expense[]
 
   @@unique([branchId, date])
   // getOverallCashCollected/getAllTimeApprovedExpenses aggregate over exactly this pair;
   // date alone is scanned by report/reports-module date-range filters that don't narrow by branch.
   @@index([status, deletedAt])
   @@index([date])
+}
+
+// A branch's own free-text description of goods that arrived, entered directly on the Daily
+// Report — deliberately NOT part of the inventory ledger (unlike StockReceipt above): typing a
+// name here never creates a Product, a StockReceipt, or a StockMovement, and never affects
+// branch/warehouse stock-on-hand or "Products Received" figures anywhere in the app. No product
+// lookup, no availability check — productName is the source of truth for manual entries.
+// productId stays optional and is never set by this feature's own UI (a plain text field, no
+// picker) — nullable only so a real registered Product could be associated here later without
+// ever being required now. onDelete: Cascade (not SetNull like StockReceipt) since these lines
+// have no meaning independent of their parent report.
+model DailyReportReceiptLine {
+  id          String      @id @default(cuid())
+  reportId    String
+  report      DailyReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  productId   String?
+  product     Product?    @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productName String
+  quantity    Float
+  supplier    String      @default("")
+  createdAt   DateTime    @default(now())
+
+  @@index([reportId])
+  @@index([productId])
 }
 
 model StockReceipt {
@@ -337,19 +375,10 @@ model StockMovement {
   goodsReceiptId String?
   goodsReceipt   GoodsReceipt? @relation(fields: [goodsReceiptId], references: [id], onDelete: SetNull)
 
-  // Set only for "supplier-settlement" movements created when a Goods Settlement is approved —
-  // same immutable-going-forward convention as goodsReceiptId above. NOT what makes a settlement
-  // count toward stock (that's the `type` value itself, summed alongside "adjustment" in
-  // getBranchStockRowsForBranches) — this FK exists purely so a settlement's exact movement rows
-  // can be found/traced later (e.g. "which movements did GS-1004 create").
-  supplierGoodsSettlementId String?
-  supplierGoodsSettlement   SupplierGoodsSettlement? @relation(fields: [supplierGoodsSettlementId], references: [id], onDelete: SetNull)
-
   @@index([branchId])
   @@index([productId])
   @@index([date])
   @@index([goodsReceiptId])
-  @@index([supplierGoodsSettlementId])
 }
 
 // ---- Suppliers ----
@@ -394,11 +423,12 @@ model SupplierOpeningBalance {
 }
 
 // A supplier takes physical goods instead of being paid cash — reduces the supplier's
-// outstanding balance (see lib/metrics.ts's foldOpeningBalance) AND deducts the goods from the
-// selected branch's inventory, but ONLY once approved (draft/submitted/approved/rejected/
-// cancelled, same lifecycle as CompanyExpense). Never a fake SupplierPurchase/SupplierPayment —
-// this is its own dedicated ledger entry. One currency per settlement (like SupplierPurchase),
-// never blended CDF/USD. Display reference: goodsSettlementNumber(seq) in lib/format.ts.
+// outstanding balance (see lib/metrics.ts's foldOpeningBalance), but is otherwise a PURE
+// financial record: this feature deliberately never checks or touches inventory/stock — draft/
+// submitted/approved/rejected/cancelled lifecycle (same as CompanyExpense) governs only the
+// balance effect. Never a fake SupplierPurchase/SupplierPayment — this is its own dedicated
+// ledger entry. One currency per settlement (like SupplierPurchase), never blended CDF/USD.
+// Display reference: goodsSettlementNumber(seq) in lib/format.ts.
 model SupplierGoodsSettlement {
   id         String   @id @default(cuid())
   seq        Int      @default(autoincrement())
@@ -428,8 +458,7 @@ model SupplierGoodsSettlement {
   cancelledAt        DateTime?
   cancellationReason String    @default("")
 
-  lines     SupplierGoodsSettlementLine[]
-  movements StockMovement[]
+  lines SupplierGoodsSettlementLine[]
 
   @@index([supplierId])
   @@index([branchId])
@@ -437,18 +466,19 @@ model SupplierGoodsSettlement {
   @@index([date])
 }
 
-// Per-product breakdown of a settlement — descriptive AND authoritative: unlike
-// SupplierPurchaseLine (a "purely descriptive breakdown" of a separately-entered totalAmount),
-// a settlement's quantity per line is exactly what gets deducted from inventory on approval, so
-// these lines are the source of truth for the deduction, not just a display aid.
+// Per-product breakdown of a settlement — purely descriptive: the settlement's own totalValue
+// (sum of these lines' lineTotal) is what reduces the supplier's balance, entered directly by
+// the user and NEVER computed from quantity. `quantity` is optional, record-keeping only — it
+// is never read by any calculation, never checked against branch stock, and never deducts
+// inventory on approval (this feature is a pure financial record). The product just has to
+// exist in the catalogue.
 model SupplierGoodsSettlementLine {
   id           String                  @id @default(cuid())
   settlementId String
   settlement   SupplierGoodsSettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
   productId    String
   product      Product                 @relation(fields: [productId], references: [id], onDelete: Cascade)
-  quantity     Float
-  unitValue    Float
+  quantity     Float?
   lineTotal    Float
 
   @@index([settlementId])
@@ -732,6 +762,125 @@ model BranchOpeningBalance {
   updatedBy     User?    @relation("BranchOpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+}
+
+// ---- Branch Goods Dispatch / Payment ("Branch Accounts") ----
+// A separate ledger from Monthly Branch Profit's BranchOpeningBalance above — that model is the
+// branch's cash P&L starting point (getBranchTotalPosition), one row per branch, already load-
+// bearing for Branch Performance. This is a DIFFERENT balance entirely: what a branch owes back
+// for goods it received from the warehouse, reduced by what it has paid — a distinct opening
+// figure needs its own model, not a second meaning bolted onto the existing one.
+// Canonical formula (lib/metrics.ts's foldBranchGoodsBalance): Opening − Dispatched + Paid =
+// Outstanding, CDF/USD independent — from the BRANCH's own point of view: negative means the
+// branch owes the company, positive means the branch is in credit. Purely financial —
+// deliberately never touches real inventory/stock anywhere (no StockMovement, no availability
+// check). Same direct-value-entry convention as SupplierGoodsSettlement: lineTotal is entered
+// directly by the user, never Quantity × Unit Value — see BranchGoodsDispatchLine's own comment.
+model BranchGoodsOpeningBalance {
+  id            String   @id @default(cuid())
+  branchId      String   @unique
+  branch        Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  amountCdf     Float    @default(0)
+  amountUsd     Float    @default(0)
+  effectiveDate DateTime
+  notes         String   @default("")
+  createdById   String?
+  createdBy     User?    @relation("BranchGoodsOpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById   String?
+  updatedBy     User?    @relation("BranchGoodsOpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+// Goods sent from the warehouse to a branch, recorded as a financial commitment the branch now
+// owes for — direct-value entry like SupplierGoodsSettlement (never Quantity × Unit Value), with
+// an approval gate (Draft/Submitted/Approved/Rejected/Cancelled, same lifecycle as
+// SupplierGoodsSettlement/CompanyExpense) since only an approved dispatch increases the branch's
+// outstanding balance. One currency per dispatch (like SupplierPurchase/SupplierGoodsSettlement),
+// never blended CDF/USD. Display reference: branchDispatchNumber(seq) in lib/format.ts.
+model BranchGoodsDispatch {
+  id         String   @id @default(cuid())
+  seq        Int      @default(autoincrement())
+  branchId   String
+  branch     Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  date       DateTime
+  currency   String   @default("CDF") // CDF | USD
+  totalValue Float
+  notes      String   @default("")
+
+  status             String    @default("draft") // draft | submitted | approved | rejected | cancelled
+  createdById        String?
+  createdBy          User?     @relation("BranchDispatchCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt          DateTime  @default(now())
+  submittedAt        DateTime?
+  approvedById       String?
+  approvedBy         User?     @relation("BranchDispatchApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedAt         DateTime?
+  rejectedById       String?
+  rejectedBy         User?     @relation("BranchDispatchRejectedBy", fields: [rejectedById], references: [id], onDelete: SetNull)
+  rejectedAt         DateTime?
+  rejectionReason    String    @default("")
+  cancelledById      String?
+  cancelledBy        User?     @relation("BranchDispatchCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancelledAt        DateTime?
+  cancellationReason String    @default("")
+
+  lines BranchGoodsDispatchLine[]
+
+  @@index([branchId])
+  @@index([status])
+  @@index([date])
+}
+
+// Per-product breakdown — the financial value (lineTotal) is entered directly by the user, same
+// convention as SupplierGoodsSettlementLine, NEVER computed from quantity. `quantity` is
+// optional and purely informational/record-keeping — it must never affect Goods Dispatched
+// Total, Branch Outstanding, reports, or exports. Never creates/reads a StockMovement — purely
+// financial, per the spec's explicit "no inventory effect" requirement.
+model BranchGoodsDispatchLine {
+  id         String              @id @default(cuid())
+  dispatchId String
+  dispatch   BranchGoodsDispatch @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantity   Float?
+  lineTotal  Float
+
+  @@index([dispatchId])
+  @@index([productId])
+}
+
+// A branch paying back what it owes for dispatched goods — mirrors SupplierPayment's simpler
+// pending/approved (not the fuller draft/submitted/reject/cancel lifecycle): a payment is a
+// single atomic fact, not a multi-line commitment that needs correction/resubmission, matching
+// the precedent already established for Supplier Payments. Only an approved payment reduces the
+// branch's outstanding balance (see foldBranchGoodsBalance). Deliberately no usdSettlesCdf
+// conversion complexity (unlike SupplierPayment) — the spec describes two independent amount
+// fields, each reducing its own currency's balance directly.
+model BranchPayment {
+  id              String   @id @default(cuid())
+  seq             Int      @default(autoincrement())
+  branchId        String
+  branch          Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  date            DateTime
+  amountCdf       Float    @default(0)
+  amountUsd       Float    @default(0)
+  method          String   @default("Cash")
+  referenceNumber String   @default("")
+  notes           String   @default("")
+
+  status       String    @default("pending") // pending | approved
+  locked       Boolean   @default(false)
+  createdById  String?
+  createdBy    User?     @relation("BranchPaymentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt    DateTime  @default(now())
+  approvedById String?
+  approvedBy   User?     @relation("BranchPaymentApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedAt   DateTime?
+
+  @@index([branchId])
+  @@index([status])
+  @@index([date])
 }
 
 // The financial/invoice side of buying from a supplier — increases outstanding balance.

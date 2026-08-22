@@ -1,18 +1,13 @@
-import { PageHeaderSkeleton } from "@/components/shared/LoadingSkeletons";
+import { PageHeaderSkeleton, KpiGridSkeleton, ChartsRowSkeleton, TableSkeleton } from "@/components/shared/LoadingSkeletons";
 
 export default function Loading() {
   return (
     <>
       <PageHeaderSkeleton />
-      <div className="grid branch-grid">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="card skel-card" style={{ height: 168 }}>
-            <div className="skel skel-line" style={{ width: "50%", height: 16 }} />
-            <div className="skel skel-line" style={{ width: "70%", marginTop: 12 }} />
-            <div className="skel skel-line" style={{ width: "40%" }} />
-          </div>
-        ))}
-      </div>
+      <div className="skel skel-line" style={{ width: 320, height: 30, marginBottom: 12 }} />
+      <div style={{ marginBottom: 12 }}><KpiGridSkeleton /></div>
+      <div style={{ marginBottom: 12 }}><ChartsRowSkeleton /></div>
+      <TableSkeleton rows={6} columns={9} />
     </>
   );
 }

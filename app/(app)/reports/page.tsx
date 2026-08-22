@@ -15,8 +15,13 @@ export default async function ReportsPage() {
   // Supplier-domain report types (Purchase/Payment/Goods Received/Outstanding Balance) require
   // "suppliers:view" rather than "reports:view" — see reportRequiredModule in lib/reports.ts.
   // A user without that permission simply doesn't see those types in the Report Type selector.
-  const canSuppliers = await hasPermission(user.id, "suppliers", "view");
+  const [canSuppliers, canBranches] = await Promise.all([
+    hasPermission(user.id, "suppliers", "view"),
+    hasPermission(user.id, "branches", "view"),
+  ]);
   let reports = canSuppliers ? REPORTS : REPORTS.filter((r) => r.slug !== "purchase" && r.slug !== "payment" && r.slug !== "goods-received" && r.slug !== "outstanding-balance");
+  // Branch Settlement Report requires "branches:view" the same way — see BRANCH_ACCOUNTS_REPORT_SLUGS.
+  if (!canBranches) reports = reports.filter((r) => r.slug !== "branch-settlement");
   // Monthly Branch Profit reports are Super Administrator/General Administrator only (see
   // canManageMonthlyProfit) — hidden from the Report Type selector entirely for anyone else,
   // same treatment as the supplier-only slugs above.

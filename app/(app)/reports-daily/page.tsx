@@ -18,7 +18,7 @@ export default async function DailyReportsPage() {
     prisma.dailyReport.findMany({
       where: { deletedAt: null, ...branchWhere(access) },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
-      include: { branch: true, expenses: true, createdBy: true, receipts: { include: { product: true } } },
+      include: { branch: true, expenses: true, createdBy: true, receipts: { include: { product: true } }, receiptLines: true },
       take: 300,
     }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
@@ -49,7 +49,13 @@ export default async function DailyReportsPage() {
       createdByName: r.createdBy?.name ?? "—",
       note: r.note,
       expenses: r.expenses.map((e) => ({ id: e.id, description: e.description, amount: e.amount, currency: e.currency })),
-      receipts: r.receipts.map((rc) => ({ id: rc.id, productName: rc.product.name, unit: rc.product.unit, quantity: rc.quantity, supplier: rc.supplier, note: rc.note })),
+      // Older reports (before manual entry was split out of the inventory ledger) may still
+      // carry real StockReceipt rows — shown alongside the free-text DailyReportReceiptLine
+      // rows every report uses going forward, so history never disappears from this view.
+      receipts: [
+        ...r.receipts.map((rc) => ({ id: rc.id, productName: rc.product.name, unit: rc.product.unit, quantity: rc.quantity, supplier: rc.supplier, note: rc.note })),
+        ...r.receiptLines.map((rl) => ({ id: rl.id, productName: rl.productName, unit: "", quantity: rl.quantity, supplier: rl.supplier, note: "" })),
+      ],
     };
   });
 
