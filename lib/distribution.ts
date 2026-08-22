@@ -120,7 +120,9 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
 // cumulative-received figure getProductDistributionStats.currentBranchStock already establishes
 // as this app's meaning of "branch stock" (every StockReceipt ever recorded there, from any
 // source, since there's no sell-through/depletion tracking anywhere in this app), plus manual
-// StockMovement "adjustment" entries, same as warehouse stock. unitCost/costCurrency are live
+// StockMovement "adjustment" entries (same as warehouse stock) and "supplier-settlement" entries
+// (goods physically taken by a supplier against their outstanding balance — see
+// approveSupplierGoodsSettlement in app/actions.ts, always a negative quantity here). unitCost/costCurrency are live
 // Product.baseCost/currency (current catalog cost, not a historical snapshot — see
 // WarehouseStockRow's comment for why). sellingPrice/priceCurrency come from BranchPrice, null
 // until the Branch Manager sets one for that product — this is the ONE stock view in the app that
@@ -134,16 +136,20 @@ export type BranchStockRow = {
 
 // Batched form — one set of queries (filtered to `branchId: { in: ... }`) covering every
 // requested branch, instead of one set per branch (see getWarehouseStockMaps' identical reasoning).
-export async function getBranchStockRowsForBranches(branchIds: string[]): Promise<Map<string, BranchStockRow[]>> {
+// `client` defaults to the global prisma client, but accepts a `tx` transaction client so a
+// caller holding an advisory lock (e.g. approveSupplierGoodsSettlement, which needs a
+// read-check-write against ONE branch's stock inside LOCK.BRANCH_STOCK) reads the SAME canonical
+// figure this function always returns, rather than re-deriving stock math independently.
+export async function getBranchStockRowsForBranches(branchIds: string[], client: PrismaOrTx = prisma): Promise<Map<string, BranchStockRow[]>> {
   const result = new Map<string, BranchStockRow[]>();
   for (const id of branchIds) result.set(id, []);
   if (branchIds.length === 0) return result;
 
   const [receipts, adjustments, products, prices] = await Promise.all([
-    prisma.stockReceipt.groupBy({ by: ["branchId", "productId"], where: { branchId: { in: branchIds } }, _sum: { quantity: true } }),
-    prisma.stockMovement.groupBy({ by: ["branchId", "productId"], where: { branchId: { in: branchIds }, type: "adjustment" }, _sum: { quantity: true } }),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true } }),
-    prisma.branchPrice.findMany({ where: { branchId: { in: branchIds } } }),
+    client.stockReceipt.groupBy({ by: ["branchId", "productId"], where: { branchId: { in: branchIds } }, _sum: { quantity: true } }),
+    client.stockMovement.groupBy({ by: ["branchId", "productId"], where: { branchId: { in: branchIds }, type: { in: ["adjustment", "supplier-settlement"] } }, _sum: { quantity: true } }),
+    client.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true } }),
+    client.branchPrice.findMany({ where: { branchId: { in: branchIds } } }),
   ]);
 
   const qtyByBranch = new Map<string, Map<string, number>>();
@@ -179,8 +185,8 @@ export async function getBranchStockRowsForBranches(branchIds: string[]): Promis
   return result;
 }
 
-export async function getBranchStockRows(branchId: string): Promise<BranchStockRow[]> {
-  const rows = await getBranchStockRowsForBranches([branchId]);
+export async function getBranchStockRows(branchId: string, client: PrismaOrTx = prisma): Promise<BranchStockRow[]> {
+  const rows = await getBranchStockRowsForBranches([branchId], client);
   return rows.get(branchId) ?? [];
 }
 

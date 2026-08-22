@@ -10,12 +10,12 @@ import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, type ConversionType } from "@/lib/metrics";
-import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
-import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
+import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
+import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions, getBranchStockRows } from "@/lib/distribution";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
-import { fmt, money, distributionNumber, companyExpenseNumber } from "@/lib/format";
+import { fmt, money, distributionNumber, companyExpenseNumber, goodsSettlementNumber } from "@/lib/format";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
 import { revalidatePath } from "next/cache";
@@ -700,6 +700,7 @@ function revalidateSuppliers() {
   revalidatePath("/suppliers/goods-received");
   revalidatePath("/suppliers/purchases");
   revalidatePath("/suppliers/payments");
+  revalidatePath("/suppliers/goods-settlement");
   revalidatePath("/suppliers/reports");
 }
 
@@ -1277,6 +1278,236 @@ export async function unapproveSupplierPayment(id: string) {
   await audit(user.id, "unapprove", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
+  return { ok: true };
+}
+
+// ---- Supplier Goods Settlements ----
+// A supplier takes physical goods instead of a cash payment, reducing their outstanding balance
+// by the goods' value AND deducting those goods from branch inventory — but only once approved
+// (see approveSupplierGoodsSettlement). Draft/Submitted/Approved/Rejected/Cancelled, mirroring
+// CompanyExpense's exact lifecycle (not the simpler Pending/Approved-only shape used by
+// SupplierPayment/GoodsReceipt) specifically because it needs distinct Reject and Cancel
+// terminal states. Scoped to regular branches only, never warehouses — the business scenario is
+// "the supplier comes to the store", so getWarehouseStockMaps is never touched by this feature.
+// `value` is the agreed monetary value of goods taken for that product — entered directly by
+// the user, never computed as quantity × unit price (a settlement's value is whatever was
+// agreed with the supplier, not a catalogue price calculation). `quantity` is captured
+// separately, purely so approval can deduct the exact physical quantity from inventory (see
+// approveSupplierGoodsSettlement) — it never multiplies against `value`. SupplierGoodsSettlementLine's
+// `unitValue` column is derived from these two (value / quantity) purely for record-keeping
+// symmetry with SupplierPurchaseLine's shape; nothing ever reads it back to compute anything.
+export type SupplierGoodsSettlementLineInput = { productId: string; quantity: number; value: number };
+export type SupplierGoodsSettlementInput = {
+  supplierId: string; branchId: string; date: string; currency: string; notes: string;
+  lines: SupplierGoodsSettlementLineInput[];
+};
+
+function settlementLineData(l: SupplierGoodsSettlementLineInput) {
+  return { productId: l.productId, quantity: l.quantity, unitValue: l.quantity > 0 ? l.value / l.quantity : 0, lineTotal: l.value };
+}
+
+// Pure shape/field validation only — no balance/inventory sufficiency checks here (those are
+// approval-time only, per spec, since a draft can be saved before either is known to be enough).
+async function validateGoodsSettlementInput(input: SupplierGoodsSettlementInput) {
+  if (!input.supplierId) return { error: "Supplier is required." };
+  if (!input.branchId) return { error: "Branch is required." };
+  if (!input.date) return { error: "Date is required." };
+  if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
+  const lines = (input.lines ?? []).filter((l) => l.productId);
+  if (lines.length === 0) return { error: "Add at least one line item." };
+  for (const l of lines) {
+    if (!Number.isFinite(l.quantity) || l.quantity <= 0) return { error: "Each line's quantity must be greater than zero." };
+    if (!Number.isFinite(l.value) || l.value <= 0) return { error: "Each line's value must be greater than zero." };
+  }
+  const totalValue = lines.reduce((a, l) => a + l.value, 0);
+  const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
+  if (!supplier) return { error: "Supplier not found." };
+  const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
+  if (!branch) return { error: "Branch not found." };
+  if (branch.type !== "branch") return { error: "Goods settlements can only be recorded against a regular branch, not a warehouse." };
+  const productIds = [...new Set(lines.map((l) => l.productId))];
+  const products = await prisma.product.findMany({ where: { id: { in: productIds } } });
+  if (products.length !== productIds.length) return { error: "One or more products could not be found." };
+  return { date: new Date(input.date + "T00:00:00"), lines, totalValue, supplier, branch };
+}
+
+function describeSettlementLines(lines: unknown[]): string {
+  return `${lines.length} line item${lines.length === 1 ? "" : "s"}`;
+}
+
+// Powers the form's live "Current Outstanding Balance" display — fetched the moment a supplier
+// is selected/changed, from the exact same canonical balance function every other Supplier
+// screen reads (getSupplierBalanceOnly), never a separate calculation.
+export async function getSupplierBalanceForSettlement(supplierId: string) {
+  await requirePermission("suppliers", "view");
+  return getSupplierBalanceOnly(supplierId);
+}
+
+export async function createSupplierGoodsSettlement(input: SupplierGoodsSettlementInput) {
+  const user = await requirePermission("suppliers", "create");
+  const v = await validateGoodsSettlementInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
+  if (branchError) return branchError;
+
+  const s = await prisma.supplierGoodsSettlement.create({
+    data: {
+      supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+      createdById: user.id,
+      lines: { create: v.lines.map(settlementLineData) },
+    },
+  });
+  await audit(user.id, "create", "SupplierGoodsSettlement", `${goodsSettlementNumber(s.seq)}: ${v.supplier.name} · ${money(v.totalValue, input.currency as "CDF" | "USD")} (draft) · ${describeSettlementLines(v.lines)}`);
+  revalidateSuppliers();
+  return { ok: true, id: s.id };
+}
+
+export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettlementInput & { id: string }) {
+  const user = await requirePermission("suppliers", "edit");
+  const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected settlements can be edited." };
+  const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (existingBranchError) return existingBranchError;
+  const v = await validateGoodsSettlementInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
+  if (newBranchError) return newBranchError;
+
+  const s = await prisma.$transaction(async (tx) => {
+    await tx.supplierGoodsSettlementLine.deleteMany({ where: { settlementId: input.id } });
+    return tx.supplierGoodsSettlement.update({
+      where: { id: input.id },
+      data: {
+        supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+        // Editing a rejected settlement resets it to draft, same rule as CompanyExpense.
+        status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
+        lines: { create: v.lines.map(settlementLineData) },
+      },
+    });
+  });
+  await audit(user.id, "update", "SupplierGoodsSettlement", `${goodsSettlementNumber(s.seq)}: ${v.supplier.name} · ${money(v.totalValue, input.currency as "CDF" | "USD")} · ${describeSettlementLines(v.lines)}`);
+  revalidateSuppliers();
+  return { ok: true, id: s.id };
+}
+
+export async function submitSupplierGoodsSettlement(id: string) {
+  const user = await requirePermission("suppliers", "edit");
+  const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (existing.status !== "draft") return { ok: false, error: "Only draft settlements can be submitted." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.supplierGoodsSettlement.update({ where: { id }, data: { status: "submitted", submittedAt: new Date() } });
+  await audit(user.id, "submit", "SupplierGoodsSettlement", `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} submitted for approval`);
+  revalidateSuppliers();
+  return { ok: true };
+}
+
+// The real inventory-and-balance commitment point — a submitted settlement has no effect on
+// either until this runs. Guards BOTH the supplier's outstanding balance and that ONE branch's
+// stock inside a single advisory-locked transaction (fixed lock order: SUPPLIER_BALANCE then
+// BRANCH_STOCK — see lib/txRetry.ts) so a fresh re-check of both, the status compare-and-swap,
+// the inventory deduction, its movement record, and the audit log all commit or roll back
+// together — never a balance change with inventory unchanged, or vice versa (the spec's
+// "Financial Integrity" requirement).
+export async function approveSupplierGoodsSettlement(id: string) {
+  const user = await requirePermission("suppliers", "approve");
+  const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true, branch: true, lines: { include: { product: true } } } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+
+  let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
+  try {
+    await withAdvisoryLocks([[LOCK.SUPPLIER_BALANCE, existing.supplierId], [LOCK.BRANCH_STOCK, existing.branchId]], async (tx) => {
+      const current = await tx.supplierGoodsSettlement.findUnique({ where: { id }, include: { lines: true } });
+      if (!current) throw new RejectedError("Settlement not found.");
+      if (current.status !== "submitted") throw new RejectedError("Only submitted settlements can be approved.");
+
+      balanceBefore = await getSupplierBalanceOnly(current.supplierId, tx);
+      const balanceInCurrency = current.currency === "USD" ? balanceBefore.balanceUsd : balanceBefore.balanceCdf;
+      if (current.totalValue > balanceInCurrency) throw new RejectedError("Settlement exceeds the supplier's outstanding balance.");
+
+      const stockRows = await getBranchStockRows(current.branchId, tx);
+      const stockByProduct = new Map(stockRows.map((r) => [r.productId, r]));
+      for (const line of current.lines) {
+        const row = stockByProduct.get(line.productId);
+        const available = row?.quantity ?? 0;
+        if (line.quantity > available) {
+          throw new RejectedError(`Insufficient stock for ${row?.productName ?? "a product"} — ${fmt(available)} available, ${fmt(line.quantity)} requested.`);
+        }
+      }
+
+      const claim = await tx.supplierGoodsSettlement.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
+      if (claim.count === 0) throw new RejectedError("This settlement was already processed by someone else.");
+
+      const reference = goodsSettlementNumber(current.seq);
+      await tx.stockMovement.createMany({
+        data: current.lines.map((line) => ({
+          branchId: current.branchId, productId: line.productId, type: "supplier-settlement", quantity: -line.quantity,
+          fromName: existing.branch.name, toName: existing.supplier.name,
+          note: `Supplier Goods Settlement ${reference} — ${existing.supplier.name}`, date: new Date(),
+          supplierGoodsSettlementId: id,
+        })),
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+
+  const balanceAfter = await getSupplierBalanceOnly(existing.supplierId);
+  const cur = existing.currency as "CDF" | "USD";
+  const beforeInCurrency = cur === "USD" ? balanceBefore.balanceUsd : balanceBefore.balanceCdf;
+  const afterInCurrency = cur === "USD" ? balanceAfter.balanceUsd : balanceAfter.balanceCdf;
+  await audit(
+    user.id, "approve", "SupplierGoodsSettlement",
+    `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} · ${money(existing.totalValue, cur)} · ${describeSettlementLines(existing.lines)} · Outstanding ${cur}: ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`,
+  );
+  revalidateSuppliers();
+  revalidatePath("/inventory");
+  return { ok: true };
+}
+
+export async function rejectSupplierGoodsSettlement(id: string, reason?: string) {
+  const user = await requirePermission("suppliers", "approve");
+  const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (existing.status !== "submitted") return { ok: false, error: "Only submitted settlements can be rejected." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.supplierGoodsSettlement.update({ where: { id }, data: { status: "rejected", rejectedById: user.id, rejectedAt: new Date(), rejectionReason: reason || "" } });
+  await audit(user.id, "reject", "SupplierGoodsSettlement", `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} rejected${reason ? ` — ${reason}` : ""}`);
+  revalidateSuppliers();
+  return { ok: true };
+}
+
+export async function cancelSupplierGoodsSettlement(id: string, reason?: string) {
+  const user = await requirePermission("suppliers", "edit");
+  const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (!["draft", "submitted"].includes(existing.status)) return { ok: false, error: "Only draft or submitted settlements can be cancelled." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.supplierGoodsSettlement.update({ where: { id }, data: { status: "cancelled", cancelledById: user.id, cancelledAt: new Date(), cancellationReason: reason || "" } });
+  await audit(user.id, "cancel", "SupplierGoodsSettlement", `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} cancelled${reason ? ` — ${reason}` : ""}`);
+  revalidateSuppliers();
+  return { ok: true };
+}
+
+export async function deleteSupplierGoodsSettlement(id: string, password: string) {
+  const user = await requirePermission("suppliers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (!["draft", "rejected", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft, rejected, or cancelled settlements can be deleted." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.supplierGoodsSettlement.delete({ where: { id } });
+  await audit(user.id, "delete", "SupplierGoodsSettlement", `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} deleted`);
+  revalidateSuppliers();
   return { ok: true };
 }
 

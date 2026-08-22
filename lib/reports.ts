@@ -1,7 +1,7 @@
 import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
-import { fmt, fmtDate, money, reportNumber, companyExpenseNumber } from "./format";
+import { fmt, fmtDate, money, reportNumber, companyExpenseNumber, goodsSettlementNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -853,23 +853,23 @@ async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTa
   for (const p of overduePurchases) {
     if (!oldestOverdueBySupplier.has(p.supplierId)) oldestOverdueBySupplier.set(p.supplierId, p.dueDate!);
   }
-  // Opening Balance -> Purchases -> Payments -> Outstanding, CDF and USD each independently —
-  // purchasedCdf/Usd are the true lifetime purchase totals (see SupplierBalance's own comment),
-  // never reverse-derived as balance+paid, which would silently fold a supplier's opening balance
-  // back into "purchases" once that supplier has one.
-  const columns = ["Supplier", "Company", "Opening CDF", "Purchases CDF", "Payments CDF", "Outstanding CDF", "Opening USD", "Purchases USD", "Payments USD", "Outstanding USD", "Days Overdue (oldest unpaid invoice, approx.)"];
+  // Opening Balance -> Purchases -> Payments -> Goods Settlements -> Outstanding, CDF and USD
+  // each independently — purchasedCdf/Usd are the true lifetime purchase totals (see
+  // SupplierBalance's own comment), never reverse-derived as balance+paid+settled, which would
+  // silently fold a supplier's opening balance back into "purchases" once that supplier has one.
+  const columns = ["Supplier", "Company", "Opening CDF", "Purchases CDF", "Payments CDF", "Goods Settlements CDF", "Outstanding CDF", "Opening USD", "Purchases USD", "Payments USD", "Goods Settlements USD", "Outstanding USD", "Days Overdue (oldest unpaid invoice, approx.)"];
   const rows = balances.map((b) => {
     const oldest = oldestOverdueBySupplier.get(b.id);
     const daysOverdue = oldest ? Math.floor((Date.now() - oldest.getTime()) / 86_400_000) : "";
-    return [b.name, b.company || "—", b.openingCdf, b.purchasedCdf, b.paidCdf, b.balanceCdf, b.openingUsd, b.purchasedUsd, b.paidUsd, b.balanceUsd, daysOverdue];
+    return [b.name, b.company || "—", b.openingCdf, b.purchasedCdf, b.paidCdf, b.settledCdf, b.balanceCdf, b.openingUsd, b.purchasedUsd, b.paidUsd, b.settledUsd, b.balanceUsd, daysOverdue];
   });
   const totals: (string | number)[] = ["Total", ""];
-  for (let i = 2; i <= 9; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
+  for (let i = 2; i <= 11; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
   totals.push("");
   return {
     slug: "outstanding-balance", title: "Outstanding Balance Report",
     subtitle: `As of ${fmtDate(new Date())} — "Days Overdue" is approximate (payments aren't tracked per invoice)`,
-    generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7, 8, 9],
+    generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
   };
 }
 
@@ -895,13 +895,18 @@ function supplierStatus(bal: { balanceCdf: number; balanceUsd: number; paidCdf: 
 // outstanding balance (same formula as getSuppliersWithBalances / Outstanding Balance Report,
 // reused rather than re-derived, so the figures always agree with the Suppliers module).
 async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters): Promise<SupplierSection> {
-  const [purchases, payments, goodsReceipts, balances] = await Promise.all([
+  const [purchases, payments, settlements, goodsReceipts, balances] = await Promise.all([
     prisma.supplierPurchase.findMany({
       where: { date: { gte: from, lt: to }, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
       include: { supplier: true },
       orderBy: { date: "asc" },
     }),
     prisma.supplierPayment.findMany({
+      where: { date: { gte: from, lt: to }, status: "approved", ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
+      include: { supplier: true },
+      orderBy: { date: "asc" },
+    }),
+    prisma.supplierGoodsSettlement.findMany({
       where: { date: { gte: from, lt: to }, status: "approved", ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
       include: { supplier: true },
       orderBy: { date: "asc" },
@@ -921,7 +926,7 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     if (!grnBySupplierDay.has(key)) grnBySupplierDay.set(key, shortRef("GR", g.id));
   }
 
-  const columns = ["Supplier Name", "Invoice Number", "Purchase Reference", "Goods Received Reference", "Amount Paid (CDF)", "Amount Paid (USD)", "USD Converted to CDF", "Outstanding Balance (CDF)", "Outstanding Balance (USD)", "Payment Method", "Payment Date", "Status", "Notes"];
+  const columns = ["Supplier Name", "Invoice Number", "Purchase Reference", "Goods Received Reference", "Amount Paid (CDF)", "Amount Paid (USD)", "USD Converted to CDF", "Settlement Value (CDF)", "Settlement Value (USD)", "Outstanding Balance (CDF)", "Outstanding Balance (USD)", "Payment Method", "Payment Date", "Status", "Notes"];
   const rows: (string | number)[][] = [];
   const suppliersIncluded = new Set<string>();
   const zeroBal = { balanceCdf: 0, balanceUsd: 0, paidCdf: 0, paidUsd: 0 };
@@ -930,20 +935,33 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     suppliersIncluded.add(p.supplierId);
     const bal = balanceBySupplier.get(p.supplierId) ?? zeroBal;
     const grn = grnBySupplierDay.get(`${p.supplierId}-${p.date.toDateString()}`) ?? "—";
-    rows.push([p.supplier.name, p.invoiceNumber || "—", shortRef("PR", p.id), grn, 0, 0, "—", bal.balanceCdf, bal.balanceUsd, "—", "—", supplierStatus(bal), p.notes || "—"]);
+    rows.push([p.supplier.name, p.invoiceNumber || "—", shortRef("PR", p.id), grn, 0, 0, "—", 0, 0, bal.balanceCdf, bal.balanceUsd, "—", "—", supplierStatus(bal), p.notes || "—"]);
   }
   for (const pay of payments) {
     suppliersIncluded.add(pay.supplierId);
     const bal = balanceBySupplier.get(pay.supplierId) ?? zeroBal;
     const convertedCdf = pay.usdSettlesCdf ? pay.amountUsd * (pay.exchangeRate ?? 0) : 0;
-    rows.push([pay.supplier.name, "—", "—", "—", pay.amountCdf, pay.amountUsd, pay.usdSettlesCdf ? convertedCdf : "—", bal.balanceCdf, bal.balanceUsd, pay.method, fmtDate(pay.date), supplierStatus(bal), pay.notes || "—"]);
+    rows.push([pay.supplier.name, "—", "—", "—", pay.amountCdf, pay.amountUsd, pay.usdSettlesCdf ? convertedCdf : "—", 0, 0, bal.balanceCdf, bal.balanceUsd, pay.method, fmtDate(pay.date), supplierStatus(bal), pay.notes || "—"]);
   }
-  // Purchases were pushed before payments — stable sort keeps that sub-order within each supplier.
+  // Distinguished from a cash payment by its "Goods Settlement" Payment Method value and its own
+  // GS-#### reference in the Invoice Number slot (a settlement has no invoice of its own).
+  for (const s of settlements) {
+    suppliersIncluded.add(s.supplierId);
+    const bal = balanceBySupplier.get(s.supplierId) ?? zeroBal;
+    rows.push([
+      s.supplier.name, goodsSettlementNumber(s.seq), "—", "—", 0, 0, "—",
+      s.currency === "CDF" ? s.totalValue : 0, s.currency === "USD" ? s.totalValue : 0,
+      bal.balanceCdf, bal.balanceUsd, "Goods Settlement", fmtDate(s.date), supplierStatus(bal), s.notes || "—",
+    ]);
+  }
+  // Purchases were pushed before payments before settlements — stable sort keeps that sub-order within each supplier.
   rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
 
   const totalPaidUsd = payments.reduce((a, p) => a + p.amountUsd, 0);
   const totalPaidCdf = payments.reduce((a, p) => a + p.amountCdf, 0);
   const totalConvertedCdf = payments.reduce((a, p) => a + (p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0), 0);
+  const totalSettledCdf = settlements.reduce((a, s) => a + (s.currency === "CDF" ? s.totalValue : 0), 0);
+  const totalSettledUsd = settlements.reduce((a, s) => a + (s.currency === "USD" ? s.totalValue : 0), 0);
   let totalOutstandingUsd = 0, totalOutstandingCdf = 0;
   for (const id of suppliersIncluded) {
     const bal = balanceBySupplier.get(id);
@@ -954,8 +972,8 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     title: "Supplier Report",
     columns,
     rows,
-    totals: ["Total", "", "", "", totalPaidCdf, totalPaidUsd, totalConvertedCdf, totalOutstandingCdf, totalOutstandingUsd, "", "", "", ""],
-    numericCols: [4, 5, 6, 7, 8],
+    totals: ["Total", "", "", "", totalPaidCdf, totalPaidUsd, totalConvertedCdf, totalSettledCdf, totalSettledUsd, totalOutstandingCdf, totalOutstandingUsd, "", "", "", ""],
+    numericCols: [4, 5, 6, 7, 8, 9, 10],
   };
 }
 

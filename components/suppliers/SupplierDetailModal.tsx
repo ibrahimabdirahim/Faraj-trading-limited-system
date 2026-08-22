@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { getSupplierDetailAction } from "@/app/actions";
-import { fmt, fmtDate, paymentNumber } from "@/lib/format";
+import { fmt, fmtDate, paymentNumber, goodsSettlementNumber } from "@/lib/format";
 import type { SupplierDetail } from "@/lib/metrics";
 
 // A due date has passed and the supplier still carries any balance — payments aren't allocated
@@ -100,6 +100,30 @@ export default function SupplierDetailModal({ supplierId, onClose }: { supplierI
                           </span>
                         )}
                       </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <label className="field-label">Goods Settlement history</label>
+              {detail.goodsSettlements.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No goods settlements recorded yet.</div>
+              ) : (
+                <div className="review-block">
+                  {detail.goodsSettlements.map((s) => (
+                    <div key={s.id} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+                      <div className="review-line" style={{ padding: 0, border: "none" }}>
+                        <span className="rl">
+                          <b>{goodsSettlementNumber(s.seq)}</b> · {fmtDate(s.date)} · {s.branchName}
+                          {" "}<span className={`status ${s.status === "approved" ? "locked" : s.status === "rejected" || s.status === "cancelled" ? "blocked" : "pending"}`} style={{ marginLeft: 6 }}><i />{s.status.charAt(0).toUpperCase() + s.status.slice(1)}</span>
+                        </span>
+                        <span className="rv num">{s.currency === "USD" ? "$" : ""}{fmt(s.totalValue)}{s.currency === "CDF" ? " FC" : ""}</span>
+                      </div>
+                      {s.lines.length > 0 && (
+                        <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                          {s.lines.map((l) => `${l.productName} (qty ${fmt(l.quantity)}) — ${fmt(l.lineTotal)}`).join(", ")}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

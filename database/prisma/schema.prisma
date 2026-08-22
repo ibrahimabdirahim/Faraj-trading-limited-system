@@ -26,49 +26,53 @@ model User {
   targetOfLogs AuditLog[] @relation("AuditTarget")
 
   roleId                         String
-  roleRef                        Role                     @relation(fields: [roleId], references: [id])
-  allBranches                    Boolean                  @default(false)
+  roleRef                        Role                      @relation(fields: [roleId], references: [id])
+  allBranches                    Boolean                   @default(false)
   branches                       UserBranch[]
   permissions                    UserPermission[]
-  locked                         Boolean                  @default(false)
+  locked                         Boolean                   @default(false)
   lockedAt                       DateTime?
-  lockReason                     String                   @default("")
-  failedLoginAttempts            Int                      @default(0)
+  lockReason                     String                    @default("")
+  failedLoginAttempts            Int                       @default(0)
   lastLoginAt                    DateTime?
   loginAttempts                  LoginAttempt[]
-  reportsCreated                 DailyReport[]            @relation("ReportCreatedBy")
-  reportsApproved                DailyReport[]            @relation("ReportApprovedBy")
-  reportsDeleted                 DailyReport[]            @relation("ReportDeletedBy")
-  goodsReceiptsCreated           GoodsReceipt[]           @relation("GoodsReceiptCreatedBy")
-  goodsReceiptsApproved          GoodsReceipt[]           @relation("GoodsReceiptApprovedBy")
+  reportsCreated                 DailyReport[]             @relation("ReportCreatedBy")
+  reportsApproved                DailyReport[]             @relation("ReportApprovedBy")
+  reportsDeleted                 DailyReport[]             @relation("ReportDeletedBy")
+  goodsReceiptsCreated           GoodsReceipt[]            @relation("GoodsReceiptCreatedBy")
+  goodsReceiptsApproved          GoodsReceipt[]            @relation("GoodsReceiptApprovedBy")
   purchasesCreated               SupplierPurchase[]
   paymentsCreated                SupplierPayment[]
-  openingBalancesCreated         OpeningCashBalance[]     @relation("OpeningBalanceCreatedBy")
-  openingBalancesUpdated         OpeningCashBalance[]     @relation("OpeningBalanceUpdatedBy")
-  productsUpdated                Product[]                @relation("ProductUpdatedBy")
-  currencyConversionsCreated     CurrencyConversion[]     @relation("ConversionCreatedBy")
-  currencyConversionsUpdated     CurrencyConversion[]     @relation("ConversionUpdatedBy")
-  currencyConversionsDeleted     CurrencyConversion[]     @relation("ConversionDeletedBy")
-  currencyConversionsApproved    CurrencyConversion[]     @relation("ConversionApprovedBy")
-  generatedReports               GeneratedReport[]        @relation("GeneratedReportGeneratedBy")
-  generatedReportsDeleted        GeneratedReport[]        @relation("GeneratedReportDeletedBy")
-  distributionsCreated           Distribution[]           @relation("DistributionCreatedBy")
-  distributionsApproved          Distribution[]           @relation("DistributionApprovedBy")
-  distributionsCancelled         Distribution[]           @relation("DistributionCancelledBy")
-  distributionLinesConfirmed     DistributionLine[]       @relation("DistributionLineConfirmedBy")
+  openingBalancesCreated         OpeningCashBalance[]      @relation("OpeningBalanceCreatedBy")
+  openingBalancesUpdated         OpeningCashBalance[]      @relation("OpeningBalanceUpdatedBy")
+  productsUpdated                Product[]                 @relation("ProductUpdatedBy")
+  currencyConversionsCreated     CurrencyConversion[]      @relation("ConversionCreatedBy")
+  currencyConversionsUpdated     CurrencyConversion[]      @relation("ConversionUpdatedBy")
+  currencyConversionsDeleted     CurrencyConversion[]      @relation("ConversionDeletedBy")
+  currencyConversionsApproved    CurrencyConversion[]      @relation("ConversionApprovedBy")
+  generatedReports               GeneratedReport[]         @relation("GeneratedReportGeneratedBy")
+  generatedReportsDeleted        GeneratedReport[]         @relation("GeneratedReportDeletedBy")
+  distributionsCreated           Distribution[]            @relation("DistributionCreatedBy")
+  distributionsApproved          Distribution[]            @relation("DistributionApprovedBy")
+  distributionsCancelled         Distribution[]            @relation("DistributionCancelledBy")
+  distributionLinesConfirmed     DistributionLine[]        @relation("DistributionLineConfirmedBy")
   notifications                  Notification[]
-  expenseCategoriesCreated       ExpenseCategory[]        @relation("ExpenseCategoryCreatedBy")
-  expenseCategoriesUpdated       ExpenseCategory[]        @relation("ExpenseCategoryUpdatedBy")
-  companyExpensesCreated         CompanyExpense[]         @relation("CompanyExpenseCreatedBy")
-  companyExpensesApproved        CompanyExpense[]         @relation("CompanyExpenseApprovedBy")
-  companyExpensesRejected        CompanyExpense[]         @relation("CompanyExpenseRejectedBy")
-  companyExpensesCancelled       CompanyExpense[]         @relation("CompanyExpenseCancelledBy")
-  monthlyProfitsCreated          MonthlyBranchProfit[]    @relation("MonthlyProfitCreatedBy")
-  monthlyProfitsUpdated          MonthlyBranchProfit[]    @relation("MonthlyProfitUpdatedBy")
-  branchOpeningBalancesCreated   BranchOpeningBalance[]   @relation("BranchOpeningBalanceCreatedBy")
-  branchOpeningBalancesUpdated   BranchOpeningBalance[]   @relation("BranchOpeningBalanceUpdatedBy")
-  supplierOpeningBalancesCreated SupplierOpeningBalance[] @relation("SupplierOpeningBalanceCreatedBy")
-  supplierOpeningBalancesUpdated SupplierOpeningBalance[] @relation("SupplierOpeningBalanceUpdatedBy")
+  expenseCategoriesCreated       ExpenseCategory[]         @relation("ExpenseCategoryCreatedBy")
+  expenseCategoriesUpdated       ExpenseCategory[]         @relation("ExpenseCategoryUpdatedBy")
+  companyExpensesCreated         CompanyExpense[]          @relation("CompanyExpenseCreatedBy")
+  companyExpensesApproved        CompanyExpense[]          @relation("CompanyExpenseApprovedBy")
+  companyExpensesRejected        CompanyExpense[]          @relation("CompanyExpenseRejectedBy")
+  companyExpensesCancelled       CompanyExpense[]          @relation("CompanyExpenseCancelledBy")
+  monthlyProfitsCreated          MonthlyBranchProfit[]     @relation("MonthlyProfitCreatedBy")
+  monthlyProfitsUpdated          MonthlyBranchProfit[]     @relation("MonthlyProfitUpdatedBy")
+  branchOpeningBalancesCreated   BranchOpeningBalance[]    @relation("BranchOpeningBalanceCreatedBy")
+  branchOpeningBalancesUpdated   BranchOpeningBalance[]    @relation("BranchOpeningBalanceUpdatedBy")
+  supplierOpeningBalancesCreated SupplierOpeningBalance[]  @relation("SupplierOpeningBalanceCreatedBy")
+  supplierOpeningBalancesUpdated SupplierOpeningBalance[]  @relation("SupplierOpeningBalanceUpdatedBy")
+  goodsSettlementsCreated        SupplierGoodsSettlement[] @relation("GoodsSettlementCreatedBy")
+  goodsSettlementsApproved       SupplierGoodsSettlement[] @relation("GoodsSettlementApprovedBy")
+  goodsSettlementsRejected       SupplierGoodsSettlement[] @relation("GoodsSettlementRejectedBy")
+  goodsSettlementsCancelled      SupplierGoodsSettlement[] @relation("GoodsSettlementCancelledBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -159,11 +163,12 @@ model Branch {
   movements         StockMovement[]
   goodsReceipts     GoodsReceipt[]
   supplierPayments  SupplierPayment[]
-  distributionsFrom Distribution[]        @relation("DistributionFromWarehouse")
-  distributionLines DistributionLine[]    @relation("DistributionLineToBranch")
+  distributionsFrom Distribution[]            @relation("DistributionFromWarehouse")
+  distributionLines DistributionLine[]        @relation("DistributionLineToBranch")
   companyExpenses   CompanyExpense[]
   monthlyProfits    MonthlyBranchProfit[]
   openingBalance    BranchOpeningBalance?
+  goodsSettlements  SupplierGoodsSettlement[]
 }
 
 model Category {
@@ -187,11 +192,12 @@ model Product {
   updatedById String?
   updatedBy   User?     @relation("ProductUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
 
-  prices            BranchPrice[]
-  receipts          StockReceipt[]
-  movements         StockMovement[]
-  distributionLines DistributionLine[]
-  purchaseLines     SupplierPurchaseLine[]
+  prices               BranchPrice[]
+  receipts             StockReceipt[]
+  movements            StockMovement[]
+  distributionLines    DistributionLine[]
+  purchaseLines        SupplierPurchaseLine[]
+  goodsSettlementLines SupplierGoodsSettlementLine[]
 }
 
 // Each branch sets its own selling price per product
@@ -331,15 +337,25 @@ model StockMovement {
   goodsReceiptId String?
   goodsReceipt   GoodsReceipt? @relation(fields: [goodsReceiptId], references: [id], onDelete: SetNull)
 
+  // Set only for "supplier-settlement" movements created when a Goods Settlement is approved —
+  // same immutable-going-forward convention as goodsReceiptId above. NOT what makes a settlement
+  // count toward stock (that's the `type` value itself, summed alongside "adjustment" in
+  // getBranchStockRowsForBranches) — this FK exists purely so a settlement's exact movement rows
+  // can be found/traced later (e.g. "which movements did GS-1004 create").
+  supplierGoodsSettlementId String?
+  supplierGoodsSettlement   SupplierGoodsSettlement? @relation(fields: [supplierGoodsSettlementId], references: [id], onDelete: SetNull)
+
   @@index([branchId])
   @@index([productId])
   @@index([date])
   @@index([goodsReceiptId])
+  @@index([supplierGoodsSettlementId])
 }
 
 // ---- Suppliers ----
 // Outstanding balance is never stored — always computed live as
-// sum(purchases.totalAmount) - sum(payments.amount), per currency (see lib/metrics.ts).
+// opening + sum(purchases.totalAmount) - sum(payments.amount) - sum(goodsSettlements.totalValue),
+// per currency (see lib/metrics.ts's foldOpeningBalance).
 model Supplier {
   id            String   @id @default(cuid())
   name          String
@@ -350,10 +366,11 @@ model Supplier {
   notes         String   @default("")
   createdAt     DateTime @default(now())
 
-  purchases      SupplierPurchase[]
-  payments       SupplierPayment[]
-  goodsReceipts  GoodsReceipt[]
-  openingBalance SupplierOpeningBalance?
+  purchases        SupplierPurchase[]
+  payments         SupplierPayment[]
+  goodsReceipts    GoodsReceipt[]
+  openingBalance   SupplierOpeningBalance?
+  goodsSettlements SupplierGoodsSettlement[]
 }
 
 // A supplier's balance carried forward as of a given date — not a fake purchase/payment. See
@@ -374,6 +391,68 @@ model SupplierOpeningBalance {
   updatedBy     User?    @relation("SupplierOpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+}
+
+// A supplier takes physical goods instead of being paid cash — reduces the supplier's
+// outstanding balance (see lib/metrics.ts's foldOpeningBalance) AND deducts the goods from the
+// selected branch's inventory, but ONLY once approved (draft/submitted/approved/rejected/
+// cancelled, same lifecycle as CompanyExpense). Never a fake SupplierPurchase/SupplierPayment —
+// this is its own dedicated ledger entry. One currency per settlement (like SupplierPurchase),
+// never blended CDF/USD. Display reference: goodsSettlementNumber(seq) in lib/format.ts.
+model SupplierGoodsSettlement {
+  id         String   @id @default(cuid())
+  seq        Int      @default(autoincrement())
+  supplierId String
+  supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  branchId   String
+  branch     Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  date       DateTime
+  currency   String   @default("CDF") // CDF | USD
+  totalValue Float
+  notes      String   @default("")
+
+  status             String    @default("draft") // draft | submitted | approved | rejected | cancelled
+  createdById        String?
+  createdBy          User?     @relation("GoodsSettlementCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt          DateTime  @default(now())
+  submittedAt        DateTime?
+  approvedById       String?
+  approvedBy         User?     @relation("GoodsSettlementApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedAt         DateTime?
+  rejectedById       String?
+  rejectedBy         User?     @relation("GoodsSettlementRejectedBy", fields: [rejectedById], references: [id], onDelete: SetNull)
+  rejectedAt         DateTime?
+  rejectionReason    String    @default("")
+  cancelledById      String?
+  cancelledBy        User?     @relation("GoodsSettlementCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancelledAt        DateTime?
+  cancellationReason String    @default("")
+
+  lines     SupplierGoodsSettlementLine[]
+  movements StockMovement[]
+
+  @@index([supplierId])
+  @@index([branchId])
+  @@index([status])
+  @@index([date])
+}
+
+// Per-product breakdown of a settlement — descriptive AND authoritative: unlike
+// SupplierPurchaseLine (a "purely descriptive breakdown" of a separately-entered totalAmount),
+// a settlement's quantity per line is exactly what gets deducted from inventory on approval, so
+// these lines are the source of truth for the deduction, not just a display aid.
+model SupplierGoodsSettlementLine {
+  id           String                  @id @default(cuid())
+  settlementId String
+  settlement   SupplierGoodsSettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+  productId    String
+  product      Product                 @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantity     Float
+  unitValue    Float
+  lineTotal    Float
+
+  @@index([settlementId])
+  @@index([productId])
 }
 
 // A batch of goods physically received from a supplier into a branch — line items are

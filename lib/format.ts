@@ -76,6 +76,12 @@ export function companyExpenseNumber(seq: number): string {
   return `EXP-${1000 + seq}`;
 }
 
+// Human-facing Supplier Goods Settlement reference ("GS-1004") — same convention as
+// distributionNumber/companyExpenseNumber, built from SupplierGoodsSettlement.seq.
+export function goodsSettlementNumber(seq: number): string {
+  return `GS-${1000 + seq}`;
+}
+
 // A report's totals row label ("Total", "Total (approved)", ...) reads stronger in all-caps —
 // applied at render time only, in every one of the 4 report surfaces (in-app preview, print,
 // PDF, Excel) that draw a totals row, so they all agree; the underlying ReportTable.totals

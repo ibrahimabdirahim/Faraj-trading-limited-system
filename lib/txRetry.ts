@@ -37,7 +37,33 @@ export const LOCK = {
   // unlike Available Cash (one shared company-wide pool), two suppliers' balances never
   // interact, so payments to different suppliers approved at the same instant never block
   // each other.
+  BRANCH_STOCK: 4, // objId = hashtext(branchId) — per-branch, not global. Guards
+  // approveSupplierGoodsSettlement's read-check-write against that ONE branch's available
+  // inventory (a settlement can touch several products in one branch at once; locking the whole
+  // branch, not each product, keeps the acquisition order trivial with SUPPLIER_BALANCE below).
 } as const;
+
+// Acquires multiple advisory locks in the CALLER'S given order, inside one transaction — for a
+// flow that must guard two independent aggregates at once (e.g. approveSupplierGoodsSettlement
+// needs both SUPPLIER_BALANCE and BRANCH_STOCK). Every caller that needs more than one lock MUST
+// always request them in the same relative order across the whole codebase, or two such callers
+// could deadlock each acquiring the other's lock first — there is currently exactly one such
+// caller, so this is a non-issue today, but keep it that way if a second one is ever added.
+export async function withAdvisoryLocks<T>(
+  locks: [classId: number, objKey: string | number][],
+  fn: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    for (const [classId, objKey] of locks) {
+      if (typeof objKey === "number") {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${classId}::int, ${objKey}::int)`;
+      } else {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${classId}::int, hashtext(${objKey}))`;
+      }
+    }
+    return fn(tx);
+  });
+}
 
 export async function withAdvisoryLock<T>(
   classId: number,

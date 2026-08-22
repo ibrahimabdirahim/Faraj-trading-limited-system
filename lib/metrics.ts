@@ -620,28 +620,34 @@ function settleSupplierPayments(rows: { amountCdf: number; amountUsd: number; us
 
 export type SupplierOpeningBalanceRow = { amountCdf: number; amountUsd: number; effectiveDate: Date | null; notes: string };
 
-// THE canonical "opening + purchases − payments = outstanding" composition — mirrors
-// getBranchTotalPosition's own opening+delta pattern. Every supplier-balance function below
-// (getSuppliersWithBalances, getSupplierBalanceOnly, getSupplierPaymentSummary,
+// THE canonical "opening + purchases − payments − goods settlements = outstanding" composition —
+// mirrors getBranchTotalPosition's own opening+delta pattern. Every supplier-balance function
+// below (getSuppliersWithBalances, getSupplierBalanceOnly, getSupplierPaymentSummary,
 // getSupplierDetail) calls this instead of re-deriving the formula, so they can never disagree.
-// Purchases/payments dated BEFORE the opening balance's effectiveDate are excluded — they're
-// assumed already included in that opening figure (same convention as BranchOpeningBalance; a
-// supplier with no opening balance row has no such cutoff, so its full history counts exactly as
-// it always has — existing suppliers' balances are unaffected by this feature).
+// Purchases/payments/settlements dated BEFORE the opening balance's effectiveDate are excluded —
+// they're assumed already included in that opening figure (same convention as
+// BranchOpeningBalance; a supplier with no opening balance row has no such cutoff, so its full
+// history counts exactly as it always has — existing suppliers' balances are unaffected).
+// `settlements` must already be filtered to approved-only by the caller, same convention as
+// `payments` (only approved rows reduce the balance; draft/submitted/rejected/cancelled don't).
 function foldOpeningBalance(
   purchases: { totalAmount: number; currency: string; date: Date }[],
   payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; exchangeRate: number | null; date: Date }[],
+  settlements: { totalValue: number; currency: string; date: Date }[],
   opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
-): { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; purchasedCdf: number; purchasedUsd: number } {
+): { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; purchasedCdf: number; purchasedUsd: number; settledCdf: number; settledUsd: number } {
   const relevantPurchases = opening ? purchases.filter((p) => p.date >= opening.effectiveDate) : purchases;
   const relevantPayments = opening ? payments.filter((p) => p.date >= opening.effectiveDate) : payments;
+  const relevantSettlements = opening ? settlements.filter((s) => s.date >= opening.effectiveDate) : settlements;
   const purchased = sumByCurrency(relevantPurchases);
   const paid = settleSupplierPayments(relevantPayments);
+  const settled = sumByCurrency(relevantSettlements.map((s) => ({ totalAmount: s.totalValue, currency: s.currency })));
   return {
-    balanceCdf: (opening?.amountCdf ?? 0) + purchased.cdf - paid.cdf,
-    balanceUsd: (opening?.amountUsd ?? 0) + purchased.usd - paid.usd,
+    balanceCdf: (opening?.amountCdf ?? 0) + purchased.cdf - paid.cdf - settled.cdf,
+    balanceUsd: (opening?.amountUsd ?? 0) + purchased.usd - paid.usd - settled.usd,
     paidCdf: paid.cdf, paidUsd: paid.usd,
     purchasedCdf: purchased.cdf, purchasedUsd: purchased.usd,
+    settledCdf: settled.cdf, settledUsd: settled.usd,
   };
 }
 
@@ -650,24 +656,31 @@ export type SupplierBalance = {
   balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; lastPurchaseAt: Date | null;
   openingCdf: number; openingUsd: number; openingEffectiveDate: Date | null; openingNote: string;
   // True lifetime purchase totals (never includes the opening balance) — needed by reports that
-  // show Opening + Purchases − Payments = Outstanding as 4 distinct figures. Do not reverse-derive
-  // "purchases" as balance + paid once an opening balance exists — that would silently fold the
-  // opening amount back into "purchases", which it isn't.
+  // show Opening + Purchases − Payments − Goods Settlements = Outstanding as 5 distinct figures.
+  // Do not reverse-derive "purchases" as balance + paid once an opening balance exists — that
+  // would silently fold the opening amount back into "purchases", which it isn't.
   purchasedCdf: number; purchasedUsd: number;
+  // Goods physically taken by the supplier instead of being paid cash — reduces the balance the
+  // same as a cash payment does, but is its own figure, never merged into paidCdf/paidUsd (a
+  // report that shows Cash Payments alone must not silently include goods settlements in it).
+  settledCdf: number; settledUsd: number;
 };
 
 export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
   const suppliers = await prisma.supplier.findMany({
     orderBy: { name: "asc" },
-    include: { purchases: true, payments: true, openingBalance: true },
+    include: { purchases: true, payments: true, goodsSettlements: true, openingBalance: true },
   });
   return suppliers.map((s) => {
-    // Only approved payments reduce the balance — a pending payment doesn't count until approved.
-    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd } = foldOpeningBalance(s.purchases, s.payments.filter((p) => p.status === "approved"), s.openingBalance);
+    // Only approved payments/settlements reduce the balance — draft/submitted/rejected/cancelled
+    // rows don't count until approved.
+    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd } = foldOpeningBalance(
+      s.purchases, s.payments.filter((p) => p.status === "approved"), s.goodsSettlements.filter((g) => g.status === "approved"), s.openingBalance,
+    );
     const lastPurchase = s.purchases.reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null);
     return {
       id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
-      balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd,
+      balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd,
       lastPurchaseAt: lastPurchase,
       openingCdf: s.openingBalance?.amountCdf ?? 0, openingUsd: s.openingBalance?.amountUsd ?? 0,
       openingEffectiveDate: s.openingBalance?.effectiveDate ?? null, openingNote: s.openingBalance?.notes ?? "",
@@ -682,12 +695,13 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
 // authoritative check, re-read inside its advisory lock via the `client` param — see
 // LOCK.SUPPLIER_BALANCE in lib/txRetry.ts) and for that same function's audit before/after.
 export async function getSupplierBalanceOnly(supplierId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
-  const [purchases, payments, opening] = await Promise.all([
+  const [purchases, payments, settlements, opening] = await Promise.all([
     client.supplierPurchase.findMany({ where: { supplierId }, select: { totalAmount: true, currency: true, date: true } }),
     client.supplierPayment.findMany({ where: { supplierId, status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, exchangeRate: true, date: true } }),
+    client.supplierGoodsSettlement.findMany({ where: { supplierId, status: "approved" }, select: { totalValue: true, currency: true, date: true } }),
     client.supplierOpeningBalance.findUnique({ where: { supplierId } }),
   ]);
-  const { balanceCdf, balanceUsd } = foldOpeningBalance(purchases, payments, opening);
+  const { balanceCdf, balanceUsd } = foldOpeningBalance(purchases, payments, settlements, opening);
   return { balanceCdf, balanceUsd };
 }
 
@@ -696,13 +710,15 @@ export async function getSupplierBalanceOnly(supplierId: string, client: PrismaO
 // about which bucket a given supplier falls into (clicking a widget row opens that exact
 // supplier; the filter lets a user browse a whole bucket the same way).
 // "Paid" = no outstanding balance in either currency. "Unpaid" = has a balance and has never
-// paid anything (ever, all-time — paidCdf/paidUsd are running totals). "Partial" = everything
-// else (has an outstanding balance but has paid something toward it in the past).
+// paid or settled anything (ever, all-time — paidCdf/paidUsd/settledCdf/settledUsd are running
+// totals). "Partial" = everything else (has an outstanding balance but has paid or settled
+// something toward it in the past) — a goods settlement counts exactly like a cash payment here,
+// since both reduce the same balance.
 export type SupplierPaymentStatus = "paid" | "partial" | "unpaid";
 
-export function supplierPaymentStatus(s: Pick<SupplierBalance, "balanceCdf" | "balanceUsd" | "paidCdf" | "paidUsd">): SupplierPaymentStatus {
+export function supplierPaymentStatus(s: Pick<SupplierBalance, "balanceCdf" | "balanceUsd" | "paidCdf" | "paidUsd"> & Partial<Pick<SupplierBalance, "settledCdf" | "settledUsd">>): SupplierPaymentStatus {
   if (s.balanceCdf <= 0 && s.balanceUsd <= 0) return "paid";
-  if (s.paidCdf <= 0 && s.paidUsd <= 0) return "unpaid";
+  if (s.paidCdf <= 0 && s.paidUsd <= 0 && (s.settledCdf ?? 0) <= 0 && (s.settledUsd ?? 0) <= 0) return "unpaid";
   return "partial";
 }
 
@@ -755,17 +771,18 @@ function averagePaymentDays(purchaseDates: Date[], paymentDates: Date[]): number
 // per-purchase/per-payment dates for purchaseCount/lastPaymentAt/avgPaymentDays, not just the
 // aggregated balance that function returns.
 export async function getSupplierPaymentSummary(): Promise<SupplierPaymentSummary> {
-  const suppliers = await prisma.supplier.findMany({ include: { purchases: true, payments: true, openingBalance: true } });
+  const suppliers = await prisma.supplier.findMany({ include: { purchases: true, payments: true, goodsSettlements: true, openingBalance: true } });
 
   const rows: SupplierPaymentSummaryRow[] = suppliers.map((s) => {
     const approvedPayments = s.payments.filter((p) => p.status === "approved");
-    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd } = foldOpeningBalance(s.purchases, approvedPayments, s.openingBalance);
+    const approvedSettlements = s.goodsSettlements.filter((g) => g.status === "approved");
+    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd } = foldOpeningBalance(s.purchases, approvedPayments, approvedSettlements, s.openingBalance);
     return {
       id: s.id, name: s.name,
       totalPurchaseCdf: purchasedCdf, totalPurchaseUsd: purchasedUsd,
       totalPaidCdf: paidCdf, totalPaidUsd: paidUsd,
       balanceCdf, balanceUsd,
-      status: supplierPaymentStatus({ balanceCdf, balanceUsd, paidCdf, paidUsd }),
+      status: supplierPaymentStatus({ balanceCdf, balanceUsd, paidCdf, paidUsd, settledCdf, settledUsd }),
       purchaseCount: s.purchases.length,
       lastPurchaseAt: s.purchases.reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null),
       lastPaymentAt: approvedPayments.reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null),
@@ -820,6 +837,10 @@ export type SupplierDetail = {
     lines: { productName: string; quantity: number; unitCost: number; lineTotal: number }[];
   }[];
   payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; usdSettlesCdf: boolean; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
+  goodsSettlements: {
+    id: string; seq: number; date: Date; branchName: string; currency: string; totalValue: number; notes: string; status: string;
+    lines: { productName: string; quantity: number; unitValue: number; lineTotal: number }[];
+  }[];
   goodsReceipts: {
     id: string; date: Date; branchName: string; note: string; status: string; hasAttachment: boolean;
     linkedPurchaseIds: string[];
@@ -833,13 +854,16 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
     include: {
       purchases: { orderBy: { date: "desc" }, include: { goodsReceipt: { include: { branch: true } }, lines: { include: { product: true } } } },
       payments: { orderBy: { date: "desc" }, include: { branch: true, createdBy: true } },
+      goodsSettlements: { orderBy: { date: "desc" }, include: { branch: true, lines: { include: { product: true } } } },
       goodsReceipts: { orderBy: { date: "desc" }, include: { branch: true, receipts: { include: { product: true } }, purchases: true } },
       openingBalance: true,
     },
   });
   if (!s) return null;
-  // Only approved payments reduce the balance — pending ones still show in history below.
-  const { balanceCdf, balanceUsd } = foldOpeningBalance(s.purchases, s.payments.filter((p) => p.status === "approved"), s.openingBalance);
+  // Only approved payments/settlements reduce the balance — pending ones still show in history below.
+  const { balanceCdf, balanceUsd } = foldOpeningBalance(
+    s.purchases, s.payments.filter((p) => p.status === "approved"), s.goodsSettlements.filter((g) => g.status === "approved"), s.openingBalance,
+  );
   return {
     id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
     balanceCdf, balanceUsd,
@@ -852,6 +876,10 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
       lines: p.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
     })),
     payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
+    goodsSettlements: s.goodsSettlements.map((g) => ({
+      id: g.id, seq: g.seq, date: g.date, branchName: g.branch.name, currency: g.currency, totalValue: g.totalValue, notes: g.notes, status: g.status,
+      lines: g.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitValue: l.unitValue, lineTotal: l.lineTotal })),
+    })),
     goodsReceipts: s.goodsReceipts.map((g) => ({
       id: g.id, date: g.date, branchName: g.branch.name, note: g.note, status: g.status, hasAttachment: !!g.attachment,
       linkedPurchaseIds: g.purchases.map((p) => p.id),
