@@ -10,21 +10,22 @@ import SupplierSelect from "./SupplierSelect";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
-type Product = { id: string; name: string; unit: string };
 type GoodsReceiptOption = { id: string; supplierId: string; date: string; branchName: string };
-type PurchaseLine = { productId: string; quantity: string; unitCost: string };
+// productName is free text, typed directly — never validated against the Products table, never
+// creates a Product record (same standard as every other product-entry field in the app).
+type PurchaseLine = { productName: string; quantity: string; unitCost: string };
 type Purchase = {
   id: string; supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
   dueDate: string | null; attachment: string | null; goodsReceiptId: string | null;
-  lines: { productId: string; quantity: number; unitCost: number }[];
+  lines: { productName: string; quantity: number; unitCost: number }[];
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const EMPTY_LINE: PurchaseLine = { productId: "", quantity: "", unitCost: "" };
+const EMPTY_LINE: PurchaseLine = { productName: "", quantity: "", unitCost: "" };
 
-export default function RecordPurchaseForm({ suppliers, products, goodsReceipts, purchase }: {
-  suppliers: Supplier[]; products: Product[]; goodsReceipts: GoodsReceiptOption[]; purchase?: Purchase;
+export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase }: {
+  suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; purchase?: Purchase;
 }) {
   const router = useRouter();
   const editing = !!purchase;
@@ -41,15 +42,29 @@ export default function RecordPurchaseForm({ suppliers, products, goodsReceipts,
   const [attachment, setAttachment] = useState(purchase?.attachment ?? "");
   const [goodsReceiptId, setGoodsReceiptId] = useState(purchase?.goodsReceiptId ?? "");
   const [lines, setLines] = useState<PurchaseLine[]>(
-    purchase?.lines.length ? purchase.lines.map((l) => ({ productId: l.productId, quantity: String(l.quantity), unitCost: String(l.unitCost) })) : []
+    purchase?.lines.length ? purchase.lines.map((l) => ({ productName: l.productName, quantity: String(l.quantity), unitCost: String(l.unitCost) })) : []
   );
 
   const matchingReceipts = useMemo(() => goodsReceipts.filter((g) => g.supplierId === supplierId), [goodsReceipts, supplierId]);
 
   function updateLines(next: PurchaseLine[]) {
     setLines(next);
+    setError(null);
     const total = next.reduce((a, l) => a + parseNum(l.quantity) * parseNum(l.unitCost), 0);
     if (total > 0) setAmount(String(total));
+  }
+
+  // A row counts as "started" the moment any field has content — a fully blank trailing row is
+  // never an error. No product lookup here at all — productName is free text.
+  function validateLines(): string | null {
+    for (const l of lines) {
+      const hasName = l.productName.trim().length > 0;
+      const hasQtyText = l.quantity.trim().length > 0;
+      if (!hasName && !hasQtyText) continue;
+      if (!hasName) return "Enter a product or description for every line item.";
+      if (!hasQtyText || parseNum(l.quantity) <= 0) return "Quantity must be greater than 0 for every line item.";
+    }
+    return null;
   }
 
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -70,12 +85,14 @@ export default function RecordPurchaseForm({ suppliers, products, goodsReceipts,
     setError(null);
     const totalAmount = parseNum(amount);
     if (!supplierId || !totalAmount) { setError("Supplier and amount are required."); return; }
+    const lineError = validateLines();
+    if (lineError) { setError(lineError); return; }
     setSaving(true);
     try {
       const input = {
         supplierId, date, invoiceNumber, totalAmount, currency, notes,
         dueDate: dueDate || undefined, attachment: attachment || undefined, goodsReceiptId: goodsReceiptId || undefined,
-        lines: lines.filter((l) => l.productId && parseNum(l.quantity) > 0).map((l) => ({ productId: l.productId, quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost) })),
+        lines: lines.filter((l) => l.productName.trim() && parseNum(l.quantity) > 0).map((l) => ({ productName: l.productName.trim(), quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost) })),
       };
       const res = editing ? await updateSupplierPurchase({ id: purchase.id, ...input }) : await createSupplierPurchase(input);
       if (res.ok) {
@@ -129,29 +146,29 @@ export default function RecordPurchaseForm({ suppliers, products, goodsReceipts,
               )}
 
               <label className="field-label">Line items (optional)</label>
-              {products.length === 0 ? (
-                <div className="notice" style={{ marginBottom: 12 }}><Icon name="info" className="ico" size={18} /><div>No products in the catalogue yet — the amount below can still be entered as a lump sum.</div></div>
-              ) : (
-                <div style={{ marginTop: 4 }}>
+              <div style={{ marginTop: 4 }}>
+                {lines.length > 0 && (
+                  <div className="pl-line-row pl-line-head">
+                    <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>UNIT COST</div><div />
+                  </div>
+                )}
+                <div className="pl-line-rows-scroll">
                   {lines.map((l, i) => (
-                    <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 90px 100px 30px", gap: 8, marginBottom: 8, alignItems: "center" }}>
-                      <select className="field" value={l.productId} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, productId: e.target.value } : x))}>
-                        <option value="">Select product…</option>
-                        {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                      </select>
+                    <div key={i} className="pl-line-row">
+                      <input className="field" placeholder="e.g. Bunga, Cement, Diesel…" value={l.productName} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, productName: e.target.value } : x))} />
                       <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
                       <input className="field num" placeholder="Unit cost" value={l.unitCost} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, unitCost: e.target.value } : x))} />
                       <button className="rm-line" onClick={() => updateLines(lines.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
                     </div>
                   ))}
-                  <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add line item</button>
-                  {lines.some((l) => l.productId && parseNum(l.quantity) > 0) && (
-                    <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "6px 0 0" }}>
-                      Line items total: {fmt(lines.reduce((a, l) => a + parseNum(l.quantity) * parseNum(l.unitCost), 0))} — auto-filled into Amount below, still editable.
-                    </div>
-                  )}
                 </div>
-              )}
+                <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add line item</button>
+                {lines.some((l) => l.productName.trim() && parseNum(l.quantity) > 0) && (
+                  <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "6px 0 0" }}>
+                    Line items total: {fmt(lines.reduce((a, l) => a + parseNum(l.quantity) * parseNum(l.unitCost), 0))} — auto-filled into Amount below, still editable.
+                  </div>
+                )}
+              </div>
 
               <div className="field-row" style={{ marginTop: 14 }}>
                 <div className="fg"><div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>AMOUNT</div>

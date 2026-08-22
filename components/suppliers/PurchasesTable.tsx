@@ -16,14 +16,13 @@ import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
 import RecordPurchaseForm from "./RecordPurchaseForm";
 
 type Supplier = { id: string; name: string };
-type Product = { id: string; name: string; unit: string };
 type GoodsReceiptOption = { id: string; supplierId: string; date: string; branchName: string };
 
 export type PurchaseRow = {
   id: string; supplierId: string; supplierName: string; date: Date; invoiceNumber: string;
   totalAmount: number; currency: string; notes: string; createdByName: string;
   dueDate: Date | null; attachment: string | null; goodsReceiptId: string | null;
-  lines: { productId: string; quantity: number; unitCost: number }[];
+  lines: { productName: string; quantity: number; unitCost: number }[];
   supplierHasBalance: boolean;
 };
 
@@ -35,8 +34,8 @@ function isOverdue(row: PurchaseRow): boolean {
   return !!row.dueDate && row.dueDate.getTime() < Date.now() && row.supplierHasBalance;
 }
 
-function RowActions({ row, suppliers, products, goodsReceipts, canEdit, canDelete }: {
-  row: PurchaseRow; suppliers: Supplier[]; products: Product[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean;
+function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete }: {
+  row: PurchaseRow; suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -45,7 +44,7 @@ function RowActions({ row, suppliers, products, goodsReceipts, canEdit, canDelet
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {canEdit && (
         <RecordPurchaseForm
-          suppliers={suppliers} products={products} goodsReceipts={goodsReceipts}
+          suppliers={suppliers} goodsReceipts={goodsReceipts}
           purchase={{
             id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), invoiceNumber: row.invoiceNumber,
             totalAmount: row.totalAmount, currency: row.currency, notes: row.notes,
@@ -68,8 +67,8 @@ function RowActions({ row, suppliers, products, goodsReceipts, canEdit, canDelet
   );
 }
 
-export default function PurchasesTable({ rows: initialRows, suppliers, products, goodsReceipts, canEdit, canDelete, canExport }: {
-  rows: PurchaseRow[]; suppliers: Supplier[]; products: Product[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+export default function PurchasesTable({ rows: initialRows, suppliers, goodsReceipts, canEdit, canDelete, canExport }: {
+  rows: PurchaseRow[]; suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
 }) {
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<PurchaseRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getSupplierPurchasesPage,
@@ -123,7 +122,7 @@ export default function PurchasesTable({ rows: initialRows, suppliers, products,
                   <td className="num">{fmt(r.totalAmount)}</td>
                   <td className="t-sub">{r.currency}</td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} suppliers={suppliers} products={products} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} /></td>
+                  <td><RowActions row={r} suppliers={suppliers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} /></td>
                 </tr>
               ))}
             </tbody>

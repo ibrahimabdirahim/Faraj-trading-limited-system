@@ -974,7 +974,11 @@ export async function unapproveGoodsReceipt(id: string) {
   return { ok: true };
 }
 
-export type SupplierPurchaseLineInput = { productId: string; quantity: number; unitCost: number };
+// productName is free text, typed directly and never validated against the Products table —
+// productId is optional and unused by this feature's own UI. quantity × unitCost still computes
+// lineTotal as a convenience that auto-fills the purchase's total (unchanged, pre-existing
+// behavior — unrelated to whether the product is a registered catalogue entry).
+export type SupplierPurchaseLineInput = { productId?: string; productName: string; quantity: number; unitCost: number };
 export type SupplierPurchaseInput = {
   supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
   dueDate?: string; attachment?: string; goodsReceiptId?: string; lines?: SupplierPurchaseLineInput[];
@@ -1004,14 +1008,14 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
     if (!gr) return { ok: false, error: "Linked goods receipt not found." };
     if (gr.supplierId !== input.supplierId) return { ok: false, error: "That goods receipt belongs to a different supplier." };
   }
-  const lines = (input.lines ?? []).filter((l) => l.productId && l.quantity > 0);
+  const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
   const p = await prisma.supplierPurchase.create({
     data: {
       supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "",
       totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "", createdById: user.id,
       dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
       attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
-      lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.quantity * l.unitCost })) },
+      lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.quantity * l.unitCost })) },
     },
   });
   await audit(user.id, "create", "SupplierPurchase", `${supplier.name} · ${input.invoiceNumber || "no invoice #"}${purchaseAuditExtras(input, lines.length)}`);
@@ -1034,7 +1038,7 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
     if (!gr) return { ok: false, error: "Linked goods receipt not found." };
     if (gr.supplierId !== input.supplierId) return { ok: false, error: "That goods receipt belongs to a different supplier." };
   }
-  const lines = (input.lines ?? []).filter((l) => l.productId && l.quantity > 0);
+  const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
   const p = await prisma.$transaction(async (tx) => {
     await tx.supplierPurchaseLine.deleteMany({ where: { purchaseId: input.id } });
     return tx.supplierPurchase.update({
@@ -1043,7 +1047,7 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
         supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "", totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "",
         dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
         attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
-        lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.quantity * l.unitCost })) },
+        lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.quantity * l.unitCost })) },
       },
       include: { supplier: true },
     });
@@ -1288,15 +1292,17 @@ export async function unapproveSupplierPayment(id: string) {
 // agreed with the supplier, not a catalogue price calculation). `quantity` is optional and
 // purely informational/record-keeping: it is never checked against branch stock, never deducts
 // inventory on approval, and never feeds the value calculation — this feature is a pure
-// financial record, not an inventory system.
-export type SupplierGoodsSettlementLineInput = { productId: string; quantity?: number; value: number };
+// financial record, not an inventory system. `productName` is free text, typed directly and
+// never validated against the Products table — productId is optional and unused by this
+// feature's own UI (no picker, no lookup, no "product not found" error).
+export type SupplierGoodsSettlementLineInput = { productId?: string; productName: string; quantity?: number; value: number };
 export type SupplierGoodsSettlementInput = {
   supplierId: string; branchId: string; date: string; currency: string; notes: string;
   lines: SupplierGoodsSettlementLineInput[];
 };
 
 function settlementLineData(l: SupplierGoodsSettlementLineInput) {
-  return { productId: l.productId, quantity: l.quantity ?? null, lineTotal: l.value };
+  return { productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity ?? null, lineTotal: l.value };
 }
 
 // Pure shape/field validation only — no balance/inventory sufficiency checks here (those are
@@ -1306,7 +1312,7 @@ async function validateGoodsSettlementInput(input: SupplierGoodsSettlementInput)
   if (!input.branchId) return { error: "Branch is required." };
   if (!input.date) return { error: "Date is required." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
-  const lines = (input.lines ?? []).filter((l) => l.productId);
+  const lines = (input.lines ?? []).filter((l) => l.productName?.trim());
   if (lines.length === 0) return { error: "Add at least one product with a settlement value." };
   for (const l of lines) {
     if (!Number.isFinite(l.value) || l.value <= 0) return { error: "Each product's settlement value must be greater than zero." };
@@ -1318,12 +1324,6 @@ async function validateGoodsSettlementInput(input: SupplierGoodsSettlementInput)
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { error: "Branch not found." };
   if (branch.type !== "branch") return { error: "Goods settlements can only be recorded against a regular branch, not a warehouse." };
-  // Every product must already exist in the catalogue — this form never creates one (unlike
-  // SupplierSelect's inline-add escape hatch), so any mismatch here means a stale/tampered
-  // client request, never a legitimate case the UI itself could produce.
-  const productIds = [...new Set(lines.map((l) => l.productId))];
-  const products = await prisma.product.findMany({ where: { id: { in: productIds } } });
-  if (products.length !== productIds.length) return { error: "Product not found. Please add this product first." };
   return { date: new Date(input.date + "T00:00:00"), lines, totalValue, supplier, branch };
 }
 
@@ -1509,7 +1509,7 @@ export async function getSupplierPurchasesPage(offset: number) {
     id: p.id, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date, invoiceNumber: p.invoiceNumber,
     totalAmount: p.totalAmount, currency: p.currency, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     dueDate: p.dueDate, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
-    lines: p.lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost })),
+    lines: p.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
   }));
   return { items, hasMore };
@@ -3101,15 +3101,17 @@ export async function getBranchGoodsBalanceForForm(branchId: string) {
 // `value` is the agreed monetary value of goods dispatched for that product — entered directly
 // by the user, same convention as Supplier Goods Settlement, NEVER computed as quantity × unit
 // value. `quantity` is optional and purely informational/record-keeping: it must never affect
-// Goods Dispatched Total, Branch Outstanding, reports, or exports.
-export type BranchGoodsDispatchLineInput = { productId: string; quantity?: number; value: number };
+// Goods Dispatched Total, Branch Outstanding, reports, or exports. `productName` is free text,
+// typed directly and never validated against the Products table — productId is optional and
+// unused by this feature's own UI (no picker, no lookup, no "product not found" error).
+export type BranchGoodsDispatchLineInput = { productId?: string; productName: string; quantity?: number; value: number };
 export type BranchGoodsDispatchInput = {
   branchId: string; date: string; currency: string; notes: string;
   lines: BranchGoodsDispatchLineInput[];
 };
 
 function branchDispatchLineData(l: BranchGoodsDispatchLineInput) {
-  return { productId: l.productId, quantity: l.quantity ?? null, lineTotal: l.value };
+  return { productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity ?? null, lineTotal: l.value };
 }
 
 function describeBranchDispatchLines(lines: unknown[]): string {
@@ -3120,7 +3122,7 @@ async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
   if (!input.branchId) return { error: "Branch is required." };
   if (!input.date) return { error: "Date is required." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
-  const lines = (input.lines ?? []).filter((l) => l.productId);
+  const lines = (input.lines ?? []).filter((l) => l.productName?.trim());
   if (lines.length === 0) return { error: "Add at least one product with a value." };
   for (const l of lines) {
     if (!Number.isFinite(l.value) || l.value <= 0) return { error: "Each product's value must be greater than zero." };
@@ -3131,9 +3133,6 @@ async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { error: "Branch not found." };
   if (branch.type !== "branch") return { error: "Goods can only be dispatched to a regular branch, not a warehouse." };
-  const productIds = [...new Set(lines.map((l) => l.productId))];
-  const products = await prisma.product.findMany({ where: { id: { in: productIds } } });
-  if (products.length !== productIds.length) return { error: "One or more products could not be found." };
   return { date: new Date(input.date + "T00:00:00"), lines, totalValue, branch };
 }
 
@@ -3156,10 +3155,10 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
   return { ok: true, id: d.id };
 }
 
-function branchGoodsDispatchSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; notes: string; lines: { productId: string; quantity: number | null; lineTotal: number }[] }) {
+function branchGoodsDispatchSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; notes: string; lines: { productId: string | null; productName: string; quantity: number | null; lineTotal: number }[] }) {
   return {
     branchId: row.branchId, date: row.date.toISOString().slice(0, 10), currency: row.currency, totalValue: row.totalValue, notes: row.notes,
-    lines: row.lines.map((l) => ({ productId: l.productId, quantity: l.quantity, lineTotal: l.lineTotal })),
+    lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, lineTotal: l.lineTotal })),
   };
 }
 

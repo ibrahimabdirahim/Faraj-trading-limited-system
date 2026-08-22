@@ -11,12 +11,11 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 type Supplier = { id: string; name: string };
 type Branch = { id: string; name: string };
-type Product = { id: string; name: string; unit: string };
 
 export type GoodsSettlementRow = {
   id: string; seq: number; supplierId: string; supplierName: string; branchId: string; date: string;
   currency: string; totalValue: number; notes: string; status: string;
-  lines: { productId: string; quantity: number | null; value: number }[];
+  lines: { productName: string; quantity: number | null; value: number }[];
 };
 
 // Same local ReasonModal shape as ExpenseRowActions — reason always optional, same reject/cancel
@@ -67,9 +66,9 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function GoodsSettlementRowActions({
-  row, suppliers, branches, products, canEdit, canApprove, canDelete,
+  row, suppliers, branches, canEdit, canApprove, canDelete,
 }: {
-  row: GoodsSettlementRow; suppliers: Supplier[]; branches: Branch[]; products: Product[];
+  row: GoodsSettlementRow; suppliers: Supplier[]; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean;
 }) {
   const router = useRouter();
@@ -112,7 +111,7 @@ export default function GoodsSettlementRowActions({
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordGoodsSettlementForm
-          suppliers={suppliers} branches={branches} products={products}
+          suppliers={suppliers} branches={branches}
           settlement={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, lines: row.lines }}
         />
       )}

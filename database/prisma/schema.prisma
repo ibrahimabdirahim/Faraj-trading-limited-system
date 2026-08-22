@@ -470,14 +470,19 @@ model SupplierGoodsSettlement {
 // (sum of these lines' lineTotal) is what reduces the supplier's balance, entered directly by
 // the user and NEVER computed from quantity. `quantity` is optional, record-keeping only — it
 // is never read by any calculation, never checked against branch stock, and never deducts
-// inventory on approval (this feature is a pure financial record). The product just has to
-// exist in the catalogue.
+// inventory on approval (this feature is a pure financial record). `productName` is free text,
+// typed directly and never validated against the Products table (same convention as
+// DailyReportReceiptLine) — productId is optional and unused by this feature's own UI, kept
+// nullable only so a real registered Product could be associated here without ever being
+// required. onDelete: SetNull (not Cascade) — deleting a Product must never delete a
+// settlement's financial history, only unlink it; productName is always there regardless.
 model SupplierGoodsSettlementLine {
   id           String                  @id @default(cuid())
   settlementId String
   settlement   SupplierGoodsSettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
-  productId    String
-  product      Product                 @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productId    String?
+  product      Product?                @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productName  String
   quantity     Float?
   lineTotal    Float
 
@@ -836,15 +841,19 @@ model BranchGoodsDispatch {
 // convention as SupplierGoodsSettlementLine, NEVER computed from quantity. `quantity` is
 // optional and purely informational/record-keeping — it must never affect Goods Dispatched
 // Total, Branch Outstanding, reports, or exports. Never creates/reads a StockMovement — purely
-// financial, per the spec's explicit "no inventory effect" requirement.
+// financial, per the spec's explicit "no inventory effect" requirement. `productName` is free
+// text (never validated against the Products table); productId is optional and unused by this
+// feature's own UI. onDelete: SetNull (not Cascade) — deleting a Product must never delete a
+// dispatch's financial history, only unlink it.
 model BranchGoodsDispatchLine {
-  id         String              @id @default(cuid())
-  dispatchId String
-  dispatch   BranchGoodsDispatch @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
-  productId  String
-  product    Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
-  quantity   Float?
-  lineTotal  Float
+  id          String              @id @default(cuid())
+  dispatchId  String
+  dispatch    BranchGoodsDispatch @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
+  productId   String?
+  product     Product?            @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productName String
+  quantity    Float?
+  lineTotal   Float
 
   @@index([dispatchId])
   @@index([productId])
@@ -924,15 +933,21 @@ model SupplierPurchase {
 
 // A purely descriptive breakdown of a SupplierPurchase's total — see the comment on
 // SupplierPurchase for why this never touches StockReceipt/StockMovement/warehouse stock.
+// `productName` is free text, typed directly and never validated against the Products table
+// (same convention as DailyReportReceiptLine) — productId is optional and unused by this
+// feature's own UI. quantity × unitCost still auto-fills the purchase's total as a convenience
+// (unchanged, workflow-specific behavior — unrelated to whether the product is registered).
+// onDelete: SetNull (not Cascade) — deleting a Product must never delete purchase history.
 model SupplierPurchaseLine {
-  id         String           @id @default(cuid())
-  purchaseId String
-  purchase   SupplierPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
-  productId  String
-  product    Product          @relation(fields: [productId], references: [id], onDelete: Cascade)
-  quantity   Float
-  unitCost   Float            @default(0)
-  lineTotal  Float
+  id          String           @id @default(cuid())
+  purchaseId  String
+  purchase    SupplierPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  productId   String?
+  product     Product?         @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productName String
+  quantity    Float
+  unitCost    Float            @default(0)
+  lineTotal   Float
 
   @@index([purchaseId])
   @@index([productId])

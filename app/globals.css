@@ -375,6 +375,7 @@ tbody tr:hover{background:var(--surface-2)}
    to a single column on narrow screens instead of squeezing the currency input unreadably. */
 .gs-line-row{display:grid;grid-template-columns:1fr 80px 220px 30px;gap:8px;margin-bottom:8px;align-items:center}
 .gs-line-head{margin-bottom:4px;font-size:10.5px;color:var(--muted);font-weight:700;letter-spacing:.03em}
+.gs-line-rows-scroll{max-height:260px;overflow-y:auto;padding-right:2px}
 @media (max-width:640px){
   .gs-line-row{grid-template-columns:1fr;gap:4px;margin-bottom:14px}
   .gs-line-row .rm-line{justify-self:end}
@@ -385,10 +386,22 @@ tbody tr:hover{background:var(--surface-2)}
    line rows, deliberately no computed Total column (no Quantity × Value calculation exists). */
 .bd-line-row{display:grid;grid-template-columns:1fr 80px 220px 30px;gap:8px;margin-bottom:8px;align-items:center}
 .bd-line-head{margin-bottom:4px;font-size:10.5px;color:var(--muted);font-weight:700;letter-spacing:.03em}
+.bd-line-rows-scroll{max-height:260px;overflow-y:auto;padding-right:2px}
 @media (max-width:640px){
   .bd-line-row{grid-template-columns:1fr;gap:4px;margin-bottom:14px}
   .bd-line-row .rm-line{justify-self:end}
   .bd-line-head{display:none}
+}
+/* Supplier Purchase line rows (RecordPurchaseForm) — Product/Description, Qty, Unit Cost;
+   quantity × unitCost auto-fills the purchase Amount as a convenience (unrelated pre-existing
+   behavior, unaffected by product entry being free text now). */
+.pl-line-row{display:grid;grid-template-columns:1fr 80px 100px 30px;gap:8px;margin-bottom:8px;align-items:center}
+.pl-line-head{margin-bottom:4px;font-size:10.5px;color:var(--muted);font-weight:700;letter-spacing:.03em}
+.pl-line-rows-scroll{max-height:260px;overflow-y:auto;padding-right:2px}
+@media (max-width:640px){
+  .pl-line-row{grid-template-columns:1fr;gap:4px;margin-bottom:14px}
+  .pl-line-row .rm-line{justify-self:end}
+  .pl-line-head{display:none}
 }
 
 /* Daily Report wizard's manual "stock came in" rows (ReportWizard) — free-text Product/

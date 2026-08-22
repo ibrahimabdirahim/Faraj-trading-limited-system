@@ -8,65 +8,35 @@ import { fmt } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
-type Product = { id: string; name: string; unit: string };
 // The financial value is entered directly — NEVER quantity × unit value. Quantity is optional
 // and purely informational/record-keeping (see app/actions.ts's branchDispatchLineData): it must
-// never affect Goods Dispatched Total, Branch Outstanding, reports, or exports.
-type DispatchLine = { productId: string; quantity: string; value: string };
+// never affect Goods Dispatched Total, Branch Outstanding, reports, or exports. productName is
+// free text, typed directly — never validated against the Products table, never creates a
+// Product record (same standard as every other product-entry field in the app).
+type DispatchLine = { productName: string; quantity: string; value: string };
 type Dispatch = {
   id: string; branchId: string; date: string; currency: string; notes: string;
-  lines: { productId: string; quantity: number | null; value: number }[];
+  lines: { productName: string; quantity: number | null; value: number }[];
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
+// Preserves a leading "-" (unlike parseNum above, which strips signs — right for currency
+// amounts, wrong for quantity, which must fail validation rather than silently become positive).
+const parseQty = (s: string) => { const n = Number(s.replace(/[^0-9.-]/g, "")); return Number.isFinite(n) ? n : 0; };
 const formatTyped = (raw: string): string => {
   const digits = raw.replace(/[^0-9]/g, "");
   return digits ? Number(digits).toLocaleString("en-US") : "";
 };
-const EMPTY_LINE: DispatchLine = { productId: "", quantity: "", value: "" };
-
-// Searchable, existing-products-only picker — same pattern as Supplier Goods Settlement's
-// ProductPicker (mirrors ReportWizard's inline product search), no "add new product" escape
-// hatch: only reference a product that already exists in the catalogue.
-function ProductPicker({ products, value, onChange }: { products: Product[]; value: string; onChange: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const selectedName = products.find((p) => p.id === value)?.name ?? "";
-  const filtered = products.filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase()));
-
-  return (
-    <div style={{ position: "relative" }}>
-      <input
-        className="field"
-        placeholder="Search product…"
-        value={open ? query : selectedName}
-        onFocus={() => { setOpen(true); setQuery(""); }}
-        onChange={(e) => setQuery(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Escape") { setOpen(false); (e.target as HTMLInputElement).blur(); } }}
-        onBlur={() => setOpen(false)}
-      />
-      {open && (
-        <div className="prod-picker-menu" style={{ position: "absolute", zIndex: 5, width: "100%" }}>
-          {filtered.length === 0 && (
-            <div className="prod-picker-empty">{query.trim() ? "Product not found. Please add this product first." : "No products in the catalogue yet"}</div>
-          )}
-          {filtered.map((p) => (
-            <div key={p.id} className="prod-picker-item" onMouseDown={(e) => { e.preventDefault(); onChange(p.id); setOpen(false); }}>{p.name}</div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
+const EMPTY_LINE: DispatchLine = { productName: "", quantity: "", value: "" };
 
 // Goods sent from the warehouse to a branch — a financial commitment the branch now owes for.
 // The agreed VALUE is entered directly, same convention as Supplier Goods Settlement — there is
 // NO Quantity × Unit Value calculation anywhere. Quantity is optional and purely descriptive
 // (how many physical items were taken), never feeding the financial total. Deliberately never
 // touches real inventory — see BranchGoodsDispatchLine's schema comment.
-export default function RecordBranchDispatchForm({ branches, products, dispatch }: {
-  branches: Branch[]; products: Product[]; dispatch?: Dispatch;
+export default function RecordBranchDispatchForm({ branches, dispatch }: {
+  branches: Branch[]; dispatch?: Dispatch;
 }) {
   const router = useRouter();
   const editing = !!dispatch;
@@ -78,7 +48,7 @@ export default function RecordBranchDispatchForm({ branches, products, dispatch 
   const [currency, setCurrency] = useState(dispatch?.currency ?? "CDF");
   const [notes, setNotes] = useState(dispatch?.notes ?? "");
   const [lines, setLines] = useState<DispatchLine[]>(
-    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productId: l.productId, quantity: l.quantity !== null ? String(l.quantity) : "", value: formatTyped(String(l.value)) })) : [{ ...EMPTY_LINE }]
+    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productName: l.productName, quantity: l.quantity !== null ? String(l.quantity) : "", value: formatTyped(String(l.value)) })) : [{ ...EMPTY_LINE }]
   );
   const [balanceData, setBalanceData] = useState<{ branchId: string; balanceCdf: number; balanceUsd: number } | null>(null);
 
@@ -94,26 +64,43 @@ export default function RecordBranchDispatchForm({ branches, products, dispatch 
   const balance = balanceData?.branchId === branchId ? balanceData : null;
   const balanceLoading = open && !!branchId && !balance;
 
+  const validLines = lines.filter((l) => l.productName.trim() && parseNum(l.value) > 0);
   // Goods Dispatched Total = SUM(line.value) ONLY — quantity never participates in this math.
-  const totalValue = lines.reduce((a, l) => a + parseNum(l.value), 0);
+  const totalValue = validLines.reduce((a, l) => a + parseNum(l.value), 0);
   const currentBalanceInCurrency = balance ? (currency === "USD" ? balance.balanceUsd : balance.balanceCdf) : null;
   // Dispatch is a charge against the branch — see foldBranchGoodsBalance in lib/metrics.ts.
   const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency - totalValue : null;
 
   function reset() {
     setBranchId(branches[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setNotes(""); setLines([{ ...EMPTY_LINE }]);
+    setError(null);
+  }
+
+  // A row counts as "started" the moment either field has content — a fully blank trailing row
+  // (the ever-present "type here to add another") is never an error. No product lookup here at
+  // all — productName is free text, never checked against the Products table.
+  function validateLines(): string | null {
+    for (const l of lines) {
+      const hasName = l.productName.trim().length > 0;
+      const hasValueText = l.value.trim().length > 0;
+      if (!hasName && !hasValueText) continue;
+      if (!hasName) return "Enter a product or description for every row.";
+      if (!hasValueText || parseNum(l.value) <= 0) return "Value must be greater than zero for every product row.";
+    }
+    return null;
   }
 
   async function save() {
     setError(null);
-    const validLines = lines.filter((l) => l.productId && parseNum(l.value) > 0);
     if (!branchId) { setError("Branch is required."); return; }
+    const lineError = validateLines();
+    if (lineError) { setError(lineError); return; }
     if (validLines.length === 0) { setError("Add at least one product with a value."); return; }
     setSaving(true);
     try {
       const input = {
         branchId, date, currency, notes,
-        lines: validLines.map((l) => ({ productId: l.productId, quantity: l.quantity.trim() ? parseNum(l.quantity) : undefined, value: parseNum(l.value) })),
+        lines: validLines.map((l) => ({ productName: l.productName.trim(), quantity: l.quantity.trim() ? parseQty(l.quantity) : undefined, value: parseNum(l.value) })),
       };
       const res = editing ? await updateBranchGoodsDispatch({ id: dispatch.id, ...input }) : await createBranchGoodsDispatch(input);
       if (res.ok) {
@@ -172,27 +159,28 @@ export default function RecordBranchDispatchForm({ branches, products, dispatch 
               </div>
 
               <label className="field-label" style={{ marginTop: 10 }}>Products</label>
-              {products.length === 0 ? (
-                <div className="notice" style={{ marginBottom: 12 }}><Icon name="info" className="ico" size={18} /><div>No products in the catalogue yet — add one before dispatching goods.</div></div>
-              ) : (
-                <div style={{ marginTop: 4 }}>
-                  <div className="bd-line-row bd-line-head">
-                    <div>PRODUCT</div><div>QTY (optional)</div><div>VALUE ({currency})</div><div />
-                  </div>
+              <div style={{ marginTop: 4 }}>
+                <div className="bd-line-row bd-line-head">
+                  <div>PRODUCT / DESCRIPTION</div><div>QTY (optional)</div><div>VALUE ({currency})</div><div />
+                </div>
+                <div className="bd-line-rows-scroll">
                   {lines.map((l, i) => (
                     <div key={i} className="bd-line-row">
-                      <ProductPicker products={products} value={l.productId} onChange={(id) => setLines(lines.map((x, j) => j === i ? { ...x, productId: id } : x))} />
+                      <input
+                        className="field" placeholder="e.g. Bunga, Cement, Diesel…" value={l.productName}
+                        onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, productName: e.target.value } : x)); setError(null); }}
+                      />
                       <input className="field num" placeholder="Qty" title="Optional — record-keeping only, never used to calculate value" value={l.quantity} onChange={(e) => setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
                       <div className="cur-input">
                         <span className="pre">{currency === "USD" ? "$" : "FC"}</span>
-                        <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.value} onChange={(e) => setLines(lines.map((x, j) => j === i ? { ...x, value: formatTyped(e.target.value) } : x))} placeholder="0" />
+                        <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.value} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, value: formatTyped(e.target.value) } : x)); setError(null); }} placeholder="0" />
                       </div>
-                      <button className="rm-line" onClick={() => setLines(lines.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
+                      <button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button>
                     </div>
                   ))}
-                  <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add Product</button>
                 </div>
-              )}
+                <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add Product</button>
+              </div>
 
               <div className="review-block" style={{ marginTop: 14 }}>
                 <div className="review-line"><span className="rl">Total Goods Dispatched</span><span className="rv num">{fmt(totalValue)} {currency}</span></div>

@@ -852,9 +852,9 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
   const s = await prisma.supplier.findUnique({
     where: { id: supplierId },
     include: {
-      purchases: { orderBy: { date: "desc" }, include: { goodsReceipt: { include: { branch: true } }, lines: { include: { product: true } } } },
+      purchases: { orderBy: { date: "desc" }, include: { goodsReceipt: { include: { branch: true } }, lines: true } },
       payments: { orderBy: { date: "desc" }, include: { branch: true, createdBy: true } },
-      goodsSettlements: { orderBy: { date: "desc" }, include: { branch: true, lines: { include: { product: true } } } },
+      goodsSettlements: { orderBy: { date: "desc" }, include: { branch: true, lines: true } },
       goodsReceipts: { orderBy: { date: "desc" }, include: { branch: true, receipts: { include: { product: true } }, purchases: true } },
       openingBalance: true,
     },
@@ -873,12 +873,12 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
       id: p.id, date: p.date, invoiceNumber: p.invoiceNumber, totalAmount: p.totalAmount, currency: p.currency, notes: p.notes,
       dueDate: p.dueDate, hasAttachment: !!p.attachment,
       linkedGoodsReceipt: p.goodsReceipt ? { id: p.goodsReceipt.id, date: p.goodsReceipt.date, branchName: p.goodsReceipt.branch.name } : null,
-      lines: p.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
+      lines: p.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
     })),
     payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
     goodsSettlements: s.goodsSettlements.map((g) => ({
       id: g.id, seq: g.seq, date: g.date, branchName: g.branch.name, currency: g.currency, totalValue: g.totalValue, notes: g.notes, status: g.status,
-      lines: g.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, lineTotal: l.lineTotal })),
+      lines: g.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: l.lineTotal })),
     })),
     goodsReceipts: s.goodsReceipts.map((g) => ({
       id: g.id, date: g.date, branchName: g.branch.name, note: g.note, status: g.status, hasAttachment: !!g.attachment,
@@ -984,7 +984,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
   const b = await prisma.branch.findUnique({
     where: { id: branchId },
     include: {
-      goodsDispatches: { orderBy: { date: "desc" }, include: { lines: { include: { product: true } } } },
+      goodsDispatches: { orderBy: { date: "desc" }, include: { lines: true } },
       payments: { orderBy: { date: "desc" }, include: { createdBy: true } },
       goodsOpeningBalance: true,
     },
@@ -1000,7 +1000,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
     openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ?? null, openingNote: b.goodsOpeningBalance?.notes ?? "",
     dispatches: b.goodsDispatches.map((d) => ({
       id: d.id, seq: d.seq, date: d.date, currency: d.currency, totalValue: d.totalValue, notes: d.notes, status: d.status,
-      lines: d.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, lineTotal: l.lineTotal })),
+      lines: d.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: l.lineTotal })),
     })),
     payments: b.payments.map((p) => ({
       id: p.id, seq: p.seq, date: p.date, amountCdf: p.amountCdf, amountUsd: p.amountUsd, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,

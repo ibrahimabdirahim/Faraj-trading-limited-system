@@ -10,12 +10,11 @@ import RecordBranchDispatchForm from "./RecordBranchDispatchForm";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
-type Product = { id: string; name: string; unit: string };
 
 export type BranchDispatchRow = {
   id: string; seq: number; branchId: string; branchName: string; date: string;
   currency: string; totalValue: number; notes: string; status: string;
-  lines: { productId: string; quantity: number | null; value: number }[];
+  lines: { productName: string; quantity: number | null; value: number }[];
 };
 
 // Same local ReasonModal shape as GoodsSettlementRowActions/ExpenseRowActions — reason always
@@ -67,9 +66,9 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function BranchDispatchRowActions({
-  row, branches, products, canEdit, canApprove, canDelete,
+  row, branches, canEdit, canApprove, canDelete,
 }: {
-  row: BranchDispatchRow; branches: Branch[]; products: Product[];
+  row: BranchDispatchRow; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean;
 }) {
   const router = useRouter();
@@ -127,7 +126,7 @@ export default function BranchDispatchRowActions({
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordBranchDispatchForm
-          branches={branches} products={products}
+          branches={branches}
           dispatch={{ id: row.id, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, lines: row.lines }}
         />
       )}

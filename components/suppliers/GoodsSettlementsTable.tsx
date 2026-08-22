@@ -12,7 +12,6 @@ import GoodsSettlementRowActions, { type GoodsSettlementRow } from "./GoodsSettl
 
 type Supplier = { id: string; name: string };
 type Branch = { id: string; name: string };
-type Product = { id: string; name: string; unit: string };
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approved", rejected: "blocked", cancelled: "blocked" } as const;
@@ -21,9 +20,9 @@ const FILTER_DEFAULTS = { q: "", status: "" };
 const SORTERS = { date: (r: GoodsSettlementRow) => new Date(r.date).getTime(), value: (r: GoodsSettlementRow) => r.totalValue };
 
 export default function GoodsSettlementsTable({
-  rows, suppliers, branches, products, branchNames, canEdit, canApprove, canDelete, canExport,
+  rows, suppliers, branches, branchNames, canEdit, canApprove, canDelete, canExport,
 }: {
-  rows: GoodsSettlementRow[]; suppliers: Supplier[]; branches: Branch[]; products: Product[]; branchNames: Record<string, string>;
+  rows: GoodsSettlementRow[]; suppliers: Supplier[]; branches: Branch[]; branchNames: Record<string, string>;
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
 }) {
   const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
@@ -76,7 +75,7 @@ export default function GoodsSettlementsTable({
                   <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
                   <td className="t-sub">{r.lines.length}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                  <td><GoodsSettlementRowActions row={r} suppliers={suppliers} branches={branches} products={products} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} /></td>
+                  <td><GoodsSettlementRowActions row={r} suppliers={suppliers} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} /></td>
                 </tr>
               ))}
             </tbody>

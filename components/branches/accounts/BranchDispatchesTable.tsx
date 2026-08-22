@@ -11,7 +11,6 @@ import { fmtDate, fmt, branchDispatchNumber } from "@/lib/format";
 import BranchDispatchRowActions, { type BranchDispatchRow } from "./BranchDispatchRowActions";
 
 type Branch = { id: string; name: string };
-type Product = { id: string; name: string; unit: string };
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approved", rejected: "blocked", cancelled: "blocked" } as const;
@@ -20,9 +19,9 @@ const FILTER_DEFAULTS = { q: "", status: "" };
 const SORTERS = { date: (r: BranchDispatchRow) => new Date(r.date).getTime(), value: (r: BranchDispatchRow) => r.totalValue };
 
 export default function BranchDispatchesTable({
-  rows, branches, products, canEdit, canApprove, canDelete, canExport,
+  rows, branches, canEdit, canApprove, canDelete, canExport,
 }: {
-  rows: BranchDispatchRow[]; branches: Branch[]; products: Product[];
+  rows: BranchDispatchRow[]; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
 }) {
   const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
@@ -74,7 +73,7 @@ export default function BranchDispatchesTable({
                   <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
                   <td className="t-sub">{r.lines.length}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                  <td><BranchDispatchRowActions row={r} branches={branches} products={products} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} /></td>
+                  <td><BranchDispatchRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} /></td>
                 </tr>
               ))}
             </tbody>
