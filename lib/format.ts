@@ -110,6 +110,16 @@ export function negColor(n: number): string | undefined {
   return n < 0 ? "var(--crit)" : undefined;
 }
 
+// Accounting-style negative notation — "(500,000)" instead of "-500,000" — used ONLY by the
+// Statement of Account documents (the app's actual "accounting reports"; see StatementDocument),
+// never by the rest of the app, which keeps its existing, already-established minus-sign
+// convention (negColor + fmt) unchanged everywhere else. Still never abs()'s/clamps the value —
+// the parenthesis IS the negative sign, not a hidden one.
+export function fmtAccounting(n: number, digits = 0): string {
+  const abs = fmt(Math.abs(n), digits);
+  return n < 0 ? `(${abs})` : abs;
+}
+
 // Splits a composite "CDF 150,000 · USD 200"-style totals label (see the `" · "`-joined
 // totalsLabel strings built in lib/reports.ts's profitMonthlyTable/profitBranchTable/
 // purchaseTable/companyExpenseTable, and the summaryPair() helpers in ReportDocument.tsx/the PDF

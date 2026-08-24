@@ -176,6 +176,14 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
                 </tr>
               ))}
             </tbody>
+            {/* No monetary "value" field exists on a goods receipt (see the model's own comment
+                — it's a pure physical record; cost lives on the linked Supplier Purchase, if
+                any) — showing a count here instead of fabricating a total value. */}
+            <tfoot><tr className="report-totals-row">
+              <td colSpan={4}>TOTAL RECEIPTS</td>
+              <td className="num">{sorted.length}</td>
+              <td colSpan={3}></td>
+            </tr></tfoot>
           </table>
         </div>
       )}

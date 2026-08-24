@@ -6,14 +6,18 @@ import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
+import EntityFilter from "@/components/shared/EntityFilter";
 import SortableHeader from "@/components/shared/SortableHeader";
 import StatusBadge from "@/components/shared/StatusBadge";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useSortableRows } from "@/lib/useSortableRows";
+import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteBranchPayment, approveBranchPayment, unapproveBranchPayment } from "@/app/actions";
 import { fmt, fmtDate, branchPaymentNumber } from "@/lib/format";
 import RecordBranchPaymentForm from "./RecordBranchPaymentForm";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+
+const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all" };
 
 type Branch = { id: string; name: string };
 
@@ -91,9 +95,19 @@ const SORTERS = { date: (r: BranchPaymentRow) => new Date(r.date).getTime(), cdf
 export default function BranchPaymentsTable({ rows, branches, canEdit, canDelete, canExport }: {
   rows: BranchPaymentRow[]; branches: Branch[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
 }) {
-  const [q, setQ] = useState("");
-  const filtered = useMemo(() => rows.filter((r) => !q || `${r.branchName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(q.toLowerCase())), [rows, q]);
+  const [{ q, from, to, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
+  const filtered = useMemo(() => rows.filter((r) => {
+    if (q && !`${r.branchName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (status !== "all" && r.status !== status) return false;
+    if (from && new Date(r.date) < new Date(from + "T00:00:00")) return false;
+    if (to && new Date(r.date) > new Date(to + "T23:59:59")) return false;
+    return true;
+  }), [rows, q, status, from, to]);
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<BranchPaymentRow, "date" | "cdf" | "usd">(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  // Totals over the currently visible (filtered/sorted) rows, CDF/USD summed independently.
+  const totalCdf = useMemo(() => sorted.reduce((a, r) => a + r.amountCdf, 0), [sorted]);
+  const totalUsd = useMemo(() => sorted.reduce((a, r) => a + r.amountUsd, 0), [sorted]);
 
   const exportColumns = ["Payment #", "Date", "Branch", "CDF Paid", "USD Paid", "Method", "Reference", "Status", "User"];
   const exportRows = sorted.map((r) => [branchPaymentNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.amountCdf, r.amountUsd, r.method, r.referenceNumber || "—", r.status, r.createdByName]);
@@ -102,14 +116,33 @@ export default function BranchPaymentsTable({ rows, branches, canEdit, canDelete
     return <EmptyState icon="coins" title="No branch payments yet" description="Record a payment from a branch to reduce its outstanding balance." />;
   }
 
+  const active = !!(q || from || to || status !== "all");
   return (
     <>
-      <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 12, flexWrap: "wrap" }}>
-        <SearchInput value={q} onChange={setQ} placeholder="Search branch, reference, method…" width={260} />
-        {canExport && <ExportToolbar filename="branch-payments" title="Branch Payments" columns={exportColumns} rows={exportRows} />}
+      <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
+          <div className="fg" style={{ minWidth: 220 }}>
+            <label className="field-label">Search</label>
+            <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search branch, reference, method…" />
+          </div>
+          <div className="fg" style={{ minWidth: 140 }}>
+            <label className="field-label">Start date</label>
+            <input type="date" className="field" value={from} onChange={(e) => setFilter("from", e.target.value)} />
+          </div>
+          <div className="fg" style={{ minWidth: 140 }}>
+            <label className="field-label">End date</label>
+            <input type="date" className="field" value={to} onChange={(e) => setFilter("to", e.target.value)} />
+          </div>
+          <div className="fg" style={{ minWidth: 140 }}>
+            <label className="field-label">Status</label>
+            <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "approved", label: "Approved" }, { value: "pending", label: "Pending" }]} />
+          </div>
+          {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
+          {canExport && <ExportToolbar filename="branch-payments" title="Branch Payments" columns={exportColumns} rows={exportRows} />}
+        </div>
       </div>
       {sorted.length === 0 ? (
-        <EmptyState icon="coins" title="No payments match this search" action={<button className="btn" onClick={() => setQ("")}>Clear search</button>} />
+        <EmptyState icon="coins" title="No payments match these filters" action={<button className="btn" onClick={resetFilters}>Reset filters</button>} />
       ) : (
         <div className="card table-wrap">
           <table>
@@ -137,6 +170,12 @@ export default function BranchPaymentsTable({ rows, branches, canEdit, canDelete
                 </tr>
               ))}
             </tbody>
+            <tfoot><tr className="report-totals-row">
+              <td colSpan={3}>TOTAL PAYMENTS</td>
+              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} CDF` : "—"}</td>
+              <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
+              <td colSpan={5}></td>
+            </tr></tfoot>
           </table>
         </div>
       )}

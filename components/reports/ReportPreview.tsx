@@ -41,7 +41,7 @@ function StatCard({ label, cdf, usd, tone }: { label: string; cdf: number; usd: 
 
 function DataTable({ columns, rows, totals, numericCols }: { columns: string[]; rows: (string | number)[][]; totals?: (string | number)[]; numericCols: number[] }) {
   return (
-    <div className="table-wrap report-table-zebra">
+    <div className="table-wrap">
       <table>
         <thead><tr>{columns.map((c, i) => <th key={c} style={{ textAlign: numericCols.includes(i) ? "right" : "left" }}>{c}</th>)}</tr></thead>
         <tbody>
@@ -151,7 +151,7 @@ function BranchRankedTable({ table }: { table: ReportTable }) {
   const scoreByBranch = new Map((table.branchPerformance?.rows ?? []).map((r) => [String(r[1]), Number(r[8]) || 0]));
   const totals = table.totals;
   return (
-    <div className="table-wrap report-table-zebra">
+    <div className="table-wrap">
       <table>
         <thead>
           <tr>
@@ -220,7 +220,7 @@ function SupplierBalanceTable({ table }: { table: ReportTable }) {
   const totals = table.totals;
   const sorted = [...table.rows].sort((a, b) => Number(b[5]) - Number(a[5]));
   return (
-    <div className="table-wrap report-table-zebra">
+    <div className="table-wrap">
       <table>
         <thead>
           <tr>

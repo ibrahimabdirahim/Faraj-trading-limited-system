@@ -3,7 +3,9 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
-import { DOC_THEME, docColor } from "@/lib/docTheme";
+import { getSettings } from "@/lib/settings";
+import { DOC_THEME, docColor, drawColoredCompositeLines } from "@/lib/docTheme";
+import { writeSheetTable, safeSheetName, looksNegative, drawPdfPageHeader, drawPdfFooters } from "@/lib/exportDoc";
 import { audit } from "@/lib/audit";
 
 // Generic "export whatever a table is currently showing" endpoint — the counterpart to the
@@ -20,14 +22,16 @@ import { audit } from "@/lib/audit";
 // doesn't pass them (Suppliers, Products, Inventory, Users, ...) gets byte-identical output to
 // before; a caller with a genuinely wide, financial table (e.g. Branch Performance) can opt in
 // to a properly laid-out landscape report instead of autoTable's unconstrained auto-sizing,
-// without a second PDF-generation code path.
+// without a second PDF-generation code path. Company header/logo/page-numbers (PDF) and the
+// professional worksheet formatting (Excel) come from lib/exportDoc.ts, shared with
+// app/api/statement/export/route.ts's multi-entity export so neither can drift from the other.
 type ExportColumnAlign = "left" | "center" | "right";
 
 export type ExportPayload = {
   format: "csv" | "excel" | "pdf";
   filename: string;
   title?: string;
-  // Shown under the title, e.g. "Period: August 2026" — PDF only.
+  // Shown under the title, e.g. "Period: August 2026" — PDF and Excel.
   subtitle?: string;
   // Column header text. A "\n" in a label renders as a controlled, manual line break in the PDF
   // (autoTable respects literal newlines) instead of letting autoTable's own word-wrapping break
@@ -46,7 +50,7 @@ export type ExportPayload = {
   // instead of default text color — never converts/clamps the value itself, purely a color hint.
   negativeRedColumns?: number[];
   // When true, the LAST row in `rows` (e.g. "ALL BRANCHES TOTAL") is drawn bold with a shaded
-  // background, matching the on-screen totals-row convention (report-totals-row).
+  // background, matching the on-screen totals-row convention (report-totals-row) — PDF and Excel.
   boldLastRow?: boolean;
 };
 
@@ -66,44 +70,29 @@ function buildCsv(columns: string[], rows: (string | number)[][]): string {
   return lines.join("\r\n") + "\r\n";
 }
 
-async function buildExcel(columns: string[], rows: (string | number)[][]): Promise<ArrayBuffer> {
+async function buildExcel(payload: ExportPayload): Promise<ArrayBuffer> {
+  const { columns, rows, title, subtitle, boldLastRow } = payload;
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet("Export");
-  const plainColumns = columns.map((c) => c.replace(/\n/g, " "));
-  ws.addRow(plainColumns).font = { bold: true, color: { argb: "FFFFFFFF" } };
-  ws.getRow(1).eachCell((cell) => { cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0E7C6B" } }; });
-  for (const r of rows) ws.addRow(r);
-  ws.columns.forEach((col) => { col.width = 18; });
+  wb.creator = "Faraj OS";
+  wb.created = new Date();
+  const settings = await getSettings();
+  const ws = wb.addWorksheet(safeSheetName(title || "Export"), { views: [{ showGridLines: false }] });
+  writeSheetTable(ws, { companyName: settings.companyName, title, subtitle, columns, rows, boldLastRow });
   return wb.xlsx.writeBuffer() as Promise<ArrayBuffer>;
 }
 
 // Exported (not just used by POST below) so a verification script can generate and inspect a
 // real PDF via the exact same code path the app itself uses — never a second implementation to
-// keep in sync.
-export function buildPdf(payload: ExportPayload): ArrayBuffer {
+// keep in sync. Async because it fetches the company header (name/logo) — every caller already
+// awaits this from POST below.
+export async function buildPdf(payload: ExportPayload): Promise<ArrayBuffer> {
   const { columns, rows, title, subtitle, columnWidthsPct, columnAlign, negativeRedColumns, boldLastRow } = payload;
+  const settings = await getSettings();
   const orientation = payload.orientation ?? (columns.length > 6 ? "landscape" : "portrait");
   const doc = new jsPDF({ orientation, unit: "pt", format: "a4" });
-  const margin = { left: 22, right: 22, top: 26, bottom: 26 };
+  const margin = { left: 28, right: 28, top: 74, bottom: 40 };
   const pageWidth = doc.internal.pageSize.getWidth();
   const usableWidth = pageWidth - margin.left - margin.right;
-
-  let cursorY = margin.top;
-  if (title) {
-    doc.setFontSize(13);
-    doc.setTextColor(DOC_THEME.text);
-    doc.setFont("helvetica", "bold");
-    doc.text(title, margin.left, cursorY);
-    cursorY += 14;
-  }
-  if (subtitle) {
-    doc.setFontSize(9);
-    doc.setTextColor(DOC_THEME.muted);
-    doc.setFont("helvetica", "normal");
-    doc.text(subtitle, margin.left, cursorY);
-    cursorY += 12;
-  }
-  cursorY += 4;
 
   const columnStyles: Record<number, { cellWidth?: number; halign?: ExportColumnAlign }> = {};
   columns.forEach((_, i) => {
@@ -124,14 +113,15 @@ export function buildPdf(payload: ExportPayload): ArrayBuffer {
   autoTable(doc, {
     head: [columns],
     body: rows.map((r) => r.map(String)),
-    startY: cursorY,
+    startY: margin.top,
     margin,
     tableWidth: columnWidthsPct ? usableWidth : "auto",
-    styles: { fontSize: 8.5, cellPadding: { top: 4, right: 5, bottom: 4, left: 5 }, lineColor: DOC_THEME.border, lineWidth: 0.5, valign: "middle" },
+    styles: { fontSize: 8.5, cellPadding: { top: 4, right: 5, bottom: 4, left: 5 }, lineColor: DOC_THEME.border, lineWidth: 0.5, valign: "middle", font: "helvetica" },
     headStyles: { fillColor: DOC_THEME.brand, textColor: "#FFFFFF", fontSize: 7.5, fontStyle: "bold", cellPadding: { top: 5, right: 5, bottom: 5, left: 5 }, halign: "center", valign: "middle" },
     alternateRowStyles: { fillColor: DOC_THEME.bandFill },
     columnStyles,
     showHead: "everyPage",
+    didDrawPage: () => drawPdfPageHeader(doc, { settings, title, subtitle, margin }),
     didParseCell: (data) => {
       // Header row: only left-align Branch's own header, right-align stays center like the
       // rest — but every OTHER row (body) should follow the requested per-column alignment,
@@ -145,9 +135,7 @@ export function buildPdf(payload: ExportPayload): ArrayBuffer {
         // colors each currency's line independently.
         data.cell.text = raw.split(CURRENCY_JOIN).map(() => "");
       } else {
-        // A leading "-" is enough — works for plain negative numbers (Opening/Balance After) and
-        // for a single formatted "-10,000,000 CDF" string (Monthly Profit/Loss) alike.
-        const isNegative = negativeRedColumns?.includes(data.column.index) && raw.trim().startsWith("-");
+        const isNegative = negativeRedColumns?.includes(data.column.index) && looksNegative(raw);
         if (isNegative) data.cell.styles.textColor = critColor;
       }
       if (boldLastRow && data.row.index === lastRowIndex) {
@@ -159,33 +147,12 @@ export function buildPdf(payload: ExportPayload): ArrayBuffer {
       if (data.section !== "body") return;
       const raw = String(data.cell.raw);
       if (!(negativeRedColumns?.includes(data.column.index) && raw.includes(CURRENCY_JOIN))) return;
-      const lines = raw.split(CURRENCY_JOIN);
-      // Replicates jspdf-autotable's own autoTableText positioning (src/autoTableText.ts) so
-      // these manually-drawn lines land exactly where the library would have drawn them itself
-      // — same anchor (cell.getTextPos()), same top-align/valign/line-height math.
-      const pos = data.cell.getTextPos();
-      const PHYSICAL_LINE_HEIGHT = 1.15;
-      const k = doc.internal.scaleFactor;
-      const fontSize = doc.getFontSize() / k;
-      const lineHeightFactor = doc.getLineHeightFactor ? doc.getLineHeightFactor() : PHYSICAL_LINE_HEIGHT;
-      const lineHeight = fontSize * lineHeightFactor;
-      let y = pos.y + fontSize * (2 - PHYSICAL_LINE_HEIGHT);
-      const halign = data.cell.styles.halign;
-      if (data.cell.styles.valign === "middle") y -= (lines.length / 2) * lineHeight;
-      else if (data.cell.styles.valign === "bottom") y -= lines.length * lineHeight;
-      for (const line of lines) {
-        doc.setTextColor(line.trim().startsWith("-") ? critColor : DOC_THEME.text);
-        let x = pos.x;
-        if (halign === "right" || halign === "center") {
-          const alignSize = halign === "center" ? fontSize * 0.5 : fontSize;
-          x = pos.x - doc.getStringUnitWidth(line) * alignSize;
-        }
-        doc.text(line, x, y);
-        y += lineHeight;
-      }
+      const parts = raw.split(CURRENCY_JOIN).map((text) => ({ text, negative: looksNegative(text) }));
+      drawColoredCompositeLines(doc, data.cell.getTextPos(), data.cell.styles, parts, critColor, DOC_THEME.text);
     },
   });
 
+  drawPdfFooters(doc, { settings, margin });
   return doc.output("arraybuffer");
 }
 
@@ -214,14 +181,14 @@ export async function POST(req: Request) {
   }
 
   if (format === "excel") {
-    const buffer = await buildExcel(columns, rows);
+    const buffer = await buildExcel(body);
     return new NextResponse(buffer, {
       headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="${filename}.xlsx"` },
     });
   }
 
   // format === "pdf"
-  const pdfBuffer = buildPdf(body);
+  const pdfBuffer = await buildPdf(body);
   return new NextResponse(pdfBuffer, {
     headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${filename}.pdf"` },
   });

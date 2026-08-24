@@ -16,7 +16,7 @@ type Branch = { id: string; name: string };
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approved", rejected: "blocked", cancelled: "blocked" } as const;
 
-const FILTER_DEFAULTS = { q: "", status: "" };
+const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
 const SORTERS = { date: (r: GoodsSettlementRow) => new Date(r.date).getTime(), value: (r: GoodsSettlementRow) => r.totalValue };
 
 export default function GoodsSettlementsTable({
@@ -25,15 +25,22 @@ export default function GoodsSettlementsTable({
   rows: GoodsSettlementRow[]; suppliers: Supplier[]; branches: Branch[]; branchNames: Record<string, string>;
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
 }) {
-  const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
+  const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (status && r.status !== status) return false;
     if (q && !`${r.supplierName} ${branchNames[r.branchId] ?? ""} ${r.notes}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (from && new Date(r.date) < new Date(from + "T00:00:00")) return false;
+    if (to && new Date(r.date) > new Date(to + "T23:59:59")) return false;
     return true;
-  }), [rows, status, q, branchNames]);
+  }), [rows, status, q, branchNames, from, to]);
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<GoodsSettlementRow, "date" | "value">(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  // Totals over the currently visible (filtered/sorted) rows, CDF/USD summed independently — a
+  // settlement is single-currency per row, so this is just a per-currency bucket sum.
+  const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.totalValue, 0), [sorted]);
+  const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.totalValue, 0), [sorted]);
 
   const exportColumns = ["Reference", "Date", "Supplier", "Branch", "Value", "Currency", "Line Items", "Status", "Notes"];
   const exportRows = sorted.map((r) => [goodsSettlementNumber(r.seq), fmtDate(new Date(r.date)), r.supplierName, branchNames[r.branchId] ?? "—", r.totalValue, r.currency, r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]);
@@ -51,6 +58,9 @@ export default function GoodsSettlementsTable({
           </button>
         ))}
         <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search supplier, branch, notes…" width={260} />
+        <input type="date" className="field" style={{ width: "auto" }} value={from} onChange={(e) => setFilter("from", e.target.value)} aria-label="Start date" />
+        <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
+        <input type="date" className="field" style={{ width: "auto" }} value={to} onChange={(e) => setFilter("to", e.target.value)} aria-label="End date" />
         {canExport && sorted.length > 0 && <ExportToolbar filename="supplier-goods-settlements" title="Supplier Goods Settlements" columns={exportColumns} rows={exportRows} />}
       </div>
       {sorted.length === 0 ? (
@@ -79,6 +89,11 @@ export default function GoodsSettlementsTable({
                 </tr>
               ))}
             </tbody>
+            <tfoot><tr className="report-totals-row">
+              <td colSpan={4}>TOTAL SETTLEMENT VALUE</td>
+              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
+              <td colSpan={3}></td>
+            </tr></tfoot>
           </table>
         </div>
       )}

@@ -274,7 +274,17 @@ thead th{text-align:left;font-size:11px;font-weight:700;letter-spacing:.05em;tex
   color:var(--muted);padding:11px 16px;border-bottom:1px solid var(--border);white-space:nowrap;background:var(--surface-2)}
 tbody td{padding:13px 16px;border-bottom:1px solid var(--border);white-space:nowrap}
 tbody tr:last-child td{border-bottom:none}
-tbody tr:hover{background:var(--surface-2)}
+/* Subtle zebra striping — every table gets this by default now (was an opt-in
+   .report-table-zebra modifier used only by ReportPreview; promoted here so the "alternating
+   row shading" standard applies system-wide without editing 20+ table components). Order
+   matters: the hover rule must come after so it wins on both even and odd rows, since both set
+   `td`'s own background (a `tr`-level background wouldn't show through an opaque `td`). */
+td.num,th.num{text-align:right}
+/* A status badge reads as a discrete flag, not left-run body text — centering it in its own
+   cell (only when it's the cell's sole content) is what "where appropriate" means here. */
+td:has(> .status:only-child){text-align:center}
+tbody tr:nth-child(even) td{background:color-mix(in srgb, var(--surface-2) 70%, var(--surface))}
+tbody tr:hover td{background:var(--surface-2)}
 .t-name{font-weight:600}
 /* max-width alone does nothing against tbody td's white-space:nowrap above — needs
    overflow+ellipsis to actually truncate the Audit Log's free-text Detail cell. */
@@ -977,11 +987,6 @@ tbody tr:hover{background:var(--surface-2)}
 .report-chart-card.compact{padding:10px 12px 6px; height:100%; display:flex; flex-direction:column; margin-bottom:0}
 .report-chart-card.compact .report-section-title{margin:0 0 4px; font-size:11px}
 
-/* Zebra striping for Reports tables only (bringing the print document's existing banding
-   on-screen) — scoped via this class rather than touching the app-wide table rule. */
-.report-table-zebra tbody tr:nth-child(even) td{background:color-mix(in srgb, var(--surface-2) 70%, var(--surface))}
-.report-table-zebra tbody tr:hover td{background:var(--surface-2)}
-
 /* ---- Branches Overview dashboard (Branches → Overview tab only) ---- */
 /* 3-panel financial/risk row: trend chart gets more room than the two compact side panels,
    same 1.3fr/1fr/1fr split as the main Dashboard's own chart row, just a standalone class so
@@ -1105,4 +1110,69 @@ tbody tr:hover{background:var(--surface-2)}
   .report-preview-overlay .modal{max-width:none;width:100%;box-shadow:none;border:none;border-radius:0}
   .report-preview-overlay .modal-head{display:none}
   .report-preview-overlay .modal-body{max-height:none;overflow:visible;padding:0}
+  .no-print{display:none!important}
+  .print-only{display:block!important}
+}
+.print-only{display:none}
+
+/* Statement of Account (Supplier Statement / Branch Statement) — the filter/generator card, and
+   the rendered one-continuous-table ledger below it (StatementLedger.tsx — every entity in the
+   same table, grouped by a separator row, never a card per entity). */
+.statement-filters{display:flex;flex-direction:column;gap:16px;padding:4px 16px 18px}
+.statement-type-toggle{display:flex;flex-wrap:wrap;gap:8px}
+.statement-field{display:flex;flex-direction:column;gap:7px}
+.statement-field>span{font-size:12px;font-weight:650;color:var(--text-2)}
+.statement-field select.field{width:auto;min-width:220px}
+.statement-pill-row{display:flex;flex-wrap:wrap;gap:8px}
+.statement-custom-range{display:flex;align-items:center;gap:9px;margin-top:2px}
+.statement-custom-range input.field{width:auto}
+.statement-custom-range span{font-size:12.5px;color:var(--muted)}
+
+.statement-doc{padding:0;overflow:hidden}
+.statement-head{padding:22px 24px 16px;border-bottom:2px solid var(--brand);text-align:center}
+.statement-head-top{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:6px}
+.statement-logo{height:36px;width:auto;object-fit:contain}
+.statement-company{font-size:17px;font-weight:800;letter-spacing:.2px}
+.statement-tagline{font-size:10px;color:var(--muted);font-weight:650;letter-spacing:.4px;text-transform:uppercase;margin-top:1px}
+.statement-title{font-size:13.5px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:var(--brand);margin:8px 0 10px}
+.statement-meta{font-size:12.5px;color:var(--text-2);display:flex;flex-direction:column;gap:2px}
+.statement-meta .sub{color:var(--muted)}
+
+.statement-doc .table-wrap{padding:0 24px}
+.statement-currency-heading{font-size:12px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;
+  color:var(--brand);padding:22px 24px 8px}
+
+/* Accounting-ledger table specifically (StatementLedger) gets visible vertical column
+   separators in addition to the app-wide horizontal row lines/zebra striping — a deliberate,
+   scoped exception to the rest of the app's borderless-vertical table convention, requested
+   specifically for this document. */
+table.statement-ledger-table{border-left:1px solid var(--border);border-right:1px solid var(--border)}
+table.statement-ledger-table th,table.statement-ledger-table td{border-right:1px solid var(--border)}
+table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-child{border-right:none}
+
+/* Entity separator row — full-width via colSpan, `!important` needed to win over the app-wide
+   zebra-striping rule (tbody tr:nth-child(even) td), which otherwise has higher specificity. */
+.statement-ledger-separator td{background:var(--brand-soft)!important;color:var(--brand-2)!important;
+  padding:9px 16px!important;display:flex;justify-content:space-between;align-items:baseline;gap:12px;
+  flex-wrap:wrap;break-inside:avoid}
+.statement-ledger-separator span:first-child{font-weight:700;font-size:11.5px;letter-spacing:.4px}
+.statement-ledger-separator-opening{font-size:11px;font-weight:600;color:var(--brand-2);opacity:.85}
+.statement-ledger-totals td{font-weight:700;background:var(--surface-2)!important;border-top:1px solid var(--border)}
+.statement-ledger-closing td{font-weight:800;background:var(--brand-soft)!important;color:var(--brand-2)!important;
+  border-top:2px solid var(--brand);font-size:13px;text-transform:uppercase;letter-spacing:.3px;break-inside:avoid}
+.statement-ledger-closing td:last-child{text-transform:none;letter-spacing:normal;font-size:14px}
+
+.statement-section-title{font-size:11.5px;font-weight:700;letter-spacing:.9px;text-transform:uppercase;
+  color:var(--text-2);padding:22px 24px 10px}
+.statement-actions{padding:16px 24px 20px;display:flex;justify-content:flex-end;gap:8px}
+
+@media (max-width:640px){
+  .statement-head{padding:18px 16px 14px}
+  .statement-doc .table-wrap{padding:0 12px}
+  .statement-actions,.statement-section-title,.statement-currency-heading{padding-left:12px;padding-right:12px}
+  .statement-filters{padding:4px 12px 16px}
+}
+
+@media print{
+  .statement-ledger-table tr{break-inside:avoid}
 }

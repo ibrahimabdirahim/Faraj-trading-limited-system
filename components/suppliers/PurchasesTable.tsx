@@ -11,9 +11,12 @@ import Pagination from "@/components/shared/Pagination";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useLoadMore } from "@/lib/useLoadMore";
 import { useSortableRows } from "@/lib/useSortableRows";
+import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteSupplierPurchase, getSupplierPurchasesPage } from "@/app/actions";
 import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
 import RecordPurchaseForm from "./RecordPurchaseForm";
+
+const FILTER_DEFAULTS = { q: "", from: "", to: "" };
 
 type Supplier = { id: string; name: string };
 type GoodsReceiptOption = { id: string; supplierId: string; date: string; branchName: string };
@@ -73,13 +76,21 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<PurchaseRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getSupplierPurchasesPage,
   });
-  const [q, setQ] = useState("");
+  const [{ q, from, to }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
 
-  const filtered = useMemo(() => rows.filter((r) => (
-    !q || `${r.supplierName} ${r.invoiceNumber}`.toLowerCase().includes(q.toLowerCase())
-  )), [rows, q]);
+  const filtered = useMemo(() => rows.filter((r) => {
+    if (q && !`${r.supplierName} ${r.invoiceNumber}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (from && r.date < new Date(from + "T00:00:00")) return false;
+    if (to && r.date > new Date(to + "T23:59:59")) return false;
+    return true;
+  }), [rows, q, from, to]);
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<PurchaseRow, "date" | "amount">(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  // Totals over the currently visible (filtered/sorted) rows, CDF/USD summed independently — a
+  // purchase is single-currency per row, so this is just a per-currency bucket sum.
+  const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.totalAmount, 0), [sorted]);
+  const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.totalAmount, 0), [sorted]);
 
   const exportColumns = ["Date", "Supplier", "Invoice #", "Due Date", "Amount", "Currency", "Recorded By"];
   const exportRows = sorted.map((r) => [fmtDate(r.date), r.supplierName, r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", r.totalAmount, r.currency, r.createdByName]);
@@ -87,14 +98,29 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
   if (rows.length === 0) {
     return <EmptyState icon="finance" title="No purchases yet" description="Record an invoice to start tracking what's owed to each supplier." />;
   }
+  const active = !!(q || from || to);
   return (
     <>
-      <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 12, flexWrap: "wrap" }}>
-        <SearchInput value={q} onChange={setQ} placeholder="Search supplier or invoice #…" width={260} />
-        {canExport && <ExportToolbar filename="supplier-purchases" title="Supplier Purchases" columns={exportColumns} rows={exportRows} />}
+      <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
+          <div className="fg" style={{ minWidth: 220 }}>
+            <label className="field-label">Search</label>
+            <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search supplier or invoice #…" />
+          </div>
+          <div className="fg" style={{ minWidth: 140 }}>
+            <label className="field-label">Start date</label>
+            <input type="date" className="field" value={from} onChange={(e) => setFilter("from", e.target.value)} />
+          </div>
+          <div className="fg" style={{ minWidth: 140 }}>
+            <label className="field-label">End date</label>
+            <input type="date" className="field" value={to} onChange={(e) => setFilter("to", e.target.value)} />
+          </div>
+          {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
+          {canExport && <ExportToolbar filename="supplier-purchases" title="Supplier Purchases" columns={exportColumns} rows={exportRows} />}
+        </div>
       </div>
       {sorted.length === 0 ? (
-        <EmptyState icon="finance" title="No purchases match this search" action={<button className="btn" onClick={() => setQ("")}>Clear search</button>} />
+        <EmptyState icon="finance" title="No purchases match these filters" action={<button className="btn" onClick={resetFilters}>Reset filters</button>} />
       ) : (
         <div className="card table-wrap">
           <table>
@@ -126,6 +152,11 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
                 </tr>
               ))}
             </tbody>
+            <tfoot><tr className="report-totals-row">
+              <td colSpan={4}>TOTAL PURCHASE VALUE</td>
+              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
+              <td colSpan={3}></td>
+            </tr></tfoot>
           </table>
         </div>
       )}

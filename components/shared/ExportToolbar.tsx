@@ -47,7 +47,14 @@ export default function ExportToolbar({
       const res = await fetch("/api/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ format, filename, title, columns, rows, ...(format === "pdf" ? pdfLayout : {}) }),
+        body: JSON.stringify({
+          format, filename, title, columns, rows,
+          // subtitle/boldLastRow are shared by PDF and Excel (both get a proper document header
+          // and a highlighted totals row); the rest (orientation, column widths/alignment,
+          // negative-red columns) are PDF-only layout knobs.
+          ...(format === "pdf" || format === "excel" ? { subtitle: pdfLayout?.subtitle, boldLastRow: pdfLayout?.boldLastRow } : {}),
+          ...(format === "pdf" ? pdfLayout : {}),
+        }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));

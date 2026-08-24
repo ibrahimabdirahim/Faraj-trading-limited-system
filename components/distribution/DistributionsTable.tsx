@@ -16,7 +16,7 @@ type StockRow = { productId: string; productName: string; unit: string; availabl
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", completed: "Completed", cancelled: "Cancelled" };
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "pending", completed: "approved", cancelled: "blocked" } as const;
 
-const FILTER_DEFAULTS = { q: "", status: "" };
+const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
 // Module-level, not inline — useSortableRows depends on this staying stable across renders.
 const SORTERS = { date: (r: DistributionRow) => r.date.getTime(), qty: (r: DistributionRow) => r.totalQtySent };
 
@@ -36,13 +36,15 @@ export default function DistributionsTable({
   stockByWarehouse: Record<string, StockRow[]>;
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
 }) {
-  const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
+  const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (status && r.status !== status) return false;
     if (q && !`${r.warehouseName} ${r.branchNames.join(" ")} ${r.createdByName}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (from && r.date < new Date(from + "T00:00:00")) return false;
+    if (to && r.date > new Date(to + "T23:59:59")) return false;
     return true;
-  }), [rows, status, q]);
+  }), [rows, status, q, from, to]);
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<DistributionRow, "date" | "qty">(filtered, SORTERS, { key: "date", dir: "desc" });
 
@@ -62,6 +64,9 @@ export default function DistributionsTable({
           </button>
         ))}
         <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search warehouse, branch, creator…" width={240} />
+        <input type="date" className="field" style={{ width: "auto" }} value={from} onChange={(e) => setFilter("from", e.target.value)} aria-label="Start date" />
+        <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
+        <input type="date" className="field" style={{ width: "auto" }} value={to} onChange={(e) => setFilter("to", e.target.value)} aria-label="End date" />
         {canExport && sorted.length > 0 && <ExportToolbar filename="distributions" title="Product Distributions" columns={exportColumns} rows={exportRows} />}
       </div>
       {sorted.length === 0 ? (

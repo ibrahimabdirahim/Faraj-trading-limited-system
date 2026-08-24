@@ -2,12 +2,13 @@
 import { useMemo } from "react";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
+import EntityFilter from "@/components/shared/EntityFilter";
 import StatusBadge from "@/components/shared/StatusBadge";
 import SortableHeader from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
-import { fmtDate, money, companyExpenseNumber } from "@/lib/format";
+import { fmt, fmtDate, money, companyExpenseNumber } from "@/lib/format";
 import ExpenseRowActions from "./ExpenseRowActions";
 
 type Category = { id: string; name: string };
@@ -22,7 +23,7 @@ export type ExpenseListRow = {
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approved", rejected: "blocked", cancelled: "blocked" } as const;
 
-const FILTER_DEFAULTS = { q: "", status: "" };
+const FILTER_DEFAULTS = { q: "", status: "", branch: "all", from: "", to: "" };
 // Module-level, not inline — useSortableRows depends on this staying stable across renders.
 const SORTERS = { date: (r: ExpenseListRow) => r.date.getTime(), amount: (r: ExpenseListRow) => r.amount };
 
@@ -32,15 +33,23 @@ export default function ExpensesTable({
   rows: ExpenseListRow[]; categories: Category[]; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
 }) {
-  const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
+  const [{ q, status, branch, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (status && r.status !== status) return false;
+    if (branch !== "all" && (r.branchName || "Head Office") !== branch) return false;
     if (q && !`${r.description} ${r.vendorName} ${r.categoryName}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (from && r.date < new Date(from + "T00:00:00")) return false;
+    if (to && r.date > new Date(to + "T23:59:59")) return false;
     return true;
-  }), [rows, status, q]);
+  }), [rows, status, branch, q, from, to]);
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<ExpenseListRow, "date" | "amount">(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  // Totals over the currently visible (filtered/sorted) rows, CDF/USD summed independently — an
+  // expense is single-currency per row, so this is just a per-currency bucket sum.
+  const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.amount, 0), [sorted]);
+  const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.amount, 0), [sorted]);
 
   const exportColumns = ["Reference", "Date", "Category", "Description", "Vendor", "Branch", "Amount", "Currency", "Method", "Status", "Recorded By"];
   const exportRows = sorted.map((r) => [companyExpenseNumber(r.seq), fmtDate(r.date), r.categoryName, r.description, r.vendorName || "—", r.branchName || "Head Office", r.amount, r.currency, r.paymentMethod, STATUS_LABEL[r.status] ?? r.status, r.createdByName]);
@@ -58,6 +67,10 @@ export default function ExpensesTable({
           </button>
         ))}
         <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search description, vendor, category…" width={260} />
+        <EntityFilter value={branch} onChange={(v) => setFilter("branch", v)} allLabel="All branches" options={[{ value: "Head Office", label: "Head Office" }, ...branches.map((b) => ({ value: b.name, label: b.name }))]} />
+        <input type="date" className="field" style={{ width: "auto" }} value={from} onChange={(e) => setFilter("from", e.target.value)} aria-label="Start date" />
+        <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
+        <input type="date" className="field" style={{ width: "auto" }} value={to} onChange={(e) => setFilter("to", e.target.value)} aria-label="End date" />
         {canExport && sorted.length > 0 && <ExportToolbar filename="company-expenses" title="Company Expenses" columns={exportColumns} rows={exportRows} />}
       </div>
       {sorted.length === 0 ? (
@@ -89,6 +102,11 @@ export default function ExpensesTable({
                 </tr>
               ))}
             </tbody>
+            <tfoot><tr className="report-totals-row">
+              <td colSpan={6}>TOTAL EXPENSES</td>
+              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
+              <td colSpan={4}></td>
+            </tr></tfoot>
           </table>
         </div>
       )}

@@ -578,7 +578,7 @@ export async function getBranchDetail(branchId: string): Promise<BranchDetail | 
 
 // Outstanding balance is never stored — always the live difference between everything
 // purchased and everything paid, kept per-currency like every other money figure here.
-function sumByCurrency(rows: { amount?: number; totalAmount?: number; currency: string }[]): { cdf: number; usd: number } {
+export function sumByCurrency(rows: { amount?: number; totalAmount?: number; currency: string }[]): { cdf: number; usd: number } {
   let cdf = 0, usd = 0;
   for (const r of rows) {
     const v = r.amount ?? r.totalAmount ?? 0;
@@ -605,7 +605,7 @@ function sumPayments(rows: { amountCdf: number; amountUsd: number }[]): { cdf: n
 // each currency against its own balance, unconverted, exactly like sumPayments. usdSettlesCdf
 // true converts the USD portion via that payment's own stored exchangeRate and applies the
 // result to Balance CDF instead — Balance USD is untouched by that payment.
-function settleSupplierPayments(rows: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; exchangeRate: number | null }[]): { cdf: number; usd: number } {
+export function settleSupplierPayments(rows: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; exchangeRate: number | null }[]): { cdf: number; usd: number } {
   let cdf = 0, usd = 0;
   for (const r of rows) {
     if (r.usdSettlesCdf) {
@@ -630,7 +630,7 @@ export type SupplierOpeningBalanceRow = { amountCdf: number; amountUsd: number; 
 // history counts exactly as it always has — existing suppliers' balances are unaffected).
 // `settlements` must already be filtered to approved-only by the caller, same convention as
 // `payments` (only approved rows reduce the balance; draft/submitted/rejected/cancelled don't).
-function foldOpeningBalance(
+export function foldOpeningBalance(
   purchases: { totalAmount: number; currency: string; date: Date }[],
   payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; exchangeRate: number | null; date: Date }[],
   settlements: { totalValue: number; currency: string; date: Date }[],
@@ -910,7 +910,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 // are excluded — assumed already included in that opening figure (same convention as
 // SupplierOpeningBalance/BranchOpeningBalance); a branch with no opening balance row has no such
 // cutoff, so its full history counts.
-function foldBranchGoodsBalance(
+export function foldBranchGoodsBalance(
   dispatches: { totalValue: number; currency: string; date: Date }[],
   payments: { amountCdf: number; amountUsd: number; date: Date }[],
   opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,

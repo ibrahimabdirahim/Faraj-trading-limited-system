@@ -19,6 +19,7 @@ import { fmt, money, distributionNumber, companyExpenseNumber, goodsSettlementNu
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
 import { revalidatePath } from "next/cache";
+import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset } from "@/lib/statementReport";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
 // so a lock takes effect immediately here too, without needing a separate check. Redirects
@@ -3549,4 +3550,43 @@ export async function getAuditLogFilterOptions() {
     prisma.auditLog.findMany({ distinct: ["entity"], select: { entity: true }, orderBy: { entity: "asc" } }),
   ]);
   return { actions: actions.map((a) => a.action), entities: entities.map((e) => e.entity).filter(Boolean) };
+}
+
+// ---- Statement of Account (Supplier Statement / Branch Statement) ----
+// Suppliers are not a branch-scoped entity anywhere else in this app (Purchases, Payments,
+// Goods Settlement all use "suppliers:view" only, never checkBranchAccess) — this follows that
+// exact same, already-established convention rather than inventing a new one.
+//
+// supplierId is OPTIONAL: no supplier selected = a complete statement for every supplier (one
+// batched query via getAllSuppliersStatement, never N calls to getSupplierStatement in a loop).
+// Always returns the same {from, to, generatedAt, suppliers: [...]} shape either way — one
+// supplier picked just means that array has exactly one entry — so the client never needs two
+// different rendering paths for "one" vs "all".
+export async function getSupplierStatementAction(input: { supplierId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
+  await requirePermission("suppliers", "view");
+  const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
+  if (!input.supplierId) return getAllSuppliersStatement({ from, to, currency: input.currency });
+  const data = await getSupplierStatement({ supplierId: input.supplierId, from, to, currency: input.currency });
+  if (!data) return { error: "Supplier not found." } as const;
+  return { from, to, generatedAt: data.generatedAt, suppliers: [data] };
+}
+
+// Branch-restricted per the existing branch-access system (see canAccessBranch) — mirrors
+// getBranchGoodsDetailAction's own access check exactly, no new access-control system invented.
+//
+// branchId is OPTIONAL, same pattern as getSupplierStatementAction: no branch selected = a
+// complete statement for every branch the caller can see (restrictToIds threads the user's own
+// branchIds straight into the query for a branch-restricted user — never an after-the-fact
+// filter), always returned as the same {from, to, generatedAt, branches: [...]} shape.
+export async function getBranchStatementAction(input: { branchId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
+  if (!input.branchId) {
+    return getAllBranchesStatement({ from, to, currency: input.currency, restrictToIds: access.allBranches ? undefined : access.branchIds });
+  }
+  if (!canAccessBranch(access, input.branchId)) return { error: "You do not have access to this branch." } as const;
+  const data = await getBranchStatement({ branchId: input.branchId, from, to, currency: input.currency });
+  if (!data) return { error: "Branch not found." } as const;
+  return { from, to, generatedAt: data.generatedAt, branches: [data] };
 }

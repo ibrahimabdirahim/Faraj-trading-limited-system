@@ -3,6 +3,14 @@ import type { jsPDF } from "jspdf";
 // Shared brand palette for exported/printed documents (Excel, PDF, print view).
 // Fixed light-theme hex values — exports are printed on paper, so they never follow dark mode.
 
+// jsPDF's setTextColor/setDrawColor/setFillColor need an (r,g,b) triplet, not a hex string —
+// every PDF route converts DOC_THEME's hex values through this exact function, so they can never
+// drift into slightly different color-parsing logic from one route to the next.
+export function hexToRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.replace("#", ""), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
 export const DOC_COLORS: Record<string, string> = {
   "var(--brand)": "#0E7C6B",
   "var(--brand-2)": "#0A5D50",

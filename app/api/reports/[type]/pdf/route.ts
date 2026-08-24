@@ -8,13 +8,8 @@ import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
-import { docColor, DOC_THEME, drawColoredCompositeLines } from "@/lib/docTheme";
+import { docColor, DOC_THEME, drawColoredCompositeLines, hexToRgb } from "@/lib/docTheme";
 import { dualAmountParts, fmt, fmtDate, fmtTime, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
-
-export function hexToRgb(hex: string): [number, number, number] {
-  const n = parseInt(hex.replace("#", ""), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
 
 function uppercaseTotalsRow(totals: (string | number)[]): string[] {
   return totals.map((v, i) => String(uppercaseTotalsCell(v, i)));

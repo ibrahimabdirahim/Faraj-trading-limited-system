@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
+import EntityFilter from "@/components/shared/EntityFilter";
 import SortableHeader from "@/components/shared/SortableHeader";
 import StatusBadge from "@/components/shared/StatusBadge";
 import Pagination from "@/components/shared/Pagination";
@@ -15,8 +16,11 @@ import BulkActionsBar from "@/components/shared/BulkActionsBar";
 import { useLoadMore } from "@/lib/useLoadMore";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useRowSelection } from "@/lib/useRowSelection";
+import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment, getSupplierPaymentsPage } from "@/app/actions";
 import { fmt, fmtDate, paymentNumber } from "@/lib/format";
+
+const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all" };
 import PaySupplierForm from "./PaySupplierForm";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -111,15 +115,24 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<PaymentRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getSupplierPaymentsPage,
   });
-  const [q, setQ] = useState("");
+  const [{ q, from, to, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
 
-  const filtered = useMemo(() => rows.filter((r) => (
-    !q || `${r.supplierName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(q.toLowerCase())
-  )), [rows, q]);
+  const filtered = useMemo(() => rows.filter((r) => {
+    if (q && !`${r.supplierName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (status !== "all" && r.status !== status) return false;
+    if (from && r.date < new Date(from + "T00:00:00")) return false;
+    if (to && r.date > new Date(to + "T23:59:59")) return false;
+    return true;
+  }), [rows, q, status, from, to]);
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<PaymentRow, "date" | "usd" | "cdf">(filtered, SORTERS, { key: "date", dir: "desc" });
 
   const { selectedIds, isSelected, toggle, toggleAll, allSelected, someSelected, clear } = useRowSelection(sorted, getId);
+
+  // Totals over the currently visible (filtered/sorted) rows — never the full unfiltered set —
+  // and CDF/USD summed independently, same convention as everywhere else in the app.
+  const totalCdf = useMemo(() => sorted.reduce((a, r) => a + r.amountCdf, 0), [sorted]);
+  const totalUsd = useMemo(() => sorted.reduce((a, r) => a + r.amountUsd, 0), [sorted]);
 
   async function bulkApprove() {
     const targets = sorted.filter((r) => selectedIds.has(r.id) && r.status === "pending");
@@ -147,17 +160,36 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
   if (rows.length === 0) {
     return <EmptyState icon="coins" title="No payments yet" description="Pay a supplier to reduce their outstanding balance and update Available Cash." />;
   }
+  const active = !!(q || from || to || status !== "all");
   return (
     <>
-      <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 12, flexWrap: "wrap" }}>
-        <SearchInput value={q} onChange={setQ} placeholder="Search supplier, reference, method…" width={260} />
-        {canExport && <ExportToolbar filename="supplier-payments" title="Supplier Payments" columns={exportColumns} rows={exportRows} />}
+      <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
+          <div className="fg" style={{ minWidth: 220 }}>
+            <label className="field-label">Search</label>
+            <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search supplier, reference, method…" />
+          </div>
+          <div className="fg" style={{ minWidth: 140 }}>
+            <label className="field-label">Start date</label>
+            <input type="date" className="field" value={from} onChange={(e) => setFilter("from", e.target.value)} />
+          </div>
+          <div className="fg" style={{ minWidth: 140 }}>
+            <label className="field-label">End date</label>
+            <input type="date" className="field" value={to} onChange={(e) => setFilter("to", e.target.value)} />
+          </div>
+          <div className="fg" style={{ minWidth: 140 }}>
+            <label className="field-label">Status</label>
+            <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "approved", label: "Approved" }, { value: "pending", label: "Pending" }]} />
+          </div>
+          {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
+          {canExport && <ExportToolbar filename="supplier-payments" title="Supplier Payments" columns={exportColumns} rows={exportRows} />}
+        </div>
       </div>
       <BulkActionsBar count={selectedIds.size} onClear={clear}>
         {canApprove && <button className="btn btn-primary" onClick={bulkApprove}>Approve selected</button>}
       </BulkActionsBar>
       {sorted.length === 0 ? (
-        <EmptyState icon="coins" title="No payments match this search" action={<button className="btn" onClick={() => setQ("")}>Clear search</button>} />
+        <EmptyState icon="coins" title="No payments match these filters" action={<button className="btn" onClick={resetFilters}>Reset filters</button>} />
       ) : (
         <div className="card table-wrap">
           <table>
@@ -193,6 +225,12 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
                 </tr>
               ))}
             </tbody>
+            <tfoot><tr className="report-totals-row">
+              <td colSpan={4}>TOTAL PAYMENTS</td>
+              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} CDF` : "—"}</td>
+              <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
+              <td colSpan={6}></td>
+            </tr></tfoot>
           </table>
         </div>
       )}
