@@ -81,7 +81,7 @@ export default function BranchGoodsDetailModal({ branchId, onClose }: { branchId
                       </div>
                       {d.lines.length > 0 && (
                         <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
-                          {d.lines.map((l) => `${l.productName}${l.quantity !== null ? ` (qty ${fmt(l.quantity)})` : ""} — ${fmt(l.lineTotal)}`).join(", ")}
+                          {d.lines.map((l) => `${l.productName} (qty ${fmt(l.quantity)}) — ${fmt(l.lineTotal)}`).join(", ")}
                         </div>
                       )}
                     </div>

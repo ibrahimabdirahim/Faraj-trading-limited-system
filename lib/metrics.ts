@@ -975,7 +975,7 @@ export type BranchGoodsDetail = {
   openingCdf: number; openingUsd: number; openingEffectiveDate: Date | null; openingNote: string;
   dispatches: {
     id: string; seq: number; date: Date; currency: string; totalValue: number; notes: string; status: string;
-    lines: { productName: string; quantity: number | null; lineTotal: number }[];
+    lines: { productName: string; quantity: number; lineTotal: number }[];
   }[];
   payments: { id: string; seq: number; date: Date; amountCdf: number; amountUsd: number; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; createdByName: string }[];
 };

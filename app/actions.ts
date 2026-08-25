@@ -15,11 +15,12 @@ import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmati
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
-import { fmt, money, distributionNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber } from "@/lib/format";
+import { fmt, fmtDate, money, distributionNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber } from "@/lib/format";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
 import { revalidatePath } from "next/cache";
-import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset } from "@/lib/statementReport";
+import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset, type AllBranchesStatement } from "@/lib/statementReport";
+import { saveStatementSnapshot, getSavedStatement, listSavedStatements, softDeleteSavedStatement, type StatementFilters } from "@/lib/statementHistory";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
 // so a lock takes effect immediately here too, without needing a separate check. Redirects
@@ -3099,20 +3100,20 @@ export async function getBranchGoodsBalanceForForm(branchId: string) {
 
 // ---- Branch Goods Dispatch ----
 
-// `value` is the agreed monetary value of goods dispatched for that product — entered directly
-// by the user, same convention as Supplier Goods Settlement, NEVER computed as quantity × unit
-// value. `quantity` is optional and purely informational/record-keeping: it must never affect
-// Goods Dispatched Total, Branch Outstanding, reports, or exports. `productName` is free text,
-// typed directly and never validated against the Products table — productId is optional and
-// unused by this feature's own UI (no picker, no lookup, no "product not found" error).
-export type BranchGoodsDispatchLineInput = { productId?: string; productName: string; quantity?: number; value: number };
+// Each line's financial value is Quantity × Unit Price, computed HERE — server-side, once, the
+// sole authoritative calculation — never trusted from a client-supplied total (the client never
+// even sends one; see BranchGoodsDispatchLineInput below, which carries only quantity/unitPrice).
+// `productName` is free text, typed directly and never validated against the Products table —
+// productId is optional and unused by this feature's own UI (no picker, no lookup, no "product
+// not found" error).
+export type BranchGoodsDispatchLineInput = { productId?: string; productName: string; quantity: number; unitPrice: number };
 export type BranchGoodsDispatchInput = {
   branchId: string; date: string; currency: string; notes: string;
   lines: BranchGoodsDispatchLineInput[];
 };
 
 function branchDispatchLineData(l: BranchGoodsDispatchLineInput) {
-  return { productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity ?? null, lineTotal: l.value };
+  return { productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.quantity * l.unitPrice };
 }
 
 function describeBranchDispatchLines(lines: unknown[]): string {
@@ -3124,13 +3125,13 @@ async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
   if (!input.date) return { error: "Date is required." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
   const lines = (input.lines ?? []).filter((l) => l.productName?.trim());
-  if (lines.length === 0) return { error: "Add at least one product with a value." };
+  if (lines.length === 0) return { error: "Add at least one product." };
   for (const l of lines) {
-    if (!Number.isFinite(l.value) || l.value <= 0) return { error: "Each product's value must be greater than zero." };
-    if (l.quantity !== undefined && (!Number.isFinite(l.quantity) || l.quantity < 0)) return { error: "Quantity can't be negative." };
+    if (!Number.isFinite(l.quantity) || l.quantity <= 0) return { error: "Quantity must be greater than zero for every product." };
+    if (!Number.isFinite(l.unitPrice) || l.unitPrice <= 0) return { error: "Unit price must be greater than zero for every product." };
   }
-  // Goods Dispatched Total = SUM(line.value) ONLY — quantity never participates.
-  const totalValue = lines.reduce((a, l) => a + l.value, 0);
+  // Goods Dispatched Total = SUM(quantity × unitPrice) — the sole authoritative calculation.
+  const totalValue = lines.reduce((a, l) => a + l.quantity * l.unitPrice, 0);
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { error: "Branch not found." };
   if (branch.type !== "branch") return { error: "Goods can only be dispatched to a regular branch, not a warehouse." };
@@ -3156,10 +3157,10 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
   return { ok: true, id: d.id };
 }
 
-function branchGoodsDispatchSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; notes: string; lines: { productId: string | null; productName: string; quantity: number | null; lineTotal: number }[] }) {
+function branchGoodsDispatchSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; notes: string; lines: { productId: string | null; productName: string; quantity: number; unitPrice: number; lineTotal: number }[] }) {
   return {
     branchId: row.branchId, date: row.date.toISOString().slice(0, 10), currency: row.currency, totalValue: row.totalValue, notes: row.notes,
-    lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, lineTotal: l.lineTotal })),
+    lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
   };
 }
 
@@ -3349,18 +3350,6 @@ function validateBranchPaymentAmounts(amountCdf: number, amountUsd: number): str
   return null;
 }
 
-// A payment may never settle more than the branch actually owes, in either currency — best-
-// effort here (the balance can shift before approval); the authoritative re-check happens
-// inside approveBranchPayment's advisory lock, using the same math. Outstanding is negative
-// when the branch owes money (see foldBranchGoodsBalance) and payment ADDS to it, so "owes more
-// than this payment" is just "adding it would push the balance past zero into credit" — one
-// linear inequality, no ABS()/branching on the sign.
-function checkNotOverpayingBranch(balance: { balanceCdf: number; balanceUsd: number }, amountCdf: number, amountUsd: number): string | null {
-  if (amountCdf > 0 && balance.balanceCdf + amountCdf > 0) return "Payment exceeds the current branch outstanding balance.";
-  if (amountUsd > 0 && balance.balanceUsd + amountUsd > 0) return "Payment exceeds the current branch outstanding balance.";
-  return null;
-}
-
 export async function createBranchPayment(input: BranchPaymentInput) {
   const user = await requirePermission("branches", "create");
   const amountCdf = Number(input.amountCdf) || 0;
@@ -3372,10 +3361,11 @@ export async function createBranchPayment(input: BranchPaymentInput) {
   if (!branch) return { ok: false, error: "Branch not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (branchError) return branchError;
-  const balance = await getBranchGoodsBalanceOnly(input.branchId);
-  const overpayError = checkNotOverpayingBranch(balance, amountCdf, amountUsd);
-  if (overpayError) return { ok: false, error: overpayError };
 
+  // A branch payment is an independent positive transaction — the current outstanding balance
+  // (which can already be negative, i.e. the branch overpaid/is in credit) is informational only
+  // and never limits how much can be paid. No overpay guard here or in updateBranchPayment/
+  // approveBranchPayment — see foldBranchGoodsBalance, which has no floor either.
   const p = await prisma.branchPayment.create({
     data: {
       branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd,
@@ -3412,9 +3402,6 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
   if (existingBranchError) return existingBranchError;
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (newBranchError) return newBranchError;
-  const balance = await getBranchGoodsBalanceOnly(input.branchId);
-  const overpayError = checkNotOverpayingBranch(balance, amountCdf, amountUsd);
-  if (overpayError) return { ok: false, error: overpayError };
   const p = await prisma.branchPayment.update({
     where: { id: input.id },
     data: { branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "" },
@@ -3460,8 +3447,6 @@ export async function approveBranchPayment(id: string) {
       if (current.status === "approved") throw new RejectedError("This payment was already approved.");
 
       balanceBefore = await getBranchGoodsBalanceOnly(current.branchId, tx);
-      const overpayError = checkNotOverpayingBranch(balanceBefore, current.amountCdf, current.amountUsd);
-      if (overpayError) throw new RejectedError(overpayError);
 
       const claim = await tx.branchPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedById: user.id, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
@@ -3562,13 +3547,38 @@ export async function getAuditLogFilterOptions() {
 // Always returns the same {from, to, generatedAt, suppliers: [...]} shape either way — one
 // supplier picked just means that array has exactly one entry — so the client never needs two
 // different rendering paths for "one" vs "all".
+// The label shown as "Statement Period" on screen/PDF/Excel and stored verbatim on the saved
+// snapshot's list row — `to` is an EXCLUSIVE end-of-range boundary (see resolveDateRange), so a
+// custom range echoes the user's own picked end date while a preset subtracts one day for an
+// inclusive-looking last day. Mirrors StatementWorkspace.tsx's own client-side periodLabel
+// formula exactly, since this now needs to be computed server-side too (for the saved snapshot).
+function statementPeriodLabel(preset: StatementDateRangePreset, customFrom: string | undefined, customTo: string | undefined, from: Date, to: Date): string {
+  if (preset === "custom" && customFrom && customTo) {
+    return `${fmtDate(new Date(customFrom + "T00:00:00"))} – ${fmtDate(new Date(customTo + "T00:00:00"))}`;
+  }
+  return `${fmtDate(from)} – ${fmtDate(new Date(to.getTime() - 86400000))}`;
+}
+
 export async function getSupplierStatementAction(input: { supplierId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
-  await requirePermission("suppliers", "view");
+  const user = await requirePermission("suppliers", "view");
   const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
-  if (!input.supplierId) return getAllSuppliersStatement({ from, to, currency: input.currency });
-  const data = await getSupplierStatement({ supplierId: input.supplierId, from, to, currency: input.currency });
-  if (!data) return { error: "Supplier not found." } as const;
-  return { from, to, generatedAt: data.generatedAt, suppliers: [data] };
+  const result = input.supplierId
+    ? await (async () => {
+        const data = await getSupplierStatement({ supplierId: input.supplierId!, from, to, currency: input.currency });
+        if (!data) return { error: "Supplier not found." } as const;
+        return { from, to, generatedAt: data.generatedAt, suppliers: [data] };
+      })()
+    : await getAllSuppliersStatement({ from, to, currency: input.currency });
+  if ("error" in result) return result;
+
+  const entityName = input.supplierId ? (result.suppliers[0]?.supplier.name ?? "—") : "All Suppliers";
+  const filters: StatementFilters = { entityId: input.supplierId, preset: input.preset, customFrom: input.customFrom, customTo: input.customTo, currency: input.currency };
+  await saveStatementSnapshot({
+    kind: "supplier", entityName,
+    periodLabel: statementPeriodLabel(input.preset, input.customFrom, input.customTo, from, to),
+    currencyLabel: input.currency ?? "Both", filters, snapshot: result, userId: user.id,
+  });
+  return result;
 }
 
 // Branch-restricted per the existing branch-access system (see canAccessBranch) — mirrors
@@ -3582,11 +3592,31 @@ export async function getBranchStatementAction(input: { branchId?: string; prese
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
+
+  let result: AllBranchesStatement | { error: string };
+  let entityName: string;
   if (!input.branchId) {
-    return getAllBranchesStatement({ from, to, currency: input.currency, restrictToIds: access.allBranches ? undefined : access.branchIds });
+    result = await getAllBranchesStatement({ from, to, currency: input.currency, restrictToIds: access.allBranches ? undefined : access.branchIds });
+    entityName = "All Branches";
+  } else {
+    if (!canAccessBranch(access, input.branchId)) return { error: "You do not have access to this branch." } as const;
+    const data = await getBranchStatement({ branchId: input.branchId, from, to, currency: input.currency });
+    if (!data) return { error: "Branch not found." } as const;
+    result = { from, to, generatedAt: data.generatedAt, branches: [data] };
+    entityName = data.branch.name;
   }
-  if (!canAccessBranch(access, input.branchId)) return { error: "You do not have access to this branch." } as const;
-  const data = await getBranchStatement({ branchId: input.branchId, from, to, currency: input.currency });
-  if (!data) return { error: "Branch not found." } as const;
-  return { from, to, generatedAt: data.generatedAt, branches: [data] };
+  if ("error" in result) return result;
+
+  // Restricted access must be re-checkable later against whoever reopens this saved statement,
+  // never trusted from who generated it — see lib/statementHistory.ts's getSavedStatement.
+  const filters: StatementFilters = {
+    entityId: input.branchId, preset: input.preset, customFrom: input.customFrom, customTo: input.customTo, currency: input.currency,
+    branchIds: !input.branchId && !access.allBranches ? access.branchIds : undefined,
+  };
+  await saveStatementSnapshot({
+    kind: "branch", entityName,
+    periodLabel: statementPeriodLabel(input.preset, input.customFrom, input.customTo, from, to),
+    currencyLabel: input.currency ?? "Both", filters, snapshot: result, userId: user.id,
+  });
+  return result;
 }

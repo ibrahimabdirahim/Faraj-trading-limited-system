@@ -7,6 +7,7 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { submitBranchGoodsDispatch, approveBranchGoodsDispatch, unapproveBranchGoodsDispatch, rejectBranchGoodsDispatch, cancelBranchGoodsDispatch, deleteBranchGoodsDispatch } from "@/app/actions";
 import { branchDispatchNumber } from "@/lib/format";
 import RecordBranchDispatchForm from "./RecordBranchDispatchForm";
+import BranchDispatchDetailModal from "./BranchDispatchDetailModal";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
@@ -14,7 +15,7 @@ type Branch = { id: string; name: string };
 export type BranchDispatchRow = {
   id: string; seq: number; branchId: string; branchName: string; date: string;
   currency: string; totalValue: number; notes: string; status: string;
-  lines: { productName: string; quantity: number | null; value: number }[];
+  lines: { productName: string; quantity: number; unitPrice: number }[];
 };
 
 // Same local ReasonModal shape as GoodsSettlementRowActions/ExpenseRowActions — reason always
@@ -76,6 +77,7 @@ export default function BranchDispatchRowActions({
   const [showReject, setShowReject] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
+  const [showView, setShowView] = useState(false);
 
   async function doSubmit() {
     setBusy(true);
@@ -124,6 +126,7 @@ export default function BranchDispatchRowActions({
 
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
+      <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordBranchDispatchForm
           branches={branches}
@@ -166,6 +169,7 @@ export default function BranchDispatchRowActions({
           onSuccess={() => { setShowDelete(false); toast("Dispatch deleted", branchDispatchNumber(row.seq)); router.refresh(); }}
         />
       )}
+      {showView && <BranchDispatchDetailModal row={row} onClose={() => setShowView(false)} />}
     </div>
   );
 }

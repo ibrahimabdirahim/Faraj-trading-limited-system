@@ -22,6 +22,7 @@ import { fmt, fmtDate, paymentNumber } from "@/lib/format";
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all" };
 import PaySupplierForm from "./PaySupplierForm";
+import SupplierPaymentDetailModal from "./SupplierPaymentDetailModal";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export type PaymentRow = {
@@ -37,6 +38,7 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showView, setShowView] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function doApprove() {
@@ -70,6 +72,7 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
 
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
+      <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {row.status === "pending" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
       {row.locked ? (
         canEdit && <button className="icon-btn" title="Unapprove to edit/delete" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>
@@ -98,6 +101,7 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
           onSuccess={() => { setConfirmDelete(false); toast("Payment deleted", row.supplierName); router.refresh(); }}
         />
       )}
+      {showView && <SupplierPaymentDetailModal row={row} onClose={() => setShowView(false)} />}
     </div>
   );
 }

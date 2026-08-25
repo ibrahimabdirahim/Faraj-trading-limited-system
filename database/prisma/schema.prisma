@@ -52,6 +52,8 @@ model User {
   currencyConversionsApproved    CurrencyConversion[]      @relation("ConversionApprovedBy")
   generatedReports               GeneratedReport[]         @relation("GeneratedReportGeneratedBy")
   generatedReportsDeleted        GeneratedReport[]         @relation("GeneratedReportDeletedBy")
+  savedStatements                SavedStatement[]          @relation("SavedStatementGeneratedBy")
+  savedStatementsDeleted         SavedStatement[]          @relation("SavedStatementDeletedBy")
   distributionsCreated           Distribution[]            @relation("DistributionCreatedBy")
   distributionsApproved          Distribution[]            @relation("DistributionApprovedBy")
   distributionsCancelled         Distribution[]            @relation("DistributionCancelledBy")
@@ -779,8 +781,8 @@ model BranchOpeningBalance {
 // Outstanding, CDF/USD independent — from the BRANCH's own point of view: negative means the
 // branch owes the company, positive means the branch is in credit. Purely financial —
 // deliberately never touches real inventory/stock anywhere (no StockMovement, no availability
-// check). Same direct-value-entry convention as SupplierGoodsSettlement: lineTotal is entered
-// directly by the user, never Quantity × Unit Value — see BranchGoodsDispatchLine's own comment.
+// check). Each line's financial value is Quantity × Unit Price, computed server-side — see
+// BranchGoodsDispatchLine's own comment.
 model BranchGoodsOpeningBalance {
   id            String   @id @default(cuid())
   branchId      String   @unique
@@ -798,7 +800,7 @@ model BranchGoodsOpeningBalance {
 }
 
 // Goods sent from the warehouse to a branch, recorded as a financial commitment the branch now
-// owes for — direct-value entry like SupplierGoodsSettlement (never Quantity × Unit Value), with
+// owes for — each line's value is Quantity × Unit Price (see BranchGoodsDispatchLine), with
 // an approval gate (Draft/Submitted/Approved/Rejected/Cancelled, same lifecycle as
 // SupplierGoodsSettlement/CompanyExpense) since only an approved dispatch increases the branch's
 // outstanding balance. One currency per dispatch (like SupplierPurchase/SupplierGoodsSettlement),
@@ -837,13 +839,13 @@ model BranchGoodsDispatch {
   @@index([date])
 }
 
-// Per-product breakdown — the financial value (lineTotal) is entered directly by the user, same
-// convention as SupplierGoodsSettlementLine, NEVER computed from quantity. `quantity` is
-// optional and purely informational/record-keeping — it must never affect Goods Dispatched
-// Total, Branch Outstanding, reports, or exports. Never creates/reads a StockMovement — purely
-// financial, per the spec's explicit "no inventory effect" requirement. `productName` is free
-// text (never validated against the Products table); productId is optional and unused by this
-// feature's own UI. onDelete: SetNull (not Cascade) — deleting a Product must never delete a
+// Per-product breakdown — the financial value (lineTotal) is computed server-side as
+// Quantity × Unit Price, the sole authoritative calculation (never trusts a frontend-computed
+// total). `quantity` and `unitPrice` are both required and calculation-relevant. Never
+// creates/reads a StockMovement — purely financial, per the spec's explicit "no inventory
+// effect" requirement. `productName` is free text (never validated against the Products table);
+// productId is optional and unused by this feature's own UI (no picker, no lookup, no "product
+// not found" error). onDelete: SetNull (not Cascade) — deleting a Product must never delete a
 // dispatch's financial history, only unlink it.
 model BranchGoodsDispatchLine {
   id          String              @id @default(cuid())
@@ -852,7 +854,8 @@ model BranchGoodsDispatchLine {
   productId   String?
   product     Product?            @relation(fields: [productId], references: [id], onDelete: SetNull)
   productName String
-  quantity    Float?
+  quantity    Float
+  unitPrice   Float               @default(0)
   lineTotal   Float
 
   @@index([dispatchId])
@@ -1140,5 +1143,36 @@ model GeneratedReport {
   deletionReason String    @default("")
 
   @@index([slug, generatedAt])
+  @@index([generatedById])
+}
+
+// A locked snapshot of a Statement of Account (Supplier Statement / Branch Statement) at the
+// moment it was generated — same philosophy as GeneratedReport above, kept as a separate model
+// since the Statement's ledger shape (lib/statementReport.ts's AllSuppliersStatement/
+// AllBranchesStatement) is structurally different from GeneratedReport's ReportTable and is
+// rendered through a different component (StatementLedger, not ReportPreview). `filters.branchIds`
+// (inside the JSON `filters` column) captures the generating user's own branch scope for an "All
+// Branches" save so a later viewer's access can be re-checked against it, exactly mirroring
+// GeneratedReport's own branch re-check — see lib/statementHistory.ts's getSavedStatement.
+model SavedStatement {
+  id            String   @id @default(cuid())
+  kind          String // "supplier" | "branch"
+  entityName    String // the one entity's name, or "All Suppliers" / "All Branches"
+  periodLabel   String // e.g. "01 Jan 2026 – 25 Aug 2026" — same label StatementHeader shows
+  currencyLabel String // "Both" | "CDF" | "USD"
+  filters       String // JSON: { entityId?, preset, customFrom, customTo, currency?, branchIds? }
+  snapshot      String // JSON.stringify(AllSuppliersStatement | AllBranchesStatement) — the exact locked ledger
+  generatedById String?
+  generatedBy   User?    @relation("SavedStatementGeneratedBy", fields: [generatedById], references: [id], onDelete: SetNull)
+  generatedAt   DateTime @default(now())
+
+  // Soft-delete only, same convention as GeneratedReport — the row (and its snapshot) stays for
+  // audit purposes even once "deleted" from the saved-statements list.
+  deletedAt      DateTime?
+  deletedById    String?
+  deletedBy      User?     @relation("SavedStatementDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
+  deletionReason String    @default("")
+
+  @@index([kind, generatedAt])
   @@index([generatedById])
 }

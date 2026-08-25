@@ -29,7 +29,7 @@ export default async function BranchGoodsDispatchPage() {
   const rows: BranchDispatchRow[] = dispatches.map((d) => ({
     id: d.id, seq: d.seq, branchId: d.branchId, branchName: d.branch.name,
     date: d.date.toISOString().slice(0, 10), currency: d.currency, totalValue: d.totalValue, notes: d.notes, status: d.status,
-    lines: d.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, value: l.lineTotal })),
+    lines: d.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice })),
   }));
 
   return (

@@ -22,38 +22,90 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { foldOpeningBalance, foldBranchGoodsBalance, resolveDateRange, type DateRangePreset } from "./metrics";
-import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber } from "./format";
+import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, fmtQty } from "./format";
 
 export { resolveDateRange, type DateRangePreset };
 
 type Kind = "goods" | "payment" | "settlement";
-type Entry = { date: Date; reference: string; description: string; debit: number; credit: number; delta: number; kind: Kind };
+type Entry = {
+  date: Date; reference: string; description: string; debit: number; credit: number; delta: number; kind: Kind;
+  productName?: string; quantity?: number;
+};
 
 export type StatementRow = {
   date: Date; reference: string; description: string;
   debit: number; credit: number; balance: number; kind: Kind;
+  productName?: string; quantity?: number;
 };
 
 export type CurrencyStatement = {
   currency: "CDF" | "USD";
   openingBalance: number;
   rows: StatementRow[];
-  totalGoods: number; totalPayments: number; totalSettlements: number;
+  totalGoods: number; totalPayments: number; totalSettlements: number; totalGoodsQuantity: number;
   closingBalance: number;
 };
+
+// A purchase/settlement/dispatch header carries one authoritative total (what
+// foldOpeningBalance/foldBranchGoodsBalance actually read) but may have 0..N product lines
+// underneath it. When the lines' own lineTotal figures sum to exactly that header total (always
+// true for settlements/dispatches, true for the overwhelming majority of purchases — see this
+// file's header comment), split into one Entry per product line so the goods are genuinely
+// visible in the ledger, letting the running balance step through per product exactly as the
+// on-screen table shows it. The LAST line absorbs any sub-cent rounding remainder in its DELTA
+// only (never in its displayed debit/credit, which always stays that line's own real lineTotal),
+// so sum(delta) === deltaSign * parentTotal exactly, always — the split can never disagree with
+// the header total by even a fraction of a cent. When lines don't exist or don't reconcile
+// (only possible for a purchase whose totalAmount was manually edited after line entry), fall
+// back to a single row exactly as before, with the goods list folded into the description text
+// instead of invented per-product amounts.
+type LineLike = { productName: string; quantity: number | null; lineTotal: number };
+function splitEntriesByLines(
+  lines: LineLike[],
+  parentTotal: number,
+  base: { date: Date; reference: string; description: string; kind: Kind; column: "debit" | "credit"; deltaSign: 1 | -1 },
+): Entry[] {
+  const mk = (amount: number, delta: number, extra?: { productName: string; quantity?: number }): Entry => ({
+    date: base.date, reference: base.reference, kind: base.kind,
+    description: extra ? extra.productName : base.description,
+    debit: base.column === "debit" ? amount : 0,
+    credit: base.column === "credit" ? amount : 0,
+    delta, productName: extra?.productName, quantity: extra?.quantity,
+  });
+
+  if (lines.length === 0) return [mk(parentTotal, base.deltaSign * parentTotal)];
+
+  const sumLines = lines.reduce((a, l) => a + l.lineTotal, 0);
+  if (Math.abs(sumLines - parentTotal) >= 0.01) {
+    const goodsList = lines.map((l) => `${l.productName || "—"}${l.quantity != null ? ` (${fmtQty(l.quantity)})` : ""}`).join(", ");
+    return [{ ...mk(parentTotal, base.deltaSign * parentTotal), description: `${base.description} — ${goodsList}` }];
+  }
+
+  let allocated = 0;
+  return lines.map((l, i) => {
+    const isLast = i === lines.length - 1;
+    const lineDelta = isLast ? base.deltaSign * (parentTotal - allocated) : base.deltaSign * l.lineTotal;
+    allocated += l.lineTotal;
+    return mk(l.lineTotal, lineDelta, { productName: l.productName || "—", quantity: l.quantity ?? undefined });
+  });
+}
 
 function buildCurrencyStatement(currency: "CDF" | "USD", openingBalance: number, entries: Entry[]): CurrencyStatement {
   const sorted = [...entries].sort((a, b) => a.date.getTime() - b.date.getTime());
   let running = openingBalance;
   const rows: StatementRow[] = sorted.map((e) => {
     running = running + e.delta;
-    return { date: e.date, reference: e.reference, description: e.description, debit: e.debit, credit: e.credit, balance: running, kind: e.kind };
+    return {
+      date: e.date, reference: e.reference, description: e.description, debit: e.debit, credit: e.credit, balance: running, kind: e.kind,
+      productName: e.productName, quantity: e.quantity,
+    };
   });
   return {
     currency, openingBalance, rows,
     totalGoods: sorted.filter((e) => e.kind === "goods").reduce((a, e) => a + e.debit, 0),
     totalPayments: sorted.filter((e) => e.kind === "payment").reduce((a, e) => a + e.credit, 0),
     totalSettlements: sorted.filter((e) => e.kind === "settlement").reduce((a, e) => a + e.credit, 0),
+    totalGoodsQuantity: sorted.filter((e) => e.kind === "goods").reduce((a, e) => a + (e.quantity ?? 0), 0),
     closingBalance: running,
   };
 }
@@ -85,10 +137,11 @@ export type SupplierStatement = {
   statements: CurrencyStatement[];
 };
 
+const LINE_SELECT = { select: { productName: true, quantity: true, lineTotal: true } } as const;
 const SUPPLIER_INCLUDE = {
-  purchases: { orderBy: { date: "asc" as const } },
+  purchases: { orderBy: { date: "asc" as const }, include: { lines: LINE_SELECT } },
   payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
-  goodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
+  goodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: LINE_SELECT } },
   openingBalance: true,
 } as const;
 type SupplierWithLedger = Prisma.SupplierGetPayload<{ include: typeof SUPPLIER_INCLUDE }>;
@@ -109,8 +162,10 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
 
   for (const p of supplier.purchases) {
     if (p.date < from || p.date >= to) continue;
-    const entry: Entry = { date: p.date, reference: p.invoiceNumber || "—", description: "Goods Received", debit: p.totalAmount, credit: 0, delta: p.totalAmount, kind: "goods" };
-    (p.currency === "USD" ? usdEntries : cdfEntries).push(entry);
+    const entries = splitEntriesByLines(p.lines, p.totalAmount, {
+      date: p.date, reference: p.invoiceNumber || "—", description: "Goods Received", kind: "goods", column: "debit", deltaSign: 1,
+    });
+    (p.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
   }
   for (const pay of supplier.payments) {
     if (pay.date < from || pay.date >= to) continue;
@@ -130,8 +185,10 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
   }
   for (const s of supplier.goodsSettlements) {
     if (s.date < from || s.date >= to) continue;
-    const entry: Entry = { date: s.date, reference: goodsSettlementNumber(s.seq), description: "Goods Settlement", debit: 0, credit: s.totalValue, delta: -s.totalValue, kind: "settlement" };
-    (s.currency === "USD" ? usdEntries : cdfEntries).push(entry);
+    const entries = splitEntriesByLines(s.lines, s.totalValue, {
+      date: s.date, reference: goodsSettlementNumber(s.seq), description: "Goods Settlement", kind: "settlement", column: "credit", deltaSign: -1,
+    });
+    (s.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
   }
 
   return {
@@ -165,7 +222,7 @@ export type BranchStatement = {
 };
 
 const BRANCH_INCLUDE = {
-  goodsDispatches: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
+  goodsDispatches: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: LINE_SELECT } },
   payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
   goodsOpeningBalance: true,
 } as const;
@@ -187,8 +244,10 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
   for (const d of branch.goodsDispatches) {
     if (d.date < from || d.date >= to) continue;
     // Shown under "Debit" (goods sent out) but SUBTRACTS from the balance — see foldBranchGoodsBalance.
-    const entry: Entry = { date: d.date, reference: branchDispatchNumber(d.seq), description: "Goods Dispatched", debit: d.totalValue, credit: 0, delta: -d.totalValue, kind: "goods" };
-    (d.currency === "USD" ? usdEntries : cdfEntries).push(entry);
+    const entries = splitEntriesByLines(d.lines, d.totalValue, {
+      date: d.date, reference: branchDispatchNumber(d.seq), description: "Goods Dispatched", kind: "goods", column: "debit", deltaSign: -1,
+    });
+    (d.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
   }
   for (const p of branch.payments) {
     if (p.date < from || p.date >= to) continue;

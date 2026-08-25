@@ -8,15 +8,15 @@ import { fmt } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
-// The financial value is entered directly — NEVER quantity × unit value. Quantity is optional
-// and purely informational/record-keeping (see app/actions.ts's branchDispatchLineData): it must
-// never affect Goods Dispatched Total, Branch Outstanding, reports, or exports. productName is
-// free text, typed directly — never validated against the Products table, never creates a
-// Product record (same standard as every other product-entry field in the app).
-type DispatchLine = { productName: string; quantity: string; value: string };
+// Each line's financial value is Quantity × Unit Price — computed live here for display, but the
+// server (app/actions.ts's branchDispatchLineData) independently recalculates and stores the
+// authoritative lineTotal; this component's total is never trusted as-is. productName is free
+// text, typed directly — never validated against the Products table, never creates a Product
+// record (same standard as every other product-entry field in the app).
+type DispatchLine = { productName: string; quantity: string; unitPrice: string };
 type Dispatch = {
   id: string; branchId: string; date: string; currency: string; notes: string;
-  lines: { productName: string; quantity: number | null; value: number }[];
+  lines: { productName: string; quantity: number; unitPrice: number }[];
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -28,13 +28,13 @@ const formatTyped = (raw: string): string => {
   const digits = raw.replace(/[^0-9]/g, "");
   return digits ? Number(digits).toLocaleString("en-US") : "";
 };
-const EMPTY_LINE: DispatchLine = { productName: "", quantity: "", value: "" };
+const EMPTY_LINE: DispatchLine = { productName: "", quantity: "", unitPrice: "" };
 
 // Goods sent from the warehouse to a branch — a financial commitment the branch now owes for.
-// The agreed VALUE is entered directly, same convention as Supplier Goods Settlement — there is
-// NO Quantity × Unit Value calculation anywhere. Quantity is optional and purely descriptive
-// (how many physical items were taken), never feeding the financial total. Deliberately never
-// touches real inventory — see BranchGoodsDispatchLine's schema comment.
+// Each line's value is Quantity × Unit Price, calculated live for display as the user types (pure
+// local state, no request per keystroke) — the server independently recalculates and stores the
+// authoritative total on submit. Deliberately never touches real inventory — see
+// BranchGoodsDispatchLine's schema comment.
 export default function RecordBranchDispatchForm({ branches, dispatch }: {
   branches: Branch[]; dispatch?: Dispatch;
 }) {
@@ -48,7 +48,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch }: {
   const [currency, setCurrency] = useState(dispatch?.currency ?? "CDF");
   const [notes, setNotes] = useState(dispatch?.notes ?? "");
   const [lines, setLines] = useState<DispatchLine[]>(
-    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productName: l.productName, quantity: l.quantity !== null ? String(l.quantity) : "", value: formatTyped(String(l.value)) })) : [{ ...EMPTY_LINE }]
+    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productName: l.productName, quantity: String(l.quantity), unitPrice: formatTyped(String(l.unitPrice)) })) : [{ ...EMPTY_LINE }]
   );
   const [balanceData, setBalanceData] = useState<{ branchId: string; balanceCdf: number; balanceUsd: number } | null>(null);
 
@@ -64,9 +64,10 @@ export default function RecordBranchDispatchForm({ branches, dispatch }: {
   const balance = balanceData?.branchId === branchId ? balanceData : null;
   const balanceLoading = open && !!branchId && !balance;
 
-  const validLines = lines.filter((l) => l.productName.trim() && parseNum(l.value) > 0);
-  // Goods Dispatched Total = SUM(line.value) ONLY — quantity never participates in this math.
-  const totalValue = validLines.reduce((a, l) => a + parseNum(l.value), 0);
+  const validLines = lines.filter((l) => l.productName.trim() && parseQty(l.quantity) > 0 && parseNum(l.unitPrice) > 0);
+  // Goods Dispatched Total = SUM(quantity × unitPrice) — live preview only; the server
+  // independently recomputes and stores the authoritative total, never trusting this value.
+  const totalValue = validLines.reduce((a, l) => a + parseQty(l.quantity) * parseNum(l.unitPrice), 0);
   const currentBalanceInCurrency = balance ? (currency === "USD" ? balance.balanceUsd : balance.balanceCdf) : null;
   // Dispatch is a charge against the branch — see foldBranchGoodsBalance in lib/metrics.ts.
   const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency - totalValue : null;
@@ -82,10 +83,12 @@ export default function RecordBranchDispatchForm({ branches, dispatch }: {
   function validateLines(): string | null {
     for (const l of lines) {
       const hasName = l.productName.trim().length > 0;
-      const hasValueText = l.value.trim().length > 0;
-      if (!hasName && !hasValueText) continue;
+      const hasQtyText = l.quantity.trim().length > 0;
+      const hasPriceText = l.unitPrice.trim().length > 0;
+      if (!hasName && !hasQtyText && !hasPriceText) continue;
       if (!hasName) return "Enter a product or description for every row.";
-      if (!hasValueText || parseNum(l.value) <= 0) return "Value must be greater than zero for every product row.";
+      if (!hasQtyText || parseQty(l.quantity) <= 0) return "Quantity must be greater than zero for every product.";
+      if (!hasPriceText || parseNum(l.unitPrice) <= 0) return "Unit price must be greater than zero for every product.";
     }
     return null;
   }
@@ -95,12 +98,12 @@ export default function RecordBranchDispatchForm({ branches, dispatch }: {
     if (!branchId) { setError("Branch is required."); return; }
     const lineError = validateLines();
     if (lineError) { setError(lineError); return; }
-    if (validLines.length === 0) { setError("Add at least one product with a value."); return; }
+    if (validLines.length === 0) { setError("Add at least one product."); return; }
     setSaving(true);
     try {
       const input = {
         branchId, date, currency, notes,
-        lines: validLines.map((l) => ({ productName: l.productName.trim(), quantity: l.quantity.trim() ? parseQty(l.quantity) : undefined, value: parseNum(l.value) })),
+        lines: validLines.map((l) => ({ productName: l.productName.trim(), quantity: parseQty(l.quantity), unitPrice: parseNum(l.unitPrice) })),
       };
       const res = editing ? await updateBranchGoodsDispatch({ id: dispatch.id, ...input }) : await createBranchGoodsDispatch(input);
       if (res.ok) {
@@ -161,25 +164,29 @@ export default function RecordBranchDispatchForm({ branches, dispatch }: {
               <label className="field-label" style={{ marginTop: 10 }}>Products</label>
               <div style={{ marginTop: 4 }}>
                 <div className="bd-line-row bd-line-head">
-                  <div>PRODUCT / DESCRIPTION</div><div>QTY (optional)</div><div>VALUE ({currency})</div><div />
+                  <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>UNIT PRICE ({currency})</div><div>TOTAL</div><div />
                 </div>
                 <div className="bd-line-rows-scroll">
-                  {lines.map((l, i) => (
-                    <div key={i} className="bd-line-row">
-                      <input
-                        className="field" placeholder="e.g. Bunga, Cement, Diesel…" value={l.productName}
-                        onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, productName: e.target.value } : x)); setError(null); }}
-                      />
-                      <input className="field num" placeholder="Qty" title="Optional — record-keeping only, never used to calculate value" value={l.quantity} onChange={(e) => setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
-                      <div className="cur-input">
-                        <span className="pre">{currency === "USD" ? "$" : "FC"}</span>
-                        <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.value} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, value: formatTyped(e.target.value) } : x)); setError(null); }} placeholder="0" />
+                  {lines.map((l, i) => {
+                    const rowTotal = parseQty(l.quantity) * parseNum(l.unitPrice);
+                    return (
+                      <div key={i} className="bd-line-row">
+                        <input
+                          className="field" placeholder="e.g. Bunga, Cement, Diesel…" value={l.productName}
+                          onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, productName: e.target.value } : x)); setError(null); }}
+                        />
+                        <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} />
+                        <div className="cur-input">
+                          <span className="pre">{currency === "USD" ? "$" : "FC"}</span>
+                          <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.unitPrice} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, unitPrice: formatTyped(e.target.value) } : x)); setError(null); }} placeholder="0" />
+                        </div>
+                        <div className="num bd-line-total" title="Quantity × Unit Price — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
+                        <button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button>
                       </div>
-                      <button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
-                <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add Product</button>
+                <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
               </div>
 
               <div className="review-block" style={{ marginTop: 14 }}>

@@ -8,12 +8,12 @@ import type { UsedFilters } from "./StatementWorkspace";
 // Print/Download PDF/Download Excel for the WHOLE statement ledger — one continuous table
 // covering every entity shown on screen (or just the one entity, when a specific
 // supplier/branch was picked), never a per-entity button. Print uses the browser's own print
-// dialog against the on-screen markup (same as everywhere else in the app); PDF/Excel post the
-// exact filters already used to generate the on-screen view to app/api/statement/export, which
-// re-derives the numbers server-side via getSupplierStatement/getAllSuppliersStatement/
-// getBranchStatement/getAllBranchesStatement — never trusts client-supplied figures for a
-// financial document.
-export default function StatementExportButtons({ kind, usedFilters }: { kind: "supplier" | "branch"; usedFilters: UsedFilters }) {
+// dialog against the on-screen markup (same as everywhere else in the app); PDF/Excel post to
+// app/api/statement/export, which never trusts client-supplied figures for a financial document —
+// either the exact filters already used to generate the on-screen view (re-derived server-side
+// via getSupplierStatement/getAllSuppliersStatement/getBranchStatement/getAllBranchesStatement),
+// or, when viewing a saved statement (savedStatementId set), the locked snapshot itself.
+export default function StatementExportButtons({ kind, usedFilters, savedStatementId }: { kind: "supplier" | "branch"; usedFilters: UsedFilters; savedStatementId?: string }) {
   const [busy, setBusy] = useState<"pdf" | "excel" | null>(null);
 
   async function download(format: "pdf" | "excel") {
@@ -22,7 +22,7 @@ export default function StatementExportButtons({ kind, usedFilters }: { kind: "s
       const res = await fetch("/api/statement/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind, format, ...usedFilters }),
+        body: JSON.stringify(savedStatementId ? { kind, format, savedStatementId } : { kind, format, ...usedFilters }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));

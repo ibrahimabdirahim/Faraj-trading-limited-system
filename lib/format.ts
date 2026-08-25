@@ -18,6 +18,12 @@ export function money(n: number, currency: "CDF" | "USD"): string {
   return fmt(Math.round(n)) + " FC";
 }
 
+// Goods quantity — whole numbers show no decimals, fractional quantities (e.g. weights) show up
+// to 2. Used by the Statement of Account's Qty column and Goods Summary (never a currency).
+export function fmtQty(n: number): string {
+  return fmt(n, n % 1 === 0 ? 0 : 2);
+}
+
 export function pct(n: number, digits = 1): string {
   return `${fmt(n, digits)}%`;
 }

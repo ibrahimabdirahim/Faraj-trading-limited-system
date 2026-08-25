@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { fmtDate } from "@/lib/format";
 import { getSupplierStatementAction, getBranchStatementAction } from "@/app/actions";
@@ -43,6 +44,7 @@ export default function StatementWorkspace({
   canSupplier?: boolean; canBranch?: boolean;
 }) {
   const [kind, setKind] = useState<ReportKind>(canSupplier ? "supplier" : "branch");
+  const [entityMode, setEntityMode] = useState<"all" | "one">("all");
   const [entityId, setEntityId] = useState("");
   const [preset, setPreset] = useState<DateRangePreset>("month");
   const [customFrom, setCustomFrom] = useState("");
@@ -57,10 +59,16 @@ export default function StatementWorkspace({
   const allLabel = kind === "supplier" ? "All Suppliers" : "All Branches";
 
   function changeKind(next: ReportKind) {
-    setKind(next); setEntityId(""); setResult(null); setError(null);
+    setKind(next); setEntityMode("all"); setEntityId(""); setResult(null); setError(null);
+  }
+
+  function changeEntityMode(next: "all" | "one") {
+    setEntityMode(next);
+    if (next === "all") setEntityId("");
   }
 
   async function generate() {
+    if (entityMode === "one" && !entityId) { setError(`Choose a ${entityLabel.toLowerCase()} first.`); return; }
     if (preset === "custom" && (!customFrom || !customTo)) { setError("Choose both a start and end date for the custom range."); return; }
     setLoading(true); setError(null);
     try {
@@ -99,6 +107,7 @@ export default function StatementWorkspace({
       <div className="card statement-workspace no-print" style={{ marginBottom: 18 }}>
         <div className="card-head" style={{ padding: "14px 16px 10px" }}>
           <div><h3 style={{ fontSize: 15 }}>Reports</h3><div className="sub">Business financial statements</div></div>
+          <Link href="/reports/statement-history" className="btn" style={{ marginLeft: "auto" }}><Icon name="history" size={14} className="ico" />Saved Statements</Link>
         </div>
         <div className="statement-filters">
           <div className="statement-type-toggle">
@@ -106,13 +115,19 @@ export default function StatementWorkspace({
             {canBranch && <button type="button" className={`rank-filter-btn ${kind === "branch" ? "active" : ""}`} onClick={() => changeKind("branch")}><Icon name="building" size={14} className="ico" />Branch Statement</button>}
           </div>
 
-          <label className="statement-field">
+          <div className="statement-field">
             <span>{entityLabel}</span>
-            <select className="field" value={entityId} onChange={(e) => setEntityId(e.target.value)}>
-              <option value="">{allLabel}</option>
-              {entities.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
-            </select>
-          </label>
+            <div className="statement-pill-row">
+              <button type="button" className={`rank-filter-btn ${entityMode === "all" ? "active" : ""}`} onClick={() => changeEntityMode("all")}>{allLabel}</button>
+              <button type="button" className={`rank-filter-btn ${entityMode === "one" ? "active" : ""}`} onClick={() => changeEntityMode("one")}>Select One {entityLabel}</button>
+            </div>
+            {entityMode === "one" && (
+              <select className="field" value={entityId} onChange={(e) => setEntityId(e.target.value)} style={{ marginTop: 8 }}>
+                <option value="" disabled>Choose a {entityLabel.toLowerCase()}…</option>
+                {entities.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+              </select>
+            )}
+          </div>
 
           <div className="statement-field">
             <span>Date</span>

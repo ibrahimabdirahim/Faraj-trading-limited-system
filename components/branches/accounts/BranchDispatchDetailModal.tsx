@@ -1,0 +1,53 @@
+"use client";
+import Icon from "@/components/shared/Icon";
+import { fmt, fmtDate, fmtQty, branchDispatchNumber } from "@/lib/format";
+import type { BranchDispatchRow } from "./BranchDispatchRowActions";
+
+const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
+
+// Read-only detail view for a single Goods Dispatch — the one place a dispatch's full line-item
+// breakdown (Product / Qty / Unit Price / Total) is visible without opening the editable Record
+// form (only available for draft/rejected) or Unapproving an approved dispatch just to look.
+// Always available regardless of status.
+export default function BranchDispatchDetailModal({ row, onClose }: { row: BranchDispatchRow; onClose: () => void }) {
+  return (
+    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal" style={{ maxWidth: 640 }}>
+        <div className="modal-head"><Icon name="truck" size={20} stroke={2} /><h3>{branchDispatchNumber(row.seq)}</h3>
+          <button className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
+        <div className="modal-body">
+          <div className="review-block">
+            <div className="review-line"><span className="rl">Branch</span><span className="rv">{row.branchName}</span></div>
+            <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(new Date(row.date))}</span></div>
+            <div className="review-line"><span className="rl">Currency</span><span className="rv">{row.currency}</span></div>
+            <div className="review-line"><span className="rl">Status</span><span className="rv">{STATUS_LABEL[row.status] ?? row.status}</span></div>
+          </div>
+
+          <label className="field-label" style={{ marginTop: 14 }}>Products</label>
+          <div className="table-wrap" style={{ marginTop: 4 }}>
+            <table>
+              <thead><tr><th>Product / Description</th><th>Qty</th><th>Unit Price</th><th>Total</th></tr></thead>
+              <tbody>
+                {row.lines.map((l, i) => (
+                  <tr key={i}>
+                    <td className="t-name">{l.productName}</td>
+                    <td className="num">{fmtQty(l.quantity)}</td>
+                    <td className="num">{fmt(l.unitPrice)}</td>
+                    <td className="num">{fmt(l.quantity * l.unitPrice)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr className="report-totals-row">
+                <td colSpan={3}>TOTAL</td>
+                <td className="num">{fmt(row.totalValue)} {row.currency}</td>
+              </tr></tfoot>
+            </table>
+          </div>
+
+          {row.notes && (<><label className="field-label" style={{ marginTop: 14 }}>Notes</label><p style={{ fontSize: 13 }}>{row.notes}</p></>)}
+        </div>
+        <div className="modal-foot"><button className="btn" onClick={onClose}>Close</button></div>
+      </div>
+    </div>
+  );
+}

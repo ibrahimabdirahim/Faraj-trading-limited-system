@@ -49,13 +49,12 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
   const balanceLoading = open && !!branchId && !balance;
   const cdfVal = parseNum(amountCdf);
   const usdVal = parseNum(amountUsd);
-  // Payment is a credit to the branch — see foldBranchGoodsBalance in lib/metrics.ts. "Exceeds"
-  // mirrors checkNotOverpayingBranch in app/actions.ts: paying more than what's owed would push
-  // the balance past zero into credit.
+  // Payment is a credit to the branch — see foldBranchGoodsBalance in lib/metrics.ts. The current
+  // outstanding balance (shown below, can already be negative — i.e. the branch overpaid/is in
+  // credit) is informational only; a payment is never capped by it, so paying more than what's
+  // owed is expected and simply produces a more negative (more-in-credit) new balance.
   const afterCdf = balance ? balance.balanceCdf + cdfVal : null;
   const afterUsd = balance ? balance.balanceUsd + usdVal : null;
-  const exceedsCdf = balance !== null && cdfVal > 0 && balance.balanceCdf + cdfVal > 0;
-  const exceedsUsd = balance !== null && usdVal > 0 && balance.balanceUsd + usdVal > 0;
 
   function reset() {
     setBranchId(branches[0]?.id ?? ""); setDate(today()); setAmountCdf(""); setAmountUsd(""); setMethod("Cash"); setReferenceNumber(""); setNotes("");
@@ -133,12 +132,6 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
                 <div className="review-block" style={{ marginTop: 10 }}>
                   {cdfVal > 0 && <div className="review-line"><span className="rl">New Outstanding (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>}
                   {usdVal > 0 && <div className="review-line"><span className="rl">New Outstanding (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>}
-                </div>
-              )}
-              {(exceedsCdf || exceedsUsd) && (
-                <div className="notice" style={{ borderColor: "var(--crit)", marginTop: 8 }}>
-                  <Icon name="alert" className="ico" size={18} style={{ color: "var(--crit)" }} />
-                  <div>Payment exceeds the current branch outstanding balance.</div>
                 </div>
               )}
 

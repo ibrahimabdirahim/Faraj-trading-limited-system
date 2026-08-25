@@ -17,13 +17,14 @@ export type LedgerEntity = { id: string; name: string; statements: CurrencyState
 // same component (just one entry in `entities`), so all four modes (All Suppliers/One Supplier/
 // All Branches/One Branch) look and behave identically.
 export default function StatementLedger({
-  kind, entities, companyName, companyLogo, periodLabel, generatedAt, currencyFilter, usedFilters,
+  kind, entities, companyName, companyLogo, periodLabel, generatedAt, currencyFilter, usedFilters, savedStatementId,
 }: {
   kind: "supplier" | "branch";
   entities: LedgerEntity[];
   companyName: string; companyLogo: string; periodLabel: string; generatedAt: Date;
   currencyFilter: "both" | "CDF" | "USD";
   usedFilters: UsedFilters;
+  savedStatementId?: string;
 }) {
   const entityLabel = kind === "supplier" ? "Supplier" : "Branch";
   const entityLabelPlural = kind === "supplier" ? "Suppliers" : "Branches";
@@ -66,7 +67,7 @@ export default function StatementLedger({
               <div className="table-wrap">
                 <table className="statement-ledger-table">
                   <thead>
-                    <tr><th>Date</th><th>{entityLabel}</th><th>Reference</th><th>Description</th><th>Debit</th><th>Credit</th><th>Balance</th></tr>
+                    <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>Debit</th><th>Credit</th><th>Balance</th></tr>
                   </thead>
                   <tbody>
                     {rows.map((r, i) => {
@@ -80,7 +81,8 @@ export default function StatementLedger({
                       );
                       if (r.kind === "totals") return (
                         <tr key={i} className="statement-ledger-totals">
-                          <td colSpan={4}>TOTAL</td>
+                          <td colSpan={3}>TOTAL</td>
+                          <td className="num">{r.totalQty}</td>
                           <td className="num">{r.totalDebit}</td>
                           <td className="num">{r.totalCredit}</td>
                           <td></td>
@@ -92,12 +94,24 @@ export default function StatementLedger({
                           <td className="num" style={{ color: r.closingNegative ? "var(--crit)" : undefined }}>{r.closing}</td>
                         </tr>
                       );
+                      if (r.kind === "goodsSummaryHeader") return (
+                        <tr key={i} className="statement-ledger-goods-summary-head">
+                          <td colSpan={7}>GOODS SUMMARY</td>
+                        </tr>
+                      );
+                      if (r.kind === "goodsSummaryRow") return (
+                        <tr key={i} className="statement-ledger-goods-summary-row">
+                          <td colSpan={3}>{r.productName}</td>
+                          <td className="num">{r.qty}</td>
+                          <td colSpan={3}></td>
+                        </tr>
+                      );
                       return (
                         <tr key={i}>
                           <td>{r.date}</td>
-                          <td className="t-name">{r.entityName}</td>
                           <td>{r.reference}</td>
                           <td>{r.description}</td>
+                          <td className="num">{r.qty}</td>
                           <td className="num">{r.debit}</td>
                           <td className="num">{r.credit}</td>
                           <td className="num" style={{ fontWeight: 700, color: r.balanceNegative ? "var(--crit)" : undefined }}>{r.balance}</td>
@@ -137,7 +151,7 @@ export default function StatementLedger({
         </div>
       )}
 
-      <StatementExportButtons kind={kind} usedFilters={usedFilters} />
+      <StatementExportButtons kind={kind} usedFilters={usedFilters} savedStatementId={savedStatementId} />
     </div>
   );
 }

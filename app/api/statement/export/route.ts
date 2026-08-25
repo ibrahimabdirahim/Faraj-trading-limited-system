@@ -8,13 +8,14 @@ import { getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { getSettings, type AppSettings } from "@/lib/settings";
 import {
   getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement,
-  resolveDateRange, type DateRangePreset, type CurrencyStatement,
+  resolveDateRange, type DateRangePreset, type CurrencyStatement, type AllSuppliersStatement, type AllBranchesStatement,
 } from "@/lib/statementReport";
 import { buildLedgerRows, buildSummaryRow, type LedgerRow } from "@/lib/statementExportRows";
 import { THIN_BORDER, safeSheetName, drawPdfPageHeader, drawPdfFooters, looksNegative } from "@/lib/exportDoc";
 import { DOC_THEME, docColor, hexToRgb } from "@/lib/docTheme";
 import { fmtDate } from "@/lib/format";
 import { audit } from "@/lib/audit";
+import { getSavedStatement } from "@/lib/statementHistory";
 
 // One continuous professional ledger — every supplier/branch (or just the one selected) in ONE
 // table per currency, grouped by a bold separator row per entity, each entity's own Total Debit/
@@ -22,21 +23,28 @@ import { audit } from "@/lib/audit";
 // across entities — see lib/statementExportRows.ts's buildEntityLedgerRows). Reuses the exact
 // same row-building the on-screen StatementLedger.tsx renders from, so the exported document can
 // never show different numbers than what's on screen.
+//
+// A `savedStatementId` exports a locked SavedStatement snapshot instead of the live filters below
+// — the two are mutually exclusive; when present, entityId/preset/customFrom/customTo/currency
+// are ignored (StatementExportButtons never sends both).
 type Entity = { id: string; name: string; statements: CurrencyStatement[] };
 type Body = {
   kind: "supplier" | "branch"; format: "pdf" | "excel"; entityId?: string;
   preset: DateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD";
+  savedStatementId?: string;
 };
 
-const LEDGER_HEAD = (entityLabel: string) => ["Date", entityLabel, "Reference", "Description", "Debit", "Credit", "Balance"];
+const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "Debit", "Credit", "Balance"];
 
-// Real Excel number formats (not pre-formatted text) so Debit/Credit/Balance/Total/Closing
+// Real Excel number formats (not pre-formatted text) so Debit/Credit/Balance/Total/Closing/Qty
 // columns stay summable and pivot-table-friendly in the downloaded file. Line-item Debit/Credit
 // cells show an em dash for a genuine zero (matching the "—" the on-screen table and PDF already
 // show for "no debit/credit this row"); Balance/Total/Closing cells show a plain "0" instead,
-// matching what fmt()/fmtAccounting() already rendered there before this change.
+// matching what fmt()/fmtAccounting() already rendered there before this change. Qty uses its own
+// format since quantities can be fractional (e.g. weights), unlike whole-currency amounts.
 const XL_LINE_NUM_FMT = '#,##0;[Red](#,##0);"—"';
 const XL_NUM_FMT = '#,##0;[Red](#,##0)';
+const XL_QTY_FMT = '#,##0.##;[Red](#,##0.##);"—"';
 
 type AutoTableCell = string | { content: string; colSpan?: number; styles?: Record<string, unknown> };
 
@@ -50,7 +58,8 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
     }
     if (r.kind === "totals") {
       return [
-        { content: "TOTAL", colSpan: 4, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, halign: "left" } },
+        { content: "TOTAL", colSpan: 3, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, halign: "left" } },
+        { content: r.totalQty, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill } },
         { content: r.totalDebit, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill } },
         { content: r.totalCredit, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill } },
         { content: "", styles: { fillColor: DOC_THEME.bandFill } },
@@ -60,7 +69,17 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
       return [{ content: "CLOSING BALANCE", colSpan: 6, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, halign: "left" } },
         { content: r.closing, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, textColor: r.closingNegative ? docColor("var(--crit)") : DOC_THEME.brandDark } }];
     }
-    return [r.date, r.entityName, r.reference, r.description, r.debit, r.credit, r.balance];
+    if (r.kind === "goodsSummaryHeader") {
+      return [{ content: "GOODS SUMMARY", colSpan: 7, styles: { fontStyle: "bold" as const, fillColor: DOC_THEME.border, halign: "left" as const, fontSize: 7 } }];
+    }
+    if (r.kind === "goodsSummaryRow") {
+      return [
+        { content: r.productName, colSpan: 3, styles: { halign: "left" } },
+        { content: r.qty, styles: {} },
+        { content: "", colSpan: 3, styles: {} },
+      ];
+    }
+    return [r.date, r.reference, r.description, r.qty, r.debit, r.credit, r.balance];
   });
 }
 
@@ -96,13 +115,13 @@ async function buildLedgerPdf(opts: {
     const subtitle = withCurrencyHeadings ? `${baseSubtitle} · ${section.currency} Statement` : baseSubtitle;
 
     autoTable(doc, {
-      head: [LEDGER_HEAD(entityLabel)],
+      head: [LEDGER_HEAD()],
       body,
       startY: cursorY,
       margin,
       styles: { fontSize: 8, cellPadding: { top: 4, right: 5, bottom: 4, left: 5 }, lineColor: DOC_THEME.border, lineWidth: 0.5, valign: "middle", font: "helvetica" },
       headStyles: { fillColor: DOC_THEME.brand, textColor: "#FFFFFF", fontSize: 7.5, fontStyle: "bold", cellPadding: { top: 5, right: 5, bottom: 5, left: 5 }, halign: "center", valign: "middle" },
-      columnStyles: { 0: { halign: "left" }, 1: { halign: "left" }, 2: { halign: "left" }, 3: { halign: "left" }, 4: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" } },
+      columnStyles: { 0: { halign: "left" }, 1: { halign: "left" }, 2: { halign: "left" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" } },
       showHead: "everyPage",
       didDrawPage: () => drawHeaderOncePerPage(subtitle),
       didParseCell: (data) => {
@@ -160,7 +179,7 @@ async function buildLedgerExcel(opts: {
   wb.created = new Date();
   const ws = wb.addWorksheet(safeSheetName(reportType), { views: [{ showGridLines: false }] });
 
-  const columns = ["Date", entityLabel, "Reference", "Description", "Debit", "Credit", "Balance"];
+  const columns = ["Date", "Reference", "Description / Goods", "Qty", "Debit", "Credit", "Balance"];
   let r = 1;
   ws.getCell(r, 1).value = settings.companyName;
   ws.getCell(r, 1).font = { bold: true, size: 14, color: { argb: "FF131C1A" } };
@@ -211,9 +230,11 @@ async function buildLedgerExcel(opts: {
         continue;
       }
       if (row.kind === "totals") {
-        ws.mergeCells(r, 1, r, 4);
+        ws.mergeCells(r, 1, r, 3);
         const labelCell = ws.getCell(r, 1);
         labelCell.value = "TOTAL"; labelCell.font = { bold: true };
+        const qtyCell = ws.getCell(r, 4);
+        qtyCell.value = row.totalQtyValue; qtyCell.numFmt = XL_QTY_FMT; qtyCell.font = { bold: true }; qtyCell.alignment = { horizontal: "right" };
         [row.totalDebitValue, row.totalCreditValue].forEach((v, i) => {
           const cell = ws.getCell(r, 5 + i);
           cell.value = v; cell.numFmt = XL_NUM_FMT; cell.font = { bold: true }; cell.alignment = { horizontal: "right" };
@@ -242,14 +263,38 @@ async function buildLedgerExcel(opts: {
         r += 2;
         continue;
       }
-      const values: (string | number)[] = [row.date, row.entityName, row.reference, row.description, row.debitValue, row.creditValue, row.balanceValue];
+      if (row.kind === "goodsSummaryHeader") {
+        ws.mergeCells(r, 1, r, 7);
+        const cell = ws.getCell(r, 1);
+        cell.value = "GOODS SUMMARY";
+        cell.font = { bold: true, size: 9, color: { argb: "FF69766F" } };
+        cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF5F6F5" } };
+        cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
+        r++;
+        continue;
+      }
+      if (row.kind === "goodsSummaryRow") {
+        ws.mergeCells(r, 1, r, 3);
+        const nameCell = ws.getCell(r, 1);
+        nameCell.value = row.productName;
+        nameCell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
+        const qtyCell = ws.getCell(r, 4);
+        qtyCell.value = row.qtyValue; qtyCell.numFmt = XL_QTY_FMT; qtyCell.alignment = { horizontal: "right" };
+        [4, 5, 6, 7].forEach((ci) => {
+          ws.getCell(r, ci).border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
+        });
+        r++;
+        continue;
+      }
+      const values: (string | number)[] = [row.date, row.reference, row.description, row.qtyValue ?? 0, row.debitValue, row.creditValue, row.balanceValue];
       values.forEach((v, ci) => {
         const cell = ws.getCell(r, ci + 1);
         cell.value = v;
         cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
+        if (ci === 3) cell.numFmt = XL_QTY_FMT;
         if (ci === 4 || ci === 5) cell.numFmt = XL_LINE_NUM_FMT;
         if (ci === 6) cell.numFmt = XL_NUM_FMT;
-        if (ci >= 4) cell.alignment = { horizontal: "right" };
+        if (ci >= 3) cell.alignment = { horizontal: "right" };
         if (ci === 6 && row.balanceNegative) cell.font = { color: { argb: "FFDC2626" } };
       });
       r++;
@@ -286,7 +331,7 @@ async function buildLedgerExcel(opts: {
   }
 
   // Column widths sized to content, capped.
-  const widths = [12, 22, 12, 30, 14, 14, 16];
+  const widths = [12, 12, 30, 10, 14, 14, 16];
   widths.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
 
   if (headerRowIndex) {
@@ -310,54 +355,77 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "You do not have permission to export this." }, { status: 403 });
   }
 
-  const { from, to } = resolveDateRange(body.preset, body.customFrom, body.customTo);
   const settings = await getSettings();
-  const periodLabel = `${fmtDate(from)} – ${fmtDate(new Date(to.getTime() - 86400000))}`;
   const entityLabel = body.kind === "supplier" ? "Supplier" : "Branch";
   const entityLabelPlural = body.kind === "supplier" ? "Suppliers" : "Branches";
   const reportType = `${entityLabel} Statement`;
 
   let entities: Entity[];
-  if (body.kind === "supplier") {
-    if (body.entityId) {
-      const s = await getSupplierStatement({ supplierId: body.entityId, from, to, currency: body.currency });
-      if (!s) return NextResponse.json({ error: "Supplier not found." }, { status: 404 });
-      entities = [{ id: s.supplier.id, name: s.supplier.name, statements: s.statements }];
-    } else {
-      const data = await getAllSuppliersStatement({ from, to, currency: body.currency });
-      entities = data.suppliers.map((s) => ({ id: s.supplier.id, name: s.supplier.name, statements: s.statements }));
-    }
+  let periodLabel: string;
+  let currency: "CDF" | "USD" | undefined;
+  let isSingle: boolean;
+  let entityName: string;
+
+  if (body.savedStatementId) {
+    const access = body.kind === "branch" ? await getBranchAccess(user.id, user.roleRef?.key) : undefined;
+    const saved = await getSavedStatement(body.savedStatementId, access);
+    if (!saved || saved.kind !== body.kind) return NextResponse.json({ error: "This saved statement is no longer available." }, { status: 404 });
+    entities = saved.kind === "supplier"
+      ? (saved.snapshot as AllSuppliersStatement).suppliers.map((s) => ({ id: s.supplier.id, name: s.supplier.name, statements: s.statements }))
+      : (saved.snapshot as AllBranchesStatement).branches.map((b) => ({ id: b.branch.id, name: b.branch.name, statements: b.statements }));
+    periodLabel = saved.periodLabel;
+    currency = saved.filters.currency;
+    isSingle = !!saved.filters.entityId;
+    entityName = saved.entityName;
   } else {
-    const access = await getBranchAccess(user.id, user.roleRef?.key);
-    if (body.entityId) {
-      if (!canAccessBranch(access, body.entityId)) return NextResponse.json({ error: "You do not have access to this branch." }, { status: 403 });
-      const b = await getBranchStatement({ branchId: body.entityId, from, to, currency: body.currency });
-      if (!b) return NextResponse.json({ error: "Branch not found." }, { status: 404 });
-      entities = [{ id: b.branch.id, name: b.branch.name, statements: b.statements }];
+    const { from, to } = resolveDateRange(body.preset, body.customFrom, body.customTo);
+    periodLabel = `${fmtDate(from)} – ${fmtDate(new Date(to.getTime() - 86400000))}`;
+    currency = body.currency;
+    isSingle = !!body.entityId;
+
+    if (body.kind === "supplier") {
+      if (body.entityId) {
+        const s = await getSupplierStatement({ supplierId: body.entityId, from, to, currency: body.currency });
+        if (!s) return NextResponse.json({ error: "Supplier not found." }, { status: 404 });
+        entities = [{ id: s.supplier.id, name: s.supplier.name, statements: s.statements }];
+        entityName = s.supplier.name;
+      } else {
+        const data = await getAllSuppliersStatement({ from, to, currency: body.currency });
+        entities = data.suppliers.map((s) => ({ id: s.supplier.id, name: s.supplier.name, statements: s.statements }));
+        entityName = "All Suppliers";
+      }
     } else {
-      const data = await getAllBranchesStatement({ from, to, currency: body.currency, restrictToIds: access.allBranches ? undefined : access.branchIds });
-      entities = data.branches.map((b) => ({ id: b.branch.id, name: b.branch.name, statements: b.statements }));
+      const access = await getBranchAccess(user.id, user.roleRef?.key);
+      if (body.entityId) {
+        if (!canAccessBranch(access, body.entityId)) return NextResponse.json({ error: "You do not have access to this branch." }, { status: 403 });
+        const b = await getBranchStatement({ branchId: body.entityId, from, to, currency: body.currency });
+        if (!b) return NextResponse.json({ error: "Branch not found." }, { status: 404 });
+        entities = [{ id: b.branch.id, name: b.branch.name, statements: b.statements }];
+        entityName = b.branch.name;
+      } else {
+        const data = await getAllBranchesStatement({ from, to, currency: body.currency, restrictToIds: access.allBranches ? undefined : access.branchIds });
+        entities = data.branches.map((b) => ({ id: b.branch.id, name: b.branch.name, statements: b.statements }));
+        entityName = "All Branches";
+      }
     }
   }
 
-  const entityLine = body.entityId
-    ? `${entityLabel}: ${entities[0]?.name ?? "—"}`
-    : `${entityLabel} Statements — All ${entityLabelPlural}`;
+  const entityLine = isSingle ? `${entityLabel}: ${entityName}` : `${entityLabel} Statements — All ${entityLabelPlural}`;
 
-  const currencies: ("CDF" | "USD")[] = body.currency ? [body.currency] : ["CDF", "USD"];
+  const currencies: ("CDF" | "USD")[] = currency ? [currency] : ["CDF", "USD"];
   const sections = currencies
-    .map((currency) => ({
-      currency,
+    .map((c) => ({
+      currency: c,
       entries: entities
-        .map((e) => ({ name: e.name, statement: e.statements.find((s) => s.currency === currency) }))
+        .map((e) => ({ name: e.name, statement: e.statements.find((s) => s.currency === c) }))
         .filter((e): e is { name: string; statement: CurrencyStatement } => !!e.statement),
     }))
     .filter((s) => s.entries.length > 0);
 
-  await audit(user.id, "export", "Table", `Exported "${reportType}" as ${body.format.toUpperCase()} (${entities.length} ${entities.length === 1 ? entityLabel.toLowerCase() : entityLabelPlural.toLowerCase()})`);
+  await audit(user.id, "export", "Table", `Exported "${reportType}" as ${body.format.toUpperCase()} (${entities.length} ${entities.length === 1 ? entityLabel.toLowerCase() : entityLabelPlural.toLowerCase()})${body.savedStatementId ? " · from saved statement" : ""}`);
 
   const filename = safeSheetName(reportType).toLowerCase().replace(/\s+/g, "-");
-  const opts = { settings, reportType, entityLine, periodLabel, currencyLabel: body.currency, entityLabel, sections };
+  const opts = { settings, reportType, entityLine, periodLabel, currencyLabel: currency, entityLabel, sections };
   if (body.format === "excel") {
     const buffer = await buildLedgerExcel(opts);
     return new NextResponse(buffer, {

@@ -4,7 +4,7 @@
 // the three can never disagree about what a row looks like or how a total was computed.
 // Deliberately NOT in lib/statementReport.ts, which is `import "server-only"` and would break
 // the client bundle if a client component imported it.
-import { fmt, fmtAccounting, fmtDate } from "./format";
+import { fmt, fmtAccounting, fmtDate, fmtQty } from "./format";
 import type { CurrencyStatement } from "./statementReport";
 
 // Every amount carries both its display string (what the on-screen table and PDF cells render
@@ -16,11 +16,18 @@ export type LedgerRow =
   | { kind: "separator"; entityName: string; openingLabel: string }
   | {
       kind: "data"; entityName: string; date: string; reference: string; description: string;
+      qty: string; qtyValue: number | null;
       debit: string; debitValue: number; credit: string; creditValue: number;
       balance: string; balanceValue: number; balanceNegative: boolean;
     }
-  | { kind: "totals"; entityName: string; totalDebit: string; totalDebitValue: number; totalCredit: string; totalCreditValue: number }
-  | { kind: "closing"; entityName: string; closing: string; closingValue: number; closingNegative: boolean };
+  | {
+      kind: "totals"; entityName: string;
+      totalQty: string; totalQtyValue: number;
+      totalDebit: string; totalDebitValue: number; totalCredit: string; totalCreditValue: number;
+    }
+  | { kind: "closing"; entityName: string; closing: string; closingValue: number; closingNegative: boolean }
+  | { kind: "goodsSummaryHeader"; entityName: string }
+  | { kind: "goodsSummaryRow"; entityName: string; productName: string; qty: string; qtyValue: number };
 
 export type SummaryRow = {
   entityName: string; currency: "CDF" | "USD";
@@ -58,6 +65,7 @@ export function buildEntityLedgerRows(entityName: string, statement: CurrencySta
   const openingDebitValue = Math.abs(statement.openingBalance);
   rows.push({
     kind: "data", entityName, date: "Opening", reference: "—", description: "Opening Balance",
+    qty: "—", qtyValue: null,
     debit: statement.openingBalance !== 0 ? fmt(openingDebitValue) : "—", debitValue: openingDebitValue,
     credit: "—", creditValue: 0,
     balance: summary.opening, balanceValue: statement.openingBalance, balanceNegative: summary.openingNegative,
@@ -65,12 +73,33 @@ export function buildEntityLedgerRows(entityName: string, statement: CurrencySta
   for (const r of statement.rows) {
     rows.push({
       kind: "data", entityName, date: fmtDate(r.date), reference: r.reference, description: r.description,
+      qty: r.quantity != null ? fmtQty(r.quantity) : "—", qtyValue: r.quantity ?? null,
       debit: r.debit ? fmt(r.debit) : "—", debitValue: r.debit, credit: r.credit ? fmt(r.credit) : "—", creditValue: r.credit,
       balance: fmtAccounting(r.balance), balanceValue: r.balance, balanceNegative: r.balance < 0,
     });
   }
-  rows.push({ kind: "totals", entityName, totalDebit: summary.debit, totalDebitValue: summary.debitValue, totalCredit: summary.credit, totalCreditValue: summary.creditValue });
+  rows.push({
+    kind: "totals", entityName,
+    totalQty: statement.totalGoodsQuantity ? fmtQty(statement.totalGoodsQuantity) : "—", totalQtyValue: statement.totalGoodsQuantity,
+    totalDebit: summary.debit, totalDebitValue: summary.debitValue, totalCredit: summary.credit, totalCreditValue: summary.creditValue,
+  });
   rows.push({ kind: "closing", entityName, closing: summary.closing, closingValue: summary.closingValue, closingNegative: summary.closingNegative });
+
+  // Goods Summary — a per-product quantity rollup of this entity's own goods rows in this
+  // currency section only (never combined across currencies or entities), informational only,
+  // omitted entirely when nothing here carried a product (e.g. a payments-only period).
+  const qtyByProduct = new Map<string, number>();
+  for (const r of statement.rows) {
+    if (!r.productName) continue;
+    qtyByProduct.set(r.productName, (qtyByProduct.get(r.productName) ?? 0) + (r.quantity ?? 0));
+  }
+  if (qtyByProduct.size > 0) {
+    rows.push({ kind: "goodsSummaryHeader", entityName });
+    for (const productName of [...qtyByProduct.keys()].sort((a, b) => a.localeCompare(b))) {
+      const qty = qtyByProduct.get(productName)!;
+      rows.push({ kind: "goodsSummaryRow", entityName, productName, qty: fmtQty(qty), qtyValue: qty });
+    }
+  }
   return rows;
 }
 
