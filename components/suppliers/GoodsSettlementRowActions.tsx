@@ -4,9 +4,10 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { useRouter } from "next/navigation";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
-import { submitSupplierGoodsSettlement, approveSupplierGoodsSettlement, rejectSupplierGoodsSettlement, cancelSupplierGoodsSettlement, deleteSupplierGoodsSettlement } from "@/app/actions";
+import { submitSupplierGoodsSettlement, approveSupplierGoodsSettlement, unapproveSupplierGoodsSettlement, rejectSupplierGoodsSettlement, cancelSupplierGoodsSettlement, deleteSupplierGoodsSettlement } from "@/app/actions";
 import { goodsSettlementNumber } from "@/lib/format";
 import RecordGoodsSettlementForm from "./RecordGoodsSettlementForm";
+import GoodsSettlementDetailModal from "./GoodsSettlementDetailModal";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -67,14 +68,15 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function GoodsSettlementRowActions({
-  row, suppliers, branches, canEdit, canApprove, canDelete, products, canCreateProduct,
+  row, suppliers, branches, branchName, canEdit, canApprove, canDelete, products, canCreateProduct,
 }: {
-  row: GoodsSettlementRow; suppliers: Supplier[]; branches: Branch[];
+  row: GoodsSettlementRow; suppliers: Supplier[]; branches: Branch[]; branchName: string;
   canEdit: boolean; canApprove: boolean; canDelete: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [showView, setShowView] = useState(false);
   const [showReject, setShowReject] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
@@ -109,8 +111,24 @@ export default function GoodsSettlementRowActions({
     }
   }
 
+  async function doUnapprove() {
+    setBusy(true);
+    try {
+      const res = await unapproveSupplierGoodsSettlement(row.id);
+      if (res.ok) { toast("Settlement unapproved", "Reject it to make it editable again"); router.refresh(); }
+      else toast("Could not unapprove", res.error, "err");
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
+      toast("Could not unapprove", "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
+      <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordGoodsSettlementForm
           suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct}
@@ -120,6 +138,7 @@ export default function GoodsSettlementRowActions({
       {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}
       {row.status === "submitted" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
       {row.status === "submitted" && canApprove && <button className="icon-btn" title="Reject" aria-label="Reject" onClick={() => setShowReject(true)}><Icon name="x" size={15} /></button>}
+      {row.status === "approved" && canEdit && <button className="icon-btn" title="Unapprove to edit (then reject to change it)" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>}
       {["draft", "submitted"].includes(row.status) && canEdit && <button className="icon-btn" title="Cancel" aria-label="Cancel" onClick={() => setShowCancel(true)}><Icon name="trash" size={15} /></button>}
       {["draft", "rejected", "cancelled"].includes(row.status) && canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setShowDelete(true)}><Icon name="trash" size={15} /></button>}
 
@@ -152,6 +171,7 @@ export default function GoodsSettlementRowActions({
           onSuccess={() => { setShowDelete(false); toast("Settlement deleted", goodsSettlementNumber(row.seq)); router.refresh(); }}
         />
       )}
+      {showView && <GoodsSettlementDetailModal row={row} branchName={branchName} onClose={() => setShowView(false)} />}
     </div>
   );
 }

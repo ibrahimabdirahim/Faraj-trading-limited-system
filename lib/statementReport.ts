@@ -29,13 +29,13 @@ export { resolveDateRange, type DateRangePreset };
 type Kind = "goods" | "payment" | "settlement";
 type Entry = {
   date: Date; reference: string; description: string; debit: number; credit: number; delta: number; kind: Kind;
-  productName?: string; quantity?: number;
+  productName?: string; quantity?: number; unitValue?: number;
 };
 
 export type StatementRow = {
   date: Date; reference: string; description: string;
   debit: number; credit: number; balance: number; kind: Kind;
-  productName?: string; quantity?: number;
+  productName?: string; quantity?: number; unitValue?: number;
 };
 
 export type CurrencyStatement = {
@@ -59,18 +59,22 @@ export type CurrencyStatement = {
 // (only possible for a purchase whose totalAmount was manually edited after line entry), fall
 // back to a single row exactly as before, with the goods list folded into the description text
 // instead of invented per-product amounts.
-type LineLike = { productName: string; quantity: number | null; lineTotal: number };
+type LineLike = { productName: string; quantity: number | null; lineTotal: number; unitValue?: number };
 function splitEntriesByLines(
   lines: LineLike[],
   parentTotal: number,
   base: { date: Date; reference: string; description: string; kind: Kind; column: "debit" | "credit"; deltaSign: 1 | -1 },
 ): Entry[] {
-  const mk = (amount: number, delta: number, extra?: { productName: string; quantity?: number }): Entry => ({
+  // A per-product split row's description carries BOTH the transaction type and the product
+  // ("Goods Settlement — Bunga"), same "Type — Goods" convention the no-lines-reconcile fallback
+  // below already uses — so the transaction type is always visibly identifiable on its own,
+  // never silently replaced by the bare product name.
+  const mk = (amount: number, delta: number, extra?: { productName: string; quantity?: number; unitValue?: number }): Entry => ({
     date: base.date, reference: base.reference, kind: base.kind,
-    description: extra ? extra.productName : base.description,
+    description: extra ? `${base.description} — ${extra.productName}` : base.description,
     debit: base.column === "debit" ? amount : 0,
     credit: base.column === "credit" ? amount : 0,
-    delta, productName: extra?.productName, quantity: extra?.quantity,
+    delta, productName: extra?.productName, quantity: extra?.quantity, unitValue: extra?.unitValue,
   });
 
   if (lines.length === 0) return [mk(parentTotal, base.deltaSign * parentTotal)];
@@ -86,7 +90,7 @@ function splitEntriesByLines(
     const isLast = i === lines.length - 1;
     const lineDelta = isLast ? base.deltaSign * (parentTotal - allocated) : base.deltaSign * l.lineTotal;
     allocated += l.lineTotal;
-    return mk(l.lineTotal, lineDelta, { productName: l.productName || "—", quantity: l.quantity ?? undefined });
+    return mk(l.lineTotal, lineDelta, { productName: l.productName || "—", quantity: l.quantity ?? undefined, unitValue: l.unitValue });
   });
 }
 
@@ -97,7 +101,7 @@ function buildCurrencyStatement(currency: "CDF" | "USD", openingBalance: number,
     running = running + e.delta;
     return {
       date: e.date, reference: e.reference, description: e.description, debit: e.debit, credit: e.credit, balance: running, kind: e.kind,
-      productName: e.productName, quantity: e.quantity,
+      productName: e.productName, quantity: e.quantity, unitValue: e.unitValue,
     };
   });
   return {
@@ -137,11 +141,14 @@ export type SupplierStatement = {
   statements: CurrencyStatement[];
 };
 
-const LINE_SELECT = { select: { productName: true, quantity: true, lineTotal: true } } as const;
+// Base fields common to every line-item table; each include below adds its OWN per-unit field
+// name on top (unitCost/unitValue/unitPrice) — these differ per model, so a single shared
+// `select` can't cover all three at once (Prisma rejects an unknown field per model).
+const BASE_LINE_SELECT = { productName: true, quantity: true, lineTotal: true } as const;
 const SUPPLIER_INCLUDE = {
-  purchases: { orderBy: { date: "asc" as const }, include: { lines: LINE_SELECT } },
+  purchases: { orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitCost: true } } } },
   payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
-  goodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: LINE_SELECT } },
+  goodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitValue: true } } } },
   openingBalance: true,
 } as const;
 type SupplierWithLedger = Prisma.SupplierGetPayload<{ include: typeof SUPPLIER_INCLUDE }>;
@@ -162,7 +169,7 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
 
   for (const p of supplier.purchases) {
     if (p.date < from || p.date >= to) continue;
-    const entries = splitEntriesByLines(p.lines, p.totalAmount, {
+    const entries = splitEntriesByLines(p.lines.map((l) => ({ ...l, unitValue: l.unitCost })), p.totalAmount, {
       date: p.date, reference: p.invoiceNumber || "—", description: "Goods Received", kind: "goods", column: "debit", deltaSign: 1,
     });
     (p.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
@@ -175,12 +182,12 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
       // via its own stored exchangeRate) reduces Balance CDF only — Balance USD is untouched.
       const converted = pay.amountCdf + pay.amountUsd * (pay.exchangeRate ?? 0);
       if (converted !== 0) {
-        const desc = pay.amountUsd > 0 ? `Payment Received (${pay.method}, incl. $${pay.amountUsd} @ ${pay.exchangeRate})` : `Payment Received (${pay.method})`;
+        const desc = pay.amountUsd > 0 ? `Payment Made (${pay.method}, incl. $${pay.amountUsd} @ ${pay.exchangeRate})` : `Payment Made (${pay.method})`;
         cdfEntries.push({ date: pay.date, reference: ref, description: desc, debit: 0, credit: converted, delta: -converted, kind: "payment" });
       }
     } else {
-      if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Received (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: -pay.amountCdf, kind: "payment" });
-      if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Received (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: -pay.amountUsd, kind: "payment" });
+      if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: -pay.amountCdf, kind: "payment" });
+      if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: -pay.amountUsd, kind: "payment" });
     }
   }
   for (const s of supplier.goodsSettlements) {
@@ -222,7 +229,7 @@ export type BranchStatement = {
 };
 
 const BRANCH_INCLUDE = {
-  goodsDispatches: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: LINE_SELECT } },
+  goodsDispatches: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitPrice: true } } } },
   payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
   goodsOpeningBalance: true,
 } as const;
@@ -244,7 +251,7 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
   for (const d of branch.goodsDispatches) {
     if (d.date < from || d.date >= to) continue;
     // Shown under "Debit" (goods sent out) but SUBTRACTS from the balance — see foldBranchGoodsBalance.
-    const entries = splitEntriesByLines(d.lines, d.totalValue, {
+    const entries = splitEntriesByLines(d.lines.map((l) => ({ ...l, unitValue: l.unitPrice })), d.totalValue, {
       date: d.date, reference: branchDispatchNumber(d.seq), description: "Goods Dispatched", kind: "goods", column: "debit", deltaSign: -1,
     });
     (d.currency === "USD" ? usdEntries : cdfEntries).push(...entries);

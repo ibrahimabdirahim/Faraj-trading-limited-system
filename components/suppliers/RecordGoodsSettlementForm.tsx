@@ -88,9 +88,10 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
   // Total Goods Taken = SUM(quantity × unit value) — live preview only; the server independently
   // recomputes and stores the authoritative total, never trusting this value.
   const totalValue = validLines.reduce((a, l) => a + calculateLineTotal(parseQty(l.quantity), parseNum(l.value)), 0);
+  // A settlement greater than the outstanding balance is always allowed (see
+  // approveSupplierGoodsSettlement in app/actions.ts) — balanceAfter can and should go negative.
   const currentBalanceInCurrency = balance ? (currency === "USD" ? balance.balanceUsd : balance.balanceCdf) : null;
   const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency - totalValue : null;
-  const exceedsBalance = currentBalanceInCurrency !== null && totalValue > currentBalanceInCurrency;
 
   function reset() {
     setSupplierId(suppliers[0]?.id ?? ""); setBranchId(branches[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setNotes(""); setLines([{ ...EMPTY_LINE }]);
@@ -224,12 +225,6 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
                 <div className="review-line"><span className="rl">Total Goods Taken</span><span className="rv num">{fmt(totalValue)} {currency}</span></div>
                 <div className="review-line"><span className="rl">Balance After Settlement</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfter !== null ? `${fmt(balanceAfter)} ${currency}` : "—"}</span></div>
               </div>
-              {exceedsBalance && (
-                <div className="notice" style={{ borderColor: "var(--crit)", marginTop: 8 }}>
-                  <Icon name="alert" className="ico" size={18} style={{ color: "var(--crit)" }} />
-                  <div>Goods settlement exceeds the supplier&apos;s outstanding balance.</div>
-                </div>
-              )}
 
               <label className="field-label" style={{ marginTop: 14 }}>Notes</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />

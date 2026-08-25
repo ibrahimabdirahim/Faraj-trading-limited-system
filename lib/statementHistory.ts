@@ -17,17 +17,26 @@ export type StatementFilters = {
 
 type StatementSnapshot = AllSuppliersStatement | AllBranchesStatement;
 
-function reviveRow(raw: StatementRow): StatementRow {
-  return { ...raw, date: new Date(raw.date) };
+// A saved supplier statement's snapshot is frozen text — one generated before the "Payment
+// Received" → "Payment Made" rewording still has the old string baked into its row
+// descriptions. This remaps it at display time only (view page, PDF/Excel/CSV/Print all read
+// through this same revive step) — the stored snapshot JSON itself is never rewritten, so this
+// stays a no-op for anything generated after the rename and for branch statements (untouched).
+function remapSupplierPaymentLabel(description: string): string {
+  return description.startsWith("Payment Received") ? description.replace("Payment Received", "Payment Made") : description;
 }
-function reviveCurrencyStatement(raw: CurrencyStatement): CurrencyStatement {
-  return { ...raw, rows: raw.rows.map(reviveRow) };
+
+function reviveRow(raw: StatementRow, remapDescription?: (d: string) => string): StatementRow {
+  return { ...raw, date: new Date(raw.date), description: remapDescription ? remapDescription(raw.description) : raw.description };
+}
+function reviveCurrencyStatement(raw: CurrencyStatement, remapDescription?: (d: string) => string): CurrencyStatement {
+  return { ...raw, rows: raw.rows.map((r) => reviveRow(r, remapDescription)) };
 }
 function reviveSupplierStatement(raw: SupplierStatement): SupplierStatement {
-  return { ...raw, from: new Date(raw.from), to: new Date(raw.to), generatedAt: new Date(raw.generatedAt), statements: raw.statements.map(reviveCurrencyStatement) };
+  return { ...raw, from: new Date(raw.from), to: new Date(raw.to), generatedAt: new Date(raw.generatedAt), statements: raw.statements.map((s) => reviveCurrencyStatement(s, remapSupplierPaymentLabel)) };
 }
 function reviveBranchStatement(raw: BranchStatement): BranchStatement {
-  return { ...raw, from: new Date(raw.from), to: new Date(raw.to), generatedAt: new Date(raw.generatedAt), statements: raw.statements.map(reviveCurrencyStatement) };
+  return { ...raw, from: new Date(raw.from), to: new Date(raw.to), generatedAt: new Date(raw.generatedAt), statements: raw.statements.map((s) => reviveCurrencyStatement(s)) };
 }
 
 // Revives the Date fields that don't survive a JSON round-trip — every `from`/`to`/`generatedAt`

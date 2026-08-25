@@ -66,19 +66,17 @@ function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentR
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
+      {!row.locked && canEdit && (
+        <RecordBranchPaymentForm
+          branches={branches}
+          payment={{ id: row.id, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd, method: row.method, referenceNumber: row.referenceNumber, notes: row.notes }}
+        />
+      )}
       {row.status === "pending" && canEdit && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
       {row.locked ? (
         canEdit && <button className="icon-btn" title="Unapprove to edit/delete" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>
       ) : (
-        <>
-          {canEdit && (
-            <RecordBranchPaymentForm
-              branches={branches}
-              payment={{ id: row.id, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd, method: row.method, referenceNumber: row.referenceNumber, notes: row.notes }}
-            />
-          )}
-          {canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
-        </>
+        canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>
       )}
       {confirmDelete && (
         <ConfirmDeleteModal

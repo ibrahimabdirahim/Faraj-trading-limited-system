@@ -67,13 +67,13 @@ export default function StatementLedger({
               <div className="table-wrap">
                 <table className="statement-ledger-table">
                   <thead>
-                    <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>Debit</th><th>Credit</th><th>Balance</th></tr>
+                    <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>Unit Value</th><th>Debit</th><th>Credit</th><th>Balance</th></tr>
                   </thead>
                   <tbody>
                     {rows.map((r, i) => {
                       if (r.kind === "separator") return (
                         <tr key={i} className="statement-ledger-separator">
-                          <td colSpan={7}>
+                          <td colSpan={8}>
                             <span>{entityLabel.toUpperCase()}: {r.entityName.toUpperCase()}</span>
                             <span className="statement-ledger-separator-opening">{r.openingLabel}</span>
                           </td>
@@ -83,6 +83,7 @@ export default function StatementLedger({
                         <tr key={i} className="statement-ledger-totals">
                           <td colSpan={3}>TOTAL</td>
                           <td className="num">{r.totalQty}</td>
+                          <td></td>
                           <td className="num">{r.totalDebit}</td>
                           <td className="num">{r.totalCredit}</td>
                           <td></td>
@@ -90,20 +91,20 @@ export default function StatementLedger({
                       );
                       if (r.kind === "closing") return (
                         <tr key={i} className="statement-ledger-closing">
-                          <td colSpan={6}>CLOSING BALANCE</td>
+                          <td colSpan={7}>CLOSING BALANCE</td>
                           <td className="num" style={{ color: r.closingNegative ? "var(--crit)" : undefined }}>{r.closing}</td>
                         </tr>
                       );
                       if (r.kind === "goodsSummaryHeader") return (
                         <tr key={i} className="statement-ledger-goods-summary-head">
-                          <td colSpan={7}>GOODS SUMMARY</td>
+                          <td colSpan={8}>GOODS SUMMARY</td>
                         </tr>
                       );
                       if (r.kind === "goodsSummaryRow") return (
                         <tr key={i} className="statement-ledger-goods-summary-row">
                           <td colSpan={3}>{r.productName}</td>
                           <td className="num">{r.qty}</td>
-                          <td colSpan={3}></td>
+                          <td colSpan={4}></td>
                         </tr>
                       );
                       return (
@@ -112,6 +113,7 @@ export default function StatementLedger({
                           <td>{r.reference}</td>
                           <td>{r.description}</td>
                           <td className="num">{r.qty}</td>
+                          <td className="num">{r.unitValue}</td>
                           <td className="num">{r.debit}</td>
                           <td className="num">{r.credit}</td>
                           <td className="num" style={{ fontWeight: 700, color: r.balanceNegative ? "var(--crit)" : undefined }}>{r.balance}</td>

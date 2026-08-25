@@ -73,24 +73,22 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
+      {!row.locked && canEdit && (
+        <PaySupplierForm
+          suppliers={suppliers} branches={branches}
+          payment={{
+            id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10),
+            amountUsd: row.amountUsd, amountCdf: row.amountCdf,
+            usdSettlesCdf: row.usdSettlesCdf, exchangeRate: row.exchangeRate,
+            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId,
+          }}
+        />
+      )}
       {row.status === "pending" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
       {row.locked ? (
         canEdit && <button className="icon-btn" title="Unapprove to edit/delete" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>
       ) : (
-        <>
-          {canEdit && (
-            <PaySupplierForm
-              suppliers={suppliers} branches={branches}
-              payment={{
-                id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10),
-                amountUsd: row.amountUsd, amountCdf: row.amountCdf,
-                usdSettlesCdf: row.usdSettlesCdf, exchangeRate: row.exchangeRate,
-                method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId,
-              }}
-            />
-          )}
-          {canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
-        </>
+        canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>
       )}
       {confirmDelete && (
         <ConfirmDeleteModal

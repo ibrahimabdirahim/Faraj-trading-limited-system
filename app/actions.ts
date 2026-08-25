@@ -1384,9 +1384,10 @@ export async function submitSupplierGoodsSettlement(id: string) {
 
 // The real balance commitment point — a submitted settlement has no effect on the supplier's
 // outstanding balance until this runs. Purely financial: a Goods Settlement never checks or
-// touches inventory/stock at all — only that the balance re-check (inside the advisory lock, so
-// two settlements approved in the same instant can't jointly overdraw the same supplier) and the
-// status compare-and-swap succeed together.
+// touches inventory/stock at all. A settlement is always allowed regardless of the supplier's
+// current balance — settling more than what's owed (or settling while already in credit) is a
+// valid overpayment, never blocked, clamped, or silently adjusted (same rule as Supplier/Branch
+// Payments). The advisory lock here is only for the double-approval race, not a balance guard.
 export async function approveSupplierGoodsSettlement(id: string) {
   const user = await requirePermission("suppliers", "approve");
   const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true, lines: true } });
@@ -1402,8 +1403,6 @@ export async function approveSupplierGoodsSettlement(id: string) {
       if (current.status !== "submitted") throw new RejectedError("Only submitted settlements can be approved.");
 
       balanceBefore = await getSupplierBalanceOnly(current.supplierId, tx);
-      const balanceInCurrency = current.currency === "USD" ? balanceBefore.balanceUsd : balanceBefore.balanceCdf;
-      if (current.totalValue > balanceInCurrency) throw new RejectedError("Settlement exceeds the supplier's outstanding balance.");
 
       const claim = await tx.supplierGoodsSettlement.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This settlement was already processed by someone else.");
@@ -1421,6 +1420,46 @@ export async function approveSupplierGoodsSettlement(id: string) {
   await audit(
     user.id, "approve", "SupplierGoodsSettlement",
     `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} · ${money(existing.totalValue, cur)} · ${describeSettlementLines(existing.lines)} · Outstanding ${cur}: ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`,
+  );
+  revalidateSuppliers();
+  return { ok: true };
+}
+
+// Same "back to editable" escape hatch as unapproveBranchGoodsDispatch — reverts to "submitted"
+// (not all the way to "draft"), so the settlement isn't silently editable again without a
+// second explicit step: reject it first, then edit. Mirrors the identical 5-state
+// draft/submitted/approved/rejected/cancelled lifecycle both features share.
+export async function unapproveSupplierGoodsSettlement(id: string) {
+  const user = await requirePermission("suppliers", "edit");
+  const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (existing.status !== "approved") return { ok: false, error: "Only approved settlements can be unapproved." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+
+  let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
+  try {
+    await withAdvisoryLock(LOCK.SUPPLIER_BALANCE, existing.supplierId, async (tx) => {
+      const current = await tx.supplierGoodsSettlement.findUnique({ where: { id } });
+      if (!current) throw new RejectedError("Settlement not found.");
+      if (current.status !== "approved") throw new RejectedError("Only approved settlements can be unapproved.");
+      balanceBefore = await getSupplierBalanceOnly(current.supplierId, tx);
+      const claim = await tx.supplierGoodsSettlement.updateMany({ where: { id, status: "approved" }, data: { status: "submitted", approvedById: null, approvedAt: null } });
+      if (claim.count === 0) throw new RejectedError("This settlement was already changed by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+
+  const balanceAfter = await getSupplierBalanceOnly(existing.supplierId);
+  const cur = existing.currency as "CDF" | "USD";
+  const beforeInCurrency = cur === "USD" ? balanceBefore.balanceUsd : balanceBefore.balanceCdf;
+  const afterInCurrency = cur === "USD" ? balanceAfter.balanceUsd : balanceAfter.balanceCdf;
+  await audit(
+    user.id, "unapprove", "SupplierGoodsSettlement",
+    `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} · ${money(existing.totalValue, cur)} restored to editable (reject then edit to change it) · Outstanding ${cur}: ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`,
   );
   revalidateSuppliers();
   return { ok: true };

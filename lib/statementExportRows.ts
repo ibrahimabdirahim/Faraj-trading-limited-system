@@ -17,6 +17,7 @@ export type LedgerRow =
   | {
       kind: "data"; entityName: string; date: string; reference: string; description: string;
       qty: string; qtyValue: number | null;
+      unitValue: string; unitValueValue: number | null;
       debit: string; debitValue: number; credit: string; creditValue: number;
       balance: string; balanceValue: number; balanceNegative: boolean;
     }
@@ -66,6 +67,7 @@ export function buildEntityLedgerRows(entityName: string, statement: CurrencySta
   rows.push({
     kind: "data", entityName, date: "Opening", reference: "—", description: "Opening Balance",
     qty: "—", qtyValue: null,
+    unitValue: "—", unitValueValue: null,
     debit: statement.openingBalance !== 0 ? fmt(openingDebitValue) : "—", debitValue: openingDebitValue,
     credit: "—", creditValue: 0,
     balance: summary.opening, balanceValue: statement.openingBalance, balanceNegative: summary.openingNegative,
@@ -74,6 +76,7 @@ export function buildEntityLedgerRows(entityName: string, statement: CurrencySta
     rows.push({
       kind: "data", entityName, date: fmtDate(r.date), reference: r.reference, description: r.description,
       qty: r.quantity != null ? fmtQty(r.quantity) : "—", qtyValue: r.quantity ?? null,
+      unitValue: r.unitValue != null ? fmt(r.unitValue) : "—", unitValueValue: r.unitValue ?? null,
       debit: r.debit ? fmt(r.debit) : "—", debitValue: r.debit, credit: r.credit ? fmt(r.credit) : "—", creditValue: r.credit,
       balance: fmtAccounting(r.balance), balanceValue: r.balance, balanceNegative: r.balance < 0,
     });
