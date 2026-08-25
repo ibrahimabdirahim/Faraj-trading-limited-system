@@ -41,7 +41,8 @@ model User {
   reportsDeleted                 DailyReport[]             @relation("ReportDeletedBy")
   goodsReceiptsCreated           GoodsReceipt[]            @relation("GoodsReceiptCreatedBy")
   goodsReceiptsApproved          GoodsReceipt[]            @relation("GoodsReceiptApprovedBy")
-  purchasesCreated               SupplierPurchase[]
+  purchasesCreated               SupplierPurchase[]        @relation("SupplierPurchaseCreatedBy")
+  purchasesVoided                SupplierPurchase[]        @relation("SupplierPurchaseVoidedBy")
   paymentsCreated                SupplierPayment[]
   openingBalancesCreated         OpeningCashBalance[]      @relation("OpeningBalanceCreatedBy")
   openingBalancesUpdated         OpeningCashBalance[]      @relation("OpeningBalanceUpdatedBy")
@@ -231,6 +232,8 @@ model BranchPrice {
 // ---- Daily reports (the WhatsApp replacement) ----
 model DailyReport {
   id         String    @id @default(cuid())
+  // Optimistic-concurrency token — see SupplierPayment.version's comment.
+  version    Int       @default(1)
   branchId   String
   // Restrict, not Cascade — a branch with financial history (Daily Reports feed Cash Collected,
   // Available Cash, and every Finance/Reports figure) must never be deletable in a way that
@@ -434,6 +437,8 @@ model SupplierOpeningBalance {
 model SupplierGoodsSettlement {
   id         String   @id @default(cuid())
   seq        Int      @default(autoincrement())
+  // Optimistic-concurrency token — see SupplierPayment.version's comment.
+  version    Int      @default(1)
   supplierId String
   supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
   branchId   String
@@ -548,6 +553,8 @@ model Distribution {
   id                String   @id @default(cuid())
   // Display reference: distributionNumber(seq) in lib/format.ts, mirrors SupplierPayment.seq.
   seq               Int      @default(autoincrement())
+  // Optimistic-concurrency token — see SupplierPayment.version's comment.
+  version           Int      @default(1)
   warehouseBranchId String
   warehouseBranch   Branch   @relation("DistributionFromWarehouse", fields: [warehouseBranchId], references: [id], onDelete: Cascade)
   date              DateTime
@@ -670,6 +677,8 @@ model CompanyExpense {
   id            String          @id @default(cuid())
   // Display reference: companyExpenseNumber(seq) in lib/format.ts.
   seq           Int             @default(autoincrement())
+  // Optimistic-concurrency token — see SupplierPayment.version's comment.
+  version       Int             @default(1)
   date          DateTime
   categoryId    String
   // Restrict (not Cascade/SetNull) is deliberate — this is the DB-level guarantee behind
@@ -810,6 +819,8 @@ model BranchGoodsOpeningBalance {
 model BranchGoodsDispatch {
   id         String   @id @default(cuid())
   seq        Int      @default(autoincrement())
+  // Optimistic-concurrency token — see SupplierPayment.version's comment.
+  version    Int      @default(1)
   branchId   String
   branch     Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
   date       DateTime
@@ -873,6 +884,8 @@ model BranchGoodsDispatchLine {
 // fields, each reducing its own currency's balance directly.
 model BranchPayment {
   id              String   @id @default(cuid())
+  // Optimistic-concurrency token — see SupplierPayment.version's comment.
+  version         Int      @default(1)
   seq             Int      @default(autoincrement())
   branchId        String
   branch          Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
@@ -908,6 +921,8 @@ model BranchPayment {
 // editable.
 model SupplierPurchase {
   id             String        @id @default(cuid())
+  // Optimistic-concurrency token — see SupplierPayment.version's comment.
+  version        Int           @default(1)
   supplierId     String
   supplier       Supplier      @relation(fields: [supplierId], references: [id], onDelete: Cascade)
   date           DateTime
@@ -925,8 +940,21 @@ model SupplierPurchase {
   goodsReceiptId String?
   goodsReceipt   GoodsReceipt? @relation(fields: [goodsReceiptId], references: [id], onDelete: SetNull)
   createdById    String?
-  createdBy      User?         @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy      User?         @relation("SupplierPurchaseCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt      DateTime      @default(now())
+
+  // Purchases have no draft/approval lifecycle — creating one is immediately live (it affects
+  // the supplier's balance right away, unlike Payments/Settlements/Dispatches). That means there
+  // is no safe "not yet live" state a hard delete could apply to, so deleteSupplierPurchase
+  // (app/actions.ts) only permits removing an ALREADY-voided purchase — voiding is the one path
+  // that reverses a live purchase's financial effect while keeping its history. Mirrors
+  // CurrencyConversion's soft-delete convention (never hard-removed, excluded from balance/
+  // statement calculations going forward) rather than a full status-enum lifecycle, since a
+  // purchase only ever needs this one terminal state, not a multi-step approval flow.
+  voidedAt    DateTime?
+  voidedById  String?
+  voidedBy    User?     @relation("SupplierPurchaseVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+  voidReason  String    @default("")
 
   lines SupplierPurchaseLine[]
 
@@ -960,6 +988,15 @@ model SupplierPurchaseLine {
 
 model SupplierPayment {
   id              String    @id @default(cuid())
+  // Optimistic-concurrency token. Every save that touches this row's editable fields must
+  // include the version it read the record at, updating only WHERE id=... AND version=...,
+  // then incrementing it — never a bare update-by-id. Without this, two users editing the same
+  // draft record at once silently overwrite each other with no warning (proven live during the
+  // production-readiness audit: two concurrent saves on the same Goods Settlement, the second
+  // one's stale copy of an untouched field silently clobbered the first user's real change).
+  // Present on every editable financial model for the same reason — see updateSupplierPayment
+  // in app/actions.ts for the exact check-and-increment pattern this enables.
+  version         Int       @default(1)
   // A real, stable, sequential display number ("Payment #1025") — separate from the cuid `id`
   // used everywhere internally, since a position-in-a-sorted-list number would silently shift
   // as payments are added or removed over time, which is wrong for something meant to identify
@@ -1046,6 +1083,10 @@ model OpeningCashBalance {
 // migration for what is a pure application-logic restriction, not a data-shape change.
 model CurrencyConversion {
   id              String    @id @default(cuid())
+  // Optimistic-concurrency token — see SupplierPayment.version's comment. Distinct from this
+  // model's existing `updatedAt` (display/audit timestamp only, not used as a lock token, to
+  // keep the same version-integer mechanism uniform across every editable financial model).
+  version         Int       @default(1)
   date            DateTime
   type            String // always "CDF_TO_USD" — see ConversionType in lib/metrics.ts
   amount          Float // CDF amount deducted from Available CDF Cash

@@ -37,6 +37,7 @@ export default async function DailyReportsPage() {
     for (const e of r.expenses) { if (e.currency === "USD") expUsd += e.amount; else expCdf += e.amount; }
     return {
       id: r.id,
+      version: r.version,
       date: r.date,
       branchId: r.branchId,
       branchName: r.branch.name,

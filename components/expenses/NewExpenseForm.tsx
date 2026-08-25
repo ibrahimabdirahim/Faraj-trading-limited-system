@@ -27,6 +27,7 @@ export default function NewExpenseForm({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [f, setF] = useState(EMPTY);
+  const [version, setVersion] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const set = (k: keyof typeof EMPTY, v: string) => setF((p) => ({ ...p, [k]: v }));
   const loading = editing && open && !loaded && !loadError;
@@ -44,6 +45,7 @@ export default function NewExpenseForm({
           vendorName: d.vendorName, branchId: d.branchId ?? "", currency: d.currency, amount: String(d.amount),
           paymentMethod: d.paymentMethod, receiptImage: d.receiptImage ?? "", notes: d.notes,
         });
+        setVersion(d.version);
         setLoaded(true);
       } catch (err) {
         if (isNextRedirectError(err)) throw err;
@@ -55,7 +57,7 @@ export default function NewExpenseForm({
     return () => { cancelled = true; };
   }, [open, expenseId]);
 
-  function reset() { setF({ ...EMPTY, categoryId: categories[0]?.id ?? "" }); setLoaded(false); setLoadError(null); }
+  function reset() { setF({ ...EMPTY, categoryId: categories[0]?.id ?? "" }); setVersion(null); setLoaded(false); setLoadError(null); }
 
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -70,13 +72,14 @@ export default function NewExpenseForm({
     setError(null);
     const amount = parseNum(f.amount);
     if (!f.categoryId || !f.description.trim() || !amount) { setError("Category, description, and a non-zero amount are required."); return; }
+    if (editing && version === null) { setError("Still loading this expense — please wait a moment and try again."); return; }
     setSaving(true);
     try {
       const input = {
         date: f.date, categoryId: f.categoryId, description: f.description.trim(), vendorName: f.vendorName,
         branchId: f.branchId, currency: f.currency, amount, paymentMethod: f.paymentMethod, receiptImage: f.receiptImage, notes: f.notes,
       };
-      const res = editing ? await updateCompanyExpense({ ...input, id: expenseId }) : await createCompanyExpense(input);
+      const res = editing ? await updateCompanyExpense({ ...input, id: expenseId!, version: version! }) : await createCompanyExpense(input);
       if (res.ok) {
         setOpen(false);
         if (!editing) reset();

@@ -59,7 +59,7 @@ export function useUrlFilters<T extends Record<string, string>>(defaults: T): [T
   return [values, set, clear];
 }
 
-// URL-backed state for DateRangeFilter (`?preset=&from=&to=`) — deliberately does NOT resolve
+// URL-backed state for a date-range filter (`?preset=&from=&to=`) — deliberately does NOT resolve
 // the preset into actual from/to Date objects here (that needs lib/metrics.ts's
 // resolveDateRange, a server-only function that imports Prisma and must never reach client JS).
 // A page adopting this reads the same 3 params server-side in its page.tsx/route.ts and calls

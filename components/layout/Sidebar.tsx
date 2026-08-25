@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, ClipboardList, Package, Boxes, Building2, Handshake, Truck,
-  Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon,
+  Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon, ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
 import Icon from "@/components/shared/Icon";
@@ -70,10 +70,11 @@ const NAV: { group: string; items: { href: string; label: string; icon?: LucideI
   ] },
 ];
 
-export default function Sidebar({ userName, role, pending, companyName, companyLogo, permissions }: { userName: string; role: string; pending: number; companyName: string; companyLogo: string; permissions: PermissionMap }) {
+export default function Sidebar({ userName, role, pending, companyName, companyLogo, permissions, isAdminTier }: { userName: string; role: string; pending: number; companyName: string; companyLogo: string; permissions: PermissionMap; isAdminTier: boolean }) {
   const path = usePathname();
   const initials = userName.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
-  const active = activeHref(path, NAV.flatMap((g) => g.items.map((it) => it.href)));
+  const HEALTH_CHECK_HREF = "/health-check";
+  const active = activeHref(path, [...NAV.flatMap((g) => g.items.map((it) => it.href)), ...(isAdminTier ? [HEALTH_CHECK_HREF] : [])]);
   return (
     <aside className="sidebar">
       <Link href="/" className="brand" title="Go to Dashboard">
@@ -103,6 +104,20 @@ export default function Sidebar({ userName, role, pending, companyName, companyL
                 </Link>
               );
             })}
+            {/* Admin-tier-only, hard-coded rather than a permission-matrix module — see
+                getSystemHealthCheck's comment in app/actions.ts. Appended here rather than as a
+                NAV entry since every other item's visibility runs through the granular
+                `permissions` map, which this diagnostic deliberately bypasses. */}
+            {g.group === "Administration" && isAdminTier && (
+              <Link
+                href={HEALTH_CHECK_HREF}
+                className={`nav-item ${HEALTH_CHECK_HREF === active ? "active" : ""}`}
+                onClick={closeMobileNav}
+              >
+                <ShieldCheck className="ico" size={18} strokeWidth={2} style={{ "--nav-icon-color": "var(--good)" } as React.CSSProperties} />
+                System Health Check
+              </Link>
+            )}
           </div>
         ))}
       </nav>

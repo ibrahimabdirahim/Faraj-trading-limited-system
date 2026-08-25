@@ -34,7 +34,7 @@ export default async function GoodsSettlementPage() {
   const branchNames = Object.fromEntries(branches.map((b) => [b.id, b.name]));
 
   const rows: GoodsSettlementRow[] = settlements.map((s) => ({
-    id: s.id, seq: s.seq, supplierId: s.supplierId, supplierName: s.supplier.name, branchId: s.branchId,
+    id: s.id, version: s.version, seq: s.seq, supplierId: s.supplierId, supplierName: s.supplier.name, branchId: s.branchId,
     date: s.date.toISOString().slice(0, 10), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, value: l.unitValue, lineTotal: l.lineTotal })),
   }));

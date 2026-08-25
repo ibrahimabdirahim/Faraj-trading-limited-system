@@ -9,7 +9,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 type Branch = { id: string; name: string };
 type Payment = {
-  id: string; branchId: string; date: string; amountCdf: number; amountUsd: number;
+  id: string; version: number; branchId: string; date: string; amountCdf: number; amountUsd: number;
   method: string; referenceNumber: string; notes: string;
 };
 
@@ -67,7 +67,7 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
     setSaving(true);
     try {
       const input = { branchId, date, amountCdf: cdfVal, amountUsd: usdVal, method, referenceNumber, notes };
-      const res = editing ? await updateBranchPayment({ id: payment.id, ...input }) : await createBranchPayment(input);
+      const res = editing ? await updateBranchPayment({ id: payment.id, version: payment.version, ...input }) : await createBranchPayment(input);
       if (res.ok) {
         setOpen(false);
         if (!editing) reset();

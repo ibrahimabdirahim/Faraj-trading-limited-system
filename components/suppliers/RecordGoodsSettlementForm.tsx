@@ -22,7 +22,7 @@ type Branch = { id: string; name: string };
 // created beyond that link.
 type SettlementLine = { productId: string | null; productName: string; quantity: string; value: string };
 type Settlement = {
-  id: string; supplierId: string; branchId: string; date: string; currency: string; notes: string;
+  id: string; version: number; supplierId: string; branchId: string; date: string; currency: string; notes: string;
   lines: { productId: string | null; productName: string; quantity: number; value: number }[];
 };
 
@@ -126,7 +126,7 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
         supplierId, branchId, date, currency, notes,
         lines: validLines.map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseQty(l.quantity), value: parseNum(l.value) })),
       };
-      const res = editing ? await updateSupplierGoodsSettlement({ id: settlement.id, ...input }) : await createSupplierGoodsSettlement(input);
+      const res = editing ? await updateSupplierGoodsSettlement({ id: settlement.id, version: settlement.version, ...input }) : await createSupplierGoodsSettlement(input);
       if (res.ok) {
         setOpen(false);
         if (!editing) reset();

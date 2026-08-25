@@ -669,7 +669,9 @@ export type SupplierBalance = {
 export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
   const suppliers = await prisma.supplier.findMany({
     orderBy: { name: "asc" },
-    include: { purchases: true, payments: true, goodsSettlements: true, openingBalance: true },
+    // A voided purchase (see voidSupplierPurchase) is excluded here — its financial effect is
+    // reversed, not just its record hidden; the row itself stays in the database untouched.
+    include: { purchases: { where: { voidedAt: null } }, payments: true, goodsSettlements: true, openingBalance: true },
   });
   return suppliers.map((s) => {
     // Only approved payments/settlements reduce the balance — draft/submitted/rejected/cancelled
@@ -697,7 +699,7 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
 // credit) is valid and simply produces a more negative balanceCdf/balanceUsd.
 export async function getSupplierBalanceOnly(supplierId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
   const [purchases, payments, settlements, opening] = await Promise.all([
-    client.supplierPurchase.findMany({ where: { supplierId }, select: { totalAmount: true, currency: true, date: true } }),
+    client.supplierPurchase.findMany({ where: { supplierId, voidedAt: null }, select: { totalAmount: true, currency: true, date: true } }),
     client.supplierPayment.findMany({ where: { supplierId, status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, exchangeRate: true, date: true } }),
     client.supplierGoodsSettlement.findMany({ where: { supplierId, status: "approved" }, select: { totalValue: true, currency: true, date: true } }),
     client.supplierOpeningBalance.findUnique({ where: { supplierId } }),
@@ -772,7 +774,7 @@ function averagePaymentDays(purchaseDates: Date[], paymentDates: Date[]): number
 // per-purchase/per-payment dates for purchaseCount/lastPaymentAt/avgPaymentDays, not just the
 // aggregated balance that function returns.
 export async function getSupplierPaymentSummary(): Promise<SupplierPaymentSummary> {
-  const suppliers = await prisma.supplier.findMany({ include: { purchases: true, payments: true, goodsSettlements: true, openingBalance: true } });
+  const suppliers = await prisma.supplier.findMany({ include: { purchases: { where: { voidedAt: null } }, payments: true, goodsSettlements: true, openingBalance: true } });
 
   const rows: SupplierPaymentSummaryRow[] = suppliers.map((s) => {
     const approvedPayments = s.payments.filter((p) => p.status === "approved");
@@ -836,6 +838,7 @@ export type SupplierDetail = {
     dueDate: Date | null; hasAttachment: boolean;
     linkedGoodsReceipt: { id: string; date: Date; branchName: string } | null;
     lines: { productName: string; quantity: number; unitCost: number; lineTotal: number }[];
+    voided: boolean; voidReason: string;
   }[];
   payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; usdSettlesCdf: boolean; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
   goodsSettlements: {
@@ -861,9 +864,12 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
     },
   });
   if (!s) return null;
-  // Only approved payments/settlements reduce the balance — pending ones still show in history below.
+  // Only approved payments/settlements reduce the balance — pending ones still show in history
+  // below. A voided purchase (see voidSupplierPurchase) is excluded from the balance the same
+  // way, but stays in the `purchases` list returned below — voiding must never erase it from
+  // this page's history, only from what it currently owes.
   const { balanceCdf, balanceUsd } = foldOpeningBalance(
-    s.purchases, s.payments.filter((p) => p.status === "approved"), s.goodsSettlements.filter((g) => g.status === "approved"), s.openingBalance,
+    s.purchases.filter((p) => !p.voidedAt), s.payments.filter((p) => p.status === "approved"), s.goodsSettlements.filter((g) => g.status === "approved"), s.openingBalance,
   );
   return {
     id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
@@ -875,6 +881,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
       dueDate: p.dueDate, hasAttachment: !!p.attachment,
       linkedGoodsReceipt: p.goodsReceipt ? { id: p.goodsReceipt.id, date: p.goodsReceipt.date, branchName: p.goodsReceipt.branch.name } : null,
       lines: p.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
+      voided: !!p.voidedAt, voidReason: p.voidReason,
     })),
     payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
     goodsSettlements: s.goodsSettlements.map((g) => ({
@@ -1148,7 +1155,7 @@ export async function getCurrencyConversionCashImpact(from?: Date, to?: Date): P
 }
 
 export type CurrencyConversionRow = {
-  id: string; date: Date; type: ConversionType; amount: number; exchangeRate: number; convertedAmount: number; notes: string;
+  id: string; version: number; date: Date; type: ConversionType; amount: number; exchangeRate: number; convertedAmount: number; notes: string;
   status: "pending" | "approved"; locked: boolean;
   createdByName: string; createdAt: Date;
   updatedByName: string | null; updatedAt: Date | null;
@@ -1162,7 +1169,7 @@ export type CurrencyConversionRow = {
 export const getCurrencyConversionHistory = cache(async (): Promise<CurrencyConversionRow[]> => {
   const rows = await prisma.currencyConversion.findMany({ where: { deletedAt: null }, orderBy: { date: "desc" }, include: { createdBy: true, updatedBy: true, approvedBy: true } });
   return rows.map((r) => ({
-    id: r.id, date: r.date, type: r.type as ConversionType, amount: r.amount, exchangeRate: r.exchangeRate, convertedAmount: r.convertedAmount, notes: r.notes,
+    id: r.id, version: r.version, date: r.date, type: r.type as ConversionType, amount: r.amount, exchangeRate: r.exchangeRate, convertedAmount: r.convertedAmount, notes: r.notes,
     status: r.status as "pending" | "approved", locked: r.locked,
     createdByName: r.createdBy?.name ?? "—", createdAt: r.createdAt,
     updatedByName: r.updatedBy?.name ?? null, updatedAt: r.updatedAt,

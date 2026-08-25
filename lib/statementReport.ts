@@ -146,7 +146,10 @@ export type SupplierStatement = {
 // `select` can't cover all three at once (Prisma rejects an unknown field per model).
 const BASE_LINE_SELECT = { productName: true, quantity: true, lineTotal: true } as const;
 const SUPPLIER_INCLUDE = {
-  purchases: { orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitCost: true } } } },
+  // A voided purchase (see voidSupplierPurchase) is excluded here — its financial effect is
+  // reversed, so it never appears as a statement line nor contributes to opening/closing
+  // balance; the underlying row and its void reason stay visible on the Supplier Detail page.
+  purchases: { where: { voidedAt: null }, orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitCost: true } } } },
   payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
   goodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitValue: true } } } },
   openingBalance: true,

@@ -57,6 +57,11 @@ export default function SupplierDetailModal({ supplierId, onClose }: { supplierI
                           <span className="rl">
                             {fmtDate(p.date)} · {p.invoiceNumber || "no invoice #"}
                             {p.hasAttachment && <Icon name="file" size={11} style={{ marginLeft: 5, color: "var(--muted)" }} />}
+                            {p.voided && (
+                              <span className="status blocked" style={{ marginLeft: 6 }} title={`Voided: ${p.voidReason}`}>
+                                <i />Voided
+                              </span>
+                            )}
                             {overdue && (
                               <span className="status blocked" style={{ marginLeft: 6 }} title="This supplier has an outstanding balance past this invoice's due date — payments aren't tracked per invoice, so this is an approximation.">
                                 <i />Overdue

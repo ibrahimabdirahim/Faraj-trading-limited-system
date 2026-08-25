@@ -60,7 +60,7 @@ export async function getCompanyExpenses(filters: {
 }
 
 export type CompanyExpenseDetail = {
-  id: string; seq: number; date: Date; categoryId: string; categoryName: string; description: string;
+  id: string; version: number; seq: number; date: Date; categoryId: string; categoryName: string; description: string;
   vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
   paymentMethod: string; receiptImage: string | null; notes: string;
   status: string;
@@ -78,7 +78,7 @@ export async function getCompanyExpenseDetail(id: string): Promise<CompanyExpens
   });
   if (!e) return null;
   return {
-    id: e.id, seq: e.seq, date: e.date, categoryId: e.categoryId, categoryName: e.category.name, description: e.description,
+    id: e.id, version: e.version, seq: e.seq, date: e.date, categoryId: e.categoryId, categoryName: e.category.name, description: e.description,
     vendorName: e.vendorName, branchId: e.branchId, branchName: e.branch?.name ?? null, currency: e.currency, amount: e.amount,
     paymentMethod: e.paymentMethod, receiptImage: e.receiptImage, notes: e.notes,
     status: e.status,

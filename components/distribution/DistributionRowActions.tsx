@@ -15,7 +15,7 @@ type Option = { id: string; name: string };
 type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
 
 export type DistributionRow = {
-  id: string; seq: number; date: Date;
+  id: string; version: number; seq: number; date: Date;
   warehouseBranchId: string; warehouseName: string; branchIds: string[]; branchNames: string[];
   status: string; hasDiscrepancy: boolean; note: string;
   lineCount: number; totalQtySent: number; createdByName: string;
@@ -119,7 +119,7 @@ export default function DistributionRowActions({
         <NewDistributionForm
           warehouses={warehouses} branches={branches} products={products} stockByWarehouse={stockByWarehouse} canCreateProduct={canCreateProduct}
           distribution={{
-            id: row.id, warehouseBranchId: row.warehouseBranchId,
+            id: row.id, version: row.version, warehouseBranchId: row.warehouseBranchId,
             date: row.date.toISOString().slice(0, 10), note: row.note,
             lines: row.lines.map((l) => ({ branchId: l.branchId, productId: l.productId, quantity: l.quantitySent })),
           }}

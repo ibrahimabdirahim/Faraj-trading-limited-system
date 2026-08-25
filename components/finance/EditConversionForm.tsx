@@ -30,7 +30,7 @@ export default function EditConversionForm({ conversion }: { conversion: Currenc
     setSaving(true);
     try {
       const res = await updateCurrencyConversion({
-        id: conversion.id, date, amount: parseNum(amount), exchangeRate: parseNum(exchangeRate), convertedAmount: parseNum(convertedAmount), notes,
+        id: conversion.id, version: conversion.version, date, amount: parseNum(amount), exchangeRate: parseNum(exchangeRate), convertedAmount: parseNum(convertedAmount), notes,
       });
       if (res.ok) {
         setOpen(false);

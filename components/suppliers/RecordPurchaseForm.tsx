@@ -19,7 +19,7 @@ type GoodsReceiptOption = { id: string; supplierId: string; date: string; branch
 // Product record beyond that link (same standard as every other product-entry field in the app).
 type PurchaseLine = { productId: string | null; productName: string; quantity: string; unitCost: string };
 type Purchase = {
-  id: string; supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
+  id: string; version: number; supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
   dueDate: string | null; attachment: string | null; goodsReceiptId: string | null;
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number }[];
 };
@@ -101,7 +101,7 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
         dueDate: dueDate || undefined, attachment: attachment || undefined, goodsReceiptId: goodsReceiptId || undefined,
         lines: lines.filter((l) => l.productName.trim() && parseNum(l.quantity) > 0).map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost) })),
       };
-      const res = editing ? await updateSupplierPurchase({ id: purchase.id, ...input }) : await createSupplierPurchase(input);
+      const res = editing ? await updateSupplierPurchase({ id: purchase.id, version: purchase.version, ...input }) : await createSupplierPurchase(input);
       if (res.ok) {
         setOpen(false);
         if (!editing) reset();

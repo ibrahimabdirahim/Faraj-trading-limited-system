@@ -12,10 +12,11 @@ import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useLoadMore } from "@/lib/useLoadMore";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useUrlFilters } from "@/lib/useUrlFilters";
-import { deleteSupplierPurchase, getSupplierPurchasesPage } from "@/app/actions";
+import { deleteSupplierPurchase, voidSupplierPurchase, getSupplierPurchasesPage } from "@/app/actions";
 import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
 import RecordPurchaseForm from "./RecordPurchaseForm";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "" };
 
@@ -23,12 +24,74 @@ type Supplier = { id: string; name: string };
 type GoodsReceiptOption = { id: string; supplierId: string; date: string; branchName: string };
 
 export type PurchaseRow = {
-  id: string; supplierId: string; supplierName: string; date: Date; invoiceNumber: string;
+  id: string; version: number; supplierId: string; supplierName: string; date: Date; invoiceNumber: string;
   totalAmount: number; currency: string; notes: string; createdByName: string;
   dueDate: Date | null; attachment: string | null; goodsReceiptId: string | null;
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number }[];
   supplierHasBalance: boolean;
+  voided: boolean; voidReason: string;
 };
+
+// A purchase has no draft/approval lifecycle — it's live the instant it's created, so voiding
+// (not deleting) is the only safe way to reverse one that's already affected the supplier's
+// balance. Requires both a reason (kept permanently on the record, shown in Supplier Detail and
+// the audit log) and the acting user's own password, same re-auth bar as a hard delete.
+function VoidPurchaseModal({ row, onClose, onSuccess }: { row: PurchaseRow; onClose: () => void; onSuccess: () => void }) {
+  const [reason, setReason] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function confirm() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await voidSupplierPurchase(row.id, reason, password);
+      if (res.ok) onSuccess();
+      else setError(res.error ?? "Something went wrong.");
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal" style={{ maxWidth: 440 }}>
+        <div className="modal-head"><Icon name="alert" size={20} stroke={2} /><h3>Void this purchase?</h3>
+          <button className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
+        <div className="modal-body">
+          <p style={{ fontSize: 13 }}>
+            This removes {fmt(row.totalAmount)} {row.currency} from {row.supplierName}&apos;s outstanding balance and every report/statement going forward. The original record is kept, never deleted — it stays visible on the supplier&apos;s detail page marked as voided.
+          </p>
+          <div style={{ marginTop: 12 }}>
+            <label className="field-label">Reason for voiding (required)</label>
+            <textarea className="field" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus placeholder="e.g. Entered twice by mistake, invoice cancelled by supplier…" />
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <label className="field-label">Confirm your password to proceed</label>
+            <input
+              className="field" type="password" autoComplete="current-password" value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && password && reason.trim() && !busy) confirm(); }}
+            />
+          </div>
+          {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
+        </div>
+        <div className="modal-foot">
+          <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <div className="spacer" />
+          <button className="btn btn-primary" style={{ background: "var(--warn)", borderColor: "var(--warn)" }} disabled={busy || !password || !reason.trim()} onClick={confirm}>
+            {busy ? "Voiding…" : "Void purchase"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const PAGE_SIZE = 300;
 // Module-level, not inline — useSortableRows depends on this staying stable across renders.
@@ -44,25 +107,37 @@ function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, product
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmVoid, setConfirmVoid] = useState(false);
 
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-      {canEdit && (
+      {/* A voided purchase already has zero live financial effect — it can be permanently
+          removed like any other terminal-state record. A live one can only be voided, never
+          hard-deleted (see deleteSupplierPurchase/voidSupplierPurchase in app/actions.ts). */}
+      {!row.voided && canEdit && (
         <RecordPurchaseForm
           suppliers={suppliers} goodsReceipts={goodsReceipts} products={products} canCreateProduct={canCreateProduct}
           purchase={{
-            id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), invoiceNumber: row.invoiceNumber,
+            id: row.id, version: row.version, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), invoiceNumber: row.invoiceNumber,
             totalAmount: row.totalAmount, currency: row.currency, notes: row.notes,
             dueDate: row.dueDate ? fmtDateInput(row.dueDate) : null, attachment: row.attachment, goodsReceiptId: row.goodsReceiptId,
             lines: row.lines,
           }}
         />
       )}
-      {canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
+      {!row.voided && canDelete && <button className="icon-btn" title="Void purchase" aria-label="Void purchase" onClick={() => setConfirmVoid(true)}><Icon name="alert" size={15} /></button>}
+      {row.voided && canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
+      {confirmVoid && (
+        <VoidPurchaseModal
+          row={row}
+          onClose={() => setConfirmVoid(false)}
+          onSuccess={() => { setConfirmVoid(false); toast("Purchase voided", row.supplierName); router.refresh(); }}
+        />
+      )}
       {confirmDelete && (
         <ConfirmDeleteModal
-          title="Delete this purchase?"
-          description={`This reduces ${row.supplierName}'s outstanding balance calculation. This can't be undone.`}
+          title="Permanently delete this voided purchase?"
+          description={`${row.supplierName}'s balance is unaffected either way — this was already voided. This only removes the record itself, permanently.`}
           onClose={() => setConfirmDelete(false)}
           onConfirm={(password) => deleteSupplierPurchase(row.id, password)}
           onSuccess={() => { setConfirmDelete(false); toast("Purchase deleted", row.supplierName); router.refresh(); }}
@@ -92,8 +167,8 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
 
   // Totals over the currently visible (filtered/sorted) rows, CDF/USD summed independently — a
   // purchase is single-currency per row, so this is just a per-currency bucket sum.
-  const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.totalAmount, 0), [sorted]);
-  const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.totalAmount, 0), [sorted]);
+  const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF" && !r.voided).reduce((a, r) => a + r.totalAmount, 0), [sorted]);
+  const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD" && !r.voided).reduce((a, r) => a + r.totalAmount, 0), [sorted]);
 
   const exportColumns = ["Date", "Supplier", "Invoice #", "Due Date", "Amount", "Currency", "Recorded By"];
   const exportRows = sorted.map((r) => [fmtDate(r.date), r.supplierName, r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", r.totalAmount, r.currency, r.createdByName]);
@@ -140,6 +215,11 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
                   <td className="t-name">
                     {r.supplierName}
                     {r.attachment && <Icon name="file" size={12} style={{ marginLeft: 5, color: "var(--muted)" }} />}
+                    {r.voided && (
+                      <span className="status blocked" style={{ marginLeft: 6 }} title={`Voided: ${r.voidReason}`}>
+                        <i />Voided
+                      </span>
+                    )}
                     {isOverdue(r) && (
                       <span className="status blocked" style={{ marginLeft: 6 }} title="This supplier has an outstanding balance past this invoice's due date — payments aren't tracked per invoice, so this is an approximation.">
                         <i />Overdue

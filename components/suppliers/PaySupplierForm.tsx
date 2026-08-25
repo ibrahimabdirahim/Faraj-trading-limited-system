@@ -11,7 +11,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 type SupplierOption = { id: string; name: string; balanceCdf: number; balanceUsd: number };
 type BranchOption = { id: string; name: string };
 type Payment = {
-  id: string; supplierId: string; date: string; amountUsd: number; amountCdf: number;
+  id: string; version: number; supplierId: string; date: string; amountUsd: number; amountCdf: number;
   usdSettlesCdf: boolean; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; branchId: string | null;
 };
@@ -73,7 +73,7 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
         usdSettlesCdf: usdSettlesCdf && usd > 0, exchangeRate: usdSettlesCdf && usd > 0 ? rateVal : null,
         method, referenceNumber, notes, branchId: branchId || undefined,
       };
-      const res = editing ? await updateSupplierPayment({ id: payment.id, ...input }) : await createSupplierPayment(input);
+      const res = editing ? await updateSupplierPayment({ id: payment.id, version: payment.version, ...input }) : await createSupplierPayment(input);
       if (res.ok) {
         setOpen(false);
         if (!editing) reset();

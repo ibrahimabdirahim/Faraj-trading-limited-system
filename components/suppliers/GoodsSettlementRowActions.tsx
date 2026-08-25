@@ -15,7 +15,7 @@ type Supplier = { id: string; name: string };
 type Branch = { id: string; name: string };
 
 export type GoodsSettlementRow = {
-  id: string; seq: number; supplierId: string; supplierName: string; branchId: string; date: string;
+  id: string; version: number; seq: number; supplierId: string; supplierName: string; branchId: string; date: string;
   currency: string; totalValue: number; notes: string; status: string;
   lines: { productId: string | null; productName: string; quantity: number; value: number; lineTotal: number }[];
 };
@@ -132,7 +132,7 @@ export default function GoodsSettlementRowActions({
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordGoodsSettlementForm
           suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct}
-          settlement={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, lines: row.lines }}
+          settlement={{ id: row.id, version: row.version, supplierId: row.supplierId, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, lines: row.lines }}
         />
       )}
       {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}

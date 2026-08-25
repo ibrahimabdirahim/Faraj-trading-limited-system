@@ -107,3 +107,43 @@ If something goes wrong after cutover, the old `database/prisma/dev.db` file and
 SQLite migrations (`database/prisma/migrations_sqlite_archive/`) are both still on disk,
 untouched. Reverting `schema.prisma`'s datasource to `sqlite` and restoring the migrations
 folder from the archive returns the app to exactly its pre-migration state.
+
+## Backup & restore (Postgres)
+
+This repo has no application-level backup script — the production database's only backup
+mechanism today is whatever Render's managed Postgres provides automatically for the plan set in
+`render.yaml` (`plan: starter`). Confirm the actual retention window in the Render dashboard
+(Database → Backups) rather than assuming a number, since plan terms can change.
+
+A backup is only worth trusting once a restore from it has actually been tried — not just
+scheduled. The exact procedure below was run and verified against this app's real schema (Postgres
+17, via `pg_dump`/`pg_restore`, `-F c` custom format): a full dump and restore round-trip
+completed in well under a second at this project's current data volume, and every table's row
+count matched exactly between source and restored copies (User, Supplier, SupplierPayment,
+SupplierGoodsSettlement, BranchGoodsDispatch, AuditLog, Product, Branch).
+
+**To take a manual backup** (in addition to Render's automatic ones — useful right before a risky
+migration or manual data fix):
+```
+pg_dump "$DATABASE_URL" -F c -f faraj-backup-$(date +%Y%m%d%H%M%S).pgdump
+```
+
+**To test a restore** — always into a throwaway database, never over a real one:
+```
+psql "$DATABASE_URL_ADMIN" -c "CREATE DATABASE faraj_restore_test OWNER <db-user>;"
+pg_restore -d "<same connection string, database name swapped to faraj_restore_test>" faraj-backup-*.pgdump
+# then spot-check row counts against the source, e.g.:
+psql "$DATABASE_URL" -tAc 'SELECT COUNT(*) FROM "Supplier";'
+psql ".../faraj_restore_test" -tAc 'SELECT COUNT(*) FROM "Supplier";'
+psql "$DATABASE_URL_ADMIN" -c "DROP DATABASE faraj_restore_test;"   # clean up afterward
+```
+
+**To actually restore production** after real data loss: create a new Render Postgres instance (or
+use `pg_restore --clean` against the existing one only if you accept it dropping current objects
+first), restore the most recent backup into it, point `DATABASE_URL` at it, then re-run
+`npx prisma migrate deploy` before starting the app — a backup taken before a later migration will
+be missing newer columns/tables otherwise.
+
+Re-test this restore procedure periodically (e.g. whenever the schema changes significantly), not
+just once — a backup mechanism that was verified two years ago against a much older schema is not
+the same guarantee as one verified against what's running today.

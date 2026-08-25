@@ -31,7 +31,12 @@ export const LOCK = {
   // once, so per-currency locks would need a fixed acquisition order to avoid deadlock; a single
   // lock sidesteps that entirely and the critical sections here are short.
   WAREHOUSE_STOCK: 2, // objId = hashtext(warehouseBranchId) — per-warehouse, not global, so
-  // approvals against different warehouses never block each other.
+  // approvals against different warehouses never block each other. Also guards
+  // createDistribution/updateDistribution's own available-stock check (not just
+  // approveDistribution's) — early feedback at draft-save time, re-verified at approval since
+  // stock can shift between the two; both check the same live figure through this same lock, so
+  // two concurrent draft saves (or a save racing an approval) against the same warehouse can
+  // never both pass a stale "enough stock" read.
   SUPPLIER_BALANCE: 3, // objId = hashtext(supplierId) — per-supplier, not global. Guards
   // approveSupplierPayment's/approveSupplierGoodsSettlement's read-check-write against that ONE
   // supplier's outstanding balance; unlike Available Cash (one shared company-wide pool), two
@@ -43,6 +48,16 @@ export const LOCK = {
   // against different branches at the same instant never block each other. (4 is BRANCH_STOCK,
   // previously used and removed by the Supplier Goods Settlement feature's final design — not
   // reused here to avoid any confusion with old code/logs referencing it.)
+  CREATE_DEDUP: 6, // objId = hashtext(supplierId or branchId) — guards the duplicate-submission
+  // check in createSupplierPayment/createBranchPayment/createSupplierPurchase/
+  // createSupplierGoodsSettlement/createBranchGoodsDispatch/createCompanyExpense. A plain
+  // findFirst-then-create (no lock) is a check-then-act race: two truly concurrent requests for
+  // the same entity (double-click, or two browser tabs submitting at once) can both pass the
+  // "no duplicate yet" check before either commits, and both create a row — proven with a real
+  // two-context Playwright test during the production-readiness audit. This lock serializes
+  // concurrent creates for the SAME entity only (different suppliers/branches never block each
+  // other), so the second request's check always runs after the first one's create has
+  // committed.
 } as const;
 
 export async function withAdvisoryLock<T>(

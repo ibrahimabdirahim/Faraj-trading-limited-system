@@ -23,7 +23,7 @@ const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all" };
 type Branch = { id: string; name: string };
 
 export type BranchPaymentRow = {
-  id: string; seq: number; branchId: string; branchName: string; date: string;
+  id: string; version: number; seq: number; branchId: string; branchName: string; date: string;
   amountCdf: number; amountUsd: number; method: string; referenceNumber: string; notes: string;
   status: string; locked: boolean; createdByName: string;
 };
@@ -69,7 +69,7 @@ function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentR
       {!row.locked && canEdit && (
         <RecordBranchPaymentForm
           branches={branches}
-          payment={{ id: row.id, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd, method: row.method, referenceNumber: row.referenceNumber, notes: row.notes }}
+          payment={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd, method: row.method, referenceNumber: row.referenceNumber, notes: row.notes }}
         />
       )}
       {row.status === "pending" && canEdit && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}

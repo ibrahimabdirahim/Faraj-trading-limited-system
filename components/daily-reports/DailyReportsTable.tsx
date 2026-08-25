@@ -25,6 +25,7 @@ import { fmt, fmtDate, reportNumber } from "@/lib/format";
 
 export type DailyReportRow = {
   id: string;
+  version: number;
   date: Date;
   branchId: string;
   branchName: string;

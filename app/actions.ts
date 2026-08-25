@@ -1,6 +1,7 @@
 "use server";
 import { randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
@@ -22,6 +23,7 @@ import { audit, auditChange } from "@/lib/audit";
 import { revalidatePath } from "next/cache";
 import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset, type AllBranchesStatement } from "@/lib/statementReport";
 import { saveStatementSnapshot, getSavedStatement, listSavedStatements, softDeleteSavedStatement, type StatementFilters } from "@/lib/statementHistory";
+import { runSystemHealthCheck } from "@/lib/healthCheck";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
 // so a lock takes effect immediately here too, without needing a separate check. Redirects
@@ -50,6 +52,28 @@ async function verifyOwnPassword(user: { passwordHash: string }, password: strin
   return bcrypt.compare(password || "", user.passwordHash);
 }
 const WRONG_PASSWORD_ERROR = "Password is incorrect.";
+
+// Blocks an accidental double-submit (double-click, slow-network retry, browser back/forward
+// resubmit) from creating two rows for what was really one user action — a short window that
+// only matches an EXACT repeat of the same entity+date+amounts, never a legitimate second
+// transaction made later. Mirrors CurrencyConversion's own duplicate guard (see
+// createCurrencyConversion), generalized with a time window since payments/purchases/
+// settlements/dispatches/expenses (unlike a currency conversion) can legitimately repeat the
+// same amounts on the same day as two genuinely separate transactions — just not within
+// seconds of each other.
+const DUPLICATE_SUBMIT_WINDOW_MS = 15_000;
+function recentSubmitWindow(): Date {
+  return new Date(Date.now() - DUPLICATE_SUBMIT_WINDOW_MS);
+}
+const DUPLICATE_SUBMIT_ERROR = "An identical entry was just submitted seconds ago — this looks like a duplicate double-submission, not a new transaction. Refresh the page to confirm before trying again.";
+
+// Optimistic-concurrency rejection — every editable financial model carries a `version` column
+// (see SupplierPayment.version's schema comment) that a save must match in its WHERE clause,
+// incrementing it on success. A 0-row update means someone else's save landed first; this is
+// shown instead of silently overwriting their change or silently discarding the current user's
+// own edits. Never auto-merged, never auto-retried — the user must explicitly refresh and redo
+// their change against the current data.
+const STALE_VERSION_ERROR = "This record was updated by another user. Please refresh and review the latest changes before saving.";
 
 // Available Cash is allowed to go negative — no approval (Supplier Payment, Company Expense,
 // Currency Conversion) is ever blocked for exceeding it. This is the one place that flags it
@@ -136,26 +160,39 @@ export async function createDailyReport(input: ReportInput) {
   // Explicitly deleting them first, in the same transaction as the delete+recreate, closes that
   // gap — mirroring the cleanup updateGoodsReceipt already does for its own StockReceipt rows.
   // (DailyReportReceiptLine needs no equivalent cleanup — it's onDelete: Cascade.)
-  const report = await prisma.$transaction(async (tx) => {
-    if (existing) {
-      await tx.stockReceipt.deleteMany({ where: { reportId: existing.id } });
-      await tx.dailyReport.delete({ where: { id: existing.id } });
-    }
-    return tx.dailyReport.create({
-      data: {
-        branchId: input.branchId,
-        date,
-        cashCdf: input.cashCdf || 0,
-        cashUsd: input.cashUsd || 0,
-        note: input.note || "",
-        status: "pending",
-        createdById: user.id,
-        expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
-        receiptLines: { create: input.receipts.filter((r) => r.productName.trim() && r.quantity > 0).map((r) => ({ productId: r.productId || null, productName: r.productName.trim(), quantity: r.quantity, supplier: r.supplier || "" })) },
-      },
-      include: { branch: true },
+  let report;
+  try {
+    report = await prisma.$transaction(async (tx) => {
+      if (existing) {
+        await tx.stockReceipt.deleteMany({ where: { reportId: existing.id } });
+        await tx.dailyReport.delete({ where: { id: existing.id } });
+      }
+      return tx.dailyReport.create({
+        data: {
+          branchId: input.branchId,
+          date,
+          cashCdf: input.cashCdf || 0,
+          cashUsd: input.cashUsd || 0,
+          note: input.note || "",
+          status: "pending",
+          createdById: user.id,
+          expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
+          receiptLines: { create: input.receipts.filter((r) => r.productName.trim() && r.quantity > 0).map((r) => ({ productId: r.productId || null, productName: r.productName.trim(), quantity: r.quantity, supplier: r.supplier || "" })) },
+        },
+        include: { branch: true },
+      });
     });
-  });
+  } catch (err) {
+    // Two concurrent submissions for the same branch/date both pass the findUnique check above
+    // before either commits — the DB's own @@unique([branchId, date]) constraint is what
+    // actually prevents the duplicate, surfacing here as a P2002 on whichever request loses the
+    // race. Data integrity is already guaranteed either way; this just turns that into a clean
+    // message instead of an unhandled 500.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+      return { ok: false, error: "A report for this branch and date was just submitted — this looks like a duplicate. Refresh the page to see it." };
+    }
+    throw err;
+  }
 
   await audit(user.id, "create", "DailyReport", `${report.branch.name} · ${input.date}`, undefined, report.branch.name);
   revalidatePath("/");
@@ -205,7 +242,7 @@ export async function unlockReport(id: string) {
 }
 
 export type UpdateReportInput = {
-  id: string; cashCdf: number; cashUsd: number; note: string;
+  id: string; version: number; cashCdf: number; cashUsd: number; note: string;
   expenses: { description: string; amount: number; currency: string }[];
 };
 
@@ -221,16 +258,20 @@ export async function updateDailyReport(input: UpdateReportInput) {
   const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
 
-  await prisma.$transaction(async (tx) => {
-    await tx.expense.deleteMany({ where: { reportId: input.id } });
-    await tx.dailyReport.update({
-      where: { id: input.id },
-      data: {
-        cashCdf: input.cashCdf || 0, cashUsd: input.cashUsd || 0, note: input.note || "",
-        expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
-      },
+  try {
+    await prisma.$transaction(async (tx) => {
+      const claim = await tx.dailyReport.updateMany({
+        where: { id: input.id, version: input.version },
+        data: { cashCdf: input.cashCdf || 0, cashUsd: input.cashUsd || 0, note: input.note || "", version: { increment: 1 } },
+      });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+      await tx.expense.deleteMany({ where: { reportId: input.id } });
+      await tx.expense.createMany({ data: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ reportId: input.id, description: e.description, amount: e.amount, currency: e.currency })) });
     });
-  });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(admin.id, "update", "DailyReport", existing.branch.name, undefined, existing.branch.name);
   // getBranchMetrics (lib/metrics.ts) reads today's report cash/expense/status live for /branches.
   revalidatePath("/");
@@ -1013,21 +1054,33 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
     if (gr.supplierId !== input.supplierId) return { ok: false, error: "That goods receipt belongs to a different supplier." };
   }
   const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
-  const p = await prisma.supplierPurchase.create({
-    data: {
-      supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "",
-      totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "", createdById: user.id,
-      dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
-      attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
-      lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
-    },
-  });
+  let p;
+  try {
+    p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
+      const dup = await tx.supplierPurchase.findFirst({
+        where: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), totalAmount: input.totalAmount, currency: input.currency || "CDF", createdAt: { gte: recentSubmitWindow() } },
+      });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      return tx.supplierPurchase.create({
+        data: {
+          supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "",
+          totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "", createdById: user.id,
+          dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
+          attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
+          lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
+        },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "create", "SupplierPurchase", `${supplier.name} · ${input.invoiceNumber || "no invoice #"}${purchaseAuditExtras(input, lines.length)}`);
   revalidateSuppliers();
   return { ok: true, id: p.id };
 }
 
-export type SupplierPurchaseUpdateInput = SupplierPurchaseInput & { id: string };
+export type SupplierPurchaseUpdateInput = SupplierPurchaseInput & { id: string; version: number };
 
 export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
@@ -1037,25 +1090,35 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
   if ((input.lines ?? []).some((l) => l.quantity > 0 && l.unitCost < 0)) return { ok: false, error: "Unit cost can't be negative." };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
+  const voidCheck = await prisma.supplierPurchase.findUnique({ where: { id: input.id }, select: { voidedAt: true } });
+  if (voidCheck?.voidedAt) return { ok: false, error: "This purchase has been voided and can no longer be edited." };
   if (input.goodsReceiptId) {
     const gr = await prisma.goodsReceipt.findUnique({ where: { id: input.goodsReceiptId }, select: { supplierId: true } });
     if (!gr) return { ok: false, error: "Linked goods receipt not found." };
     if (gr.supplierId !== input.supplierId) return { ok: false, error: "That goods receipt belongs to a different supplier." };
   }
   const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
-  const p = await prisma.$transaction(async (tx) => {
-    await tx.supplierPurchaseLine.deleteMany({ where: { purchaseId: input.id } });
-    return tx.supplierPurchase.update({
-      where: { id: input.id },
-      data: {
-        supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "", totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "",
-        dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
-        attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
-        lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
-      },
-      include: { supplier: true },
+  let p;
+  try {
+    p = await prisma.$transaction(async (tx) => {
+      const claim = await tx.supplierPurchase.updateMany({
+        where: { id: input.id, version: input.version },
+        data: {
+          supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "", totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "",
+          dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
+          attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
+          version: { increment: 1 },
+        },
+      });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+      await tx.supplierPurchaseLine.deleteMany({ where: { purchaseId: input.id } });
+      await tx.supplierPurchaseLine.createMany({ data: lines.map((l) => ({ purchaseId: input.id, productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) });
+      return tx.supplierPurchase.findUniqueOrThrow({ where: { id: input.id }, include: { supplier: true } });
     });
-  });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "update", "SupplierPurchase", `${p.supplier.name} · ${p.invoiceNumber || "no invoice #"}${purchaseAuditExtras(input, lines.length)}`);
   revalidateSuppliers();
   return { ok: true, id: p.id };
@@ -1066,8 +1129,30 @@ export async function deleteSupplierPurchase(id: string, password: string) {
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
   const p = await prisma.supplierPurchase.findUnique({ where: { id }, include: { supplier: true } });
   if (!p) return { ok: false, error: "Purchase not found." };
+  // A purchase has no draft/approval lifecycle — it's live the instant it's created, so a hard
+  // delete is only ever safe on one that's already been voided (its financial effect already
+  // reversed, its history already preserved via the void record). See voidSupplierPurchase.
+  if (!p.voidedAt) return { ok: false, error: "This purchase has already affected the supplier's balance — void it first to preserve accounting history, then it can be deleted." };
   await prisma.supplierPurchase.delete({ where: { id } });
-  await audit(user.id, "delete", "SupplierPurchase", `${p.supplier.name} · ${p.invoiceNumber || "no invoice #"}`);
+  await audit(user.id, "delete", "SupplierPurchase", `${p.supplier.name} · ${p.invoiceNumber || "no invoice #"} (previously voided: ${p.voidReason})`);
+  revalidateSuppliers();
+  return { ok: true };
+}
+
+// The safe alternative to deleting a purchase that's already affected the supplier's balance —
+// never removes the row (accounting history stays intact and queryable), just marks it excluded
+// from every balance/statement calculation going forward (see getSupplierBalanceOnly,
+// getSuppliersWithBalances, and getSupplierStatement's underlying query — all filter
+// `voidedAt: null`), mirroring deleteCurrencyConversion's soft-delete convention.
+export async function voidSupplierPurchase(id: string, reason: string, password: string) {
+  const user = await requirePermission("suppliers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  if (!reason.trim()) return { ok: false, error: "A reason is required to void a purchase." };
+  const existing = await prisma.supplierPurchase.findUnique({ where: { id }, include: { supplier: true } });
+  if (!existing) return { ok: false, error: "Purchase not found." };
+  if (existing.voidedAt) return { ok: false, error: "This purchase has already been voided." };
+  await prisma.supplierPurchase.update({ where: { id }, data: { voidedAt: new Date(), voidedById: user.id, voidReason: reason.trim() } });
+  await audit(user.id, "void", "SupplierPurchase", `${existing.supplier.name} · ${existing.invoiceNumber || "no invoice #"} · ${money(existing.totalAmount, existing.currency as "CDF" | "USD")} · reason: ${reason.trim()}`);
   revalidateSuppliers();
   return { ok: true };
 }
@@ -1121,17 +1206,35 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
   // allBranches/admin-tier user may file one.
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
   if (branchError) return branchError;
-  // A supplier payment is always allowed regardless of the current outstanding balance — paying
-  // more than what's owed (or paying while already in credit) is a valid overpayment, never
-  // blocked, clamped, or silently adjusted. See getSupplierBalanceOnly/foldOpeningBalance for the
-  // one canonical balance calculation this feeds into everywhere else in the app.
-  const p = await prisma.supplierPayment.create({
-    data: {
-      supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate,
-      method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "",
-      branchId: input.branchId || null, createdById: user.id,
-    },
-  });
+  // The duplicate check and the create must run inside the SAME advisory lock — a plain
+  // findFirst-then-create (no lock) is a check-then-act race: two truly concurrent submissions
+  // for this supplier can both pass "no duplicate yet" before either commits, and both create a
+  // row (proven with a real two-context test during the production-readiness audit). The lock
+  // only serializes creates for THIS supplier; unrelated suppliers never block each other.
+  let p;
+  try {
+    p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
+      const dup = await tx.supplierPayment.findFirst({
+        where: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate, createdAt: { gte: recentSubmitWindow() } },
+      });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      // A supplier payment is always allowed regardless of the current outstanding balance —
+      // paying more than what's owed (or paying while already in credit) is a valid overpayment,
+      // never blocked, clamped, or silently adjusted. See getSupplierBalanceOnly/
+      // foldOpeningBalance for the one canonical balance calculation this feeds into everywhere
+      // else in the app.
+      return tx.supplierPayment.create({
+        data: {
+          supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate,
+          method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "",
+          branchId: input.branchId || null, createdById: user.id,
+        },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "create", "SupplierPayment", `${supplier.name} · ${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
@@ -1146,7 +1249,7 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
   return { ok: true, id: p.id };
 }
 
-export type SupplierPaymentUpdateInput = SupplierPaymentInput & { id: string };
+export type SupplierPaymentUpdateInput = SupplierPaymentInput & { id: string; version: number };
 
 export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
@@ -1168,11 +1271,12 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
   if (newBranchError) return newBranchError;
   // Overpayment is always allowed here too — same rule as createSupplierPayment above.
-  const p = await prisma.supplierPayment.update({
-    where: { id: input.id },
-    data: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null },
-    include: { supplier: true },
+  const claim = await prisma.supplierPayment.updateMany({
+    where: { id: input.id, version: input.version },
+    data: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, version: { increment: 1 } },
   });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  const p = await prisma.supplierPayment.findUniqueOrThrow({ where: { id: input.id }, include: { supplier: true } });
   await audit(user.id, "update", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
@@ -1327,20 +1431,31 @@ export async function createSupplierGoodsSettlement(input: SupplierGoodsSettleme
   if ("error" in v) return { ok: false, error: v.error };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
   if (branchError) return branchError;
-
-  const s = await prisma.supplierGoodsSettlement.create({
-    data: {
-      supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
-      createdById: user.id,
-      lines: { create: v.lines.map(settlementLineData) },
-    },
-  });
+  let s;
+  try {
+    s = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
+      const dup = await tx.supplierGoodsSettlement.findFirst({
+        where: { supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, createdAt: { gte: recentSubmitWindow() } },
+      });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      return tx.supplierGoodsSettlement.create({
+        data: {
+          supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          createdById: user.id,
+          lines: { create: v.lines.map(settlementLineData) },
+        },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "create", "SupplierGoodsSettlement", `${goodsSettlementNumber(s.seq)}: ${v.supplier.name} · ${money(v.totalValue, input.currency as "CDF" | "USD")} (draft) · ${describeSettlementLines(v.lines)}`);
   revalidateSuppliers();
   return { ok: true, id: s.id };
 }
 
-export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettlementInput & { id: string }) {
+export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettlementInput & { id: string; version: number }) {
   const user = await requirePermission("suppliers", "edit");
   const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id: input.id } });
   if (!existing) return { ok: false, error: "Settlement not found." };
@@ -1352,18 +1467,30 @@ export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettleme
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
   if (newBranchError) return newBranchError;
 
-  const s = await prisma.$transaction(async (tx) => {
-    await tx.supplierGoodsSettlementLine.deleteMany({ where: { settlementId: input.id } });
-    return tx.supplierGoodsSettlement.update({
-      where: { id: input.id },
-      data: {
-        supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
-        // Editing a rejected settlement resets it to draft, same rule as CompanyExpense.
-        status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
-        lines: { create: v.lines.map(settlementLineData) },
-      },
+  let s;
+  try {
+    s = await prisma.$transaction(async (tx) => {
+      // The version check must be the WHERE clause of the actual write, not a separate read
+      // beforehand — otherwise two concurrent saves can both pass a prior check before either
+      // commits (see STALE_VERSION_ERROR's comment for the bug this closes).
+      const claim = await tx.supplierGoodsSettlement.updateMany({
+        where: { id: input.id, version: input.version },
+        data: {
+          supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          // Editing a rejected settlement resets it to draft, same rule as CompanyExpense.
+          status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
+          version: { increment: 1 },
+        },
+      });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+      await tx.supplierGoodsSettlementLine.deleteMany({ where: { settlementId: input.id } });
+      await tx.supplierGoodsSettlementLine.createMany({ data: v.lines.map((l) => ({ settlementId: input.id, ...settlementLineData(l) })) });
+      return tx.supplierGoodsSettlement.findUniqueOrThrow({ where: { id: input.id } });
     });
-  });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "update", "SupplierGoodsSettlement", `${goodsSettlementNumber(s.seq)}: ${v.supplier.name} · ${money(v.totalValue, input.currency as "CDF" | "USD")} · ${describeSettlementLines(v.lines)}`);
   revalidateSuppliers();
   return { ok: true, id: s.id };
@@ -1527,11 +1654,12 @@ export async function getSupplierPurchasesPage(offset: number) {
   ]);
   const hasMore = purchases.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = purchases.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((p) => ({
-    id: p.id, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date, invoiceNumber: p.invoiceNumber,
+    id: p.id, version: p.version, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date, invoiceNumber: p.invoiceNumber,
     totalAmount: p.totalAmount, currency: p.currency, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     dueDate: p.dueDate, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
     lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
+    voided: !!p.voidedAt, voidReason: p.voidReason,
   }));
   return { items, hasMore };
 }
@@ -1544,7 +1672,7 @@ export async function getSupplierPaymentsPage(offset: number) {
   });
   const hasMore = payments.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = payments.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((p) => ({
-    id: p.id, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date,
+    id: p.id, version: p.version, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date,
     amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, exchangeRate: p.exchangeRate,
     method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,
@@ -1728,7 +1856,7 @@ export async function createCurrencyConversion(input: CurrencyConversionInput) {
   return { ok: true, id: row.id };
 }
 
-export async function updateCurrencyConversion(input: CurrencyConversionInput & { id: string }) {
+export async function updateCurrencyConversion(input: CurrencyConversionInput & { id: string; version: number }) {
   const user = await requirePermission("finance", "edit");
   const existing = await prisma.currencyConversion.findUnique({ where: { id: input.id } });
   if (!existing) return { ok: false, error: "Conversion record not found." };
@@ -1748,10 +1876,11 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
   if (duplicate) return { ok: false, error: "Another conversion already has these exact date/amounts — this would be a duplicate." };
 
   const notes = input.notes || "";
-  await prisma.currencyConversion.update({
-    where: { id: input.id },
-    data: { date, type: CONVERSION_TYPE, amount, exchangeRate, convertedAmount, notes, updatedById: user.id, updatedAt: new Date() },
+  const claim = await prisma.currencyConversion.updateMany({
+    where: { id: input.id, version: input.version },
+    data: { date, type: CONVERSION_TYPE, amount, exchangeRate, convertedAmount, notes, updatedById: user.id, updatedAt: new Date(), version: { increment: 1 } },
   });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await auditChange(
     user.id, "update", "CurrencyConversion",
     `CDF → USD: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate}`,
@@ -2226,7 +2355,7 @@ async function validateDistributionInput(input: DistributionInput) {
   const branches = await prisma.branch.findMany({ where: { id: { in: branchIds } } });
   if (branches.length !== branchIds.length) return { error: "One or more destination branches were not found." };
   const productIds = [...new Set(lines.map((l) => l.productId))];
-  const products = await prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, baseCost: true, currency: true } });
+  const products = await prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, name: true, baseCost: true, currency: true } });
   if (products.length !== productIds.length) return { error: "One or more products were not found." };
   const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
   // Every line's unitCost/unitCostCurrency is snapshotted from the product's CURRENT baseCost
@@ -2234,6 +2363,36 @@ async function validateDistributionInput(input: DistributionInput) {
   // this isn't a live lookup at read time.
   const productById = new Map(products.map((p) => [p.id, p]));
   return { lines, warehouse, branchNameById, productById, date: new Date(input.date + "T00:00:00") };
+}
+
+// Blocks saving a draft/edit that already requests more of a product than the warehouse
+// currently holds — the same check approveDistribution makes at commit time, run earlier too so
+// a warehouse manager gets told immediately instead of building a whole multi-branch
+// distribution that's only rejected later at approval. Never partial: if ANY line is short, the
+// whole save is rejected — nothing is created/updated. Reports every short product at once
+// (not just the first), matching the multi-product test scenario in the production-readiness
+// audit. Must be called with a `tx` already inside withAdvisoryLock(LOCK.WAREHOUSE_STOCK, ...)
+// so two concurrent saves against the same warehouse can't both pass the check before either
+// commits (proven necessary — the same race class as the double-submit/concurrent-edit bugs
+// found elsewhere in this audit).
+async function checkWarehouseStockForLines(
+  tx: Prisma.TransactionClient, warehouseBranchId: string,
+  lines: { productId: string; quantity: number }[], productById: Map<string, { name: string }>,
+): Promise<string | null> {
+  const neededByProduct = new Map<string, number>();
+  for (const l of lines) neededByProduct.set(l.productId, (neededByProduct.get(l.productId) ?? 0) + l.quantity);
+  const stockMap = await getWarehouseStockMap(warehouseBranchId, tx);
+  const shortfalls: string[] = [];
+  for (const [productId, needed] of neededByProduct) {
+    const available = stockMap.get(productId) ?? 0;
+    if (needed > available) {
+      shortfalls.push(`${productById.get(productId)?.name ?? "a product"} — only ${available} available, ${needed} requested`);
+    }
+  }
+  if (shortfalls.length === 0) return null;
+  return shortfalls.length === 1
+    ? `Cannot distribute: ${shortfalls[0]}.`
+    : `Cannot distribute — ${shortfalls.length} products exceed available warehouse stock: ${shortfalls.join("; ")}.`;
 }
 
 // Distinct destination-branch names referenced by a set of lines, alphabetical, capped for
@@ -2251,25 +2410,35 @@ export async function createDistribution(input: DistributionInput) {
   const v = await validateDistributionInput(input);
   if ("error" in v) return { ok: false, error: v.error };
 
-  const d = await prisma.distribution.create({
-    data: {
-      warehouseBranchId: input.warehouseBranchId, date: v.date, note: input.note || "", createdById: user.id,
-      lines: {
-        create: v.lines.map((l) => ({
-          productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity,
-          unitCost: v.productById.get(l.productId)?.baseCost ?? 0, unitCostCurrency: v.productById.get(l.productId)?.currency ?? "CDF",
-        })),
-      },
-    },
-    include: { lines: true },
-  });
+  let d;
+  try {
+    d = await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, input.warehouseBranchId, async (tx) => {
+      const stockError = await checkWarehouseStockForLines(tx, input.warehouseBranchId, v.lines.map((l) => ({ productId: l.productId, quantity: l.quantity })), v.productById);
+      if (stockError) throw new RejectedError(stockError);
+      return tx.distribution.create({
+        data: {
+          warehouseBranchId: input.warehouseBranchId, date: v.date, note: input.note || "", createdById: user.id,
+          lines: {
+            create: v.lines.map((l) => ({
+              productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity,
+              unitCost: v.productById.get(l.productId)?.baseCost ?? 0, unitCostCurrency: v.productById.get(l.productId)?.currency ?? "CDF",
+            })),
+          },
+        },
+        include: { lines: true },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   const branchNames = branchNameList(v.lines.map((l) => v.branchNameById.get(l.branchId) ?? ""));
   await auditChange(user.id, "create", "Distribution", `${distributionNumber(d.seq)}: ${v.warehouse.name} → ${branchNames} (draft)`, null, distributionSnapshot(d));
   revalidateDistribution();
   return { ok: true, id: d.id };
 }
 
-export async function updateDistribution(input: DistributionInput & { id: string }) {
+export async function updateDistribution(input: DistributionInput & { id: string; version: number }) {
   const user = await requirePermission("product-distribution", "edit");
   const existing = await prisma.distribution.findUnique({ where: { id: input.id }, include: { lines: true } });
   if (!existing) return { ok: false, error: "Distribution not found." };
@@ -2282,22 +2451,29 @@ export async function updateDistribution(input: DistributionInput & { id: string
   const v = await validateDistributionInput(input);
   if ("error" in v) return { ok: false, error: v.error };
 
-  const d = await prisma.$transaction(async (tx) => {
-    await tx.distributionLine.deleteMany({ where: { distributionId: input.id } });
-    return tx.distribution.update({
-      where: { id: input.id },
-      data: {
-        warehouseBranchId: input.warehouseBranchId, date: v.date, note: input.note || "",
-        lines: {
-          create: v.lines.map((l) => ({
-            productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity,
-            unitCost: v.productById.get(l.productId)?.baseCost ?? 0, unitCostCurrency: v.productById.get(l.productId)?.currency ?? "CDF",
-          })),
-        },
-      },
-      include: { lines: true },
+  let d;
+  try {
+    d = await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, input.warehouseBranchId, async (tx) => {
+      const stockError = await checkWarehouseStockForLines(tx, input.warehouseBranchId, v.lines.map((l) => ({ productId: l.productId, quantity: l.quantity })), v.productById);
+      if (stockError) throw new RejectedError(stockError);
+      const claim = await tx.distribution.updateMany({
+        where: { id: input.id, version: input.version },
+        data: { warehouseBranchId: input.warehouseBranchId, date: v.date, note: input.note || "", version: { increment: 1 } },
+      });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+      await tx.distributionLine.deleteMany({ where: { distributionId: input.id } });
+      await tx.distributionLine.createMany({
+        data: v.lines.map((l) => ({
+          distributionId: input.id, productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity,
+          unitCost: v.productById.get(l.productId)?.baseCost ?? 0, unitCostCurrency: v.productById.get(l.productId)?.currency ?? "CDF",
+        })),
+      });
+      return tx.distribution.findUniqueOrThrow({ where: { id: input.id }, include: { lines: true } });
     });
-  });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   const branchNames = branchNameList(v.lines.map((l) => v.branchNameById.get(l.branchId) ?? ""));
   await auditChange(user.id, "update", "Distribution", `${distributionNumber(d.seq)}: ${v.warehouse.name} → ${branchNames}`, distributionSnapshot(existing), distributionSnapshot(d));
   revalidateDistribution();
@@ -2727,20 +2903,31 @@ export async function createCompanyExpense(input: CompanyExpenseInput) {
   if (branchError) return branchError;
   const v = await validateCompanyExpenseInput(input);
   if ("error" in v) return { ok: false, error: v.error };
-
-  const e = await prisma.companyExpense.create({
-    data: {
-      date: v.date, categoryId: input.categoryId, description: input.description.trim(), vendorName: input.vendorName || "",
-      branchId: input.branchId || null, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
-      receiptImage: input.receiptImage || null, notes: input.notes || "", createdById: user.id,
-    },
-  });
+  let e;
+  try {
+    e = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId || "company-wide", async (tx) => {
+      const dup = await tx.companyExpense.findFirst({
+        where: { date: v.date, categoryId: input.categoryId, branchId: input.branchId || null, currency: input.currency, amount: input.amount, createdAt: { gte: recentSubmitWindow() } },
+      });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      return tx.companyExpense.create({
+        data: {
+          date: v.date, categoryId: input.categoryId, description: input.description.trim(), vendorName: input.vendorName || "",
+          branchId: input.branchId || null, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
+          receiptImage: input.receiptImage || null, notes: input.notes || "", createdById: user.id,
+        },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await auditChange(user.id, "create", "CompanyExpense", `${companyExpenseNumber(e.seq)}: ${v.category.name} — ${money(input.amount, input.currency as "CDF" | "USD")} (draft)`, null, companyExpenseSnapshot(e));
   revalidateExpenseManagement();
   return { ok: true, id: e.id };
 }
 
-export async function updateCompanyExpense(input: CompanyExpenseInput & { id: string }) {
+export async function updateCompanyExpense(input: CompanyExpenseInput & { id: string; version: number }) {
   const user = await requirePermission("expense-management", "edit");
   const existing = await prisma.companyExpense.findUnique({ where: { id: input.id } });
   if (!existing) return { ok: false, error: "Expense not found." };
@@ -2752,8 +2939,8 @@ export async function updateCompanyExpense(input: CompanyExpenseInput & { id: st
   const v = await validateCompanyExpenseInput(input);
   if ("error" in v) return { ok: false, error: v.error };
 
-  const e = await prisma.companyExpense.update({
-    where: { id: input.id },
+  const claim = await prisma.companyExpense.updateMany({
+    where: { id: input.id, version: input.version },
     data: {
       date: v.date, categoryId: input.categoryId, description: input.description.trim(), vendorName: input.vendorName || "",
       branchId: input.branchId || null, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
@@ -2761,8 +2948,11 @@ export async function updateCompanyExpense(input: CompanyExpenseInput & { id: st
       // Editing a rejected expense resets it to draft so it can be corrected and resubmitted —
       // there's no separate "resubmit" concept, this is the simplest coherent rule.
       status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
+      version: { increment: 1 },
     },
   });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  const e = await prisma.companyExpense.findUniqueOrThrow({ where: { id: input.id } });
   await auditChange(user.id, "update", "CompanyExpense", `${companyExpenseNumber(e.seq)}: ${v.category.name} — ${money(input.amount, input.currency as "CDF" | "USD")}`, companyExpenseSnapshot(existing), companyExpenseSnapshot(e));
   revalidateExpenseManagement();
   return { ok: true };
@@ -3173,14 +3363,25 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
   if ("error" in v) return { ok: false, error: v.error };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
   if (branchError) return branchError;
-
-  const d = await prisma.branchGoodsDispatch.create({
-    data: {
-      branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
-      createdById: user.id,
-      lines: { create: v.lines.map(branchDispatchLineData) },
-    },
-  });
+  let d;
+  try {
+    d = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
+      const dup = await tx.branchGoodsDispatch.findFirst({
+        where: { branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, createdAt: { gte: recentSubmitWindow() } },
+      });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      return tx.branchGoodsDispatch.create({
+        data: {
+          branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          createdById: user.id,
+          lines: { create: v.lines.map(branchDispatchLineData) },
+        },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "create", "BranchGoodsDispatch", `${branchDispatchNumber(d.seq)}: ${v.branch.name} · ${money(v.totalValue, input.currency as "CDF" | "USD")} (draft) · ${describeBranchDispatchLines(v.lines)}`);
   revalidateBranchAccounts();
   return { ok: true, id: d.id };
@@ -3193,7 +3394,7 @@ function branchGoodsDispatchSnapshot(row: { branchId: string; date: Date; curren
   };
 }
 
-export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput & { id: string }) {
+export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput & { id: string; version: number }) {
   const user = await requirePermission("branches", "edit");
   const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id: input.id }, include: { lines: true } });
   if (!existing) return { ok: false, error: "Dispatch not found." };
@@ -3205,18 +3406,26 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
   if (newBranchError) return newBranchError;
 
-  const d = await prisma.$transaction(async (tx) => {
-    await tx.branchGoodsDispatchLine.deleteMany({ where: { dispatchId: input.id } });
-    return tx.branchGoodsDispatch.update({
-      where: { id: input.id },
-      data: {
-        branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
-        status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
-        lines: { create: v.lines.map(branchDispatchLineData) },
-      },
-      include: { lines: true },
+  let d;
+  try {
+    d = await prisma.$transaction(async (tx) => {
+      const claim = await tx.branchGoodsDispatch.updateMany({
+        where: { id: input.id, version: input.version },
+        data: {
+          branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
+          version: { increment: 1 },
+        },
+      });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+      await tx.branchGoodsDispatchLine.deleteMany({ where: { dispatchId: input.id } });
+      await tx.branchGoodsDispatchLine.createMany({ data: v.lines.map((l) => ({ dispatchId: input.id, ...branchDispatchLineData(l) })) });
+      return tx.branchGoodsDispatch.findUniqueOrThrow({ where: { id: input.id }, include: { lines: true } });
     });
-  });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await auditChange(
     user.id, "update", "BranchGoodsDispatch",
     `${branchDispatchNumber(d.seq)}: ${v.branch.name} · ${money(v.totalValue, input.currency as "CDF" | "USD")} · ${describeBranchDispatchLines(v.lines)}`,
@@ -3390,23 +3599,35 @@ export async function createBranchPayment(input: BranchPaymentInput) {
   if (!branch) return { ok: false, error: "Branch not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (branchError) return branchError;
-
-  // A branch payment is an independent positive transaction — the current outstanding balance
-  // (which can already be negative, i.e. the branch overpaid/is in credit) is informational only
-  // and never limits how much can be paid. No overpay guard here or in updateBranchPayment/
-  // approveBranchPayment — see foldBranchGoodsBalance, which has no floor either.
-  const p = await prisma.branchPayment.create({
-    data: {
-      branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd,
-      method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
-    },
-  });
+  let p;
+  try {
+    p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
+      const dup = await tx.branchPayment.findFirst({
+        where: { branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
+      });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      // A branch payment is an independent positive transaction — the current outstanding
+      // balance (which can already be negative, i.e. the branch overpaid/is in credit) is
+      // informational only and never limits how much can be paid. No overpay guard here or in
+      // updateBranchPayment/approveBranchPayment — see foldBranchGoodsBalance, which has no
+      // floor either.
+      return tx.branchPayment.create({
+        data: {
+          branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd,
+          method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
+        },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "create", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}`);
   revalidateBranchAccounts();
   return { ok: true, id: p.id };
 }
 
-export type BranchPaymentUpdateInput = BranchPaymentInput & { id: string };
+export type BranchPaymentUpdateInput = BranchPaymentInput & { id: string; version: number };
 
 function branchPaymentSnapshot(row: { branchId: string; date: Date; amountCdf: number; amountUsd: number; method: string; referenceNumber: string; notes: string }) {
   return {
@@ -3431,11 +3652,12 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
   if (existingBranchError) return existingBranchError;
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (newBranchError) return newBranchError;
-  const p = await prisma.branchPayment.update({
-    where: { id: input.id },
-    data: { branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "" },
-    include: { branch: true },
+  const claim = await prisma.branchPayment.updateMany({
+    where: { id: input.id, version: input.version },
+    data: { branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 } },
   });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  const p = await prisma.branchPayment.findUniqueOrThrow({ where: { id: input.id }, include: { branch: true } });
   await auditChange(
     user.id, "update", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${p.branch.name} · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`,
     branchPaymentSnapshot(existing), branchPaymentSnapshot(p),
@@ -3648,4 +3870,19 @@ export async function getBranchStatementAction(input: { branchId?: string; prese
     currencyLabel: input.currency ?? "Both", filters, snapshot: result, userId: user.id,
   });
   return result;
+}
+
+// ---- System Health Check ----
+// Admin-only diagnostic sweep (lib/healthCheck.ts) — hard-gated to admin-tier the same way
+// canManageOpeningBalance/canManageMonthlyProfit are, rather than a new entry in the granular
+// per-user permission matrix: this reads across every supplier/branch/transaction table at once,
+// so it's not a per-branch or per-module capability any role should be grantable piecemeal.
+export async function getSystemHealthCheck() {
+  const user = await requireUser();
+  if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) {
+    return { ok: false as const, error: "Only Administrators can run the System Health Check." };
+  }
+  const results = await runSystemHealthCheck();
+  await audit(user.id, "run", "SystemHealthCheck", `${results.filter((r) => r.status !== "pass").length} of ${results.length} checks flagged`);
+  return { ok: true as const, results };
 }

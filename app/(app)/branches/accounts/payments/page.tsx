@@ -25,7 +25,7 @@ export default async function BranchPaymentsPage() {
   ]);
 
   const rows: BranchPaymentRow[] = payments.map((p) => ({
-    id: p.id, seq: p.seq, branchId: p.branchId, branchName: p.branch.name, date: p.date.toISOString().slice(0, 10),
+    id: p.id, version: p.version, seq: p.seq, branchId: p.branchId, branchName: p.branch.name, date: p.date.toISOString().slice(0, 10),
     amountCdf: p.amountCdf, amountUsd: p.amountUsd, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
     status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
   }));

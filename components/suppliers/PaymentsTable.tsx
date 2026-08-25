@@ -26,7 +26,7 @@ import SupplierPaymentDetailModal from "./SupplierPaymentDetailModal";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export type PaymentRow = {
-  id: string; seq: number; supplierId: string; supplierName: string; date: Date; amountUsd: number; amountCdf: number;
+  id: string; version: number; seq: number; supplierId: string; supplierName: string; date: Date; amountUsd: number; amountCdf: number;
   usdSettlesCdf: boolean; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; createdByName: string; status: string; locked: boolean;
   branchId: string | null; branchName: string | null;
@@ -77,7 +77,7 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
         <PaySupplierForm
           suppliers={suppliers} branches={branches}
           payment={{
-            id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10),
+            id: row.id, version: row.version, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10),
             amountUsd: row.amountUsd, amountCdf: row.amountCdf,
             usdSettlesCdf: row.usdSettlesCdf, exchangeRate: row.exchangeRate,
             method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId,

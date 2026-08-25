@@ -19,7 +19,7 @@ type StockRow = { productId: string; productName: string; unit: string; availabl
 // from the warehouse), so productId must resolve to a real Product before a row is valid.
 type Row = { branchIds: string[]; productId: string; productName: string; quantity: string };
 type EditingDistribution = {
-  id: string; warehouseBranchId: string; date: string; note: string;
+  id: string; version: number; warehouseBranchId: string; date: string; note: string;
   lines: { branchId: string; productId: string; quantity: number }[];
 };
 
@@ -171,10 +171,28 @@ export default function NewDistributionForm({
       return;
     }
     if (lines.some((l) => l.branchId === warehouseBranchId)) { setError("The warehouse and destination branch must be different."); return; }
+    // Same check the server re-verifies before actually saving (see createDistribution/
+    // updateDistribution in app/actions.ts) — done here too so a user seeing the "Available"
+    // column go red gets stopped immediately, without a round trip just to be told the same
+    // thing. Reports every product that's short, not just the first.
+    const neededByProduct = new Map<string, number>();
+    for (const l of lines) neededByProduct.set(l.productId, (neededByProduct.get(l.productId) ?? 0) + l.quantity);
+    const shortfalls: string[] = [];
+    for (const [productId, needed] of neededByProduct) {
+      const available = availableByProduct.get(productId) ?? 0;
+      if (needed > available) {
+        const name = productList.find((p) => p.id === productId)?.name ?? "a product";
+        shortfalls.push(`${name} — only ${available} available, ${needed} requested`);
+      }
+    }
+    if (shortfalls.length > 0) {
+      setError(shortfalls.length === 1 ? `Cannot distribute: ${shortfalls[0]}.` : `Cannot distribute — ${shortfalls.length} products exceed available warehouse stock: ${shortfalls.join("; ")}.`);
+      return;
+    }
     setSaving(true);
     try {
       const input = { warehouseBranchId, date, note, lines };
-      const res = editing ? await updateDistribution({ ...input, id: distribution.id }) : await createDistribution(input);
+      const res = editing ? await updateDistribution({ ...input, id: distribution.id, version: distribution.version }) : await createDistribution(input);
       if (res.ok) {
         setOpen(false);
         if (!editing) reset();

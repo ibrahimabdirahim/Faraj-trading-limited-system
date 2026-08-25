@@ -14,7 +14,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 type Branch = { id: string; name: string };
 
 export type BranchDispatchRow = {
-  id: string; seq: number; branchId: string; branchName: string; date: string;
+  id: string; version: number; seq: number; branchId: string; branchName: string; date: string;
   currency: string; totalValue: number; notes: string; status: string;
   lines: { productId: string | null; productName: string; quantity: number; unitPrice: number; lineTotal: number }[];
 };
@@ -132,7 +132,7 @@ export default function BranchDispatchRowActions({
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordBranchDispatchForm
           branches={branches} products={products} canCreateProduct={canCreateProduct}
-          dispatch={{ id: row.id, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, lines: row.lines }}
+          dispatch={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, lines: row.lines }}
         />
       )}
       {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}

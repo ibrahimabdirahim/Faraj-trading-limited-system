@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
-import { getEffectivePermissions } from "@/lib/permissions";
+import { getEffectivePermissions, ADMIN_TIER_ROLE_KEYS } from "@/lib/permissions";
+import type { RoleKey } from "@/lib/permissionTypes";
 import { prisma } from "@/lib/db";
 import { startOfToday } from "@/lib/metrics";
 import { getUnreadCount } from "@/lib/notifications";
@@ -63,7 +64,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <input type="checkbox" id="mobile-nav" className="mobile-nav-check" aria-hidden="true" />
       <label htmlFor="mobile-nav" className="mobile-nav-backdrop" aria-hidden="true" />
       <div className="app">
-        <Sidebar userName={user.name} role={user.roleRef.name} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} />
+        <Sidebar userName={user.name} role={user.roleRef.name} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} isAdminTier={ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)} />
         <div className="main">
           <Topbar userName={user.name} role={user.roleRef.name} unreadNotifications={unreadNotifications} canCreateReport={permissions["daily-reports"].create} />
           <div className="content">{children}</div>

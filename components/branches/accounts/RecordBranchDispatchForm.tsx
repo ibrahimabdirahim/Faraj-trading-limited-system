@@ -18,7 +18,7 @@ type Branch = { id: string; name: string };
 // quick-create); it never causes a Product/inventory record to be created beyond that link.
 type DispatchLine = { productId: string | null; productName: string; quantity: string; unitPrice: string };
 type Dispatch = {
-  id: string; branchId: string; date: string; currency: string; notes: string;
+  id: string; version: number; branchId: string; date: string; currency: string; notes: string;
   lines: { productId: string | null; productName: string; quantity: number; unitPrice: number }[];
 };
 
@@ -111,7 +111,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
         branchId, date, currency, notes,
         lines: validLines.map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseQty(l.quantity), unitPrice: parseNum(l.unitPrice) })),
       };
-      const res = editing ? await updateBranchGoodsDispatch({ id: dispatch.id, ...input }) : await createBranchGoodsDispatch(input);
+      const res = editing ? await updateBranchGoodsDispatch({ id: dispatch.id, version: dispatch.version, ...input }) : await createBranchGoodsDispatch(input);
       if (res.ok) {
         setOpen(false);
         if (!editing) reset();

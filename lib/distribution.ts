@@ -186,7 +186,7 @@ export async function getBranchStockRows(branchId: string): Promise<BranchStockR
 }
 
 export type DistributionListRow = {
-  id: string; seq: number; date: Date;
+  id: string; version: number; seq: number; date: Date;
   warehouseBranchId: string; warehouseName: string; branchIds: string[]; branchNames: string[];
   status: string; hasDiscrepancy: boolean; note: string;
   lineCount: number; totalQtySent: number; createdByName: string;
@@ -220,7 +220,7 @@ export async function getDistributions(filters: { status?: string; branchId?: st
       else totalStockValueCdf += calculateLineTotal(l.quantitySent, l.unitCost);
     }
     return {
-      id: d.id, seq: d.seq, date: d.date,
+      id: d.id, version: d.version, seq: d.seq, date: d.date,
       warehouseBranchId: d.warehouseBranchId, warehouseName: d.warehouseBranch.name,
       branchIds, branchNames: branchIds.map((id) => branchById.get(id)!).sort((a, b) => a.localeCompare(b)),
       status: d.status, hasDiscrepancy: d.hasDiscrepancy, note: d.note, lineCount: d.lines.length,

@@ -51,7 +51,7 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
     setBusy(true);
     try {
       const res = await updateDailyReport({
-        id: row.id, cashCdf: parseNum(cashCdf), cashUsd: parseNum(cashUsd), note,
+        id: row.id, version: row.version, cashCdf: parseNum(cashCdf), cashUsd: parseNum(cashUsd), note,
         expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: parseNum(e.amount), currency: e.currency })),
       });
       if (res.ok) { setEdit(false); toast("Report updated", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
