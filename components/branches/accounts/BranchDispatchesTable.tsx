@@ -9,6 +9,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { fmtDate, fmt, branchDispatchNumber } from "@/lib/format";
 import BranchDispatchRowActions, { type BranchDispatchRow } from "./BranchDispatchRowActions";
+import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 
 type Branch = { id: string; name: string };
 
@@ -19,10 +20,11 @@ const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
 const SORTERS = { date: (r: BranchDispatchRow) => new Date(r.date).getTime(), value: (r: BranchDispatchRow) => r.totalValue };
 
 export default function BranchDispatchesTable({
-  rows, branches, canEdit, canApprove, canDelete, canExport,
+  rows, branches, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
 }: {
   rows: BranchDispatchRow[]; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
+  products: ProductOption[]; canCreateProduct: boolean;
 }) {
   const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
@@ -83,7 +85,7 @@ export default function BranchDispatchesTable({
                   <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
                   <td className="t-sub">{r.lines.length}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                  <td><BranchDispatchRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} /></td>
+                  <td><BranchDispatchRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
                 </tr>
               ))}
             </tbody>

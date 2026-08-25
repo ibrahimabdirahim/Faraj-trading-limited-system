@@ -690,10 +690,11 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
 
 // Lean, single-supplier version of getSuppliersWithBalances — fetches only the
 // currency/status/amount columns needed for the balance math, not the full purchase-line/goods-
-// receipt detail getSupplierDetail loads. Used by createSupplierPayment/updateSupplierPayment
-// (a friendly, best-effort overpayment check at entry time) and approveSupplierPayment (the
-// authoritative check, re-read inside its advisory lock via the `client` param — see
-// LOCK.SUPPLIER_BALANCE in lib/txRetry.ts) and for that same function's audit before/after.
+// receipt detail getSupplierDetail loads. Used by the Pay Supplier form's live "current balance"
+// display and by approveSupplierPayment's audit log (before/after figures, re-read inside its
+// advisory lock via the `client` param — see LOCK.SUPPLIER_BALANCE in lib/txRetry.ts). A payment
+// is never blocked or clamped for exceeding this balance — overpaying (or paying while already in
+// credit) is valid and simply produces a more negative balanceCdf/balanceUsd.
 export async function getSupplierBalanceOnly(supplierId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
   const [purchases, payments, settlements, opening] = await Promise.all([
     client.supplierPurchase.findMany({ where: { supplierId }, select: { totalAmount: true, currency: true, date: true } }),
@@ -839,7 +840,7 @@ export type SupplierDetail = {
   payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; usdSettlesCdf: boolean; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
   goodsSettlements: {
     id: string; seq: number; date: Date; branchName: string; currency: string; totalValue: number; notes: string; status: string;
-    lines: { productName: string; quantity: number | null; lineTotal: number }[];
+    lines: { productName: string; quantity: number; unitValue: number; lineTotal: number }[];
   }[];
   goodsReceipts: {
     id: string; date: Date; branchName: string; note: string; status: string; hasAttachment: boolean;
@@ -878,7 +879,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
     payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
     goodsSettlements: s.goodsSettlements.map((g) => ({
       id: g.id, seq: g.seq, date: g.date, branchName: g.branch.name, currency: g.currency, totalValue: g.totalValue, notes: g.notes, status: g.status,
-      lines: g.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: l.lineTotal })),
+      lines: g.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitValue: l.unitValue, lineTotal: l.lineTotal })),
     })),
     goodsReceipts: s.goodsReceipts.map((g) => ({
       id: g.id, date: g.date, branchName: g.branch.name, note: g.note, status: g.status, hasAttachment: !!g.attachment,

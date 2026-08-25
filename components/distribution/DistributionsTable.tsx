@@ -9,6 +9,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { fmt, fmtDate, distributionNumber } from "@/lib/format";
 import DistributionRowActions, { type DistributionRow } from "./DistributionRowActions";
+import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 
 type Option = { id: string; name: string };
 type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
@@ -30,11 +31,11 @@ function stockValueLabel(cdf: number, usd: number): string {
 }
 
 export default function DistributionsTable({
-  rows, warehouses, branches, products, stockByWarehouse, canEdit, canApprove, canDelete, canExport,
+  rows, warehouses, branches, products, stockByWarehouse, canEdit, canApprove, canDelete, canExport, canCreateProduct,
 }: {
-  rows: DistributionRow[]; warehouses: Option[]; branches: Option[]; products: { id: string; name: string; unit: string }[];
+  rows: DistributionRow[]; warehouses: Option[]; branches: Option[]; products: ProductOption[];
   stockByWarehouse: Record<string, StockRow[]>;
-  canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
+  canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean; canCreateProduct: boolean;
 }) {
   const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
@@ -102,7 +103,7 @@ export default function DistributionsTable({
                   <td>
                     <DistributionRowActions
                       row={r} warehouses={warehouses} branches={branches} products={products} stockByWarehouse={stockByWarehouse}
-                      canEdit={canEdit} canApprove={canApprove} canDelete={canDelete}
+                      canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canCreateProduct={canCreateProduct}
                     />
                   </td>
                 </tr>

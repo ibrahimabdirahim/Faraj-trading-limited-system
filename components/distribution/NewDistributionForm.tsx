@@ -5,6 +5,8 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createDistribution, updateDistribution } from "@/app/actions";
 import { fmt } from "@/lib/format";
+import { calculateLineTotal } from "@/lib/calc";
+import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Option = { id: string; name: string };
@@ -12,7 +14,10 @@ type Option = { id: string; name: string };
 // Warehouse Manager's view, so there is deliberately no selling-price field anywhere on this type
 // or in this form (see the module comment on setBranchPrice in app/actions.ts).
 type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
-type Row = { branchIds: string[]; productId: string; quantity: string };
+// productName only drives ProductQuickEntry's own display/search text, never sent to the server
+// — this form requires a real registered product (it drives a real StockMovement/stock draw
+// from the warehouse), so productId must resolve to a real Product before a row is valid.
+type Row = { branchIds: string[]; productId: string; productName: string; quantity: string };
 type EditingDistribution = {
   id: string; warehouseBranchId: string; date: string; note: string;
   lines: { branchId: string; productId: string; quantity: number }[];
@@ -20,7 +25,7 @@ type EditingDistribution = {
 
 const today = () => new Date().toISOString().slice(0, 10);
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const emptyRow = (branchIds: string[]): Row => ({ branchIds, productId: "", quantity: "" });
+const emptyRow = (branchIds: string[]): Row => ({ branchIds, productId: "", productName: "", quantity: "" });
 
 // A row's destination — one or several branches, both selected the same way (checkbox list).
 // Picking exactly one branch is just the n=1 case of the same control.
@@ -69,12 +74,13 @@ function BranchMultiSelect({ branches, selected, onChange }: { branches: Option[
 }
 
 export default function NewDistributionForm({
-  warehouses, branches, products, stockByWarehouse, distribution, trigger,
+  warehouses, branches, products, stockByWarehouse, distribution, trigger, canCreateProduct = false,
 }: {
-  warehouses: Option[]; branches: Option[]; products: { id: string; name: string; unit: string }[];
+  warehouses: Option[]; branches: Option[]; products: ProductOption[];
   stockByWarehouse: Record<string, StockRow[]>;
   distribution?: EditingDistribution;
   trigger?: React.ReactNode;
+  canCreateProduct?: boolean;
 }) {
   const router = useRouter();
   const editing = !!distribution;
@@ -86,9 +92,12 @@ export default function NewDistributionForm({
   const [note, setNote] = useState(distribution?.note ?? "");
   const [rows, setRows] = useState<Row[]>(
     distribution?.lines.length
-      ? distribution.lines.map((l) => ({ branchIds: [l.branchId], productId: l.productId, quantity: String(l.quantity) }))
+      ? distribution.lines.map((l) => ({ branchIds: [l.branchId], productId: l.productId, productName: products.find((p) => p.id === l.productId)?.name ?? "", quantity: String(l.quantity) }))
       : [emptyRow(branches[0] ? [branches[0].id] : [])]
   );
+  // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
+  // created in one row is immediately selectable in every other row without a page refetch.
+  const [productList, setProductList] = useState<ProductOption[]>(products);
 
   const availableByProduct = useMemo(() => {
     const stockRows = stockByWarehouse[warehouseBranchId] ?? [];
@@ -117,7 +126,7 @@ export default function NewDistributionForm({
     for (const r of valid) {
       const cost = costByProduct.get(r.productId);
       if (!cost) continue;
-      const value = parseNum(r.quantity) * r.branchIds.length * cost.unitCost;
+      const value = calculateLineTotal(parseNum(r.quantity) * r.branchIds.length, cost.unitCost);
       if (cost.currency === "USD") stockValueUsd += value; else stockValueCdf += value;
     }
     return {
@@ -139,6 +148,11 @@ export default function NewDistributionForm({
 
   async function save() {
     setError(null);
+    const startedRows = rows.filter((r) => r.productName.trim() || r.quantity.trim());
+    if (startedRows.some((r) => !r.productId)) {
+      setError("Select or create a matching product for every row — free text alone isn't enough here, since this moves real stock.");
+      return;
+    }
     // Expand each row's selected branches into individual (branch, product, quantity) lines —
     // a row with 2 branches selected produces 2 lines, each with the row's own quantity — then
     // merge lines sharing the same branch+product (e.g. across two rows) before submitting.
@@ -202,10 +216,8 @@ export default function NewDistributionForm({
 
               <label className="field-label">Branches &amp; products</label>
               <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: -4, marginBottom: 6 }}>Select one branch, or several to send the same product/quantity to each.</div>
-              {products.length === 0 || branches.length === 0 ? (
-                <div className="notice"><Icon name="alert" className="ico" size={18} /><div>
-                  {products.length === 0 ? "No products in the catalogue yet. Add them in Products first." : "No destination branches configured yet."}
-                </div></div>
+              {branches.length === 0 ? (
+                <div className="notice"><Icon name="alert" className="ico" size={18} /><div>No destination branches configured yet.</div></div>
               ) : (
                 <div style={{ marginTop: 4 }}>
                   <div className="table-wrap" style={{ overflowX: "auto" }}>
@@ -233,10 +245,14 @@ export default function NewDistributionForm({
                                 <BranchMultiSelect branches={branches} selected={r.branchIds} onChange={(ids) => setRows((p) => p.map((x, j) => j === i ? { ...x, branchIds: ids } : x))} />
                               </td>
                               <td>
-                                <select className="field" value={r.productId} onChange={(e) => setRows((p) => p.map((x, j) => j === i ? { ...x, productId: e.target.value } : x))}>
-                                  <option value="">Select product…</option>
-                                  {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                                </select>
+                                <ProductQuickEntry
+                                  products={productList}
+                                  value={{ productId: r.productId || null, productName: r.productName }}
+                                  onChange={(v) => setRows((p) => p.map((x, j) => j === i ? { ...x, productId: v.productId ?? "", productName: v.productName } : x))}
+                                  onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+                                  canCreateProduct={canCreateProduct}
+                                  requireSelection
+                                />
                               </td>
                               <td className="num" style={{ color: over ? "var(--crit)" : "var(--muted)", fontSize: 12.5 }}>
                                 {remaining !== null ? fmt(remaining) : "—"}

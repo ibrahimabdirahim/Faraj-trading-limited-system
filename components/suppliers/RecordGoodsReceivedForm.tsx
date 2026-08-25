@@ -6,25 +6,30 @@ import { toast } from "@/lib/toast";
 import { createGoodsReceipt, updateGoodsReceipt } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
 import SupplierSelect from "./SupplierSelect";
+import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
 type Branch = { id: string; name: string };
-type Product = { id: string; name: string; unit: string };
-type Line = { productId: string; quantity: string };
+// productName only ever drives ProductQuickEntry's own display/search text — it's never sent
+// to the server. This form (unlike Purchases/Dispatch/Settlement/Daily Reports) requires a real
+// registered product: it drives an actual StockReceipt, so productId must resolve to a real
+// Product before the row counts as valid (see validLines below) — free text is never accepted.
+type Line = { productId: string; productName: string; quantity: string };
 type EditingReceipt = {
   id: string; supplierId: string; branchId: string; date: string; note: string; attachment: string | null;
-  lines: { productId: string; quantity: number }[];
+  lines: { productId: string; productName: string; quantity: number }[];
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const EMPTY_LINE: Line = { productId: "", quantity: "" };
+const EMPTY_LINE: Line = { productId: "", productName: "", quantity: "" };
 
 export default function RecordGoodsReceivedForm({
-  suppliers, branches, products, receipt, trigger,
+  suppliers, branches, products, receipt, trigger, canCreateProduct = false,
 }: {
-  suppliers: Supplier[]; branches: Branch[]; products: Product[]; receipt?: EditingReceipt; trigger?: React.ReactNode;
+  suppliers: Supplier[]; branches: Branch[]; products: ProductOption[]; receipt?: EditingReceipt; trigger?: React.ReactNode;
+  canCreateProduct?: boolean;
 }) {
   const router = useRouter();
   const editing = !!receipt;
@@ -37,8 +42,11 @@ export default function RecordGoodsReceivedForm({
   const [note, setNote] = useState(receipt?.note ?? "");
   const [attachment, setAttachment] = useState(receipt?.attachment ?? "");
   const [lines, setLines] = useState<Line[]>(
-    receipt?.lines.length ? receipt.lines.map((l) => ({ productId: l.productId, quantity: String(l.quantity) })) : [{ ...EMPTY_LINE }]
+    receipt?.lines.length ? receipt.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity) })) : [{ ...EMPTY_LINE }]
   );
+  // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
+  // created in one line row is immediately selectable in every other row without a page refetch.
+  const [productList, setProductList] = useState<ProductOption[]>(products);
 
   function reset() {
     setSupplierId(""); setBranchId(branches[0]?.id ?? ""); setDate(today()); setNote(""); setAttachment(""); setLines([{ ...EMPTY_LINE }]);
@@ -55,6 +63,9 @@ export default function RecordGoodsReceivedForm({
 
   async function save() {
     setError(null);
+    const startedLines = lines.filter((l) => l.productName.trim() || l.quantity.trim());
+    const unresolved = startedLines.some((l) => !l.productId);
+    if (unresolved) { setError("Select or create a matching product for every row — free text alone isn't enough here, since this updates real inventory."); return; }
     const validLines = lines.filter((l) => l.productId && parseNum(l.quantity) > 0);
     if (!supplierId || !branchId || validLines.length === 0) { setError("Supplier, branch and at least one product/quantity are required."); return; }
     setSaving(true);
@@ -106,23 +117,23 @@ export default function RecordGoodsReceivedForm({
               </div>
 
               <label className="field-label">Goods &amp; quantity</label>
-              {products.length === 0 ? (
-                <div className="notice"><Icon name="alert" className="ico" size={18} /><div>No products in the catalogue yet. Add them in <b>Products</b> first.</div></div>
-              ) : (
-                <div style={{ marginTop: 4 }}>
-                  {lines.map((l, i) => (
-                    <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 120px 30px", gap: 8, marginBottom: 8, alignItems: "center" }}>
-                      <select className="field" value={l.productId} onChange={(e) => setLines((p) => p.map((x, j) => j === i ? { ...x, productId: e.target.value } : x))}>
-                        <option value="">Select product…</option>
-                        {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                      </select>
-                      <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => setLines((p) => p.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
-                      <button className="rm-line" onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
-                    </div>
-                  ))}
-                  <button className="add-line" onClick={() => setLines((p) => [...p, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
-                </div>
-              )}
+              <div style={{ marginTop: 4 }}>
+                {lines.map((l, i) => (
+                  <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 120px 30px", gap: 8, marginBottom: 8, alignItems: "center" }}>
+                    <ProductQuickEntry
+                      products={productList}
+                      value={{ productId: l.productId || null, productName: l.productName }}
+                      onChange={(v) => setLines((p) => p.map((x, j) => j === i ? { ...x, productId: v.productId ?? "", productName: v.productName } : x))}
+                      onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+                      canCreateProduct={canCreateProduct}
+                      requireSelection
+                    />
+                    <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => setLines((p) => p.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
+                    <button className="rm-line" onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
+                  </div>
+                ))}
+                <button className="add-line" onClick={() => setLines((p) => [...p, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
+              </div>
 
               <label className="field-label" style={{ marginTop: 14 }}>Delivery note / invoice image (optional)</label>
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>

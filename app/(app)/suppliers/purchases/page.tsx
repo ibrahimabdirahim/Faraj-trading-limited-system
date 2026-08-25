@@ -12,14 +12,15 @@ export const dynamic = "force-dynamic";
 export default async function PurchasesPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Purchases" />;
-  const [canCreate, canEdit, canDelete, canExport] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canExport, canCreateProduct] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "export"),
+    hasPermission(user.id, "products", "create"),
   ]);
 
-  const [purchases, allSuppliers, goodsReceipts, balanceSupplierIds] = await Promise.all([
+  const [purchases, allSuppliers, goodsReceipts, balanceSupplierIds, products] = await Promise.all([
     prisma.supplierPurchase.findMany({ orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, lines: true }, take: 300 }),
     // Fetched unfiltered — a purchase already tied to a since-deactivated supplier still needs
     // that supplier to appear in its edit dropdown. Only the "record new" form below is narrowed
@@ -28,6 +29,7 @@ export default async function PurchasesPage() {
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
     prisma.goodsReceipt.findMany({ orderBy: { date: "desc" }, take: 300, select: { id: true, supplierId: true, date: true, branch: { select: { name: true } } } }),
     getSupplierIdsWithBalance(),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
   ]);
   const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");
 
@@ -35,7 +37,7 @@ export default async function PurchasesPage() {
     id: p.id, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date, invoiceNumber: p.invoiceNumber,
     totalAmount: p.totalAmount, currency: p.currency, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     dueDate: p.dueDate, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
-    lines: p.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost })),
+    lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
   }));
 
@@ -45,10 +47,10 @@ export default async function PurchasesPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Purchases</div><div className="page-sub">Supplier invoices &amp; outstanding balance</div></div>
-        <div className="head-actions">{canCreate && <RecordPurchaseForm suppliers={activeSuppliers} goodsReceipts={goodsReceiptOptions} />}</div>
+        <div className="head-actions">{canCreate && <RecordPurchaseForm suppliers={activeSuppliers} goodsReceipts={goodsReceiptOptions} products={products} canCreateProduct={canCreateProduct} />}</div>
       </div>
       <SupplierTabs />
-      <PurchasesTable rows={rows} suppliers={allSuppliers} goodsReceipts={goodsReceiptOptions} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
+      <PurchasesTable rows={rows} suppliers={allSuppliers} goodsReceipts={goodsReceiptOptions} canEdit={canEdit} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} />
     </>
   );
 }

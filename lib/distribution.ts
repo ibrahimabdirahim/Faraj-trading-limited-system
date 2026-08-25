@@ -6,6 +6,7 @@
 import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
+import { calculateLineTotal } from "./calc";
 
 // Accepts either the module-level PrismaClient (the default, for ordinary reads) or an
 // in-progress transaction client — used by approveDistribution (app/actions.ts) to re-check
@@ -171,7 +172,7 @@ export async function getBranchStockRowsForBranches(branchIds: string[]): Promis
       const price = priceByProduct.get(p.id);
       return {
         productId: p.id, productName: p.name, unit: p.unit, quantity,
-        unitCost: p.baseCost, costCurrency: p.currency, stockValue: quantity * p.baseCost,
+        unitCost: p.baseCost, costCurrency: p.currency, stockValue: calculateLineTotal(quantity, p.baseCost),
         sellingPrice: price?.sellingPrice ?? null, priceCurrency: price?.currency ?? null,
       };
     }));
@@ -215,8 +216,8 @@ export async function getDistributions(filters: { status?: string; branchId?: st
     const branchIds = [...branchById.keys()];
     let totalStockValueCdf = 0, totalStockValueUsd = 0;
     for (const l of d.lines) {
-      if (l.unitCostCurrency === "USD") totalStockValueUsd += l.quantitySent * l.unitCost;
-      else totalStockValueCdf += l.quantitySent * l.unitCost;
+      if (l.unitCostCurrency === "USD") totalStockValueUsd += calculateLineTotal(l.quantitySent, l.unitCost);
+      else totalStockValueCdf += calculateLineTotal(l.quantitySent, l.unitCost);
     }
     return {
       id: d.id, seq: d.seq, date: d.date,
@@ -274,8 +275,8 @@ export async function getDistributionDetail(id: string): Promise<DistributionDet
 
   let totalStockValueCdf = 0, totalStockValueUsd = 0;
   for (const l of d.lines) {
-    if (l.unitCostCurrency === "USD") totalStockValueUsd += l.quantitySent * l.unitCost;
-    else totalStockValueCdf += l.quantitySent * l.unitCost;
+    if (l.unitCostCurrency === "USD") totalStockValueUsd += calculateLineTotal(l.quantitySent, l.unitCost);
+    else totalStockValueCdf += calculateLineTotal(l.quantitySent, l.unitCost);
   }
 
   return {
@@ -289,7 +290,7 @@ export async function getDistributionDetail(id: string): Promise<DistributionDet
       branchId: l.destinationBranchId, branchName: l.destinationBranch.name,
       quantitySent: l.quantitySent, quantityConfirmed: l.quantityConfirmed,
       confirmedByName: l.confirmedBy?.name ?? null, confirmedAt: l.confirmedAt, note: l.note,
-      unitCost: l.unitCost, unitCostCurrency: l.unitCostCurrency, stockValue: l.quantitySent * l.unitCost,
+      unitCost: l.unitCost, unitCostCurrency: l.unitCostCurrency, stockValue: calculateLineTotal(l.quantitySent, l.unitCost),
     })),
     branchBreakdown,
     createdByName: d.createdBy?.name ?? "—", createdAt: d.createdAt,

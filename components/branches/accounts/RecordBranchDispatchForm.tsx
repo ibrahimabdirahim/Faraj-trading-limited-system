@@ -5,18 +5,21 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranchGoodsDispatch, updateBranchGoodsDispatch, getBranchGoodsBalanceForForm } from "@/app/actions";
 import { fmt } from "@/lib/format";
+import { calculateLineTotal } from "@/lib/calc";
+import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
 // Each line's financial value is Quantity × Unit Price — computed live here for display, but the
 // server (app/actions.ts's branchDispatchLineData) independently recalculates and stores the
-// authoritative lineTotal; this component's total is never trusted as-is. productName is free
-// text, typed directly — never validated against the Products table, never creates a Product
-// record (same standard as every other product-entry field in the app).
-type DispatchLine = { productName: string; quantity: string; unitPrice: string };
+// authoritative lineTotal; this component's total is never trusted as-is. productName is always
+// the source of truth, typed or picked — never required to match the Products table. productId
+// is an optional link to a registered product, set only via ProductQuickEntry (search/select/
+// quick-create); it never causes a Product/inventory record to be created beyond that link.
+type DispatchLine = { productId: string | null; productName: string; quantity: string; unitPrice: string };
 type Dispatch = {
   id: string; branchId: string; date: string; currency: string; notes: string;
-  lines: { productName: string; quantity: number; unitPrice: number }[];
+  lines: { productId: string | null; productName: string; quantity: number; unitPrice: number }[];
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -28,15 +31,15 @@ const formatTyped = (raw: string): string => {
   const digits = raw.replace(/[^0-9]/g, "");
   return digits ? Number(digits).toLocaleString("en-US") : "";
 };
-const EMPTY_LINE: DispatchLine = { productName: "", quantity: "", unitPrice: "" };
+const EMPTY_LINE: DispatchLine = { productId: null, productName: "", quantity: "", unitPrice: "" };
 
 // Goods sent from the warehouse to a branch — a financial commitment the branch now owes for.
 // Each line's value is Quantity × Unit Price, calculated live for display as the user types (pure
 // local state, no request per keystroke) — the server independently recalculates and stores the
 // authoritative total on submit. Deliberately never touches real inventory — see
 // BranchGoodsDispatchLine's schema comment.
-export default function RecordBranchDispatchForm({ branches, dispatch }: {
-  branches: Branch[]; dispatch?: Dispatch;
+export default function RecordBranchDispatchForm({ branches, dispatch, products = [], canCreateProduct = false }: {
+  branches: Branch[]; dispatch?: Dispatch; products?: ProductOption[]; canCreateProduct?: boolean;
 }) {
   const router = useRouter();
   const editing = !!dispatch;
@@ -48,8 +51,11 @@ export default function RecordBranchDispatchForm({ branches, dispatch }: {
   const [currency, setCurrency] = useState(dispatch?.currency ?? "CDF");
   const [notes, setNotes] = useState(dispatch?.notes ?? "");
   const [lines, setLines] = useState<DispatchLine[]>(
-    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productName: l.productName, quantity: String(l.quantity), unitPrice: formatTyped(String(l.unitPrice)) })) : [{ ...EMPTY_LINE }]
+    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitPrice: formatTyped(String(l.unitPrice)) })) : [{ ...EMPTY_LINE }]
   );
+  // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
+  // created in one line row is immediately selectable in every other row without a page refetch.
+  const [productList, setProductList] = useState<ProductOption[]>(products);
   const [balanceData, setBalanceData] = useState<{ branchId: string; balanceCdf: number; balanceUsd: number } | null>(null);
 
   useEffect(() => {
@@ -67,7 +73,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch }: {
   const validLines = lines.filter((l) => l.productName.trim() && parseQty(l.quantity) > 0 && parseNum(l.unitPrice) > 0);
   // Goods Dispatched Total = SUM(quantity × unitPrice) — live preview only; the server
   // independently recomputes and stores the authoritative total, never trusting this value.
-  const totalValue = validLines.reduce((a, l) => a + parseQty(l.quantity) * parseNum(l.unitPrice), 0);
+  const totalValue = validLines.reduce((a, l) => a + calculateLineTotal(parseQty(l.quantity), parseNum(l.unitPrice)), 0);
   const currentBalanceInCurrency = balance ? (currency === "USD" ? balance.balanceUsd : balance.balanceCdf) : null;
   // Dispatch is a charge against the branch — see foldBranchGoodsBalance in lib/metrics.ts.
   const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency - totalValue : null;
@@ -103,7 +109,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch }: {
     try {
       const input = {
         branchId, date, currency, notes,
-        lines: validLines.map((l) => ({ productName: l.productName.trim(), quantity: parseQty(l.quantity), unitPrice: parseNum(l.unitPrice) })),
+        lines: validLines.map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseQty(l.quantity), unitPrice: parseNum(l.unitPrice) })),
       };
       const res = editing ? await updateBranchGoodsDispatch({ id: dispatch.id, ...input }) : await createBranchGoodsDispatch(input);
       if (res.ok) {
@@ -168,12 +174,16 @@ export default function RecordBranchDispatchForm({ branches, dispatch }: {
                 </div>
                 <div className="bd-line-rows-scroll">
                   {lines.map((l, i) => {
-                    const rowTotal = parseQty(l.quantity) * parseNum(l.unitPrice);
+                    const rowTotal = calculateLineTotal(parseQty(l.quantity), parseNum(l.unitPrice));
                     return (
                       <div key={i} className="bd-line-row">
-                        <input
-                          className="field" placeholder="e.g. Bunga, Cement, Diesel…" value={l.productName}
-                          onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, productName: e.target.value } : x)); setError(null); }}
+                        <ProductQuickEntry
+                          products={productList}
+                          value={{ productId: l.productId, productName: l.productName }}
+                          onChange={(v) => { setLines(lines.map((x, j) => j === i ? { ...x, productId: v.productId, productName: v.productName } : x)); setError(null); }}
+                          onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+                          canCreateProduct={canCreateProduct}
+                          placeholder="e.g. Bunga, Cement, Diesel…"
                         />
                         <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} />
                         <div className="cur-input">

@@ -8,6 +8,7 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { submitDistribution, approveDistribution, cancelDistribution, deleteDistribution } from "@/app/actions";
 import { distributionNumber } from "@/lib/format";
 import NewDistributionForm from "./NewDistributionForm";
+import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Option = { id: string; name: string };
@@ -70,11 +71,11 @@ function CancelModal({ row, onClose, onSuccess }: { row: DistributionRow; onClos
 }
 
 export default function DistributionRowActions({
-  row, warehouses, branches, products, stockByWarehouse, canEdit, canApprove, canDelete,
+  row, warehouses, branches, products, stockByWarehouse, canEdit, canApprove, canDelete, canCreateProduct,
 }: {
-  row: DistributionRow; warehouses: Option[]; branches: Option[]; products: { id: string; name: string; unit: string }[];
+  row: DistributionRow; warehouses: Option[]; branches: Option[]; products: ProductOption[];
   stockByWarehouse: Record<string, StockRow[]>;
-  canEdit: boolean; canApprove: boolean; canDelete: boolean;
+  canEdit: boolean; canApprove: boolean; canDelete: boolean; canCreateProduct: boolean;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -116,7 +117,7 @@ export default function DistributionRowActions({
       <Link href={`/product-distribution/${row.id}`} className="icon-btn" title="View" aria-label="View"><Icon name="eye" size={15} /></Link>
       {row.status === "draft" && canEdit && (
         <NewDistributionForm
-          warehouses={warehouses} branches={branches} products={products} stockByWarehouse={stockByWarehouse}
+          warehouses={warehouses} branches={branches} products={products} stockByWarehouse={stockByWarehouse} canCreateProduct={canCreateProduct}
           distribution={{
             id: row.id, warehouseBranchId: row.warehouseBranchId,
             date: row.date.toISOString().slice(0, 10), note: row.note,

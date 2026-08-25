@@ -24,6 +24,7 @@ export default async function InventoryPage() {
   if (!allowed) return <AccessDenied module="Inventory" />;
   const canCreateReport = await hasPermission(user.id, "daily-reports", "create");
   const canAdjustStock = await hasPermission(user.id, "inventory", "edit");
+  const canCreateProduct = await hasPermission(user.id, "products", "create");
   // Selling price is a strictly separate permission from inventory itself — see the module
   // comment on setBranchPrice in app/actions.ts. canViewBranchPricing gates the column entirely
   // (e.g. the Warehouse Manager role has no grant on this module at all); canEditBranchPricing
@@ -47,7 +48,7 @@ export default async function InventoryPage() {
     prisma.stockMovement.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, take: 12, include: { product: true, branch: true } }),
     getDistributions(access.allBranches ? {} : { branchIds: access.branchIds }),
     prisma.branch.findMany({ where: { active: true, OR: [{ type: "warehouse" }, branchIdWhere(access)] }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
     getWarehouseBranches(),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
@@ -75,7 +76,7 @@ export default async function InventoryPage() {
       <PageHeader
         title="Inventory"
         subtitle="Warehouse & branch stock · valuations · movement history"
-        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} />}{canCreateReport && <NewReportButton label="Receive Products" />}</>}
+        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}{canCreateReport && <NewReportButton label="Receive Products" />}</>}
       />
 
       <div className="grid mini-stats">

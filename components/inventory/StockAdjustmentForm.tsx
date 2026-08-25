@@ -4,31 +4,38 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createStockAdjustment } from "@/app/actions";
+import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
-type Product = { id: string; name: string };
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.-]/g, "")) || 0;
 
-export default function StockAdjustmentForm({ branches, products }: { branches: Branch[]; products: Product[] }) {
+export default function StockAdjustmentForm({ branches, products, canCreateProduct = false }: { branches: Branch[]; products: ProductOption[]; canCreateProduct?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
   const [productId, setProductId] = useState("");
+  // productName only drives ProductQuickEntry's own display/search text, never sent to the
+  // server — this form requires a real registered product (it drives a real StockMovement),
+  // so productId must resolve to a real Product before submit is allowed.
+  const [productName, setProductName] = useState("");
   const [quantity, setQuantity] = useState("");
   const [note, setNote] = useState("");
+  // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
+  // created here is immediately selectable without a page refetch.
+  const [productList, setProductList] = useState<ProductOption[]>(products);
 
   function reset() {
-    setBranchId(branches[0]?.id ?? ""); setProductId(""); setQuantity(""); setNote("");
+    setBranchId(branches[0]?.id ?? ""); setProductId(""); setProductName(""); setQuantity(""); setNote("");
   }
 
   async function save() {
     setError(null);
     const qty = parseNum(quantity);
-    if (!branchId || !productId || !qty) { setError("Branch, product, and a non-zero quantity are required."); return; }
+    if (!branchId || !productId || !qty) { setError("Branch, a selected/created product, and a non-zero quantity are required."); return; }
     setSaving(true);
     try {
       const res = await createStockAdjustment({ branchId, productId, quantity: qty, note });
@@ -64,10 +71,14 @@ export default function StockAdjustmentForm({ branches, products }: { branches: 
                   </select>
                 </div>
                 <div className="fg"><label className="field-label">Product</label>
-                  <select className="field" value={productId} onChange={(e) => setProductId(e.target.value)}>
-                    <option value="">Select product…</option>
-                    {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  </select>
+                  <ProductQuickEntry
+                    products={productList}
+                    value={{ productId: productId || null, productName }}
+                    onChange={(v) => { setProductId(v.productId ?? ""); setProductName(v.productName); }}
+                    onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+                    canCreateProduct={canCreateProduct}
+                    requireSelection
+                  />
                 </div>
               </div>
               <label className="field-label">Quantity (use &quot;-&quot; to remove)</label>

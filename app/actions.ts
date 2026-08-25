@@ -16,6 +16,7 @@ import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccess
 import { checkRateLimit } from "@/lib/rateLimit";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
 import { fmt, fmtDate, money, distributionNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber } from "@/lib/format";
+import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
 import { revalidatePath } from "next/cache";
@@ -103,11 +104,12 @@ export type ReportInput = {
   cashCdf: number;
   cashUsd: number;
   note: string;
-  // Free-text manual entry — productName is the source of truth (see DailyReportReceiptLine's
-  // schema comment). Never validated against the Products table, never creates a Product, a
-  // StockReceipt, or a StockMovement — this is a Daily Report record only, not an inventory
-  // operation.
-  receipts: { productName: string; quantity: number; supplier: string }[];
+  // Free-text manual entry — productName is always the source of truth (see
+  // DailyReportReceiptLine's schema comment); productId is an optional link to a registered
+  // Product, set only when the user searches/selects/quick-creates one via ProductQuickEntry —
+  // never required, never auto-created. Either way this never creates a StockReceipt or a
+  // StockMovement — this is a Daily Report record only, not an inventory operation.
+  receipts: { productId?: string; productName: string; quantity: number; supplier: string }[];
   expenses: { description: string; amount: number; currency: string }[];
 };
 
@@ -149,7 +151,7 @@ export async function createDailyReport(input: ReportInput) {
         status: "pending",
         createdById: user.id,
         expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
-        receiptLines: { create: input.receipts.filter((r) => r.productName.trim() && r.quantity > 0).map((r) => ({ productName: r.productName.trim(), quantity: r.quantity, supplier: r.supplier || "" })) },
+        receiptLines: { create: input.receipts.filter((r) => r.productName.trim() && r.quantity > 0).map((r) => ({ productId: r.productId || null, productName: r.productName.trim(), quantity: r.quantity, supplier: r.supplier || "" })) },
       },
       include: { branch: true },
     });
@@ -1017,7 +1019,7 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
       totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "", createdById: user.id,
       dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
       attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
-      lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.quantity * l.unitCost })) },
+      lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
     },
   });
   await audit(user.id, "create", "SupplierPurchase", `${supplier.name} · ${input.invoiceNumber || "no invoice #"}${purchaseAuditExtras(input, lines.length)}`);
@@ -1049,7 +1051,7 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
         supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "", totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "",
         dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
         attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
-        lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.quantity * l.unitCost })) },
+        lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
       },
       include: { supplier: true },
     });
@@ -1104,25 +1106,6 @@ function validatePaymentAmounts(amountUsd: number, amountCdf: number, usdSettles
   return null;
 }
 
-// A payment may never settle more than the supplier actually owes, in either currency — this is
-// a debt-sufficiency check (can't pay off more than exists), distinct from and unrelated to the
-// Available Cash negative-balance rule (which deliberately allows the COMPANY's cash to go
-// negative — see approveCompanyExpense/approveCurrencyConversion). Best-effort here (not
-// lock-protected — the balance can shift before approval); the authoritative re-check happens
-// inside approveSupplierPayment's advisory lock, using the same math.
-function checkNotOverpaying(balance: { balanceCdf: number; balanceUsd: number }, amountUsd: number, amountCdf: number, usdSettlesCdf: boolean, exchangeRate: number): string | null {
-  if (usdSettlesCdf) {
-    const cdfPortion = amountCdf + amountUsd * exchangeRate;
-    if (cdfPortion > balance.balanceCdf) {
-      return `This exceeds the outstanding balance — ${money(balance.balanceCdf, "CDF")} owed, ${money(cdfPortion, "CDF")} requested.`;
-    }
-  } else {
-    if (amountCdf > balance.balanceCdf) return `This exceeds the outstanding CDF balance — ${money(balance.balanceCdf, "CDF")} owed, ${money(amountCdf, "CDF")} requested.`;
-    if (amountUsd > balance.balanceUsd) return `This exceeds the outstanding USD balance — ${money(balance.balanceUsd, "USD")} owed, ${money(amountUsd, "USD")} requested.`;
-  }
-  return null;
-}
-
 export async function createSupplierPayment(input: SupplierPaymentInput) {
   const user = await requirePermission("suppliers", "create");
   const amountUsd = Number(input.amountUsd) || 0;
@@ -1138,9 +1121,10 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
   // allBranches/admin-tier user may file one.
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
   if (branchError) return branchError;
-  const balance = await getSupplierBalanceOnly(input.supplierId);
-  const overpayError = checkNotOverpaying(balance, amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0);
-  if (overpayError) return { ok: false, error: overpayError };
+  // A supplier payment is always allowed regardless of the current outstanding balance — paying
+  // more than what's owed (or paying while already in credit) is a valid overpayment, never
+  // blocked, clamped, or silently adjusted. See getSupplierBalanceOnly/foldOpeningBalance for the
+  // one canonical balance calculation this feeds into everywhere else in the app.
   const p = await prisma.supplierPayment.create({
     data: {
       supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate,
@@ -1183,9 +1167,7 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   }
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
   if (newBranchError) return newBranchError;
-  const balance = await getSupplierBalanceOnly(input.supplierId);
-  const overpayError = checkNotOverpaying(balance, amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0);
-  if (overpayError) return { ok: false, error: overpayError };
+  // Overpayment is always allowed here too — same rule as createSupplierPayment above.
   const p = await prisma.supplierPayment.update({
     where: { id: input.id },
     data: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null },
@@ -1226,10 +1208,10 @@ export async function approveSupplierPayment(id: string) {
   // Locked per-SUPPLIER (not the global Available Cash lock) — a supplier's outstanding balance
   // is its own concurrency domain, so approving payments to two different suppliers at the same
   // instant never blocks each other (see LOCK.SUPPLIER_BALANCE in lib/txRetry.ts). Available
-  // Cash itself is never checked/blocked here (see the Negative Balance business rule) — this
-  // section's real job is (a) the double-approval race and (b) the debt-sufficiency guard,
-  // re-run against a fresh read so two payments approved in the same instant can't jointly
-  // overpay the same supplier.
+  // Cash itself is never checked/blocked here (see the Negative Balance business rule); overpaying
+  // the supplier is never checked/blocked either — this section's real job is just the
+  // double-approval race. balanceBefore is still captured (pre-approval) purely for the audit
+  // log's before/after figures below, not to gate the approval.
   let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
   try {
     await withAdvisoryLock(LOCK.SUPPLIER_BALANCE, existing.supplierId, async (tx) => {
@@ -1238,8 +1220,6 @@ export async function approveSupplierPayment(id: string) {
       if (current.status === "approved") throw new RejectedError("This payment was already approved.");
 
       balanceBefore = await getSupplierBalanceOnly(current.supplierId, tx);
-      const overpayError = checkNotOverpaying(balanceBefore, current.amountUsd, current.amountCdf, current.usdSettlesCdf, current.exchangeRate ?? 0);
-      if (overpayError) throw new RejectedError(overpayError);
 
       const claim = await tx.supplierPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
@@ -1289,22 +1269,22 @@ export async function unapproveSupplierPayment(id: string) {
 // SupplierPayment/GoodsReceipt) specifically because it needs distinct Reject and Cancel
 // terminal states. Scoped to regular branches only, never warehouses — the business scenario is
 // "the supplier comes to the store", so getWarehouseStockMaps is never touched by this feature.
-// `value` is the agreed monetary value of goods taken for that product — entered directly by
-// the user, never computed as quantity × unit price (a settlement's value is whatever was
-// agreed with the supplier, not a catalogue price calculation). `quantity` is optional and
-// purely informational/record-keeping: it is never checked against branch stock, never deducts
-// inventory on approval, and never feeds the value calculation — this feature is a pure
-// financial record, not an inventory system. `productName` is free text, typed directly and
-// never validated against the Products table — productId is optional and unused by this
-// feature's own UI (no picker, no lookup, no "product not found" error).
-export type SupplierGoodsSettlementLineInput = { productId?: string; productName: string; quantity?: number; value: number };
+// `value` is the agreed PER-UNIT value of goods taken for that product — the line's financial
+// effect is Quantity × Value (see settlementLineData below), same convention as
+// SupplierPurchaseLine.unitCost/BranchGoodsDispatchLine.unitPrice. `quantity` is required and
+// calculation-relevant; it's still never checked against branch stock and never deducts
+// inventory on approval (this feature is a pure financial record, not an inventory system).
+// `productName` is free text, typed directly and never validated against the Products table —
+// productId is optional and unused by this feature's own UI (no picker, no lookup, no "product
+// not found" error).
+export type SupplierGoodsSettlementLineInput = { productId?: string; productName: string; quantity: number; value: number };
 export type SupplierGoodsSettlementInput = {
   supplierId: string; branchId: string; date: string; currency: string; notes: string;
   lines: SupplierGoodsSettlementLineInput[];
 };
 
 function settlementLineData(l: SupplierGoodsSettlementLineInput) {
-  return { productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity ?? null, lineTotal: l.value };
+  return { productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitValue: l.value, lineTotal: calculateLineTotal(l.quantity, l.value) };
 }
 
 // Pure shape/field validation only — no balance/inventory sufficiency checks here (those are
@@ -1317,10 +1297,10 @@ async function validateGoodsSettlementInput(input: SupplierGoodsSettlementInput)
   const lines = (input.lines ?? []).filter((l) => l.productName?.trim());
   if (lines.length === 0) return { error: "Add at least one product with a settlement value." };
   for (const l of lines) {
-    if (!Number.isFinite(l.value) || l.value <= 0) return { error: "Each product's settlement value must be greater than zero." };
-    if (l.quantity !== undefined && (!Number.isFinite(l.quantity) || l.quantity < 0)) return { error: "Quantity can't be negative." };
+    if (!Number.isFinite(l.quantity) || l.quantity <= 0) return { error: "Quantity must be greater than zero for every product." };
+    if (!Number.isFinite(l.value) || l.value <= 0) return { error: "Each product's unit value must be greater than zero." };
   }
-  const totalValue = lines.reduce((a, l) => a + l.value, 0);
+  const totalValue = lines.reduce((a, l) => a + calculateLineTotal(l.quantity, l.value), 0);
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { error: "Supplier not found." };
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
@@ -1511,7 +1491,7 @@ export async function getSupplierPurchasesPage(offset: number) {
     id: p.id, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date, invoiceNumber: p.invoiceNumber,
     totalAmount: p.totalAmount, currency: p.currency, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     dueDate: p.dueDate, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
-    lines: p.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost })),
+    lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
   }));
   return { items, hasMore };
@@ -1560,6 +1540,16 @@ export async function getPendingConfirmationsForBranchAction(branchId: string) {
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   if (!canAccessBranch(access, branchId)) return [];
   return getPendingConfirmationsForBranch(branchId);
+}
+
+// Feeds ProductQuickEntry inside the Daily Report wizard, which — unlike the other three
+// ProductQuickEntry locations — mounts once in the root app layout rather than a per-page
+// server component, so it has no page-loaded `products` prop to start from. Fetched lazily only
+// when the wizard is actually opened (mirrors the pendingDistributions fetch above), not on
+// every navigation.
+export async function getProductOptionsForDailyReport() {
+  await requirePermission("daily-reports", "view");
+  return prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } });
 }
 
 // ============================================================================
@@ -3113,7 +3103,7 @@ export type BranchGoodsDispatchInput = {
 };
 
 function branchDispatchLineData(l: BranchGoodsDispatchLineInput) {
-  return { productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.quantity * l.unitPrice };
+  return { productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: calculateLineTotal(l.quantity, l.unitPrice) };
 }
 
 function describeBranchDispatchLines(lines: unknown[]): string {
@@ -3131,7 +3121,7 @@ async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
     if (!Number.isFinite(l.unitPrice) || l.unitPrice <= 0) return { error: "Unit price must be greater than zero for every product." };
   }
   // Goods Dispatched Total = SUM(quantity × unitPrice) — the sole authoritative calculation.
-  const totalValue = lines.reduce((a, l) => a + l.quantity * l.unitPrice, 0);
+  const totalValue = lines.reduce((a, l) => a + calculateLineTotal(l.quantity, l.unitPrice), 0);
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { error: "Branch not found." };
   if (branch.type !== "branch") return { error: "Goods can only be dispatched to a regular branch, not a warehouse." };

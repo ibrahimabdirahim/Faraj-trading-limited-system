@@ -33,7 +33,7 @@ export default function BranchDispatchDetailModal({ row, onClose }: { row: Branc
                     <td className="t-name">{l.productName}</td>
                     <td className="num">{fmtQty(l.quantity)}</td>
                     <td className="num">{fmt(l.unitPrice)}</td>
-                    <td className="num">{fmt(l.quantity * l.unitPrice)}</td>
+                    <td className="num">{fmt(l.lineTotal)}</td>
                   </tr>
                 ))}
               </tbody>

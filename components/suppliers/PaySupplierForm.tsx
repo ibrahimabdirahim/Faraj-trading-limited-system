@@ -46,6 +46,12 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
   const usdVal = parseNum(amountUsd), cdfVal = parseNum(amountCdf), rateVal = parseNum(exchangeRate);
   const convertedCdf = usdSettlesCdf && usdVal > 0 && rateVal > 0 ? usdVal * rateVal : 0;
   const totalSettlingCdf = cdfVal + convertedCdf;
+  // A payment always settles against the outstanding balance (foldOpeningBalance's
+  // opening + purchased − paid − settled) — never blocked or clamped for exceeding it, so this
+  // can and should go negative (a genuine overpayment/credit position). When the USD portion is
+  // converted toward CDF instead (usdSettlesCdf), the USD side of the balance is untouched.
+  const afterCdf = selectedSupplier ? selectedSupplier.balanceCdf - totalSettlingCdf : null;
+  const afterUsd = selectedSupplier ? selectedSupplier.balanceUsd - (usdSettlesCdf ? 0 : usdVal) : null;
 
   function reset() {
     setSupplierId(suppliers[0]?.id ?? ""); setDate(today()); setAmountUsd(""); setAmountCdf("");
@@ -143,6 +149,16 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
                     Settling <b>{fmt(totalSettlingCdf)} CDF</b> of the outstanding balance
                     {cdfVal > 0 && convertedCdf > 0 ? ` (${fmt(cdfVal)} CDF + ${fmt(convertedCdf)} CDF converted from $${fmt(usdVal, 2)})` : ""}.
                   </div>
+                </div>
+              )}
+
+              {/* A payment greater than the outstanding balance is always allowed (see
+                  createSupplierPayment in app/actions.ts) — the projected balance below can and
+                  should go negative to show that clearly, never clamped/absolute-valued. */}
+              {selectedSupplier && (totalSettlingCdf > 0 || (usdVal > 0 && !usdSettlesCdf)) && (
+                <div className="review-block" style={{ margin: "0 0 16px" }}>
+                  {totalSettlingCdf > 0 && <div className="review-line"><span className="rl">Balance After Payment (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>}
+                  {usdVal > 0 && !usdSettlesCdf && <div className="review-line"><span className="rl">Balance After Payment (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>}
                 </div>
               )}
 

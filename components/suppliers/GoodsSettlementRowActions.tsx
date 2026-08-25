@@ -7,6 +7,7 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { submitSupplierGoodsSettlement, approveSupplierGoodsSettlement, rejectSupplierGoodsSettlement, cancelSupplierGoodsSettlement, deleteSupplierGoodsSettlement } from "@/app/actions";
 import { goodsSettlementNumber } from "@/lib/format";
 import RecordGoodsSettlementForm from "./RecordGoodsSettlementForm";
+import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
@@ -15,7 +16,7 @@ type Branch = { id: string; name: string };
 export type GoodsSettlementRow = {
   id: string; seq: number; supplierId: string; supplierName: string; branchId: string; date: string;
   currency: string; totalValue: number; notes: string; status: string;
-  lines: { productName: string; quantity: number | null; value: number }[];
+  lines: { productId: string | null; productName: string; quantity: number; value: number; lineTotal: number }[];
 };
 
 // Same local ReasonModal shape as ExpenseRowActions — reason always optional, same reject/cancel
@@ -66,10 +67,11 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function GoodsSettlementRowActions({
-  row, suppliers, branches, canEdit, canApprove, canDelete,
+  row, suppliers, branches, canEdit, canApprove, canDelete, products, canCreateProduct,
 }: {
   row: GoodsSettlementRow; suppliers: Supplier[]; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean;
+  products: ProductOption[]; canCreateProduct: boolean;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -111,7 +113,7 @@ export default function GoodsSettlementRowActions({
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordGoodsSettlementForm
-          suppliers={suppliers} branches={branches}
+          suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct}
           settlement={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, lines: row.lines }}
         />
       )}

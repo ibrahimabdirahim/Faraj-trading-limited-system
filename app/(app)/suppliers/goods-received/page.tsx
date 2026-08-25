@@ -11,12 +11,13 @@ export const dynamic = "force-dynamic";
 export default async function GoodsReceivedPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Goods Received" />;
-  const [canCreate, canEdit, canDelete, canApprove, canExport] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canApprove, canExport, canCreateProduct] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "approve"),
     hasPermission(user.id, "suppliers", "export"),
+    hasPermission(user.id, "products", "create"),
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -33,7 +34,7 @@ export default async function GoodsReceivedPage() {
     // Warehouse here, then distributed onward via Product Distribution. Warehouses stay
     // unrestricted (shared central resource); regular branches are scoped to this user's own.
     prisma.branch.findMany({ where: { active: true, OR: [{ type: "warehouse" }, branchIdWhere(access)] }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
   ]);
   const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");
 
@@ -48,12 +49,12 @@ export default async function GoodsReceivedPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Goods Received</div><div className="page-sub">Stock delivered from suppliers into branches and the Main Warehouse</div></div>
-        <div className="head-actions">{canCreate && <RecordGoodsReceivedForm suppliers={activeSuppliers} branches={branches} products={products} />}</div>
+        <div className="head-actions">{canCreate && <RecordGoodsReceivedForm suppliers={activeSuppliers} branches={branches} products={products} canCreateProduct={canCreateProduct} />}</div>
       </div>
       <SupplierTabs />
       {/* Unfiltered (allSuppliers) — a receipt already tied to a since-deactivated supplier
           still needs it in its own edit dropdown. */}
-      <GoodsReceivedTable rows={rows} suppliers={allSuppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
+      <GoodsReceivedTable rows={rows} suppliers={allSuppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} canCreateProduct={canCreateProduct} />
     </>
   );
 }

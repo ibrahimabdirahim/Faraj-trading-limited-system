@@ -5,20 +5,25 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createSupplierGoodsSettlement, updateSupplierGoodsSettlement, getSupplierBalanceForSettlement } from "@/app/actions";
 import { fmt } from "@/lib/format";
+import { calculateLineTotal } from "@/lib/calc";
 import SupplierSelect from "./SupplierSelect";
+import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
 type Branch = { id: string; name: string };
-// The financial value is the whole point of this line, entered directly — never quantity ×
-// unit price. Quantity is optional and purely informational/record-keeping: it's never checked
-// against stock and never deducts inventory on approval (see app/actions.ts's settlementLineData).
-// productName is free text, typed directly — never validated against the Products table, never
-// creates a Product record (same standard as every other product-entry field in the app).
-type SettlementLine = { productName: string; quantity: string; value: string };
+// Each line's financial value is Quantity × Unit Value — computed live here for display, but the
+// server (app/actions.ts's settlementLineData) independently recalculates and stores the
+// authoritative lineTotal; this component's total is never trusted as-is. Quantity and value are
+// both required (same convention as Supplier Purchases' unitCost / Branch Dispatch's unitPrice).
+// productName is always the source of truth, typed or picked — never required to match the
+// Products table. productId is an optional link to a registered product, set only via
+// ProductQuickEntry (search/select/quick-create); it never causes an inventory record to be
+// created beyond that link.
+type SettlementLine = { productId: string | null; productName: string; quantity: string; value: string };
 type Settlement = {
   id: string; supplierId: string; branchId: string; date: string; currency: string; notes: string;
-  lines: { productName: string; quantity: number | null; value: number }[];
+  lines: { productId: string | null; productName: string; quantity: number; value: number }[];
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -33,16 +38,17 @@ const formatTyped = (raw: string): string => {
   const digits = raw.replace(/[^0-9]/g, "");
   return digits ? Number(digits).toLocaleString("en-US") : "";
 };
-const EMPTY_LINE: SettlementLine = { productName: "", quantity: "", value: "" };
+const EMPTY_LINE: SettlementLine = { productId: null, productName: "", quantity: "", value: "" };
 
 // A supplier takes physical goods instead of a cash payment — the agreed value of those goods
-// reduces their outstanding balance directly (see app/actions.ts's approveSupplierGoodsSettlement).
-// The form's whole point is to make that financial effect obvious before saving: pick a
-// supplier, see their live outstanding balance immediately (from the same canonical balance
-// function every other Supplier screen uses — never a second formula), enter each product's
-// agreed value directly, and see the resulting balance after settlement update live.
-export default function RecordGoodsSettlementForm({ suppliers, branches, settlement }: {
-  suppliers: Supplier[]; branches: Branch[]; settlement?: Settlement;
+// (Quantity × Unit Value per product) reduces their outstanding balance directly (see
+// app/actions.ts's approveSupplierGoodsSettlement). The form's whole point is to make that
+// financial effect obvious before saving: pick a supplier, see their live outstanding balance
+// immediately (from the same canonical balance function every other Supplier screen uses —
+// never a second formula), enter each product's quantity and unit value, and see the resulting
+// line/grand totals and balance after settlement update live.
+export default function RecordGoodsSettlementForm({ suppliers, branches, settlement, products = [], canCreateProduct = false }: {
+  suppliers: Supplier[]; branches: Branch[]; settlement?: Settlement; products?: ProductOption[]; canCreateProduct?: boolean;
 }) {
   const router = useRouter();
   const editing = !!settlement;
@@ -55,8 +61,11 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
   const [currency, setCurrency] = useState(settlement?.currency ?? "CDF");
   const [notes, setNotes] = useState(settlement?.notes ?? "");
   const [lines, setLines] = useState<SettlementLine[]>(
-    settlement?.lines.length ? settlement.lines.map((l) => ({ productName: l.productName, quantity: l.quantity !== null ? String(l.quantity) : "", value: formatTyped(String(l.value)) })) : [{ ...EMPTY_LINE }]
+    settlement?.lines.length ? settlement.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), value: formatTyped(String(l.value)) })) : [{ ...EMPTY_LINE }]
   );
+  // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
+  // created in one line row is immediately selectable in every other row without a page refetch.
+  const [productList, setProductList] = useState<ProductOption[]>(products);
   // Keyed by the supplierId it was fetched for, so a stale response can never be shown once the
   // user has already switched to a different supplier (the derived `balance`/`balanceLoading`
   // below discard it instead of a dedicated loading flag — same idiom as NewExpenseForm's
@@ -75,8 +84,10 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
   const balance = balanceData?.supplierId === supplierId ? balanceData : null;
   const balanceLoading = open && !!supplierId && !balance;
 
-  const validLines = lines.filter((l) => l.productName.trim() && parseNum(l.value) > 0);
-  const totalValue = validLines.reduce((a, l) => a + parseNum(l.value), 0);
+  const validLines = lines.filter((l) => l.productName.trim() && parseQty(l.quantity) > 0 && parseNum(l.value) > 0);
+  // Total Goods Taken = SUM(quantity × unit value) — live preview only; the server independently
+  // recomputes and stores the authoritative total, never trusting this value.
+  const totalValue = validLines.reduce((a, l) => a + calculateLineTotal(parseQty(l.quantity), parseNum(l.value)), 0);
   const currentBalanceInCurrency = balance ? (currency === "USD" ? balance.balanceUsd : balance.balanceCdf) : null;
   const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency - totalValue : null;
   const exceedsBalance = currentBalanceInCurrency !== null && totalValue > currentBalanceInCurrency;
@@ -86,16 +97,18 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
     setError(null);
   }
 
-  // A row counts as "started" the moment either field has content — a fully blank trailing row
+  // A row counts as "started" the moment any field has content — a fully blank trailing row
   // (the ever-present "type here to add another") is never an error. No product lookup here at
   // all — productName is free text, never checked against the Products table.
   function validateLines(): string | null {
     for (const l of lines) {
       const hasName = l.productName.trim().length > 0;
+      const hasQtyText = l.quantity.trim().length > 0;
       const hasValueText = l.value.trim().length > 0;
-      if (!hasName && !hasValueText) continue;
+      if (!hasName && !hasQtyText && !hasValueText) continue;
       if (!hasName) return "Enter a product or description for every row.";
-      if (!hasValueText || parseNum(l.value) <= 0) return "Value must be greater than zero for every product row.";
+      if (!hasQtyText || parseQty(l.quantity) <= 0) return "Quantity must be greater than zero for every product.";
+      if (!hasValueText || parseNum(l.value) <= 0) return "Unit value must be greater than zero for every product.";
     }
     return null;
   }
@@ -110,7 +123,7 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
     try {
       const input = {
         supplierId, branchId, date, currency, notes,
-        lines: validLines.map((l) => ({ productName: l.productName.trim(), quantity: l.quantity.trim() ? parseQty(l.quantity) : undefined, value: parseNum(l.value) })),
+        lines: validLines.map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseQty(l.quantity), value: parseNum(l.value) })),
       };
       const res = editing ? await updateSupplierGoodsSettlement({ id: settlement.id, ...input }) : await createSupplierGoodsSettlement(input);
       if (res.ok) {
@@ -178,23 +191,31 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
               <label className="field-label" style={{ marginTop: 10 }}>Goods Taken</label>
               <div style={{ marginTop: 4 }}>
                 <div className="gs-line-row gs-line-head">
-                  <div>PRODUCT / DESCRIPTION</div><div>QTY (optional)</div><div>VALUE ({currency})</div><div />
+                  <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>UNIT VALUE ({currency})</div><div>TOTAL</div><div />
                 </div>
                 <div className="gs-line-rows-scroll">
-                  {lines.map((l, i) => (
+                  {lines.map((l, i) => {
+                    const rowTotal = calculateLineTotal(parseQty(l.quantity), parseNum(l.value));
+                    return (
                     <div key={i} className="gs-line-row">
-                      <input
-                        className="field" placeholder="e.g. Bunga, Cement, Diesel…" value={l.productName}
-                        onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, productName: e.target.value } : x)); setError(null); }}
+                      <ProductQuickEntry
+                        products={productList}
+                        value={{ productId: l.productId, productName: l.productName }}
+                        onChange={(v) => { setLines(lines.map((x, j) => j === i ? { ...x, productId: v.productId, productName: v.productName } : x)); setError(null); }}
+                        onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+                        canCreateProduct={canCreateProduct}
+                        placeholder="e.g. Bunga, Cement, Diesel…"
                       />
-                      <input className="field num" placeholder="Qty" title="Optional — record-keeping only, never used to calculate value or affect inventory" value={l.quantity} onChange={(e) => setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
+                      <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} />
                       <div className="cur-input">
                         <span className="pre">{currency === "USD" ? "$" : "FC"}</span>
                         <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.value} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, value: formatTyped(e.target.value) } : x)); setError(null); }} placeholder="0" />
                       </div>
+                      <div className="num gs-line-total" title="Quantity × Unit Value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
                       <button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add Product</button>
               </div>

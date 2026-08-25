@@ -13,12 +13,13 @@ export const dynamic = "force-dynamic";
 export default async function ProductDistributionPage() {
   const { user, allowed } = await checkPageAccess("product-distribution", "view");
   if (!allowed) return <AccessDenied module="Product Distribution" />;
-  const [canCreate, canEdit, canApprove, canDelete, canExport] = await Promise.all([
+  const [canCreate, canEdit, canApprove, canDelete, canExport, canCreateProduct] = await Promise.all([
     hasPermission(user.id, "product-distribution", "create"),
     hasPermission(user.id, "product-distribution", "edit"),
     hasPermission(user.id, "product-distribution", "approve"),
     hasPermission(user.id, "product-distribution", "delete"),
     hasPermission(user.id, "product-distribution", "export"),
+    hasPermission(user.id, "products", "create"),
   ]);
 
   // A distribution touches two branches (source warehouse + destination) — the destination
@@ -31,7 +32,7 @@ export default async function ProductDistributionPage() {
     getDistributions(access.allBranches ? {} : { branchIds: access.branchIds }),
     getWarehouseBranches(),
     prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
   ]);
 
   const stockRowsByWarehouse = await getWarehouseStockRowsForWarehouses(warehouses.map((w) => w.id));
@@ -42,12 +43,12 @@ export default async function ProductDistributionPage() {
       <PageHeader
         title="Product Distribution"
         subtitle="Distribute Main Warehouse stock out to branches"
-        actions={canCreate && <NewDistributionForm warehouses={warehouses} branches={branches} products={products} stockByWarehouse={stockByWarehouse} />}
+        actions={canCreate && <NewDistributionForm warehouses={warehouses} branches={branches} products={products} stockByWarehouse={stockByWarehouse} canCreateProduct={canCreateProduct} />}
       />
       {warehouses.length === 0 && (
         <div className="notice" style={{ marginBottom: 16 }}><Icon name="alert" className="ico" size={18} /><div>No warehouse branch configured — create one with Type: Warehouse in Settings → Branches first.</div></div>
       )}
-      <DistributionsTable rows={rows} warehouses={warehouses} branches={branches} products={products} stockByWarehouse={stockByWarehouse} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} />
+      <DistributionsTable rows={rows} warehouses={warehouses} branches={branches} products={products} stockByWarehouse={stockByWarehouse} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} canCreateProduct={canCreateProduct} />
     </>
   );
 }

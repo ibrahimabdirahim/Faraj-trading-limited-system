@@ -3,15 +3,18 @@ import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createDailyReport, getPendingConfirmationsForBranchAction, confirmDistributionReceipt } from "@/app/actions";
+import { createDailyReport, getPendingConfirmationsForBranchAction, getProductOptionsForDailyReport, confirmDistributionReceipt } from "@/app/actions";
 import { fmt, distributionNumber } from "@/lib/format";
 import type { PendingConfirmation } from "@/lib/distribution";
+import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string; manager: string };
-// Free-text manual entry — productName is typed directly, never looked up against the Products
-// table (see DailyReportReceiptLine's schema comment). No productId anywhere in this form.
-type Receipt = { productName: string; quantity: string; supplier: string };
+// productName is always the source of truth, typed or picked — never required to match the
+// Products table (see DailyReportReceiptLine's schema comment). productId is an optional link
+// to a registered product, set only via ProductQuickEntry (search/select/quick-create); it never
+// causes a StockReceipt or a StockMovement — this is a Daily Report record only.
+type Receipt = { productId: string | null; productName: string; quantity: string; supplier: string };
 type Expense = { description: string; amount: string; currency: string };
 
 const STEP_LABELS = ["Setup", "Stock In", "Cash", "Expenses", "Review"];
@@ -87,7 +90,7 @@ function PendingDistributionCard({ dist, branchId, onConfirmed }: { dist: Pendin
   );
 }
 
-export default function ReportWizard({ branches }: { branches: Branch[] }) {
+export default function ReportWizard({ branches, canCreateProduct = false }: { branches: Branch[]; canCreateProduct?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(0);
@@ -107,14 +110,18 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
   // Free-text rows only — no product picker, no lookup, no product creation; see Receipt's own
   // comment above and DailyReportReceiptLine's schema comment.
   const [hasStock, setHasStock] = useState(false);
-  const [receipts, setReceipts] = useState<Receipt[]>([{ productName: "", quantity: "", supplier: "" }]);
+  const [receipts, setReceipts] = useState<Receipt[]>([{ productId: null, productName: "", quantity: "", supplier: "" }]);
   const [stockError, setStockError] = useState<string | null>(null);
+  // Fetched lazily only while the wizard is open (see getProductOptionsForDailyReport) — this
+  // component mounts once in the root layout, so it has no page-loaded products prop to start
+  // from like the other three ProductQuickEntry locations do.
+  const [productList, setProductList] = useState<ProductOption[]>([]);
 
   const reset = useCallback(() => {
     setStep(0); setBranchId(branches[0]?.id ?? ""); setDate(today());
     setNote(""); setCashCdf(""); setCashUsd(""); setExpenses([{ description: "", amount: "", currency: "CDF" }]);
     setPendingDistributions([]);
-    setHasStock(false); setReceipts([{ productName: "", quantity: "", supplier: "" }]);
+    setHasStock(false); setReceipts([{ productId: null, productName: "", quantity: "", supplier: "" }]);
     setStockError(null);
   }, [branches]);
 
@@ -132,9 +139,27 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
   useEffect(() => {
     if (!open || !branchId) return;
     let cancelled = false;
-    getPendingConfirmationsForBranchAction(branchId).then((rows) => { if (!cancelled) setPendingDistributions(rows); }).catch(() => { if (!cancelled) setPendingDistributions([]); });
+    getPendingConfirmationsForBranchAction(branchId).then((rows) => { if (!cancelled) setPendingDistributions(rows); }).catch((err) => {
+      if (cancelled || isNextRedirectError(err)) return;
+      // A stale browser tab (open from before the server last restarted/redeployed) can never
+      // resolve this call no matter how many times it retries — same remedy as every other
+      // Server Action call site in this app: reload once to fetch the current build.
+      if (isStaleActionError(err)) { reloadForStaleAction(); return; }
+      setPendingDistributions([]);
+    });
     return () => { cancelled = true; };
   }, [open, branchId]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    getProductOptionsForDailyReport().then((rows) => { if (!cancelled) setProductList(rows); }).catch((err) => {
+      if (cancelled || isNextRedirectError(err)) return;
+      if (isStaleActionError(err)) { reloadForStaleAction(); return; }
+      setProductList([]);
+    });
+    return () => { cancelled = true; };
+  }, [open]);
 
   if (!open) return null;
 
@@ -171,7 +196,7 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
         branchId, date, cashCdf: parseNum(cashCdf), cashUsd: parseNum(cashUsd), note,
         // Distribution-confirmed stock (see the panel above) is its own independent action —
         // this is only for stock that reached the branch some other way.
-        receipts: hasStock ? validReceiptRows.map((r) => ({ productName: r.productName.trim(), quantity: parseQty(r.quantity), supplier: r.supplier })) : [],
+        receipts: hasStock ? validReceiptRows.map((r) => ({ productId: r.productId || undefined, productName: r.productName.trim(), quantity: parseQty(r.quantity), supplier: r.supplier })) : [],
         expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: parseNum(e.amount), currency: e.currency })),
       });
       if (res.ok) {
@@ -261,9 +286,13 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
                   <div className="rcpt-rows-scroll">
                     {receipts.map((r, i) => (
                       <div className="rcpt-row" key={i}>
-                        <input
-                          className="field" placeholder="e.g. Bunga, Cement, Diesel…" value={r.productName}
-                          onChange={(e) => { setReceipts((p) => p.map((x, j) => j === i ? { ...x, productName: e.target.value } : x)); setStockError(null); }}
+                        <ProductQuickEntry
+                          products={productList}
+                          value={{ productId: r.productId, productName: r.productName }}
+                          onChange={(v) => { setReceipts((p) => p.map((x, j) => j === i ? { ...x, productId: v.productId, productName: v.productName } : x)); setStockError(null); }}
+                          onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+                          canCreateProduct={canCreateProduct}
+                          placeholder="e.g. Bunga, Cement, Diesel…"
                         />
                         <input
                           className="field num" placeholder="0" inputMode="numeric" value={r.quantity}
@@ -277,7 +306,7 @@ export default function ReportWizard({ branches }: { branches: Branch[] }) {
                       </div>
                     ))}
                   </div>
-                  <button className="add-line" onClick={() => setReceipts((p) => [...p, { productName: "", quantity: "", supplier: "" }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
+                  <button className="add-line" onClick={() => setReceipts((p) => [...p, { productId: null, productName: "", quantity: "", supplier: "" }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
                   {stockError && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 8 }}>{stockError}</p>}
                 </div>
               )}

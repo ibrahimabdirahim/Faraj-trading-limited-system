@@ -15,6 +15,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteSupplierPurchase, getSupplierPurchasesPage } from "@/app/actions";
 import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
 import RecordPurchaseForm from "./RecordPurchaseForm";
+import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "" };
 
@@ -25,7 +26,7 @@ export type PurchaseRow = {
   id: string; supplierId: string; supplierName: string; date: Date; invoiceNumber: string;
   totalAmount: number; currency: string; notes: string; createdByName: string;
   dueDate: Date | null; attachment: string | null; goodsReceiptId: string | null;
-  lines: { productName: string; quantity: number; unitCost: number }[];
+  lines: { productId: string | null; productName: string; quantity: number; unitCost: number }[];
   supplierHasBalance: boolean;
 };
 
@@ -37,8 +38,9 @@ function isOverdue(row: PurchaseRow): boolean {
   return !!row.dueDate && row.dueDate.getTime() < Date.now() && row.supplierHasBalance;
 }
 
-function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete }: {
+function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, products, canCreateProduct }: {
   row: PurchaseRow; suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean;
+  products: ProductOption[]; canCreateProduct: boolean;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -47,7 +49,7 @@ function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete }: {
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {canEdit && (
         <RecordPurchaseForm
-          suppliers={suppliers} goodsReceipts={goodsReceipts}
+          suppliers={suppliers} goodsReceipts={goodsReceipts} products={products} canCreateProduct={canCreateProduct}
           purchase={{
             id: row.id, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), invoiceNumber: row.invoiceNumber,
             totalAmount: row.totalAmount, currency: row.currency, notes: row.notes,
@@ -70,8 +72,9 @@ function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete }: {
   );
 }
 
-export default function PurchasesTable({ rows: initialRows, suppliers, goodsReceipts, canEdit, canDelete, canExport }: {
+export default function PurchasesTable({ rows: initialRows, suppliers, goodsReceipts, canEdit, canDelete, canExport, products, canCreateProduct }: {
   rows: PurchaseRow[]; suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+  products: ProductOption[]; canCreateProduct: boolean;
 }) {
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<PurchaseRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getSupplierPurchasesPage,
@@ -148,7 +151,7 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
                   <td className="num">{fmt(r.totalAmount)}</td>
                   <td className="t-sub">{r.currency}</td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} suppliers={suppliers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} /></td>
+                  <td><RowActions row={r} suppliers={suppliers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
                 </tr>
               ))}
             </tbody>

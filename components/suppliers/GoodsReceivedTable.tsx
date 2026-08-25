@@ -18,11 +18,11 @@ import { useRowSelection } from "@/lib/useRowSelection";
 import { deleteGoodsReceipt, approveGoodsReceipt, unapproveGoodsReceipt, getGoodsReceiptsPage } from "@/app/actions";
 import { fmt, fmtDate } from "@/lib/format";
 import RecordGoodsReceivedForm from "./RecordGoodsReceivedForm";
+import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
 type Branch = { id: string; name: string };
-type Product = { id: string; name: string; unit: string };
 
 export type GoodsReceiptRow = {
   id: string; date: Date; supplierId: string; supplierName: string; branchId: string; branchName: string;
@@ -36,9 +36,9 @@ const PAGE_SIZE = 300;
 const SORTERS = { date: (r: GoodsReceiptRow) => r.date.getTime() };
 const getId = (r: GoodsReceiptRow) => r.id;
 
-function RowActions({ row, suppliers, branches, products, canApprove, canEdit, canDelete }: {
-  row: GoodsReceiptRow; suppliers: Supplier[]; branches: Branch[]; products: Product[];
-  canApprove: boolean; canEdit: boolean; canDelete: boolean;
+function RowActions({ row, suppliers, branches, products, canApprove, canEdit, canDelete, canCreateProduct }: {
+  row: GoodsReceiptRow; suppliers: Supplier[]; branches: Branch[]; products: ProductOption[];
+  canApprove: boolean; canEdit: boolean; canDelete: boolean; canCreateProduct: boolean;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -78,8 +78,8 @@ function RowActions({ row, suppliers, branches, products, canApprove, canEdit, c
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {!row.locked && canEdit && (
         <RecordGoodsReceivedForm
-          suppliers={suppliers} branches={branches} products={products}
-          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date.toISOString().slice(0, 10), note: row.note, attachment: row.attachment, lines: row.lines.map((l) => ({ productId: l.productId, quantity: l.quantity })) }}
+          suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct}
+          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date.toISOString().slice(0, 10), note: row.note, attachment: row.attachment, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity })) }}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}
@@ -99,9 +99,9 @@ function RowActions({ row, suppliers, branches, products, canApprove, canEdit, c
   );
 }
 
-export default function GoodsReceivedTable({ rows: initialRows, suppliers, branches, products, canApprove, canEdit, canDelete, canExport }: {
-  rows: GoodsReceiptRow[]; suppliers: Supplier[]; branches: Branch[]; products: Product[];
-  canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+export default function GoodsReceivedTable({ rows: initialRows, suppliers, branches, products, canApprove, canEdit, canDelete, canExport, canCreateProduct }: {
+  rows: GoodsReceiptRow[]; suppliers: Supplier[]; branches: Branch[]; products: ProductOption[];
+  canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean; canCreateProduct: boolean;
 }) {
   const router = useRouter();
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<GoodsReceiptRow>({
@@ -172,7 +172,7 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
                   <td className="t-sub">{r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} suppliers={suppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
+                  <td><RowActions row={r} suppliers={suppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateProduct={canCreateProduct} /></td>
                 </tr>
               ))}
             </tbody>

@@ -468,16 +468,17 @@ model SupplierGoodsSettlement {
   @@index([date])
 }
 
-// Per-product breakdown of a settlement — purely descriptive: the settlement's own totalValue
-// (sum of these lines' lineTotal) is what reduces the supplier's balance, entered directly by
-// the user and NEVER computed from quantity. `quantity` is optional, record-keeping only — it
-// is never read by any calculation, never checked against branch stock, and never deducts
-// inventory on approval (this feature is a pure financial record). `productName` is free text,
-// typed directly and never validated against the Products table (same convention as
-// DailyReportReceiptLine) — productId is optional and unused by this feature's own UI, kept
-// nullable only so a real registered Product could be associated here without ever being
-// required. onDelete: SetNull (not Cascade) — deleting a Product must never delete a
-// settlement's financial history, only unlink it; productName is always there regardless.
+// Per-product breakdown of a settlement — the financial value (lineTotal) is computed
+// server-side as Quantity × Unit Value (see app/actions.ts's settlementLineData), same
+// convention as SupplierPurchaseLine.unitCost/BranchGoodsDispatchLine.unitPrice. `quantity` and
+// `unitValue` are both required and calculation-relevant — never re-derive lineTotal from them
+// client-side and trust it as-is; the server independently recalculates and stores the
+// authoritative total. `productName` is free text, typed directly and never validated against
+// the Products table (same convention as DailyReportReceiptLine) — productId is optional and
+// unused by this feature's own UI, kept nullable only so a real registered Product could be
+// associated here without ever being required. onDelete: SetNull (not Cascade) — deleting a
+// Product must never delete a settlement's financial history, only unlink it; productName is
+// always there regardless.
 model SupplierGoodsSettlementLine {
   id           String                  @id @default(cuid())
   settlementId String
@@ -485,7 +486,8 @@ model SupplierGoodsSettlementLine {
   productId    String?
   product      Product?                @relation(fields: [productId], references: [id], onDelete: SetNull)
   productName  String
-  quantity     Float?
+  quantity     Float
+  unitValue    Float                   @default(0)
   lineTotal    Float
 
   @@index([settlementId])

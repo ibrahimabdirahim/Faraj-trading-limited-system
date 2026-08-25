@@ -9,6 +9,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { fmtDate, fmt, goodsSettlementNumber } from "@/lib/format";
 import GoodsSettlementRowActions, { type GoodsSettlementRow } from "./GoodsSettlementRowActions";
+import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 
 type Supplier = { id: string; name: string };
 type Branch = { id: string; name: string };
@@ -20,10 +21,11 @@ const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
 const SORTERS = { date: (r: GoodsSettlementRow) => new Date(r.date).getTime(), value: (r: GoodsSettlementRow) => r.totalValue };
 
 export default function GoodsSettlementsTable({
-  rows, suppliers, branches, branchNames, canEdit, canApprove, canDelete, canExport,
+  rows, suppliers, branches, branchNames, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
 }: {
   rows: GoodsSettlementRow[]; suppliers: Supplier[]; branches: Branch[]; branchNames: Record<string, string>;
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
+  products: ProductOption[]; canCreateProduct: boolean;
 }) {
   const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
@@ -85,7 +87,7 @@ export default function GoodsSettlementsTable({
                   <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
                   <td className="t-sub">{r.lines.length}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                  <td><GoodsSettlementRowActions row={r} suppliers={suppliers} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} /></td>
+                  <td><GoodsSettlementRowActions row={r} suppliers={suppliers} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
                 </tr>
               ))}
             </tbody>

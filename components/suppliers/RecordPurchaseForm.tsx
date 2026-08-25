@@ -6,26 +6,30 @@ import { toast } from "@/lib/toast";
 import { createSupplierPurchase, updateSupplierPurchase } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
 import { fmt } from "@/lib/format";
+import { calculateLineTotal } from "@/lib/calc";
 import SupplierSelect from "./SupplierSelect";
+import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
 type GoodsReceiptOption = { id: string; supplierId: string; date: string; branchName: string };
-// productName is free text, typed directly — never validated against the Products table, never
-// creates a Product record (same standard as every other product-entry field in the app).
-type PurchaseLine = { productName: string; quantity: string; unitCost: string };
+// productName is always the source of truth, typed or picked — never required to match the
+// Products table. productId is an optional link to a registered product, set only via
+// ProductQuickEntry (search/select/quick-create); selecting or creating one never creates a
+// Product record beyond that link (same standard as every other product-entry field in the app).
+type PurchaseLine = { productId: string | null; productName: string; quantity: string; unitCost: string };
 type Purchase = {
   id: string; supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
   dueDate: string | null; attachment: string | null; goodsReceiptId: string | null;
-  lines: { productName: string; quantity: number; unitCost: number }[];
+  lines: { productId: string | null; productName: string; quantity: number; unitCost: number }[];
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const EMPTY_LINE: PurchaseLine = { productName: "", quantity: "", unitCost: "" };
+const EMPTY_LINE: PurchaseLine = { productId: null, productName: "", quantity: "", unitCost: "" };
 
-export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase }: {
-  suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; purchase?: Purchase;
+export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase, products = [], canCreateProduct = false }: {
+  suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; purchase?: Purchase; products?: ProductOption[]; canCreateProduct?: boolean;
 }) {
   const router = useRouter();
   const editing = !!purchase;
@@ -42,15 +46,18 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase 
   const [attachment, setAttachment] = useState(purchase?.attachment ?? "");
   const [goodsReceiptId, setGoodsReceiptId] = useState(purchase?.goodsReceiptId ?? "");
   const [lines, setLines] = useState<PurchaseLine[]>(
-    purchase?.lines.length ? purchase.lines.map((l) => ({ productName: l.productName, quantity: String(l.quantity), unitCost: String(l.unitCost) })) : []
+    purchase?.lines.length ? purchase.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitCost: String(l.unitCost) })) : []
   );
+  // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
+  // created in one line row is immediately selectable in every other row without a page refetch.
+  const [productList, setProductList] = useState<ProductOption[]>(products);
 
   const matchingReceipts = useMemo(() => goodsReceipts.filter((g) => g.supplierId === supplierId), [goodsReceipts, supplierId]);
 
   function updateLines(next: PurchaseLine[]) {
     setLines(next);
     setError(null);
-    const total = next.reduce((a, l) => a + parseNum(l.quantity) * parseNum(l.unitCost), 0);
+    const total = next.reduce((a, l) => a + calculateLineTotal(parseNum(l.quantity), parseNum(l.unitCost)), 0);
     if (total > 0) setAmount(String(total));
   }
 
@@ -92,7 +99,7 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase 
       const input = {
         supplierId, date, invoiceNumber, totalAmount, currency, notes,
         dueDate: dueDate || undefined, attachment: attachment || undefined, goodsReceiptId: goodsReceiptId || undefined,
-        lines: lines.filter((l) => l.productName.trim() && parseNum(l.quantity) > 0).map((l) => ({ productName: l.productName.trim(), quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost) })),
+        lines: lines.filter((l) => l.productName.trim() && parseNum(l.quantity) > 0).map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost) })),
       };
       const res = editing ? await updateSupplierPurchase({ id: purchase.id, ...input }) : await createSupplierPurchase(input);
       if (res.ok) {
@@ -155,7 +162,14 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase 
                 <div className="pl-line-rows-scroll">
                   {lines.map((l, i) => (
                     <div key={i} className="pl-line-row">
-                      <input className="field" placeholder="e.g. Bunga, Cement, Diesel…" value={l.productName} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, productName: e.target.value } : x))} />
+                      <ProductQuickEntry
+                        products={productList}
+                        value={{ productId: l.productId, productName: l.productName }}
+                        onChange={(v) => updateLines(lines.map((x, j) => j === i ? { ...x, productId: v.productId, productName: v.productName } : x))}
+                        onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+                        canCreateProduct={canCreateProduct}
+                        placeholder="e.g. Bunga, Cement, Diesel…"
+                      />
                       <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
                       <input className="field num" placeholder="Unit cost" value={l.unitCost} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, unitCost: e.target.value } : x))} />
                       <button className="rm-line" onClick={() => updateLines(lines.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
@@ -165,7 +179,7 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase 
                 <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add line item</button>
                 {lines.some((l) => l.productName.trim() && parseNum(l.quantity) > 0) && (
                   <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "6px 0 0" }}>
-                    Line items total: {fmt(lines.reduce((a, l) => a + parseNum(l.quantity) * parseNum(l.unitCost), 0))} — auto-filled into Amount below, still editable.
+                    Line items total: {fmt(lines.reduce((a, l) => a + calculateLineTotal(parseNum(l.quantity), parseNum(l.unitCost)), 0))} — auto-filled into Amount below, still editable.
                   </div>
                 )}
               </div>

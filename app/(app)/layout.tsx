@@ -69,7 +69,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <div className="content">{children}</div>
         </div>
         <ToastHost />
-        <ReportWizard branches={branches} />
+        <ReportWizard branches={branches} canCreateProduct={permissions["products"].create} />
         <IdleTimeoutMonitor />
       </div>
     </>

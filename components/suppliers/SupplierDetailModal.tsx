@@ -121,7 +121,7 @@ export default function SupplierDetailModal({ supplierId, onClose }: { supplierI
                       </div>
                       {s.lines.length > 0 && (
                         <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
-                          {s.lines.map((l) => `${l.productName}${l.quantity !== null ? ` (qty ${fmt(l.quantity)})` : ""} — ${fmt(l.lineTotal)}`).join(", ")}
+                          {s.lines.map((l) => `${l.productName} (qty ${fmt(l.quantity)}) — ${fmt(l.lineTotal)}`).join(", ")}
                         </div>
                       )}
                     </div>

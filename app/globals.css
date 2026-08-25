@@ -380,12 +380,13 @@ tbody tr:hover td{background:var(--surface-2)}
   display:flex;align-items:center;border-right:1px solid var(--border);color:var(--muted)}
 .cur-input input{border:none;background:none;padding:9px 12px;font-size:15px;font-weight:600;outline:none;color:var(--text);width:100%;font-variant-numeric:tabular-nums}
 .exp-line{display:grid;grid-template-columns:1fr 130px 80px 34px;gap:8px;margin-bottom:8px;align-items:center}
-/* Goods Settlement line rows (RecordGoodsSettlementForm) — Product + a deliberately wide Value
-   column so a full comma-formatted amount (up to tens of billions) is never cut off; collapses
-   to a single column on narrow screens instead of squeezing the currency input unreadably. */
-.gs-line-row{display:grid;grid-template-columns:1fr 80px 220px 30px;gap:8px;margin-bottom:8px;align-items:center}
+/* Goods Settlement line rows (RecordGoodsSettlementForm) — Product, Qty, Unit Value, and a
+   read-only computed Total (Quantity × Unit Value), calculated live client-side for display;
+   the server independently recalculates and stores the authoritative total on submit. */
+.gs-line-row{display:grid;grid-template-columns:1fr 70px 120px 120px 30px;gap:8px;margin-bottom:8px;align-items:center}
 .gs-line-head{margin-bottom:4px;font-size:10.5px;color:var(--muted);font-weight:700;letter-spacing:.03em}
 .gs-line-rows-scroll{max-height:260px;overflow-y:auto;padding-right:2px}
+.gs-line-total{text-align:right;color:var(--text-2);font-weight:600}
 @media (max-width:640px){
   .gs-line-row{grid-template-columns:1fr;gap:4px;margin-bottom:14px}
   .gs-line-row .rm-line{justify-self:end}
@@ -429,12 +430,36 @@ tbody tr:hover td{background:var(--surface-2)}
 .add-line{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--brand-2);padding:7px 0;margin-top:2px}
 .rm-line{color:var(--muted);width:30px;height:30px;border-radius:8px;display:grid;place-items:center}
 .rm-line:hover{background:var(--crit-soft);color:var(--crit)}
-.prod-picker-menu{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;
-  max-height:190px;overflow-y:auto;padding:4px;margin:-4px 0 8px}
-.prod-picker-item{padding:8px 10px;border-radius:7px;font-size:13.5px;cursor:pointer;display:flex;align-items:center;gap:6px}
-.prod-picker-item:hover{background:var(--surface)}
-.prod-picker-empty{padding:8px 10px;font-size:12.5px;color:var(--muted)}
-.prod-picker-add{color:var(--brand-2);font-weight:600;border-top:1px solid var(--border);margin-top:2px;padding-top:8px}
+/* ProductQuickEntry (components/shared/ProductQuickEntry.tsx) — the shared search/select/
+   manual-entry/quick-create product field embedded in every line-item row above (bd-line-row,
+   gs-line-row, pl-line-row, rcpt-row). Floats over the row instead of pushing it open, since
+   each of those rows is a single-line grid whose sibling Qty/Price cells must stay put.
+   The results dropdown itself is rendered via a React portal straight into document.body
+   (position:fixed, top/left/width set inline from the input's own getBoundingClientRect()) —
+   every row this sits in lives inside a modal with `overflow:hidden` and/or a scrollable rows
+   list with `overflow-y:auto` (see .bd-line-rows-scroll etc. above), either of which would
+   silently clip a plain position:absolute dropdown into invisibility. z-index must clear
+   .overlay's 100 since it now renders as a sibling of the modal, not a descendant of it. */
+.pqe-box{position:relative}
+.pqe-input-wrap{position:relative}
+.pqe-input-wrap .field{padding-right:28px}
+.pqe-selected{position:absolute;right:9px;top:50%;transform:translateY(-50%);color:var(--good);display:grid;place-items:center;pointer-events:none}
+.pqe-hint{font-size:11px;color:var(--warn,var(--muted));margin-top:3px}
+.pqe-results{z-index:200;background:var(--surface-2);
+  border:1px solid var(--border);border-radius:10px;max-height:220px;overflow-y:auto;padding:4px;
+  box-shadow:0 8px 24px rgba(0,0,0,.18)}
+.pqe-empty{padding:8px 10px;font-size:12.5px;color:var(--muted)}
+.pqe-item{display:flex;align-items:center;gap:6px;width:100%;text-align:left;background:none;border:none;
+  border-radius:7px;padding:8px 10px;font-size:13px;cursor:pointer;color:var(--text)}
+.pqe-item:hover,.pqe-item.active{background:var(--surface)}
+.pqe-item-name{font-weight:600}
+.pqe-item-sub{margin-left:auto;font-size:11px;color:var(--faint)}
+.pqe-add-row{color:var(--brand-2);font-weight:600;border-top:1px solid var(--border);margin-top:2px;padding-top:9px}
+.pqe-add{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.pqe-add-actions{grid-column:1/-1;display:flex;gap:6px}
+@media (max-width:640px){
+  .pqe-add{grid-template-columns:1fr}
+}
 .review-block{background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:4px 16px;margin-bottom:14px}
 .review-line{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);font-size:13px}
 .review-line:last-child{border:none}
