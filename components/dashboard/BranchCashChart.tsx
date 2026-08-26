@@ -1,5 +1,5 @@
 "use client";
-import { BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 import { compact, fmt } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 
@@ -47,9 +47,11 @@ export default function BranchCashChart({ rows, masked }: { rows: Row[]; masked:
             <XAxis dataKey="branchName" tickFormatter={shortName} tick={{ fontSize: 9.5, fill: AXIS }} axisLine={{ stroke: GRID }} tickLine={false} interval={0} height={16} />
             <YAxis tick={{ fontSize: 9.5, fill: AXIS }} axisLine={false} tickLine={false} tickFormatter={(v) => compact(v)} width={34} />
             <Tooltip content={<ChartTooltip />} cursor={{ fill: "var(--surface-2)" }} />
-            <Bar dataKey="revenueCdf" radius={[3, 3, 0, 0]} maxBarSize={34}>
-              {rows.map((r) => <Cell key={r.branchId} fill={r.color} />)}
-            </Bar>
+            {/* Every bar is the same metric (cash collected), not a distinct category, so one
+                consistent brand green communicates "positive collection" across every branch —
+                not the per-branch identity color (row.color) used elsewhere in the app. No
+                target/quota data exists for branches, so bars are never colored by performance. */}
+            <Bar dataKey="revenueCdf" radius={[3, 3, 0, 0]} maxBarSize={34} fill="var(--faraj-green)" />
           </BarChart>
         </ResponsiveContainer>
       </div>
