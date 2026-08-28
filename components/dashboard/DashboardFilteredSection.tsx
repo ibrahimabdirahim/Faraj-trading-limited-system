@@ -138,12 +138,16 @@ export default function DashboardFilteredSection({
           deltaPct={financeMasked ? null : data.cashCollected.cdfDeltaPct} series={financeMasked ? null : data.cashCollected.cdfSeries} compareTo={cmp}
         >
           <div className="kpi-val big num">{financeMasked ? MASKED_AMOUNT : fmt(data.cashCollected.cdf ?? 0)}<span className="unit">CDF</span></div>
+          {/* A reporting figure only — what branches reported collecting. Branch Payments never
+              subtract from this (see Available Cash below, the only KPI a payment affects). */}
+          <span className="tag neutral" style={{ marginTop: 4, display: "inline-block" }}>Report Only</span>
         </KpiCard>
         <KpiCard
           icon={<DollarSign size={15} />} iconBg="var(--usd-soft)" iconColor="var(--usd)" label="Cash Collected (USD)"
           deltaPct={financeMasked ? null : data.cashCollected.usdDeltaPct} series={financeMasked ? null : data.cashCollected.usdSeries} compareTo={cmp}
         >
           <div className="kpi-val big num">{financeMasked ? MASKED_AMOUNT : `$${fmt(data.cashCollected.usd ?? 0)}`}</div>
+          <span className="tag neutral" style={{ marginTop: 4, display: "inline-block" }}>Report Only</span>
         </KpiCard>
         <DualCurrencyStat
           icon={<PiggyBank size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Available Cash"

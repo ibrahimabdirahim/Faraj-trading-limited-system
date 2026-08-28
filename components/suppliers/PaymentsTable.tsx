@@ -27,7 +27,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 export type PaymentRow = {
   id: string; version: number; seq: number; supplierId: string; supplierName: string; date: Date; amountUsd: number; amountCdf: number;
-  usdSettlesCdf: boolean; exchangeRate: number | null;
+  usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; createdByName: string; status: string; locked: boolean;
   branchId: string | null; branchName: string | null;
 };
@@ -79,7 +79,7 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
           payment={{
             id: row.id, version: row.version, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10),
             amountUsd: row.amountUsd, amountCdf: row.amountCdf,
-            usdSettlesCdf: row.usdSettlesCdf, exchangeRate: row.exchangeRate,
+            usdSettlesCdf: row.usdSettlesCdf, cdfSettlesUsd: row.cdfSettlesUsd, exchangeRate: row.exchangeRate,
             method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId,
           }}
         />
@@ -152,10 +152,12 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
     }
   }
 
-  const exportColumns = ["Payment #", "Date", "Supplier", "CDF Paid", "USD Paid", "Exchange Rate", "USD Converted to CDF", "Method", "Reference", "Branch", "Status", "User"];
+  const exportColumns = ["Payment #", "Date", "Supplier", "CDF Paid", "USD Paid", "Exchange Rate", "USD Converted to CDF", "CDF Converted to USD", "Method", "Reference", "Branch", "Status", "User"];
   const exportRows = sorted.map((r) => [
     paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountCdf, r.amountUsd,
-    r.usdSettlesCdf ? (r.exchangeRate ?? 0) : "—", r.usdSettlesCdf ? r.amountUsd * (r.exchangeRate ?? 0) : "—",
+    r.usdSettlesCdf || r.cdfSettlesUsd ? (r.exchangeRate ?? 0) : "—",
+    r.usdSettlesCdf ? r.amountUsd * (r.exchangeRate ?? 0) : "—",
+    r.cdfSettlesUsd && r.exchangeRate ? r.amountCdf / r.exchangeRate : "—",
     r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName,
   ]);
 
@@ -211,7 +213,12 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
                   <td className="t-sub">{paymentNumber(r.seq)}</td>
                   <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-name">{r.supplierName}</td>
-                  <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
+                  <td className="num">
+                    {r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}
+                    {r.cdfSettlesUsd && r.amountCdf > 0 && (
+                      <div style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ ${fmt(r.exchangeRate ? r.amountCdf / r.exchangeRate : 0, 2)}</div>
+                    )}
+                  </td>
                   <td className="num">
                     {r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}
                     {r.usdSettlesCdf && r.amountUsd > 0 && (

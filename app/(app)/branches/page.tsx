@@ -85,11 +85,13 @@ export default async function BranchesPage() {
           <div className="kpi-second"><span className="sm">Active locations</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="coins" size={15} />} iconBg="var(--cdf-soft)" iconColor="var(--cdf)" label="Total Outstanding — CDF" compact>
-          <div className="kpi-val num" style={{ color: totalOutstandingCdf < 0 ? "var(--crit)" : undefined }}>{fmt(totalOutstandingCdf)}</div>
+          {/* balanceCdf now uses the POSITIVE-means-owed convention (see foldBranchGoodsBalance
+              in lib/metrics.ts) — flag positive (owed), not negative, as the noteworthy total. */}
+          <div className="kpi-val num" style={{ color: totalOutstandingCdf > 0 ? "var(--crit)" : undefined }}>{fmt(totalOutstandingCdf)}</div>
           <div className="kpi-second"><span className="sm">Across all branches</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="finance" size={15} />} iconBg="var(--usd-soft)" iconColor="var(--usd)" label="Total Outstanding — USD" compact>
-          <div className="kpi-val num" style={{ color: totalOutstandingUsd < 0 ? "var(--crit)" : undefined }}>${fmt(totalOutstandingUsd, 2)}</div>
+          <div className="kpi-val num" style={{ color: totalOutstandingUsd > 0 ? "var(--crit)" : undefined }}>${fmt(totalOutstandingUsd, 2)}</div>
           <div className="kpi-second"><span className="sm">Across all branches</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="alert" size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label="Requiring Attention" compact>

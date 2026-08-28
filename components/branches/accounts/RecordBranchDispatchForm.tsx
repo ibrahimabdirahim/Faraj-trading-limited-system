@@ -76,7 +76,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
   const totalValue = validLines.reduce((a, l) => a + calculateLineTotal(parseQty(l.quantity), parseNum(l.unitPrice)), 0);
   const currentBalanceInCurrency = balance ? (currency === "USD" ? balance.balanceUsd : balance.balanceCdf) : null;
   // Dispatch is a charge against the branch — see foldBranchGoodsBalance in lib/metrics.ts.
-  const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency - totalValue : null;
+  const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency + totalValue : null;
 
   function reset() {
     setBranchId(branches[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setNotes(""); setLines([{ ...EMPTY_LINE }]);

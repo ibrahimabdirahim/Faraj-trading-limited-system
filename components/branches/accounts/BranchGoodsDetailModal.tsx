@@ -4,6 +4,7 @@ import Icon from "@/components/shared/Icon";
 import { getBranchGoodsDetailAction } from "@/app/actions";
 import { fmt, fmtDate, branchDispatchNumber, branchPaymentNumber } from "@/lib/format";
 import type { BranchGoodsDetail } from "@/lib/metrics";
+import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
 
 type Txn = { date: Date; type: string; reference: string; description: string; amount: number; status: string };
 
@@ -22,9 +23,12 @@ function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") {
     txns.push({ date: d.date, type: "Goods Dispatched", reference: branchDispatchNumber(d.seq), description: `${d.lines.length} product${d.lines.length === 1 ? "" : "s"}`, amount: -d.totalValue, status: d.status });
   }
   for (const p of detail.payments) {
-    const amt = currency === "CDF" ? p.amountCdf : p.amountUsd;
-    if (!amt || p.status !== "approved") continue;
-    // A credit to the branch — adds, same direction as foldBranchGoodsBalance.
+    if (p.status !== "approved") continue;
+    // Same fold the server uses (applyCurrencySettlementDirection) — a settled payment credits
+    // only ONE currency's ledger, matching foldBranchGoodsBalance exactly (never both).
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, p.settlementDirection as SettlementDirection, p.exchangeRate);
+    const amt = currency === "CDF" ? applied.cdf : applied.usd;
+    if (!amt) continue;
     txns.push({ date: p.date, type: "Payment", reference: branchPaymentNumber(p.seq), description: p.method, amount: amt, status: p.status });
   }
   txns.sort((a, b) => a.date.getTime() - b.date.getTime());
@@ -101,8 +105,18 @@ export default function BranchGoodsDetailModal({ branchId, onClose }: { branchId
                         {" "}<span className={`status ${p.status === "approved" ? "locked" : "pending"}`} style={{ marginLeft: 6 }}><i />{p.status === "approved" ? "Approved" : "Pending"}</span>
                       </span>
                       <span className="rv num" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
-                        {p.amountCdf > 0 && <span>{fmt(p.amountCdf)} FC</span>}
-                        {p.amountUsd > 0 && <span>${fmt(p.amountUsd, 2)}</span>}
+                        {p.amountCdf > 0 && (
+                          <span>
+                            {fmt(p.amountCdf)} FC
+                            {p.settlementDirection === "cdf_to_usd" && <span style={{ display: "block", fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ ${fmt(p.exchangeRate ? p.amountCdf / p.exchangeRate : 0, 2)}</span>}
+                          </span>
+                        )}
+                        {p.amountUsd > 0 && (
+                          <span>
+                            ${fmt(p.amountUsd, 2)}
+                            {p.settlementDirection === "usd_to_cdf" && <span style={{ display: "block", fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ {fmt(p.amountUsd * (p.exchangeRate ?? 0))} FC</span>}
+                          </span>
+                        )}
                       </span>
                     </div>
                   ))}

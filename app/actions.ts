@@ -33,6 +33,8 @@ import { revalidatePath } from "next/cache";
 import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset, type AllBranchesStatement } from "@/lib/statementReport";
 import { saveStatementSnapshot, getSavedStatement, listSavedStatements, softDeleteSavedStatement, type StatementFilters } from "@/lib/statementHistory";
 import { runSystemHealthCheck } from "@/lib/healthCheck";
+import { BRANCH_PAYMENT_SOURCE, resolveBranchPaymentLink, recomputeLinkedDailyReportTotals, syncApprovalToLinkedPayments, syncApprovalToLinkedReport } from "@/lib/branchDailyLink";
+import { getCurrentExchangeRate } from "@/lib/currencySettlement";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
 // so a lock takes effect immediately here too, without needing a separate check. Redirects
@@ -169,6 +171,15 @@ export async function createDailyReport(input: ReportInput) {
   // Explicitly deleting them first, in the same transaction as the delete+recreate, closes that
   // gap — mirroring the cleanup updateGoodsReceipt already does for its own StockReceipt rows.
   // (DailyReportReceiptLine needs no equivalent cleanup — it's onDelete: Cascade.)
+  // Reverse of Branch Payment's own linking: this branch/date's existing report (if any) was
+  // auto-created FROM one or more Branch Payments (see lib/branchDailyLink.ts) — surfaced back to
+  // the caller as an informational note, not a block, since a real manually-typed report is
+  // allowed to supersede an auto-derived one. onDelete: SetNull on BranchPayment.dailyReportId
+  // means the resubmit below (delete + recreate) automatically unlinks those payments rather
+  // than leaving a dangling reference — they remain fully valid, standalone Branch Payment
+  // transactions, never deleted.
+  const supersedesPaymentReport = existing?.source === BRANCH_PAYMENT_SOURCE && !existing.locked;
+
   let report;
   try {
     report = await prisma.$transaction(async (tx) => {
@@ -208,7 +219,10 @@ export async function createDailyReport(input: ReportInput) {
   revalidatePath("/reports-daily");
   revalidatePath("/branches");
   revalidatePath("/finance");
-  return { ok: true, id: report.id };
+  return {
+    ok: true, id: report.id,
+    note: supersedesPaymentReport ? "This replaces daily reporting that was previously derived from a Branch Payment for this branch and date — the payment itself is untouched and still recorded under Branch Payment." : undefined,
+  };
 }
 
 export async function approveReport(id: string) {
@@ -217,7 +231,15 @@ export async function approveReport(id: string) {
   if (!existing) return { ok: false, error: "Report not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  const r = await prisma.dailyReport.update({ where: { id }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id }, include: { branch: true } });
+  // Single approval status, not two independent ones — approving here also approves every
+  // currently-linked, still-pending Branch Payment in the same transaction (see
+  // syncApprovalToLinkedPayments's own comment). Same advisory lock approveBranchPayment itself
+  // uses, since this can also mutate BranchPayment rows that feed the goods-ledger balance.
+  const r = await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.branchId, async (tx) => {
+    const report = await tx.dailyReport.update({ where: { id }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id }, include: { branch: true } });
+    await syncApprovalToLinkedPayments(tx, id, true, user.id);
+    return report;
+  });
   await audit(user.id, "approve", "DailyReport", `${r.branch.name}`, undefined, r.branch.name);
   // Approval is the exact moment this report's cash starts counting toward Available Cash
   // (getAvailableCash/getOverallCashCollected filter on status: "approved") and toward branch
@@ -238,7 +260,13 @@ export async function unlockReport(id: string) {
   if (!existing) return { ok: false, error: "Report not found." };
   const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  const r = await prisma.dailyReport.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null }, include: { branch: true } });
+  // Mirrors approveReport — every linked Branch Payment goes back to pending too, in the same
+  // transaction, the same advisory lock.
+  const r = await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.branchId, async (tx) => {
+    const report = await tx.dailyReport.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null }, include: { branch: true } });
+    await syncApprovalToLinkedPayments(tx, id, false, admin.id);
+    return report;
+  });
   await audit(admin.id, "unlock", "DailyReport", r.branch.name, undefined, r.branch.name);
   // Mirrors approveReport — unlocking pulls the report's cash back OUT of Available Cash and
   // branch performance comparisons just as surely as approving put it in.
@@ -290,6 +318,13 @@ export async function updateDailyReport(input: UpdateReportInput) {
   return { ok: true };
 }
 
+// Doubles as "reject" for a Branch-Payment-linked report — DailyReport has no separate rejected
+// status (only pending/approved, see the model's own comment), and trashing a still-pending
+// report already achieves the same practical effect everywhere that matters: every dashboard/
+// branch/reports query already filters deletedAt: null, so a trashed report's cash stops
+// counting immediately, exactly like a genuine rejection would. Any linked Branch Payments are
+// explicitly unlinked (never deleted — see BranchPayment.dailyReportId's own comment) so they
+// go back to being standalone transactions, still fully visible under Branch Payment.
 export async function softDeleteReport(id: string) {
   const admin = await requirePermission("daily-reports", "delete");
   const existing = await prisma.dailyReport.findUnique({ where: { id }, include: { branch: true } });
@@ -297,7 +332,10 @@ export async function softDeleteReport(id: string) {
   if (existing.locked) return { ok: false, error: "This report is approved and locked. Unlock it first to delete." };
   const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  await prisma.dailyReport.update({ where: { id }, data: { deletedAt: new Date(), deletedById: admin.id } });
+  await prisma.$transaction(async (tx) => {
+    await tx.dailyReport.update({ where: { id }, data: { deletedAt: new Date(), deletedById: admin.id } });
+    await tx.branchPayment.updateMany({ where: { dailyReportId: id }, data: { dailyReportId: null } });
+  });
   await audit(admin.id, "delete", "DailyReport", existing.branch.name, undefined, existing.branch.name);
   revalidatePath("/");
   revalidatePath("/reports-daily");
@@ -1171,17 +1209,23 @@ export type SupplierPaymentInput = {
   // false (default): amountUsd settles Balance USD directly, unconverted — today's original
   // behavior. true: amountUsd is converted via exchangeRate and settles Balance CDF instead —
   // the mixed-currency settlement feature (see schema comment on SupplierPayment.usdSettlesCdf).
-  usdSettlesCdf: boolean; exchangeRate: number | null;
+  usdSettlesCdf: boolean;
+  // The reverse direction: amountCdf is converted via exchangeRate and settles Balance USD
+  // instead. Mutually exclusive with usdSettlesCdf (see schema comment on cdfSettlesUsd).
+  cdfSettlesUsd: boolean;
+  exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; branchId?: string;
 };
 
 // Shared audit-log phrasing — shows only the currencies actually present on the payment (never
-// a "0" for the one that wasn't used). When usdSettlesCdf, also shows the rate and the converted
-// CDF value the USD portion produced, so the audit trail is self-contained without needing to
-// cross-reference the raw amount/rate fields.
-function describePaymentAmounts(amountUsd: number, amountCdf: number, usdSettlesCdf = false, exchangeRate: number | null = null): string {
+// a "0" for the one that wasn't used). When usdSettlesCdf/cdfSettlesUsd, also shows the rate and
+// the converted value the settled portion produced, so the audit trail is self-contained without
+// needing to cross-reference the raw amount/rate fields.
+function describePaymentAmounts(amountUsd: number, amountCdf: number, usdSettlesCdf = false, exchangeRate: number | null = null, cdfSettlesUsd = false): string {
   const parts: string[] = [];
-  if (amountCdf > 0) parts.push(`${amountCdf} CDF`);
+  if (amountCdf > 0) {
+    parts.push(cdfSettlesUsd && exchangeRate ? `${amountCdf} CDF @ ${exchangeRate} FC/$ → $${fmt(amountCdf / exchangeRate, 2)}` : `${amountCdf} CDF`);
+  }
   if (amountUsd > 0) {
     parts.push(usdSettlesCdf && exchangeRate ? `$${amountUsd} @ ${exchangeRate} FC/$ → ${fmt(amountUsd * exchangeRate)} CDF` : `$${amountUsd}`);
   }
@@ -1191,12 +1235,15 @@ function describePaymentAmounts(amountUsd: number, amountCdf: number, usdSettles
 // A payment must have at least one currency amount greater than zero, and neither may be
 // negative — enforced here rather than relying on the form, since these are also the rules
 // for any future API/import path into the same table. An exchange rate is required exactly
-// when the USD portion is being converted toward Balance CDF (see SupplierPaymentInput).
-function validatePaymentAmounts(amountUsd: number, amountCdf: number, usdSettlesCdf: boolean, exchangeRate: number): string | null {
+// when the USD portion is being converted toward Balance CDF, or the CDF portion toward Balance
+// USD (see SupplierPaymentInput). usdSettlesCdf/cdfSettlesUsd are mutually exclusive.
+function validatePaymentAmounts(amountUsd: number, amountCdf: number, usdSettlesCdf: boolean, exchangeRate: number, cdfSettlesUsd = false): string | null {
   if (!Number.isFinite(amountUsd) || !Number.isFinite(amountCdf)) return "Enter valid amounts.";
   if (amountUsd < 0 || amountCdf < 0) return "Amounts cannot be negative.";
   if (amountUsd <= 0 && amountCdf <= 0) return "Enter a USD amount, a CDF amount, or both — at least one must be greater than zero.";
+  if (usdSettlesCdf && cdfSettlesUsd) return "A payment can only settle in one direction at a time.";
   if (usdSettlesCdf && amountUsd > 0 && (!Number.isFinite(exchangeRate) || exchangeRate <= 0)) return "Enter the exchange rate used to convert the USD payment into CDF.";
+  if (cdfSettlesUsd && amountCdf > 0 && (!Number.isFinite(exchangeRate) || exchangeRate <= 0)) return "Enter the exchange rate used to convert the CDF payment into USD.";
   return null;
 }
 
@@ -1205,9 +1252,10 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
   const usdSettlesCdf = !!input.usdSettlesCdf;
-  const exchangeRate = usdSettlesCdf ? Number(input.exchangeRate) || 0 : null;
+  const cdfSettlesUsd = !usdSettlesCdf && !!input.cdfSettlesUsd;
+  const exchangeRate = usdSettlesCdf || cdfSettlesUsd ? Number(input.exchangeRate) || 0 : null;
   if (!input.supplierId) return { ok: false, error: "Supplier is required." };
-  const amountError = validatePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0);
+  const amountError = validatePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0, cdfSettlesUsd);
   if (amountError) return { ok: false, error: amountError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
@@ -1224,7 +1272,7 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
   try {
     p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
       const dup = await tx.supplierPayment.findFirst({
-        where: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate, createdAt: { gte: recentSubmitWindow() } },
+        where: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, createdAt: { gte: recentSubmitWindow() } },
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       // A supplier payment is always allowed regardless of the current outstanding balance —
@@ -1234,7 +1282,7 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
       // else in the app.
       return tx.supplierPayment.create({
         data: {
-          supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate,
+          supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate,
           method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "",
           branchId: input.branchId || null, createdById: user.id,
         },
@@ -1244,7 +1292,7 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "SupplierPayment", `${supplier.name} · ${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate)}`);
+  await audit(user.id, "create", "SupplierPayment", `${supplier.name} · ${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate, cdfSettlesUsd)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
 
@@ -1252,7 +1300,7 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
   await notifyUsers(admins, {
     type: "supplier-payment-pending",
     title: `Payment awaiting approval — ${supplier.name}`,
-    body: `${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate)} recorded, not yet deducted from Available Cash.`,
+    body: `${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate, cdfSettlesUsd)} recorded, not yet deducted from Available Cash.`,
     href: "/suppliers/payments",
   });
   return { ok: true, id: p.id };
@@ -1265,9 +1313,10 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
   const usdSettlesCdf = !!input.usdSettlesCdf;
-  const exchangeRate = usdSettlesCdf ? Number(input.exchangeRate) || 0 : null;
+  const cdfSettlesUsd = !usdSettlesCdf && !!input.cdfSettlesUsd;
+  const exchangeRate = usdSettlesCdf || cdfSettlesUsd ? Number(input.exchangeRate) || 0 : null;
   if (!input.supplierId) return { ok: false, error: "Supplier is required." };
-  const amountError = validatePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0);
+  const amountError = validatePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0, cdfSettlesUsd);
   if (amountError) return { ok: false, error: amountError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
@@ -1282,11 +1331,11 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   // Overpayment is always allowed here too — same rule as createSupplierPayment above.
   const claim = await prisma.supplierPayment.updateMany({
     where: { id: input.id, version: input.version },
-    data: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, version: { increment: 1 } },
+    data: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   const p = await prisma.supplierPayment.findUniqueOrThrow({ where: { id: input.id }, include: { supplier: true } });
-  await audit(user.id, "update", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate)}`);
+  await audit(user.id, "update", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true, id: p.id };
@@ -1301,7 +1350,7 @@ export async function deleteSupplierPayment(id: string, password: string) {
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, p.branchId);
   if (branchError) return branchError;
   await prisma.supplierPayment.delete({ where: { id } });
-  await audit(user.id, "delete", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate)}`);
+  await audit(user.id, "delete", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };
@@ -1350,7 +1399,7 @@ export async function approveSupplierPayment(id: string) {
   ]);
   await audit(
     user.id, "approve", "SupplierPayment",
-    `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate)} · Outstanding CDF: ${money(balanceBefore.balanceCdf, "CDF")} → ${money(balanceAfter.balanceCdf, "CDF")}${negativeBalanceNote(availableCashAfter.cdf, availableCashAfter.usd)}`,
+    `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)} · Outstanding CDF: ${money(balanceBefore.balanceCdf, "CDF")} → ${money(balanceAfter.balanceCdf, "CDF")}${negativeBalanceNote(availableCashAfter.cdf, availableCashAfter.usd)}`,
   );
   revalidateSuppliers();
   revalidatePath("/finance");
@@ -1368,7 +1417,7 @@ export async function unapproveSupplierPayment(id: string) {
     data: { status: "pending", locked: false, approvedAt: null },
     include: { supplier: true },
   });
-  await audit(user.id, "unapprove", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate)}`);
+  await audit(user.id, "unapprove", "SupplierPayment", `${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };
@@ -1682,7 +1731,7 @@ export async function getSupplierPaymentsPage(offset: number) {
   const hasMore = payments.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = payments.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((p) => ({
     id: p.id, version: p.version, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date,
-    amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, exchangeRate: p.exchangeRate,
+    amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate,
     method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,
   }));
@@ -3322,8 +3371,14 @@ export async function setBranchGoodsOpeningBalance(input: BranchGoodsOpeningBala
 export async function getBranchGoodsBalanceForForm(branchId: string) {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  if (!canAccessBranch(access, branchId)) return { balanceCdf: 0, balanceUsd: 0 };
-  return getBranchGoodsBalanceOnly(branchId);
+  if (!canAccessBranch(access, branchId)) return { balanceCdf: 0, balanceUsd: 0, currentRate: null };
+  const [balance, rate] = await Promise.all([getBranchGoodsBalanceOnly(branchId), getCurrentExchangeRate()]);
+  // currentRate is a convenience default for the Branch Payment form's Currency Settlement rate
+  // field (editable, never forced) — same company-wide ExchangeRate timeline the (retired)
+  // Branch currency-settlement feature already used, just surfaced here as a prefill instead of a
+  // separate approval workflow. RecordBranchGoodsDispatchForm, this function's other caller,
+  // simply ignores this extra field.
+  return { ...balance, currentRate: rate?.rate ?? null };
 }
 
 // ---- Branch Goods Dispatch ----
@@ -3581,6 +3636,9 @@ export async function deleteBranchGoodsDispatch(id: string, password: string) {
 
 export type BranchPaymentInput = {
   branchId: string; date: string; amountCdf: number; amountUsd: number; method: string; referenceNumber: string; notes: string;
+  // Cross-currency settlement — mirrors SupplierPayment's usdSettlesCdf/exchangeRate, generalized
+  // to both directions. "none"/omitted behaves exactly like before this feature existed.
+  settlementDirection?: "none" | "usd_to_cdf" | "cdf_to_usd"; exchangeRate?: number | null;
 };
 
 function describeBranchPaymentAmounts(amountCdf: number, amountUsd: number): string {
@@ -3590,10 +3648,18 @@ function describeBranchPaymentAmounts(amountCdf: number, amountUsd: number): str
   return parts.join(" + ") || "0";
 }
 
-function validateBranchPaymentAmounts(amountCdf: number, amountUsd: number): string | null {
+function validateBranchPaymentAmounts(amountCdf: number, amountUsd: number, settlementDirection: string, exchangeRate: number | null): string | null {
   if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return "Enter valid amounts.";
   if (amountCdf < 0 || amountUsd < 0) return "Amounts cannot be negative.";
   if (amountCdf <= 0 && amountUsd <= 0) return "Enter a CDF amount, a USD amount, or both — at least one must be greater than zero.";
+  if (settlementDirection === "usd_to_cdf") {
+    if (amountUsd <= 0) return "Enter a USD amount to convert toward the CDF balance.";
+    if (!Number.isFinite(exchangeRate ?? NaN) || (exchangeRate ?? 0) <= 0) return "Enter the exchange rate used to convert the USD payment into CDF.";
+  }
+  if (settlementDirection === "cdf_to_usd") {
+    if (amountCdf <= 0) return "Enter a CDF amount to convert toward the USD balance.";
+    if (!Number.isFinite(exchangeRate ?? NaN) || (exchangeRate ?? 0) <= 0) return "Enter the exchange rate used to convert the CDF payment into USD.";
+  }
   return null;
 }
 
@@ -3601,16 +3667,18 @@ export async function createBranchPayment(input: BranchPaymentInput) {
   const user = await requirePermission("branches", "create");
   const amountCdf = Number(input.amountCdf) || 0;
   const amountUsd = Number(input.amountUsd) || 0;
+  const settlementDirection = input.settlementDirection ?? "none";
+  const exchangeRate = settlementDirection !== "none" ? (Number(input.exchangeRate) || null) : null;
   if (!input.branchId) return { ok: false, error: "Branch is required." };
-  const amountError = validateBranchPaymentAmounts(amountCdf, amountUsd);
+  const amountError = validateBranchPaymentAmounts(amountCdf, amountUsd, settlementDirection, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { ok: false, error: "Branch not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (branchError) return branchError;
-  let p;
+  let p, linkNote: string | null;
   try {
-    p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
+    ({ p, linkNote } = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
       const dup = await tx.branchPayment.findFirst({
         where: { branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
       });
@@ -3620,27 +3688,52 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       // informational only and never limits how much can be paid. No overpay guard here or in
       // updateBranchPayment/approveBranchPayment — see foldBranchGoodsBalance, which has no
       // floor either.
-      return tx.branchPayment.create({
+      const date = new Date(input.date + "T00:00:00");
+      // Same advisory lock (LOCK.CREATE_DEDUP, this branch) already serializes every concurrent
+      // createBranchPayment for this branch, so the find-or-create below can never race against
+      // itself the way a bare check-then-act normally would — see resolveBranchPaymentLink's own
+      // comment for the full unify-with-Daily-Reports design.
+      const link = await resolveBranchPaymentLink(tx, input.branchId, date);
+      let dailyReportId = link.dailyReportId;
+      const rollingIntoExisting = dailyReportId !== null;
+      if (dailyReportId === null && link.note === null) {
+        const report = await tx.dailyReport.create({
+          data: { branchId: input.branchId, date, cashCdf: amountCdf, cashUsd: amountUsd, status: "pending", source: BRANCH_PAYMENT_SOURCE, createdById: user.id },
+        });
+        dailyReportId = report.id;
+      }
+      const payment = await tx.branchPayment.create({
         data: {
-          branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd,
+          branchId: input.branchId, date, amountCdf, amountUsd,
+          settlementDirection, exchangeRate,
           method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
+          dailyReportId,
         },
       });
-    });
+      // Only needed when rolling into an ALREADY-existing payment-sourced report (a second/third
+      // same-day payment) — a brand-new report was already created above with this payment's own
+      // amount as its starting total, nothing to recompute yet.
+      if (rollingIntoExisting && dailyReportId) await recomputeLinkedDailyReportTotals(tx, dailyReportId);
+      return { p: payment, linkNote: link.note };
+    }));
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "create", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}`);
   revalidateBranchAccounts();
-  return { ok: true, id: p.id };
+  revalidatePath("/");
+  revalidatePath("/reports-daily");
+  revalidatePath("/finance");
+  return { ok: true, id: p.id, note: linkNote };
 }
 
 export type BranchPaymentUpdateInput = BranchPaymentInput & { id: string; version: number };
 
-function branchPaymentSnapshot(row: { branchId: string; date: Date; amountCdf: number; amountUsd: number; method: string; referenceNumber: string; notes: string }) {
+function branchPaymentSnapshot(row: { branchId: string; date: Date; amountCdf: number; amountUsd: number; settlementDirection: string; exchangeRate: number | null; method: string; referenceNumber: string; notes: string }) {
   return {
     branchId: row.branchId, date: row.date.toISOString().slice(0, 10), amountCdf: row.amountCdf, amountUsd: row.amountUsd,
+    settlementDirection: row.settlementDirection, exchangeRate: row.exchangeRate,
     method: row.method, referenceNumber: row.referenceNumber, notes: row.notes,
   };
 }
@@ -3649,8 +3742,10 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
   const user = await requirePermission("branches", "edit");
   const amountCdf = Number(input.amountCdf) || 0;
   const amountUsd = Number(input.amountUsd) || 0;
+  const settlementDirection = input.settlementDirection ?? "none";
+  const exchangeRate = settlementDirection !== "none" ? (Number(input.exchangeRate) || null) : null;
   if (!input.branchId) return { ok: false, error: "Branch is required." };
-  const amountError = validateBranchPaymentAmounts(amountCdf, amountUsd);
+  const amountError = validateBranchPaymentAmounts(amountCdf, amountUsd, settlementDirection, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { ok: false, error: "Branch not found." };
@@ -3661,18 +3756,66 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
   if (existingBranchError) return existingBranchError;
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (newBranchError) return newBranchError;
-  const claim = await prisma.branchPayment.updateMany({
-    where: { id: input.id, version: input.version },
-    data: { branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 } },
-  });
-  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+
+  const newDate = new Date(input.date + "T00:00:00");
+  // A payment can only be edited while pending/unlocked (guarded above) — and syncApprovalToLinkedPayments
+  // always approves every linked payment in lockstep with its report, so an unlocked payment's
+  // linked report (if any) is guaranteed unlocked too; recomputing/relinking below never touches
+  // an approved, finalized record.
+  const branchOrDateChanged = existing.branchId !== input.branchId || existing.date.getTime() !== newDate.getTime();
+
+  let linkNote: string | null = null;
+  try {
+    linkNote = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
+      let dailyReportId = existing.dailyReportId;
+      let note: string | null = null;
+
+      if (branchOrDateChanged) {
+        const oldReportId = existing.dailyReportId;
+        // Resolve the link for the NEW branch/date the same way createBranchPayment does, BEFORE
+        // touching the old link — so this payment is never left unlinked from both reports if
+        // something below throws.
+        const link = await resolveBranchPaymentLink(tx, input.branchId, newDate);
+        dailyReportId = link.dailyReportId;
+        note = link.note;
+        if (dailyReportId === null && link.note === null) {
+          const report = await tx.dailyReport.create({
+            data: { branchId: input.branchId, date: newDate, cashCdf: amountCdf, cashUsd: amountUsd, status: "pending", source: BRANCH_PAYMENT_SOURCE, createdById: user.id },
+          });
+          dailyReportId = report.id;
+        }
+        const claim = await tx.branchPayment.updateMany({
+          where: { id: input.id, version: input.version },
+          data: { branchId: input.branchId, date: newDate, amountCdf, amountUsd, settlementDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 }, dailyReportId },
+        });
+        if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+        if (oldReportId && oldReportId !== dailyReportId) await recomputeLinkedDailyReportTotals(tx, oldReportId);
+        if (dailyReportId && link.dailyReportId) await recomputeLinkedDailyReportTotals(tx, dailyReportId); // rolled into an already-existing report
+      } else {
+        const claim = await tx.branchPayment.updateMany({
+          where: { id: input.id, version: input.version },
+          data: { amountCdf, amountUsd, settlementDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 } },
+        });
+        if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+        if (dailyReportId) await recomputeLinkedDailyReportTotals(tx, dailyReportId);
+      }
+      return note;
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+
   const p = await prisma.branchPayment.findUniqueOrThrow({ where: { id: input.id }, include: { branch: true } });
   await auditChange(
     user.id, "update", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${p.branch.name} · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`,
     branchPaymentSnapshot(existing), branchPaymentSnapshot(p),
   );
   revalidateBranchAccounts();
-  return { ok: true, id: p.id };
+  revalidatePath("/");
+  revalidatePath("/reports-daily");
+  revalidatePath("/finance");
+  return { ok: true, id: p.id, note: linkNote };
 }
 
 export async function deleteBranchPayment(id: string, password: string) {
@@ -3683,9 +3826,18 @@ export async function deleteBranchPayment(id: string, password: string) {
   if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, p.branchId);
   if (branchError) return branchError;
-  await prisma.branchPayment.delete({ where: { id } });
+  // Never deletes the linked Daily Report's OTHER contributions — recomputeLinkedDailyReportTotals
+  // re-sums whatever payments remain linked after this one is gone, and only removes the report
+  // itself if it was entirely payment-sourced and now has none left (see its own comment).
+  await withAdvisoryLock(LOCK.CREATE_DEDUP, p.branchId, async (tx) => {
+    await tx.branchPayment.delete({ where: { id } });
+    if (p.dailyReportId) await recomputeLinkedDailyReportTotals(tx, p.dailyReportId);
+  });
   await audit(user.id, "delete", "BranchPayment", `${p.branch.name} · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`);
   revalidateBranchAccounts();
+  revalidatePath("/");
+  revalidatePath("/reports-daily");
+  revalidatePath("/finance");
   return { ok: true };
 }
 
@@ -3710,6 +3862,10 @@ export async function approveBranchPayment(id: string) {
 
       const claim = await tx.branchPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedById: user.id, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
+      // Single approval status, not two independent ones — only promotes the linked report once
+      // EVERY payment linked to it is approved (see this function's own comment for why a
+      // multi-payment report isn't finalized on the first payment approved alone).
+      if (current.dailyReportId) await syncApprovalToLinkedReport(tx, current.dailyReportId, true, user.id);
     });
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
@@ -3723,6 +3879,10 @@ export async function approveBranchPayment(id: string) {
     `${branchPaymentNumber(existing.seq)}: ${existing.branch.name} · ${describeBranchPaymentAmounts(existing.amountCdf, existing.amountUsd)} · Outstanding CDF: ${money(balanceBefore.balanceCdf, "CDF")} → ${money(balanceAfter.balanceCdf, "CDF")}`,
   );
   revalidateBranchAccounts();
+  revalidatePath("/");
+  revalidatePath("/reports-daily");
+  revalidatePath("/finance");
+  revalidatePath("/monthly-branch-profit");
   return { ok: true };
 }
 
@@ -3732,9 +3892,19 @@ export async function unapproveBranchPayment(id: string) {
   if (!existing) return { ok: false, error: "Payment not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  const p = await prisma.branchPayment.update({ where: { id }, data: { status: "pending", locked: false, approvedById: null, approvedAt: null }, include: { branch: true } });
+  const p = await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.branchId, async (tx) => {
+    const updated = await tx.branchPayment.update({ where: { id }, data: { status: "pending", locked: false, approvedById: null, approvedAt: null }, include: { branch: true } });
+    // "All linked payments approved" is no longer true the moment ANY one of them is
+    // unapproved — the linked report (if it was approved) always reverts to pending too.
+    if (updated.dailyReportId) await syncApprovalToLinkedReport(tx, updated.dailyReportId, false, user.id);
+    return updated;
+  });
   await audit(user.id, "unapprove", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${p.branch.name} · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`);
   revalidateBranchAccounts();
+  revalidatePath("/");
+  revalidatePath("/reports-daily");
+  revalidatePath("/finance");
+  revalidatePath("/monthly-branch-profit");
   return { ok: true };
 }
 
@@ -3746,6 +3916,26 @@ export async function getBranchGoodsDetailAction(branchId: string) {
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   if (!canAccessBranch(access, branchId)) return null;
   return getBranchGoodsDetail(branchId);
+}
+
+// ---- Exchange Rate (see lib/currencySettlement.ts) ----
+// Still used by: RecordBranchPaymentForm's rate prefill (Branch Payment's own built-in
+// settlement) and the Finance page's Exchange Rate panel. The standalone Branch Currency
+// Settlement tab that used to be the primary consumer here was removed (2026-08-28) — its
+// approve/reject/create actions and CurrencySettlementRow/CurrencySettlementInput types went
+// with it. Historical CurrencySettlement rows are untouched in the database.
+
+// Appends a new current rate — deliberately never edits/deletes an existing row (see
+// ExchangeRate's own schema comment: an approved settlement snapshots the rate it used, and that
+// snapshot must never be able to change out from under it).
+export async function setExchangeRate(rate: number, notes: string) {
+  const user = await requirePermission("finance", "create");
+  const rateNum = Number(rate);
+  if (!Number.isFinite(rateNum) || rateNum <= 0) return { ok: false, error: "Enter a valid exchange rate (CDF per 1 USD)." };
+  const row = await prisma.exchangeRate.create({ data: { rate: rateNum, notes: notes || "", createdById: user.id } });
+  await audit(user.id, "create", "ExchangeRate", `1 USD = ${fmt(rateNum)} CDF`);
+  revalidatePath("/finance");
+  return { ok: true, id: row.id };
 }
 
 // ---- Audit Log ----

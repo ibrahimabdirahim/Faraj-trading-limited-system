@@ -1,0 +1,106 @@
+"use client";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import Icon from "@/components/shared/Icon";
+import { toast } from "@/lib/toast";
+import { fmt, fmtDate } from "@/lib/format";
+import { setExchangeRate } from "@/app/actions";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import type { ExchangeRateRow } from "@/lib/currencySettlement";
+
+// The CDF<->USD rate branch-level cross-currency settlement looks up (see
+// lib/currencySettlement.ts) — append-only by design: "Update Rate" always adds a new current
+// row, never edits an old one, so an already-approved settlement's own snapshotted rate can
+// never be rewritten by a later change here (see ExchangeRate's own schema comment).
+export default function ExchangeRatePanel({ current, history, canEdit }: {
+  current: ExchangeRateRow | null; history: ExchangeRateRow[]; canEdit: boolean;
+}) {
+  const router = useRouter();
+  const [editing, setEditing] = useState(false);
+  const [rate, setRate] = useState(current ? String(current.rate) : "");
+  const [notes, setNotes] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+
+  async function save() {
+    const n = Number(rate);
+    if (!Number.isFinite(n) || n <= 0) { toast("Invalid rate", "Enter a valid exchange rate.", "err"); return; }
+    setSaving(true);
+    try {
+      const res = await setExchangeRate(n, notes);
+      if (res.ok) { toast("Exchange rate updated", `1 USD = ${fmt(n)} CDF`); setEditing(false); setNotes(""); router.refresh(); }
+      else toast("Could not update rate", res.error, "err");
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
+      toast("Something went wrong", "Please try again.", "err");
+    } finally { setSaving(false); }
+  }
+
+  return (
+    <div className="card" style={{ padding: 18, marginTop: 16 }}>
+      <div className="card-head" style={{ padding: 0, marginBottom: 14 }}>
+        <div><h3>Exchange Rate</h3><div className="sub">Used for branch-level cross-currency settlement — never a fixed/assumed rate</div></div>
+        {canEdit && !editing && <button className="btn btn-primary" onClick={() => setEditing(true)}><Icon name="edit" className="ico" size={15} />Update Rate</button>}
+      </div>
+
+      {editing ? (
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
+          <div className="fg" style={{ maxWidth: 220 }}>
+            <label className="field-label">1 USD = ? CDF</label>
+            <div className="cur-input"><span className="pre">CDF</span><input className="num" inputMode="numeric" value={rate} onChange={(e) => setRate(e.target.value)} placeholder="2850" /></div>
+          </div>
+          <div className="fg" style={{ flex: 1, minWidth: 200 }}>
+            <label className="field-label">Notes (optional)</label>
+            <input className="field" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. bureau de change quote" />
+          </div>
+          <button className="btn" onClick={() => setEditing(false)}>Cancel</button>
+          <button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save new rate"}</button>
+        </div>
+      ) : (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 14 }}>
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>USD → CDF</div>
+              <div className="num" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{current ? `1 USD = ${fmt(current.rate)} CDF` : "Not set"}</div>
+            </div>
+            {current && (
+              <>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>CDF → USD</div>
+                  <div className="num" style={{ fontSize: 14, marginTop: 4, color: "var(--text-2)" }}>1 CDF = {(1 / current.rate).toFixed(6)} USD</div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Last Updated</div>
+                  <div style={{ fontSize: 13, marginTop: 4 }}>{fmtDate(current.effectiveAt)}</div>
+                  <div className="t-sub">by {current.createdByName}</div>
+                </div>
+              </>
+            )}
+          </div>
+          {!current && <div style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 10 }}>No exchange rate has been set yet — cross-currency branch settlement is unavailable until one is.</div>}
+          {history.length > 1 && (
+            <button className="mini-btn" style={{ marginTop: 14 }} onClick={() => setShowHistory((v) => !v)}>{showHistory ? "Hide" : "Show"} rate history ({history.length})</button>
+          )}
+          {showHistory && (
+            <div className="table-wrap" style={{ marginTop: 10, border: "1px solid var(--border)", borderRadius: 10 }}>
+              <table>
+                <thead><tr><th>Date</th><th>Rate (1 USD = ? CDF)</th><th>By</th><th>Notes</th></tr></thead>
+                <tbody>
+                  {history.map((h) => (
+                    <tr key={h.id}>
+                      <td className="num">{fmtDate(h.effectiveAt)}</td>
+                      <td className="num">{fmt(h.rate)}</td>
+                      <td className="t-sub">{h.createdByName}</td>
+                      <td className="t-sub">{h.notes || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

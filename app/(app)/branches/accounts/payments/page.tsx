@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
+import { fmtDateInput } from "@/lib/format";
+import { BRANCH_PAYMENT_SOURCE } from "@/lib/branchDailyLink";
 import BranchAccountsTabs from "@/components/branches/accounts/BranchAccountsTabs";
 import RecordBranchPaymentForm from "@/components/branches/accounts/RecordBranchPaymentForm";
 import BranchPaymentsTable, { type BranchPaymentRow } from "@/components/branches/accounts/BranchPaymentsTable";
@@ -19,16 +21,52 @@ export default async function BranchPaymentsPage() {
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [payments, branches] = await Promise.all([
-    prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, createdBy: true }, take: 300 }),
+  const [payments, branches, referenceReports] = await Promise.all([
+    prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, createdBy: true, dailyReport: { select: { status: true } } }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    // Two-way visibility (Flow A): a genuinely manually-typed Daily Report ("WhatsApp" source,
+    // i.e. not itself already rolled up from a Branch Payment — those already appear above via
+    // their own real, linked BranchPayment row) shown here as a READ-ONLY reference, never a
+    // second real transaction — see this file's own CurrencySettlement-adjacent design notes and
+    // BRANCH_PAYMENT_SOURCE in lib/branchDailyLink.ts. No edit/delete/approve action renders for
+    // these in BranchPaymentsTable; that only ever happens from Daily Reports.
+    prisma.dailyReport.findMany({
+      where: { deletedAt: null, source: { not: BRANCH_PAYMENT_SOURCE }, ...branchWhere(access) },
+      orderBy: { date: "desc" }, include: { branch: true, createdBy: true }, take: 300,
+    }),
   ]);
 
   const rows: BranchPaymentRow[] = payments.map((p) => ({
-    id: p.id, version: p.version, seq: p.seq, branchId: p.branchId, branchName: p.branch.name, date: p.date.toISOString().slice(0, 10),
-    amountCdf: p.amountCdf, amountUsd: p.amountUsd, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
+    // fmtDateInput (local calendar-date getters), NOT p.date.toISOString().slice(0, 10) (UTC) —
+    // the stored value itself is local-midnight (see createBranchPayment's own
+    // `new Date(input.date + "T00:00:00")`), so a UTC-based read-back can land on the WRONG
+    // calendar day whenever the server's local timezone isn't UTC. That mismatch used to be
+    // silent (the edit form would just show the wrong date, easy to miss); it stopped being
+    // silent the moment Branch Payment started linking to Daily Reports by branch+date — editing
+    // a payment WITHOUT touching its date field would silently resubmit the wrong date, look
+    // like a genuine date change, and spawn a duplicate linked report instead of updating the
+    // real one. Found live via this feature's own edit test.
+    id: p.id, version: p.version, seq: p.seq, branchId: p.branchId, branchName: p.branch.name, date: fmtDateInput(p.date),
+    amountCdf: p.amountCdf, amountUsd: p.amountUsd,
+    settlementDirection: p.settlementDirection as BranchPaymentRow["settlementDirection"], exchangeRate: p.exchangeRate,
+    method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
     status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
+    // Absent when this payment isn't part of that day's Daily Report reporting at all — see
+    // BranchPayment.dailyReportId's own comment for the (rare, disclosed) cases that stay unlinked.
+    reportingStatus: p.dailyReport ? (p.dailyReport.status === "approved" ? "approved" : "pending") : null,
+    isReference: false,
   }));
+
+  for (const r of referenceReports) {
+    rows.push({
+      id: r.id, version: r.version, seq: 0, branchId: r.branchId, branchName: r.branch.name, date: fmtDateInput(r.date),
+      amountCdf: r.cashCdf, amountUsd: r.cashUsd, settlementDirection: "none", exchangeRate: null,
+      method: "", referenceNumber: "", notes: r.note,
+      status: r.status, locked: r.locked, createdByName: r.createdBy?.name ?? "—",
+      reportingStatus: null, isReference: true,
+    });
+  }
+  rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 
   return (
     <>

@@ -85,21 +85,21 @@ async function checkDatabaseIntegrity(): Promise<HealthCheckResult> {
 async function checkCurrencySeparation(): Promise<HealthCheckResult> {
   const [purchases, payments, settlements, dispatches, branchPayments] = await Promise.all([
     prisma.supplierPurchase.count({ where: { NOT: { currency: { in: ["CDF", "USD"] } } } }),
-    prisma.supplierPayment.count({ where: { NOT: { usdSettlesCdf: true }, AND: [{ amountCdf: { not: 0 } }, { amountUsd: { not: 0 } }] } }),
+    prisma.supplierPayment.count({ where: { NOT: { OR: [{ usdSettlesCdf: true }, { cdfSettlesUsd: true }] }, AND: [{ amountCdf: { not: 0 } }, { amountUsd: { not: 0 } }] } }),
     prisma.supplierGoodsSettlement.count({ where: { NOT: { currency: { in: ["CDF", "USD"] } } } }),
     prisma.branchGoodsDispatch.count({ where: { NOT: { currency: { in: ["CDF", "USD"] } } } }),
-    prisma.branchPayment.count({ where: { AND: [{ amountCdf: { not: 0 } }, { amountUsd: { not: 0 } }] } }),
+    prisma.branchPayment.count({ where: { settlementDirection: "none", AND: [{ amountCdf: { not: 0 } }, { amountUsd: { not: 0 } }] } }),
   ]);
   const issues: string[] = [];
   if (purchases) issues.push(`${purchases} SupplierPurchase row(s) with a currency other than CDF/USD`);
   if (settlements) issues.push(`${settlements} SupplierGoodsSettlement row(s) with a currency other than CDF/USD`);
   if (dispatches) issues.push(`${dispatches} BranchGoodsDispatch row(s) with a currency other than CDF/USD`);
-  // A payment with both amountCdf and amountUsd nonzero is only ever valid when usdSettlesCdf
-  // explicitly marks it as one deliberate mixed-currency settlement (see SupplierPayment schema
-  // comment) — filtered out above; anything left over here is two currencies silently combined
-  // into one row outside that one sanctioned path.
-  if (payments) issues.push(`${payments} SupplierPayment row(s) mix CDF and USD amounts outside the sanctioned usdSettlesCdf path`);
-  if (branchPayments) issues.push(`${branchPayments} BranchPayment row(s) carry both CDF and USD amounts in one row`);
+  // A payment with both amountCdf and amountUsd nonzero is only ever valid when usdSettlesCdf or
+  // cdfSettlesUsd explicitly marks it as one deliberate mixed-currency settlement (see
+  // SupplierPayment schema comment) — filtered out above; anything left over here is two
+  // currencies silently combined into one row outside those two sanctioned paths.
+  if (payments) issues.push(`${payments} SupplierPayment row(s) mix CDF and USD amounts outside the sanctioned usdSettlesCdf/cdfSettlesUsd path`);
+  if (branchPayments) issues.push(`${branchPayments} BranchPayment row(s) mix CDF and USD amounts outside the sanctioned settlementDirection path`);
   return {
     name: "Currency Separation", status: issues.length ? "fail" : "pass",
     detail: issues.length ? `${issues.length} issue(s) found` : "CDF and USD amounts are never combined", issues,

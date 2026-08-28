@@ -22,7 +22,9 @@ function ChartTooltip({ active, payload }: { active?: boolean; payload?: { paylo
   const p = payload[0].payload;
   return (
     <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 10px", boxShadow: "var(--shadow)", fontSize: 11.5 }}>
-      <div style={{ fontWeight: 700, color: p.v < 0 ? "var(--crit)" : "var(--text)" }}>{fmt(p.v)} CDF</div>
+      {/* p.v now uses the POSITIVE-means-owed convention (see foldBranchGoodsBalance in
+          lib/metrics.ts) — flag positive (owed) as the noteworthy state. */}
+      <div style={{ fontWeight: 700, color: p.v > 0 ? "var(--crit)" : "var(--text)" }}>{fmt(p.v)} CDF</div>
     </div>
   );
 }
@@ -42,7 +44,7 @@ export default function BranchOutstandingTrendChart({ series }: { series: { toda
           ))}
         </div>
       </div>
-      <div style={{ fontSize: 15, fontWeight: 700, color: latest < 0 ? "var(--crit)" : "var(--text)", margin: "6px 0 2px" }} className="num">
+      <div style={{ fontSize: 15, fontWeight: 700, color: latest > 0 ? "var(--crit)" : "var(--text)", margin: "6px 0 2px" }} className="num">
         {fmt(latest)} <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--muted)" }}>CDF</span>
       </div>
       <div style={{ flex: 1, minHeight: 0, marginTop: 4 }}>

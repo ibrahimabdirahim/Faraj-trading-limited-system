@@ -84,6 +84,10 @@ model User {
   branchDispatchesCancelled      BranchGoodsDispatch[]     @relation("BranchDispatchCancelledBy")
   branchPaymentsCreated          BranchPayment[]           @relation("BranchPaymentCreatedBy")
   branchPaymentsApproved         BranchPayment[]           @relation("BranchPaymentApprovedBy")
+  exchangeRatesCreated           ExchangeRate[]            @relation("ExchangeRateCreatedBy")
+  settlementsCreated             CurrencySettlement[]      @relation("SettlementCreatedBy")
+  settlementsApproved            CurrencySettlement[]      @relation("SettlementApprovedBy")
+  settlementsRejected            CurrencySettlement[]      @relation("SettlementRejectedBy")
   tasksCreated                   Task[]                    @relation("TaskCreatedBy")
   tasksAssigned                  Task[]                    @relation("TaskAssignedTo")
   tasksCompleted                 Task[]                    @relation("TaskCompletedBy")
@@ -194,6 +198,7 @@ model Branch {
   payments          BranchPayment[]
   tasks             Task[]
   goals             Goal[]
+  currencySettlements CurrencySettlement[]
 }
 
 model Category {
@@ -272,6 +277,15 @@ model DailyReport {
   receipts     StockReceipt[]
   receiptLines DailyReportReceiptLine[]
   expenses     Expense[]
+  // Branch Payments that rolled their amount into THIS report's cashCdf/cashUsd instead of
+  // creating a second, competing daily-activity record for the same branchId+date — see
+  // BranchPayment.dailyReportId's own comment for the full linking design. One report can have
+  // several (a branch can legitimately make more than one payment in a day); a report with none
+  // is either a genuine manually-typed report or one whose only payment was later deleted.
+  branchPayments BranchPayment[]
+  // Cross-currency settlements sourced FROM this report (see CurrencySettlement's own comment) —
+  // separate from branchPayments above, which is the same-currency rollup relationship.
+  settlementsAsSource CurrencySettlement[] @relation("SettlementSourceReport")
 
   @@unique([branchId, date])
   // getOverallCashCollected/getAllTimeApprovedExpenses aggregate over exactly this pair;
@@ -891,9 +905,10 @@ model BranchGoodsDispatchLine {
 // pending/approved (not the fuller draft/submitted/reject/cancel lifecycle): a payment is a
 // single atomic fact, not a multi-line commitment that needs correction/resubmission, matching
 // the precedent already established for Supplier Payments. Only an approved payment reduces the
-// branch's outstanding balance (see foldBranchGoodsBalance). Deliberately no usdSettlesCdf
-// conversion complexity (unlike SupplierPayment) — the spec describes two independent amount
-// fields, each reducing its own currency's balance directly.
+// branch's outstanding balance (see foldBranchGoodsBalance). Cross-currency settlement
+// (settlementDirection/exchangeRate below) mirrors SupplierPayment's own
+// usdSettlesCdf/cdfSettlesUsd pair, generalized to a single 3-state field since it needed the
+// same two directions from the start.
 model BranchPayment {
   id              String   @id @default(cuid())
   // Optimistic-concurrency token — see SupplierPayment.version's comment.
@@ -904,6 +919,14 @@ model BranchPayment {
   date            DateTime
   amountCdf       Float    @default(0)
   amountUsd       Float    @default(0)
+  // Cross-currency settlement, mirroring SupplierPayment.usdSettlesCdf/exchangeRate — generalized
+  // to a 3-state direction since Branch Payment supports both USD->CDF and CDF->USD (Supplier
+  // Payment only ever needed one direction). "none" (default) means amountCdf/amountUsd settle
+  // their own currency's balance directly, exactly as before this field existed. See
+  // applyCurrencySettlementDirection in lib/currencySettlementMath.ts for the exact math, and
+  // foldBranchGoodsBalance in lib/metrics.ts for how it folds into Outstanding Balance.
+  settlementDirection String @default("none") // none | usd_to_cdf | cdf_to_usd
+  exchangeRate    Float?
   method          String   @default("Cash")
   referenceNumber String   @default("")
   notes           String   @default("")
@@ -917,7 +940,29 @@ model BranchPayment {
   approvedBy   User?     @relation("BranchPaymentApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
   approvedAt   DateTime?
 
+  // Deliberately separate from `status` above — that field keeps governing this payment's OWN
+  // goods-ledger lifecycle exactly as before (foldBranchGoodsBalance's Outstanding-balance math
+  // never changes). This is a second, independent concern: does this payment ALSO represent the
+  // branch's daily cash-collection reporting for `date`, alongside (never instead of) a real
+  // Daily Report? See lib/branchDailyLink.ts for the full linking/sync design. Nullable — a
+  // payment made on a date whose Daily Report is already a genuine, independently-submitted or
+  // already-approved/locked report is deliberately left unlinked (never silently merged into a
+  // human-entered figure or an already-finalized one), and still remains a fully valid,
+  // standalone Branch Payment either way. onDelete: SetNull — deleting/replacing a Daily Report
+  // must never delete or corrupt a real financial transaction, only unlink it.
+  dailyReportId String?
+  dailyReport   DailyReport? @relation(fields: [dailyReportId], references: [id], onDelete: SetNull)
+
+  // Cross-currency settlement relations (see CurrencySettlement's own comment) — this payment can
+  // be the SOURCE of a settlement (someone applied this payment's own currency toward the
+  // branch's opposite-currency outstanding balance) and/or the RESULT of a different settlement
+  // (the converted-currency payment a settlement creates on approval) — two distinct relations,
+  // never the same row on both sides of one settlement.
+  settlementsAsSource CurrencySettlement[] @relation("SettlementSourcePayment")
+  settlementResult    CurrencySettlement?  @relation("SettlementResultPayment")
+
   @@index([branchId])
+  @@index([dailyReportId])
   @@index([status])
   @@index([date])
 }
@@ -1019,8 +1064,8 @@ model SupplierPayment {
   date            DateTime
   // A single payment can settle both currencies at once (e.g. $250 + 650,000 CDF in one
   // transaction) — either can be zero but not both (enforced in
-  // createSupplierPayment/updateSupplierPayment). What amountUsd settles depends on
-  // usdSettlesCdf below.
+  // createSupplierPayment/updateSupplierPayment). What amountUsd/amountCdf settles depends on
+  // usdSettlesCdf/cdfSettlesUsd below.
   amountUsd       Float     @default(0)
   amountCdf       Float     @default(0)
   // false (default — every existing row before this field was added): amountUsd settles the
@@ -1028,11 +1073,18 @@ model SupplierPayment {
   // always independent of the CDF side. true: amountUsd is a USD *cash* payment being converted
   // (via exchangeRate) and applied toward Balance CDF instead — the mixed-currency settlement
   // feature, for suppliers whose debt is recorded in CDF but who are being paid partly in USD
-  // cash. The two modes are mutually exclusive per payment; never both directions in one row.
+  // cash. Mutually exclusive with cdfSettlesUsd below; never both true in one row.
   usdSettlesCdf   Boolean   @default(false)
-  // CDF per 1 USD, required only when usdSettlesCdf && amountUsd > 0. Stored (not just entered
-  // and discarded) so reports/audit can always show exactly what rate converted this specific
-  // payment's USD portion, even if the company's rate changes later.
+  // The reverse direction (2026-08-28): amountCdf is being converted (via exchangeRate) and
+  // applied toward Balance USD instead of Balance CDF — for suppliers whose debt is recorded in
+  // USD but who are being paid partly in CDF cash. Mutually exclusive with usdSettlesCdf.
+  // Both directions share the exact same calculation (applyCurrencySettlementDirection in
+  // lib/currencySettlementMath.ts) that Branch Payment's own settlementDirection field uses.
+  cdfSettlesUsd   Boolean   @default(false)
+  // CDF per 1 USD, required only when usdSettlesCdf && amountUsd > 0, or cdfSettlesUsd &&
+  // amountCdf > 0. Stored (not just entered and discarded) so reports/audit can always show
+  // exactly what rate converted this specific payment's amount, even if the company's rate
+  // changes later.
   exchangeRate    Float?
   method          String    @default("Cash") // Cash | Bank Transfer | Mobile Money | Cheque | Other
   referenceNumber String    @default("")
@@ -1138,6 +1190,95 @@ model CurrencyConversion {
   // lookup runs on every save.
   @@index([date, type, amount, convertedAmount, exchangeRate])
   @@index([status, deletedAt])
+}
+
+// The CDF<->USD rate used for BRANCH-level cross-currency settlement (see
+// lib/currencySettlement.ts) — deliberately separate from CurrencyConversion above, an unrelated,
+// already-existing feature: a manual record of physically exchanging the COMPANY's own Available
+// Cash (always one specific CDF->USD event, its own embedded rate, never looked up elsewhere).
+// This model is a genuine RATE TIMELINE: "what is the CURRENT rate, and what was it on any past
+// date" — looked up by branch settlement, never re-entered per-transaction. Append-only by
+// convention (see setExchangeRate in app/actions.ts) — an old row is never edited, only
+// superseded by a newer one (highest effectiveAt = current), so an approved settlement's own
+// snapshotted rate (CurrencySettlement.rateUsed) can never be silently changed by a later update.
+model ExchangeRate {
+  id          String   @id @default(cuid())
+  // Always CDF per 1 USD — matches CurrencyConversion.exchangeRate's own established convention
+  // (never a separately-stored reverse rate, which could go contradictory; the reverse is always
+  // computed as 1/rate, see convertAmount in lib/currencySettlement.ts).
+  rate        Float
+  effectiveAt DateTime @default(now())
+  notes       String   @default("")
+  createdById String?
+  createdBy   User?    @relation("ExchangeRateCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+
+  settlements CurrencySettlement[]
+
+  @@index([effectiveAt])
+}
+
+// Records ONE explicit, approval-gated decision to apply a branch's Daily Report or Branch
+// Payment amount — in ITS OWN original currency — toward that branch's goods-ledger Outstanding
+// Balance in the OTHER currency (see foldBranchGoodsBalance in lib/metrics.ts, untouched by this
+// model). Never auto-created — a settlement only exists because someone explicitly chose to
+// apply one transaction's money cross-currency; see lib/currencySettlement.ts for the full flow.
+// On approval, creates exactly one real, normal BranchPayment (in the CONVERTED, target
+// currency) so the existing goods-ledger math needs zero changes — resultingBranchPaymentId is
+// the thing that actually moves the Outstanding Balance; this row is the durable, human-readable
+// record of why and how that payment's amount was decided (original currency/amount preserved
+// forever; rate snapshotted at creation time, both as a value on this row AND via the
+// exchangeRateId FK, so a later rate update can never rewrite this settlement's own history).
+model CurrencySettlement {
+  id       String @id @default(cuid())
+  version  Int    @default(1)
+  branchId String
+  branch   Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  // Exactly one of dailyReportId/sourceBranchPaymentId is set (application-enforced — see
+  // createCurrencySettlement — a business rule, not a structural one, same convention as
+  // OpeningCashBalance's own single-row rule above). sourceType is the same fact as a plain
+  // string, kept for the UI/API shape your own spec described and for a query that doesn't want
+  // to branch on which FK is non-null.
+  sourceType            String // "DAILY_REPORT" | "BRANCH_PAYMENT"
+  dailyReportId         String?
+  dailyReport           DailyReport?   @relation("SettlementSourceReport", fields: [dailyReportId], references: [id], onDelete: SetNull)
+  sourceBranchPaymentId String?
+  sourceBranchPayment   BranchPayment? @relation("SettlementSourcePayment", fields: [sourceBranchPaymentId], references: [id], onDelete: SetNull)
+
+  originalAmount    Float
+  originalCurrency  String // CDF | USD
+  convertedAmount   Float
+  convertedCurrency String // CDF | USD
+
+  exchangeRateId String?
+  exchangeRate   ExchangeRate? @relation(fields: [exchangeRateId], references: [id], onDelete: SetNull)
+  // The rate actually used, snapshotted as a plain number — see this model's own header comment
+  // for why this is captured directly here, not only reachable via exchangeRateId.
+  rateUsed       Float
+
+  // The ONE real BranchPayment this settlement creates on approval — see approveCurrencySettlement.
+  // Never set before approval; a rejected or still-pending settlement has no financial effect.
+  resultingBranchPaymentId String?        @unique
+  resultingBranchPayment   BranchPayment? @relation("SettlementResultPayment", fields: [resultingBranchPaymentId], references: [id], onDelete: SetNull)
+
+  status       String    @default("pending") // pending | approved | rejected
+  notes        String    @default("")
+  createdById  String?
+  createdBy    User?     @relation("SettlementCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt    DateTime  @default(now())
+  approvedById String?
+  approvedBy   User?     @relation("SettlementApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedAt   DateTime?
+  rejectedById String?
+  rejectedBy   User?     @relation("SettlementRejectedBy", fields: [rejectedById], references: [id], onDelete: SetNull)
+  rejectedAt   DateTime?
+  rejectionReason String @default("")
+
+  @@index([branchId])
+  @@index([dailyReportId])
+  @@index([sourceBranchPaymentId])
+  @@index([status])
 }
 
 model AuditLog {

@@ -17,7 +17,15 @@ export default function SupplierPaymentDetailModal({ row, onClose }: { row: Paym
           <div className="review-block">
             <div className="review-line"><span className="rl">Supplier</span><span className="rv">{row.supplierName}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
-            {row.amountCdf > 0 && <div className="review-line"><span className="rl">Amount (CDF)</span><span className="rv num">{fmt(row.amountCdf)}</span></div>}
+            {row.amountCdf > 0 && (
+              <div className="review-line">
+                <span className="rl">Amount (CDF)</span>
+                <span className="rv num">
+                  {fmt(row.amountCdf)}
+                  {row.cdfSettlesUsd && <span style={{ display: "block", fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ ${fmt(row.exchangeRate ? row.amountCdf / row.exchangeRate : 0, 2)} @ {row.exchangeRate}</span>}
+                </span>
+              </div>
+            )}
             {row.amountUsd > 0 && (
               <div className="review-line">
                 <span className="rl">Amount (USD)</span>

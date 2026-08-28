@@ -4,6 +4,7 @@ import { prisma } from "./db";
 import { getMonthlyBranchProfits } from "./branchProfit";
 import { getDistributionVsReceivedByBranch } from "./distribution";
 import { getConfiguredTimezone, startOfTodayInZone } from "./timezone";
+import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
@@ -139,6 +140,14 @@ export const getActiveBranchCount = cache(async (): Promise<number> => {
   return prisma.branch.count({ where: { type: "branch", active: true } });
 });
 
+// The catalog count Faraj AI's inventory section reuses for "which products do we have" style
+// questions — deliberately just a count, never a business-rule-laden aggregate. Excludes
+// "Inactive" only (Product.status is "Active" | "Inactive" | "Low" — "Low" is a live stock
+// state, not a retirement flag, so it still counts as a real, current product).
+export const getActiveProductCount = cache(async (): Promise<number> => {
+  return prisma.product.count({ where: { status: { not: "Inactive" } } });
+});
+
 export type LowStockAlert = {
   productId: string; productName: string; unit: string;
   branchId: string; branchName: string; receivedQty: number; severity: "red" | "orange";
@@ -183,7 +192,7 @@ export type DateRangePreset = "today" | "yesterday" | "week" | "month" | "lastMo
 
 // Monday of the calendar week containing `d` — used for "This Week" (calendar week to date,
 // not a rolling "last 7 days" window).
-function startOfWeek(d: Date): Date {
+export function startOfWeek(d: Date): Date {
   const day = d.getDay(); // 0=Sun..6=Sat
   const diffToMonday = day === 0 ? -6 : 1 - day;
   return addDays(dayStart(d), diffToMonday);
@@ -469,6 +478,37 @@ export async function getCashCollectedInRange(from: Date, to: Date): Promise<{ c
   return { cashCdf: agg._sum.cashCdf ?? 0, cashUsd: agg._sum.cashUsd ?? 0 };
 }
 
+// Range-scoped supplier payment total — approved SupplierPayments only, dated within [from,to).
+// Used by Faraj AI's business context (lib/aiContext.ts) for "payments made this period"; never
+// duplicates getSupplierPaymentSummary's all-time totals, this is a distinct, narrower window.
+export async function getPaymentsMadeInRange(from: Date, to: Date): Promise<{ cdf: number; usd: number; count: number }> {
+  const [agg, count] = await Promise.all([
+    prisma.supplierPayment.aggregate({ where: { status: "approved", date: { gte: from, lt: to } }, _sum: { amountCdf: true, amountUsd: true } }),
+    prisma.supplierPayment.count({ where: { status: "approved", date: { gte: from, lt: to } } }),
+  ]);
+  return { cdf: agg._sum.amountCdf ?? 0, usd: agg._sum.amountUsd ?? 0, count };
+}
+
+// Range-scoped Goods Settlement aggregate — no such reader existed before (only per-supplier
+// balance folding in getSuppliersWithBalances/getSupplierPaymentSummary). Sums the settlement's
+// own `totalValue` field (already computed at create/update time from quantity × unit value per
+// line — see the SupplierGoodsSettlement actions in app/actions.ts) rather than re-deriving that
+// math here, per the "never duplicate financial calculation logic" rule. Approved only, CDF and
+// USD kept separate (a settlement is one currency or the other, never split across both).
+export async function getGoodsSettlementsSummary(from: Date, to: Date): Promise<{ count: number; totalCdf: number; totalUsd: number; supplierNames: string[] }> {
+  const rows = await prisma.supplierGoodsSettlement.findMany({
+    where: { status: "approved", date: { gte: from, lt: to } },
+    select: { totalValue: true, currency: true, supplier: { select: { name: true } } },
+  });
+  let totalCdf = 0, totalUsd = 0;
+  const suppliers = new Set<string>();
+  for (const r of rows) {
+    if (r.currency === "USD") totalUsd += r.totalValue; else totalCdf += r.totalValue;
+    suppliers.add(r.supplier.name);
+  }
+  return { count: rows.length, totalCdf, totalUsd, supplierNames: [...suppliers] };
+}
+
 // The equivalent-length period immediately preceding [from,to) — same "compare against the
 // prior period of the same length" convention already used for each branch's trendPct in
 // getBranchComparison, applied here to whole-company KPI cards.
@@ -601,19 +641,23 @@ function sumPayments(rows: { amountCdf: number; amountUsd: number }[]): { cdf: n
 
 // How much of a supplier's OWN Balance CDF / Balance USD a set of payments settled — distinct
 // from sumPayments above (which just totals cash out, regardless of which balance it paid down).
-// Per payment: usdSettlesCdf false (default — every payment before this field existed) settles
-// each currency against its own balance, unconverted, exactly like sumPayments. usdSettlesCdf
-// true converts the USD portion via that payment's own stored exchangeRate and applies the
-// result to Balance CDF instead — Balance USD is untouched by that payment.
-export function settleSupplierPayments(rows: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; exchangeRate: number | null }[]): { cdf: number; usd: number } {
+// Per payment: usdSettlesCdf/cdfSettlesUsd both false (default — every payment before these
+// fields existed) settles each currency against its own balance, unconverted, exactly like
+// sumPayments. usdSettlesCdf converts the USD portion via the payment's own stored exchangeRate
+// and applies the result to Balance CDF instead (Balance USD untouched). cdfSettlesUsd is the
+// reverse: converts the CDF portion and applies it to Balance USD instead (Balance CDF
+// untouched). The two are mutually exclusive per payment (enforced in
+// createSupplierPayment/updateSupplierPayment) — never both true in one row.
+export function settleSupplierPayments(rows: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null }[]): { cdf: number; usd: number } {
   let cdf = 0, usd = 0;
   for (const r of rows) {
-    if (r.usdSettlesCdf) {
-      cdf += r.amountCdf + r.amountUsd * (r.exchangeRate ?? 0);
-    } else {
-      cdf += r.amountCdf;
-      usd += r.amountUsd;
-    }
+    // Shared math with Branch Payment's own settlement (see foldBranchGoodsBalance below) — the
+    // exact same 3-state applyCurrencySettlementDirection, just derived from two mutually
+    // exclusive booleans here instead of Branch Payment's single settlementDirection string.
+    const direction = r.usdSettlesCdf ? "usd_to_cdf" : r.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    const applied = applyCurrencySettlementDirection(r.amountCdf, r.amountUsd, direction, r.exchangeRate);
+    cdf += applied.cdf;
+    usd += applied.usd;
   }
   return { cdf, usd };
 }
@@ -632,7 +676,7 @@ export type SupplierOpeningBalanceRow = { amountCdf: number; amountUsd: number; 
 // `payments` (only approved rows reduce the balance; draft/submitted/rejected/cancelled don't).
 export function foldOpeningBalance(
   purchases: { totalAmount: number; currency: string; date: Date }[],
-  payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; exchangeRate: number | null; date: Date }[],
+  payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; date: Date }[],
   settlements: { totalValue: number; currency: string; date: Date }[],
   opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
 ): { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; purchasedCdf: number; purchasedUsd: number; settledCdf: number; settledUsd: number } {
@@ -700,7 +744,7 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
 export async function getSupplierBalanceOnly(supplierId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
   const [purchases, payments, settlements, opening] = await Promise.all([
     client.supplierPurchase.findMany({ where: { supplierId, voidedAt: null }, select: { totalAmount: true, currency: true, date: true } }),
-    client.supplierPayment.findMany({ where: { supplierId, status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, exchangeRate: true, date: true } }),
+    client.supplierPayment.findMany({ where: { supplierId, status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } }),
     client.supplierGoodsSettlement.findMany({ where: { supplierId, status: "approved" }, select: { totalValue: true, currency: true, date: true } }),
     client.supplierOpeningBalance.findUnique({ where: { supplierId } }),
   ]);
@@ -840,7 +884,7 @@ export type SupplierDetail = {
     lines: { productName: string; quantity: number; unitCost: number; lineTotal: number }[];
     voided: boolean; voidReason: string;
   }[];
-  payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; usdSettlesCdf: boolean; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
+  payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
   goodsSettlements: {
     id: string; seq: number; date: Date; branchName: string; currency: string; totalValue: number; notes: string; status: string;
     lines: { productName: string; quantity: number; unitValue: number; lineTotal: number }[];
@@ -883,7 +927,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
       lines: p.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
       voided: !!p.voidedAt, voidReason: p.voidReason,
     })),
-    payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
+    payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
     goodsSettlements: s.goodsSettlements.map((g) => ({
       id: g.id, seq: g.seq, date: g.date, branchName: g.branch.name, currency: g.currency, totalValue: g.totalValue, notes: g.notes, status: g.status,
       lines: g.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitValue: l.unitValue, lineTotal: l.lineTotal })),
@@ -907,31 +951,52 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 // one shared function that either could need to change independently of the other).
 // ============================================================================
 
-// THE canonical "opening − dispatched + paid = outstanding" composition for a branch's goods
+// THE canonical "opening + dispatched − paid = outstanding" composition for a branch's goods
 // account — every branch-goods-balance function below calls this instead of re-deriving the
-// formula, so they can never disagree. Outstanding is from the BRANCH's own point of view, like
-// a running account balance: goods dispatched to the branch are a charge against it (subtract —
-// receiving goods on credit deepens what it owes, so a negative balance grows more negative),
-// and a payment is a credit to it (add — moves the balance back toward/through zero). Negative
-// = the branch owes the company; positive = the branch is in credit. Never ABS()'d or clamped —
-// the sign IS the meaning. Dispatches/payments dated BEFORE the opening balance's effectiveDate
-// are excluded — assumed already included in that opening figure (same convention as
-// SupplierOpeningBalance/BranchOpeningBalance); a branch with no opening balance row has no such
-// cutoff, so its full history counts.
+// formula, so they can never disagree. Outstanding is "how much the branch currently owes the
+// company for goods," matching BranchGoodsOpeningBalanceForm's own real data-entry convention
+// (its own on-screen instruction: "type a minus sign if this branch started with a CREDIT
+// instead of an amount OWED" — i.e. positive = owed, negative = credit, by default). Goods
+// dispatched to the branch are a charge against it (add — receiving goods on credit increases
+// what it owes), and a payment is a credit to it (subtract — moves what's owed back toward/
+// through zero). Never ABS()'d or clamped — the sign IS the meaning. Dispatches/payments dated
+// BEFORE the opening balance's effectiveDate are excluded — assumed already included in that
+// opening figure (same convention as SupplierOpeningBalance/BranchOpeningBalance); a branch with
+// no opening balance row has no such cutoff, so its full history counts.
+//
+// Fixed 2026-08-28: this formula previously computed `opening - dispatched + paid` (dispatch
+// SUBTRACTED, payment ADDED) — the exact opposite of the sign the opening-balance form has
+// always told users to enter. A branch manager who followed the form's own instructions (typing
+// a plain positive number for "amount owed") would see Outstanding go DOWN when more goods were
+// dispatched and UP when a payment was approved — backwards from real accounting. Every caller
+// of this function already reuses its output as-is (see this file's own "one authoritative
+// calculation" design), so fixing the arithmetic here corrects every consumer at once; the
+// handful of call sites that separately re-derived the OLD per-line direction (a payment/dispatch
+// form's own live preview, a statement report's running balance, and sign-based color/badge
+// logic) are fixed alongside this in the same change — see their own updated comments.
 export function foldBranchGoodsBalance(
   dispatches: { totalValue: number; currency: string; date: Date }[],
-  payments: { amountCdf: number; amountUsd: number; date: Date }[],
+  payments: { amountCdf: number; amountUsd: number; date: Date; settlementDirection?: string | null; exchangeRate?: number | null }[],
   opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
 ): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number } {
   const relevantDispatches = opening ? dispatches.filter((d) => d.date >= opening.effectiveDate) : dispatches;
   const relevantPayments = opening ? payments.filter((p) => p.date >= opening.effectiveDate) : payments;
   const dispatchedCdf = relevantDispatches.reduce((a, d) => a + (d.currency === "CDF" ? d.totalValue : 0), 0);
   const dispatchedUsd = relevantDispatches.reduce((a, d) => a + (d.currency === "USD" ? d.totalValue : 0), 0);
-  const paidCdf = relevantPayments.reduce((a, p) => a + p.amountCdf, 0);
-  const paidUsd = relevantPayments.reduce((a, p) => a + p.amountUsd, 0);
+  // Cross-currency settlement, mirroring settleSupplierPayments above — a payment with
+  // settlementDirection set folds its whole amount (both legs) into ONE currency, never both, so
+  // a settled payment can never reduce two balances for the same cash. "none" (the default for
+  // every historical payment, since the column didn't exist before) reduces to the exact prior
+  // behavior: amountCdf/amountUsd apply directly to their own currency.
+  let paidCdf = 0, paidUsd = 0;
+  for (const p of relevantPayments) {
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, (p.settlementDirection ?? "none") as SettlementDirection, p.exchangeRate ?? null);
+    paidCdf += applied.cdf;
+    paidUsd += applied.usd;
+  }
   return {
-    balanceCdf: (opening?.amountCdf ?? 0) - dispatchedCdf + paidCdf,
-    balanceUsd: (opening?.amountUsd ?? 0) - dispatchedUsd + paidUsd,
+    balanceCdf: (opening?.amountCdf ?? 0) + dispatchedCdf - paidCdf,
+    balanceUsd: (opening?.amountUsd ?? 0) + dispatchedUsd - paidUsd,
     dispatchedCdf, dispatchedUsd, paidCdf, paidUsd,
   };
 }
@@ -949,7 +1014,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[]): Promis
     orderBy: { sortOrder: "asc" },
     include: {
       goodsDispatches: { where: { status: "approved" }, select: { totalValue: true, currency: true, date: true } },
-      payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true } },
+      payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } },
       goodsOpeningBalance: true,
     },
   });
@@ -970,7 +1035,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[]): Promis
 export async function getBranchGoodsBalanceOnly(branchId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
   const [dispatches, payments, opening] = await Promise.all([
     client.branchGoodsDispatch.findMany({ where: { branchId, status: "approved" }, select: { totalValue: true, currency: true, date: true } }),
-    client.branchPayment.findMany({ where: { branchId, status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true } }),
+    client.branchPayment.findMany({ where: { branchId, status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } }),
     client.branchGoodsOpeningBalance.findUnique({ where: { branchId } }),
   ]);
   const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(dispatches, payments, opening);
@@ -985,7 +1050,11 @@ export type BranchGoodsDetail = {
     id: string; seq: number; date: Date; currency: string; totalValue: number; notes: string; status: string;
     lines: { productName: string; quantity: number; lineTotal: number }[];
   }[];
-  payments: { id: string; seq: number; date: Date; amountCdf: number; amountUsd: number; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; createdByName: string }[];
+  payments: {
+    id: string; seq: number; date: Date; amountCdf: number; amountUsd: number;
+    settlementDirection: string; exchangeRate: number | null;
+    method: string; referenceNumber: string; notes: string; status: string; locked: boolean; createdByName: string;
+  }[];
 };
 
 export async function getBranchGoodsDetail(branchId: string): Promise<BranchGoodsDetail | null> {
@@ -1011,7 +1080,9 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
       lines: d.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: l.lineTotal })),
     })),
     payments: b.payments.map((p) => ({
-      id: p.id, seq: p.seq, date: p.date, amountCdf: p.amountCdf, amountUsd: p.amountUsd, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
+      id: p.id, seq: p.seq, date: p.date, amountCdf: p.amountCdf, amountUsd: p.amountUsd,
+      settlementDirection: p.settlementDirection, exchangeRate: p.exchangeRate,
+      method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
       status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
     })),
   };
@@ -1031,7 +1102,7 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
 
   const [dispatches, payments, openings] = await Promise.all([
     prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, totalValue: true, currency: true, date: true } }),
-    prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, amountCdf: true, amountUsd: true, date: true } }),
+    prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } }),
     prisma.branchGoodsOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
   ]);
   const openingByBranch = new Map(openings.map((o) => [o.branchId, o]));
@@ -1067,6 +1138,58 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
 export const getSupplierPaymentsTotal = cache(async (scope: "today" | "all"): Promise<{ cdf: number; usd: number }> => {
   const where = { status: "approved", ...(scope === "today" ? { date: startOfToday() } : {}) };
   const rows = await prisma.supplierPayment.findMany({ where, select: { amountCdf: true, amountUsd: true } });
+  return sumPayments(rows);
+});
+
+// Total branch payments, all-time, approved only — deducted from Available Cash (getAvailableCash
+// below), mirroring getSupplierPaymentsTotal's own role exactly. Deliberately uses sumPayments
+// (the plain, unconverted amountCdf/amountUsd sum), NOT foldBranchGoodsBalance's settlement-aware
+// fold — a payment's amountCdf/amountUsd always represent the actual physical cash the branch
+// paid, regardless of settlementDirection (see applyCurrencySettlementDirection in
+// lib/currencySettlementMath.ts): settlementDirection only decides which currency's OUTSTANDING
+// BALANCE the payment settles, never which currency's cash physically moved. So a 1,000 USD
+// payment with settlementDirection "usd_to_cdf" (settling the branch's CDF debt) still leaves
+// Head Office holding 1,000 real USD — Available Cash USD drops by 1,000, never by the converted
+// 2,500,000 CDF equivalent, and Available Cash CDF is untouched by that same payment.
+//
+// EXCLUDES payments whose linked Daily Report is itself already approved AND already covered by
+// reportsNet's own date window (2026-08-28 fix, found during a full cash-flow audit) — see
+// lib/branchDailyLink.ts's own header comment for the full linking design. When a Branch Payment
+// auto-creates or rolls into a Daily Report (the common case: no report existed yet for that
+// branch/date), that report's cashCdf/cashUsd are the exact sum of its linked payments' own
+// amounts (recomputeLinkedDailyReportTotals) — so the moment that report is approved (in
+// lockstep with its payments, see syncApprovalToLinkedReport), the SAME cash already flows into
+// Available Cash via reportsNet/branchNetApprovedCash. Also subtracting it here would
+// double-count one real cash event as both "+collected" and "-paid", netting to roughly zero
+// instead of the correct "+collected" — the exact "must not be counted twice" failure mode.
+//
+// `reportsNetFloor` must be the EXACT SAME cutoff getAvailableCash computes for reportsNet
+// (Opening Cash Balance's effectiveDate when set and already active, else null for "no floor,
+// every approved report counts"). A linked-and-approved payment whose OWN date falls before that
+// floor is NOT excluded — reportsNet's own date filter already skips that report, so this is the
+// only place left to subtract that payment's cash; excluding it too would drop it from Available
+// Cash entirely. Passing null here (no Opening Balance active) means reportsNet is fully
+// unbounded, so every linked-and-approved payment is excluded regardless of date, matching it
+// exactly.
+//
+// A payment whose linked report ISN'T approved yet (a sibling payment on the same report is
+// still pending) is NOT excluded either way — that cash hasn't reached reportsNet yet, so it
+// must still be subtracted directly here; excluding it too would silently drop it from Available
+// Cash until the sibling gets approved. A genuinely UNLINKED payment (dailyReportId null — a
+// manual report already existed for that branch/date) always subtracts normally: it represents
+// real cash never reflected in any Daily Report at all.
+export const getBranchPaymentsTotal = cache(async (reportsNetFloor: Date | null): Promise<{ cdf: number; usd: number }> => {
+  const rows = await prisma.branchPayment.findMany({
+    where: {
+      status: "approved",
+      OR: [
+        { dailyReportId: null },
+        { dailyReport: { status: { not: "approved" } } },
+        ...(reportsNetFloor ? [{ date: { lt: reportsNetFloor } }] : []),
+      ],
+    },
+    select: { amountCdf: true, amountUsd: true },
+  });
   return sumPayments(rows);
 });
 
@@ -1183,18 +1306,25 @@ export type AvailableCash = { cdf: number; usd: number };
 // it is NOT split into a "today" and an "overall" version the way Total Cash Collected is.
 //
 // Available Cash = Opening Cash Balance + Overall Cash Collected − every approved Supplier
-// Payment ever − every approved Expense ever + the net effect of every approved currency
-// conversion ever (see getCurrencyConversionCashImpact — each conversion deducts its entered
-// amount from the source currency and adds the converted amount to the destination currency,
-// exactly like a real currency exchange). Without an opening balance set, this is the
-// closed-form equivalent of the day-by-day recursive definition (previous Available Cash +
-// today's collected − today's payments − today's expenses +/− today's conversions) unrolled
-// all the way back to day one: the running total telescopes down to exactly "all cash
-// collected minus all cash paid out," so computing it this way instead of maintaining a
-// running balance is deliberate, not a shortcut — same result, no stored state that could
-// drift out of sync with the underlying reports/payments/expenses/conversions. The opening
+// Payment ever − every approved Branch Payment ever − every approved Expense ever + the net
+// effect of every approved currency conversion ever (see getCurrencyConversionCashImpact — each
+// conversion deducts its entered amount from the source currency and adds the converted amount
+// to the destination currency, exactly like a real currency exchange). Without an opening
+// balance set, this is the closed-form equivalent of the day-by-day recursive definition
+// (previous Available Cash + today's collected − today's payments − today's expenses +/− today's
+// conversions) unrolled all the way back to day one: the running total telescopes down to
+// exactly "all cash collected minus all cash paid out," so computing it this way instead of
+// maintaining a running balance is deliberate, not a shortcut — same result, no stored state that
+// could drift out of sync with the underlying reports/payments/expenses/conversions. The opening
 // balance is the one true exception — a real starting point that isn't derived from any
 // report/expense/payment — added in as its own term.
+//
+// Branch Payments (2026-08-28 fix): use getBranchPaymentsTotal — the RAW, unconverted
+// amountCdf/amountUsd sum (see that function's own comment for why settlementDirection never
+// changes which currency actually left). This is entirely separate from Cash Collected Today
+// (Daily Report cashCdf/cashUsd, folded into reportsNet below) — approving/unapproving a Branch
+// Payment never touches its linked Daily Report's own cashCdf/cashUsd totals, so Cash Collected
+// Today is unaffected by this term.
 //
 // "Other Company Expenses" = all-time approved Expense Management spend (see
 // getApprovedCompanyExpensesTotal above) — Head Office costs like rent/salaries/utilities that
@@ -1204,10 +1334,23 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
   const CASH_ADJUSTMENTS_CDF = 0;
   const CASH_ADJUSTMENTS_USD = 0;
 
-  const [allTimeExpenses, allTimePayments, opening, conversions, otherCompanyExpenses] = await Promise.all([
+  // Opening Cash Balance is fetched first (not in the same Promise.all as the rest) because
+  // getBranchPaymentsTotal below needs its effectiveDate to know exactly which linked-and-
+  // approved Branch Payments reportsNet does/doesn't already cover — see that function's own
+  // comment for why this date floor has to match reportsNet's exactly, not just "is the report
+  // approved."
+  const opening = await getOpeningCashBalance();
+  // Without a recorded Opening Balance, or one whose effectiveDate hasn't arrived yet,
+  // reportsNet falls back to the original unbounded arithmetic (branchNetApprovedCash's
+  // fallback path below) — every approved Daily Report ever, no date floor — so
+  // reportsNetFloor stays null and getBranchPaymentsTotal excludes a linked-and-approved
+  // payment regardless of its date, matching that unbounded sum exactly.
+  const reportsNetFloor = opening && opening.effectiveDate <= new Date() ? opening.effectiveDate : null;
+
+  const [allTimeExpenses, allTimePayments, allTimeBranchPayments, conversions, otherCompanyExpenses] = await Promise.all([
     getAllTimeApprovedExpenses(),
     getSupplierPaymentsTotal("all"),
-    getOpeningCashBalance(),
+    getBranchPaymentsTotal(reportsNetFloor),
     getCurrencyConversionCashImpact(),
     getApprovedCompanyExpensesTotal(),
   ]);
@@ -1222,22 +1365,24 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
   // getBranchOpeningPositionForMonthlyProfit/getBranchTotalPosition apply per branch (there, to
   // Monthly Profit instead of cash), applied here company-wide via the same
   // branchNetApprovedCash helper (branchId omitted = every branch), not a second formula.
-  // Supplier Payments/Company Expenses/Currency Conversions stay
-  // unconditional (all-time) either way — the branch-level equivalent doesn't bound those
-  // either (see branchRunningBalanceBefore's own comment on why payments are excluded there),
-  // and the user-facing ask here is specifically about Daily Reports.
+  // Supplier Payments/Company Expenses/Currency Conversions stay unconditional (all-time)
+  // either way — the branch-level equivalent doesn't bound those either (see
+  // branchRunningBalanceBefore's own comment on why payments are excluded there), and the
+  // user-facing ask here is specifically about Daily Reports. Branch Payments are unconditional
+  // too, but see getBranchPaymentsTotal's own comment — "unconditional" there means every
+  // payment reportsNet doesn't already cover, not literally every approved row.
   //
   // Without a recorded Opening Balance, or one whose effectiveDate hasn't arrived yet, this
   // falls back to the original unbounded arithmetic — overallCash/allTimeExpenses exactly as
   // every caller already computed them — so a deployment with no Opening Balance set (or one
   // dated in the future) sees zero change in behavior, value, or query shape from before.
-  const reportsNet = opening && opening.effectiveDate <= new Date()
-    ? await branchNetApprovedCash(undefined, { gte: opening.effectiveDate })
+  const reportsNet = reportsNetFloor
+    ? await branchNetApprovedCash(undefined, { gte: reportsNetFloor })
     : { cdf: overallCash.cashCdf - allTimeExpenses.cdf, usd: overallCash.cashUsd - allTimeExpenses.usd };
 
   return {
-    cdf: openingCdf + reportsNet.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf,
-    usd: openingUsd + reportsNet.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd,
+    cdf: openingCdf + reportsNet.cdf - allTimePayments.cdf - allTimeBranchPayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf,
+    usd: openingUsd + reportsNet.usd - allTimePayments.usd - allTimeBranchPayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd,
   };
 }
 

@@ -14,6 +14,7 @@ import { useSortableRows } from "@/lib/useSortableRows";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteBranchPayment, approveBranchPayment, unapproveBranchPayment } from "@/app/actions";
 import { fmt, fmtDate, branchPaymentNumber } from "@/lib/format";
+import type { SettlementDirection } from "@/lib/currencySettlementMath";
 import RecordBranchPaymentForm from "./RecordBranchPaymentForm";
 import BranchPaymentDetailModal from "./BranchPaymentDetailModal";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -24,8 +25,21 @@ type Branch = { id: string; name: string };
 
 export type BranchPaymentRow = {
   id: string; version: number; seq: number; branchId: string; branchName: string; date: string;
-  amountCdf: number; amountUsd: number; method: string; referenceNumber: string; notes: string;
+  amountCdf: number; amountUsd: number;
+  settlementDirection: SettlementDirection; exchangeRate: number | null;
+  method: string; referenceNumber: string; notes: string;
   status: string; locked: boolean; createdByName: string;
+  // "approved" | "pending" when this payment also counts toward that branch/day's Daily Report
+  // reporting (and, once approved, the Dashboard) — null when it doesn't (see
+  // BranchPayment.dailyReportId's own schema comment for the disclosed cases: a manually-typed
+  // or already-locked report already exists for this branch/date, so this payment stays a
+  // standalone goods-ledger transaction only).
+  reportingStatus: "approved" | "pending" | null;
+  // Two-way visibility (Flow A) — a genuinely manually-typed Daily Report shown here as a
+  // read-only reference, not a real Branch Payment transaction: no edit/delete/approve action
+  // ever renders for one (those only ever happen from Daily Reports) — see the payments page's
+  // own comment for why this exists instead of creating a phantom BranchPayment row.
+  isReference: boolean;
 };
 
 function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentRow; branches: Branch[]; canEdit: boolean; canDelete: boolean }) {
@@ -69,7 +83,11 @@ function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentR
       {!row.locked && canEdit && (
         <RecordBranchPaymentForm
           branches={branches}
-          payment={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd, method: row.method, referenceNumber: row.referenceNumber, notes: row.notes }}
+          payment={{
+            id: row.id, version: row.version, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd,
+            settlementDirection: row.settlementDirection, exchangeRate: row.exchangeRate,
+            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes,
+          }}
         />
       )}
       {row.status === "pending" && canEdit && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
@@ -108,8 +126,10 @@ export default function BranchPaymentsTable({ rows, branches, canEdit, canDelete
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<BranchPaymentRow, "date" | "cdf" | "usd">(filtered, SORTERS, { key: "date", dir: "desc" });
 
   // Totals over the currently visible (filtered/sorted) rows, CDF/USD summed independently.
-  const totalCdf = useMemo(() => sorted.reduce((a, r) => a + r.amountCdf, 0), [sorted]);
-  const totalUsd = useMemo(() => sorted.reduce((a, r) => a + r.amountUsd, 0), [sorted]);
+  // Reference (Daily Report) rows excluded from the total — this footer represents actual
+  // payments toward the goods-ledger balance, not the branch's separate daily cash collection.
+  const totalCdf = useMemo(() => sorted.filter((r) => !r.isReference).reduce((a, r) => a + r.amountCdf, 0), [sorted]);
+  const totalUsd = useMemo(() => sorted.filter((r) => !r.isReference).reduce((a, r) => a + r.amountUsd, 0), [sorted]);
 
   const exportColumns = ["Payment #", "Date", "Branch", "CDF Paid", "USD Paid", "Method", "Reference", "Status", "User"];
   const exportRows = sorted.map((r) => [branchPaymentNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.amountCdf, r.amountUsd, r.method, r.referenceNumber || "—", r.status, r.createdByName]);
@@ -154,21 +174,30 @@ export default function BranchPaymentsTable({ rows, branches, canEdit, canDelete
               <th>Branch</th>
               <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Method</th><th>Reference</th><th>Status</th><th>User</th><th></th>
+              <th>Method</th><th>Reference</th><th>Status</th><th>Reporting</th><th>User</th><th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => (
-                <tr key={r.id}>
-                  <td className="t-sub">{branchPaymentNumber(r.seq)}</td>
+                <tr key={r.id} style={r.isReference ? { opacity: 0.85 } : undefined}>
+                  <td className="t-sub">{r.isReference ? "—" : branchPaymentNumber(r.seq)}</td>
                   <td className="num">{fmtDate(new Date(r.date))}</td>
                   <td className="t-name">{r.branchName}</td>
-                  <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
-                  <td className="num">{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>
-                  <td className="t-sub">{r.method}</td>
-                  <td className="t-sub">{r.referenceNumber || "—"}</td>
+                  <td className="num">
+                    {r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}
+                    {r.settlementDirection === "cdf_to_usd" && r.amountCdf > 0 && <div style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ ${fmt(r.exchangeRate ? r.amountCdf / r.exchangeRate : 0, 2)}</div>}
+                  </td>
+                  <td className="num">
+                    {r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}
+                    {r.settlementDirection === "usd_to_cdf" && r.amountUsd > 0 && <div style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ {fmt(r.amountUsd * (r.exchangeRate ?? 0))} CDF</div>}
+                  </td>
+                  <td className="t-sub">{r.isReference ? <span className="tag neutral">Daily Report</span> : r.method}</td>
+                  <td className="t-sub">{r.isReference ? "—" : (r.referenceNumber || "—")}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
+                  <td className="t-sub" title={r.isReference ? "This is the branch's own Daily Report activity, shown here for visibility — edit/approve it from Daily Reports" : "Whether this payment also counts toward this branch/day's Daily Report and, once approved, the Dashboard"}>
+                    {r.isReference ? "Via Daily Report" : r.reportingStatus === "approved" ? "Reported · Approved" : r.reportingStatus === "pending" ? "Reported · Pending" : "—"}
+                  </td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} branches={branches} canEdit={canEdit} canDelete={canDelete} /></td>
+                  <td>{!r.isReference && <RowActions row={r} branches={branches} canEdit={canEdit} canDelete={canDelete} />}</td>
                 </tr>
               ))}
             </tbody>
@@ -176,7 +205,7 @@ export default function BranchPaymentsTable({ rows, branches, canEdit, canDelete
               <td colSpan={3}>TOTAL PAYMENTS</td>
               <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} CDF` : "—"}</td>
               <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
-              <td colSpan={5}></td>
+              <td colSpan={6}></td>
             </tr></tfoot>
           </table>
         </div>

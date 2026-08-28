@@ -16,8 +16,24 @@ export default function BranchPaymentDetailModal({ row, onClose }: { row: Branch
           <div className="review-block">
             <div className="review-line"><span className="rl">Branch</span><span className="rv">{row.branchName}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(new Date(row.date))}</span></div>
-            {row.amountCdf > 0 && <div className="review-line"><span className="rl">Amount (CDF)</span><span className="rv num">{fmt(row.amountCdf)}</span></div>}
-            {row.amountUsd > 0 && <div className="review-line"><span className="rl">Amount (USD)</span><span className="rv num">${fmt(row.amountUsd, 2)}</span></div>}
+            {row.amountCdf > 0 && (
+              <div className="review-line">
+                <span className="rl">Amount (CDF)</span>
+                <span className="rv num">
+                  {fmt(row.amountCdf)}
+                  {row.settlementDirection === "cdf_to_usd" && <span style={{ display: "block", fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ ${fmt(row.exchangeRate ? row.amountCdf / row.exchangeRate : 0, 2)} @ 1 USD = {row.exchangeRate} CDF</span>}
+                </span>
+              </div>
+            )}
+            {row.amountUsd > 0 && (
+              <div className="review-line">
+                <span className="rl">Amount (USD)</span>
+                <span className="rv num">
+                  ${fmt(row.amountUsd, 2)}
+                  {row.settlementDirection === "usd_to_cdf" && <span style={{ display: "block", fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ {fmt(row.amountUsd * (row.exchangeRate ?? 0))} CDF @ 1 USD = {row.exchangeRate} CDF</span>}
+                </span>
+              </div>
+            )}
             <div className="review-line"><span className="rl">Method</span><span className="rv">{row.method}</span></div>
             <div className="review-line"><span className="rl">Reference</span><span className="rv">{row.referenceNumber || "—"}</span></div>
             <div className="review-line"><span className="rl">Status</span><span className="rv">{row.status === "approved" ? "Approved" : "Pending"}</span></div>
