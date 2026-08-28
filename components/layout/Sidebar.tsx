@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, ClipboardList, Package, Boxes, Building2, Handshake, Truck,
-  Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon, ListChecks, Target,
+  Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon, Target,
   type LucideIcon,
 } from "lucide-react";
 import Icon from "@/components/shared/Icon";
@@ -62,11 +62,12 @@ const NAV: { group: string; items: { href: string; label: string; icon?: LucideI
     { href: "/finance/expenses", label: "Expense Management", icon: Receipt, color: "var(--warn)", module: "expense-management" },
     { href: "/monthly-branch-profit", label: "Branch Performance", icon: BarChart3, color: "var(--cdf)", module: "monthly-branch-profit" },
     { href: "/reports", label: "Reports", icon: FileBarChart, color: "var(--info)", module: "reports" },
-    // Two independent sidebar items, two independent pages/permissions ("tasks" vs "goals" are
-    // already separate permission modules — see lib/permissionTypes.ts) — the shared tab strip
-    // that used to link them (components/tasksGoals/TasksGoalsTabs, now removed) is gone; each
-    // page is reached directly from here instead.
-    { href: "/tasks-goals/tasks", label: "Tasks & Reminders", icon: ListChecks, color: "var(--faraj-green)", module: "tasks" },
+    // Tasks & Reminders deliberately has NO sidebar item — the Dashboard's own top-right panel
+    // (TasksRemindersColumn, always visible) plus its "View All Tasks" drawer link are the only
+    // entry points now; the page itself (/tasks-goals/tasks) still exists and works, just isn't
+    // permanently pinned in the nav. Business Goals keeps its own item — a deliberately separate
+    // module from Tasks & Reminders (see the Goal model's own schema comment on why the two are
+    // never merged), with no dashboard-panel equivalent of its own.
     { href: "/tasks-goals/goals", label: "Business Goals", icon: Target, color: "var(--cdf)", module: "goals" },
   ] },
   { group: "Administration", items: [

@@ -18,6 +18,7 @@ import DashboardFilteredSection from "@/components/dashboard/DashboardFilteredSe
 import LowStockAlerts from "@/components/dashboard/LowStockAlerts";
 import ActivityTimeline from "@/components/dashboard/ActivityTimeline";
 import MonthlyProfitSection from "@/components/dashboard/MonthlyProfitSection";
+import TasksRemindersColumn from "@/components/dashboard/TasksRemindersColumn";
 import Workspace from "@/components/workspace/Workspace";
 import { KpiGridSkeleton, ChartSkeleton, BranchRankingSkeleton, ActivitySkeleton } from "@/components/shared/LoadingSkeletons";
 
@@ -29,10 +30,9 @@ export const dynamic = "force-dynamic";
 // point-in-time widgets below it resolve independently. Renders no wrapping DOM node of its own
 // (a plain function returning JSX) so DashboardFilteredSection's own top-level elements land as
 // direct children of .dash-fit — required for their flex/grid sizing to apply (see globals.css).
-async function FilteredDashboardSection({ userId, roleKey }: { userId: string; roleKey: string | null | undefined }) {
+async function FilteredDashboardSection({ userId }: { userId: string }) {
   const { from, to, label } = resolveDateRange("today");
-  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
-  const [data, overallCash, warehouseStockTotal, lowStockProducts, canViewBranchDetail, canViewFinance, canViewSuppliers, canViewTasks, branchAccess] = await Promise.all([
+  const [data, overallCash, warehouseStockTotal, lowStockProducts, canViewBranchDetail, canViewFinance, canViewSuppliers] = await Promise.all([
     getDashboardFilteredData(userId, from, to, label),
     getOverallCashCollected(),
     getWarehouseStockTotal(),
@@ -40,17 +40,12 @@ async function FilteredDashboardSection({ userId, roleKey }: { userId: string; r
     hasPermission(userId, "branches", "view"),
     hasPermission(userId, "finance", "view"),
     hasPermission(userId, "suppliers", "view"),
-    hasPermission(userId, "tasks", "view"),
-    getBranchAccess(userId, roleKey),
   ]);
   const availableCashRaw = await getAvailableCash(overallCash);
   const availableCash = canViewFinance ? availableCashRaw : { cdf: null, usd: null };
   // Point-in-time, like Available Cash/Warehouse Stock above — never refetched when the
   // Dashboard's date-range filter changes (see DashboardFilteredSection's own comment on why).
   const supplierPaymentSummary = canViewSuppliers ? await getSupplierPaymentSummary() : null;
-  // Same point-in-time treatment — the compact Tasks & Reminders panel doesn't move with the
-  // date-range filter either (it's "what needs attention right now," not a per-range figure).
-  const taskPanel = canViewTasks ? await getDashboardTaskPanel(userId, isAdminTier, branchAccess) : [];
 
   return (
     <DashboardFilteredSection
@@ -59,9 +54,25 @@ async function FilteredDashboardSection({ userId, roleKey }: { userId: string; r
       lowStockCount={lowStockProducts.length}
       canViewBranchDetail={canViewBranchDetail}
       supplierPaymentSummary={supplierPaymentSummary} supplierMasked={!canViewSuppliers}
-      taskPanel={taskPanel} taskPanelMasked={!canViewTasks}
     />
   );
+}
+
+// Lives in the Dashboard's dedicated RIGHT-side column (see the .dash-2col-right wrapper in
+// DashboardPage below), fetched independently from FilteredDashboardSection — Tasks & Reminders
+// is "what needs attention right now," not tied to the CENTER column's own date-range filter or
+// any of its other data, so there's no reason to couple their fetches or their Suspense
+// boundaries. Point-in-time, same as Available Cash/Warehouse Stock.
+async function TasksRemindersSection({ userId, roleKey }: { userId: string; roleKey: string | null | undefined }) {
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
+  const [canViewTasks, branchAccess] = await Promise.all([
+    hasPermission(userId, "tasks", "view"),
+    getBranchAccess(userId, roleKey),
+  ]);
+  const taskPanel = canViewTasks
+    ? await getDashboardTaskPanel(userId, isAdminTier, branchAccess)
+    : { overdueCount: 0, dueTodayCount: 0, upcomingCount: 0, rows: [] };
+  return <TasksRemindersColumn summary={taskPanel} masked={!canViewTasks} />;
 }
 
 async function LowStockSection() {
@@ -131,38 +142,50 @@ export default async function DashboardPage() {
 
   return (
     <>
-      <div className="dash-fit">
-        <div className="dash-fit-hero">
-          <DashboardHero
-            companyName={settings.companyName}
-            userName={user.name} greeting={greeting} dateLabel={dateLabel} tz={tz}
-            submitted={submitted} totalBranches={totalBranches}
-          />
-        </div>
-
-        <Suspense fallback={<FilteredSectionSkeleton />}>
-          <FilteredDashboardSection userId={user.id} roleKey={user.roleRef?.key} />
-        </Suspense>
-
-        <div className="dash-fit-bottom">
-          <div className="card" style={{ padding: 10 }}>
-            <div className="card-head" style={{ padding: 0, marginBottom: 4, flex: "none" }}><div><h3 style={{ fontSize: 13 }}>Low Stock Alerts</h3></div></div>
-            <div className="dash-panel-scroll">
-              <Suspense fallback={<ActivitySkeleton />}>
-                <LowStockSection />
-              </Suspense>
-            </div>
+      {/* LEFT: Sidebar (rendered by the shared app layout, unchanged). CENTER: .dash-fit — every
+          existing dashboard widget, untouched. RIGHT: Tasks & Reminders, its own persistent
+          column starting at the top of the page (not nested partway down the center content) —
+          see .dash-2col/.dash-2col-right in globals.css. */}
+      <div className="dash-2col">
+        <div className="dash-fit">
+          <div className="dash-fit-hero">
+            <DashboardHero
+              companyName={settings.companyName}
+              userName={user.name} greeting={greeting} dateLabel={dateLabel} tz={tz}
+              submitted={submitted} totalBranches={totalBranches}
+            />
           </div>
 
-          <div className="card" style={{ padding: 10 }}>
-            <div className="card-head" style={{ padding: 0, marginBottom: 4, flex: "none" }}><div><h3 style={{ fontSize: 13 }}>Recent Business Activity</h3><div className="sub" style={{ fontSize: 10.5 }}>Latest 10</div></div></div>
-            <div className="dash-panel-scroll">
-              <Suspense fallback={<ActivitySkeleton />}>
-                <ActivitySection tz={tz} />
-              </Suspense>
+          <Suspense fallback={<FilteredSectionSkeleton />}>
+            <FilteredDashboardSection userId={user.id} />
+          </Suspense>
+
+          <div className="dash-fit-bottom">
+            <div className="card" style={{ padding: 10 }}>
+              <div className="card-head" style={{ padding: 0, marginBottom: 4, flex: "none" }}><div><h3 style={{ fontSize: 13 }}>Low Stock Alerts</h3></div></div>
+              <div className="dash-panel-scroll">
+                <Suspense fallback={<ActivitySkeleton />}>
+                  <LowStockSection />
+                </Suspense>
+              </div>
+            </div>
+
+            <div className="card" style={{ padding: 10 }}>
+              <div className="card-head" style={{ padding: 0, marginBottom: 4, flex: "none" }}><div><h3 style={{ fontSize: 13 }}>Recent Business Activity</h3><div className="sub" style={{ fontSize: 10.5 }}>Latest 10</div></div></div>
+              <div className="dash-panel-scroll">
+                <Suspense fallback={<ActivitySkeleton />}>
+                  <ActivitySection tz={tz} />
+                </Suspense>
+              </div>
             </div>
           </div>
         </div>
+
+        <aside className="dash-2col-right">
+          <Suspense fallback={null}>
+            <TasksRemindersSection userId={user.id} roleKey={user.roleRef?.key} />
+          </Suspense>
+        </aside>
       </div>
 
       {/* Outside .dash-fit deliberately — this section has its own month/year picker, not the

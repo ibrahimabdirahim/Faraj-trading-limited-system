@@ -1,57 +1,82 @@
-import Link from "next/link";
-import Icon from "@/components/shared/Icon";
-import { fmt, fmtDate } from "@/lib/format";
-import { taskUrgencyRank, type TaskRow } from "@/lib/taskTypes";
+import { fmtDate } from "@/lib/format";
+import type { DashboardTaskSummary } from "@/lib/tasks";
 
-// Dashboard-only compact view — see lib/tasks.ts's getDashboardTaskPanel for the exact
-// scope/urgency ordering (already capped to 5 items, already the right subset for this user).
-// Deliberately no Business Goals here or anywhere else on the Dashboard — see the Goal model's
-// own schema comment for why that line is never crossed.
-function urgencyColor(t: { dueDate: Date | null; status: string; priority: string }): string {
-  const rank = taskUrgencyRank(t);
-  if (rank <= 1) return "var(--crit)";
-  if (rank === 2) return "var(--warn)";
-  if (rank === 3) return "#D4A017";
-  return "var(--info)";
-}
+// Dashboard-only compact PREVIEW — grouped by urgency with a real count per group (see
+// lib/tasks.ts's getDashboardTaskPanel: overdueCount/dueTodayCount/upcomingCount are computed
+// from the caller's FULL authorized task list, never just the few rows shown here), so a group
+// can legitimately show "7" while listing only its first couple of titles. Deliberately no
+// Business Goals here or anywhere else on the Dashboard — see the Goal model's own schema
+// comment for why that line is never crossed.
+//
+// Clicking anything here (the header, a task preview, "View All Tasks") opens the full right-side
+// drawer via `onOpen` — this component never navigates to /tasks-goals/tasks itself; that page
+// still exists and still works on its own, this is just a different entry point into the same
+// data (see TasksDrawer.tsx, which lazy-fetches the full list only once actually opened).
+const GROUPS: { key: "overdue" | "dueToday" | "upcoming"; label: string; dotClass: string }[] = [
+  { key: "overdue", label: "Overdue", dotClass: "tp-dot-crit" },
+  { key: "dueToday", label: "Due Today", dotClass: "tp-dot-warn" },
+  { key: "upcoming", label: "Upcoming", dotClass: "tp-dot-info" },
+];
 
-function dueLabel(t: TaskRow): string {
-  if (t.overdue) return "Overdue";
-  if (t.dueToday) return "Due Today";
+function dueLabel(t: DashboardTaskSummary["rows"][number]): string {
+  if (t.overdue) return t.dueDate ? `Due ${fmtDate(t.dueDate)}` : "Overdue";
+  if (t.dueToday) return "Due today";
   if (!t.dueDate) return t.reminderDate ? `Reminder ${fmtDate(t.reminderDate)}` : "No due date";
   return `Due ${fmtDate(t.dueDate)}`;
 }
 
-export default function TasksRemindersPanel({ tasks, masked }: { tasks: TaskRow[]; masked: boolean }) {
+export default function TasksRemindersPanel({ summary, masked, onOpen }: { summary: DashboardTaskSummary; masked: boolean; onOpen: () => void }) {
   if (masked) {
     return (
       <div className="report-chart-card compact" style={{ alignItems: "center", justifyContent: "center", textAlign: "center", gap: 4 }}>
-        <Icon name="lock" size={20} stroke={1.5} style={{ color: "var(--muted)" }} />
+        <span className="tp-lock" aria-hidden>🔒</span>
         <div style={{ fontSize: 11, color: "var(--muted)" }}>No permission to view tasks.</div>
       </div>
     );
   }
+
+  const counts = { overdue: summary.overdueCount, dueToday: summary.dueTodayCount, upcoming: summary.upcomingCount };
+  const rowsByGroup = {
+    overdue: summary.rows.filter((r) => r.overdue),
+    dueToday: summary.rows.filter((r) => r.dueToday),
+    upcoming: summary.rows.filter((r) => !r.overdue && !r.dueToday),
+  };
+  const isEmpty = counts.overdue === 0 && counts.dueToday === 0 && counts.upcoming === 0;
+
   return (
-    <div className="report-chart-card compact">
-      <div className="report-section-title"><Icon name="spark" size={13} />Tasks &amp; Reminders</div>
-      {tasks.length === 0 ? (
+    <div className="report-chart-card compact tp-card">
+      <button className="tp-header" onClick={onOpen} aria-label="Open Tasks & Reminders">
+        <span className="tp-header-title"><span aria-hidden>✦</span> Tasks &amp; Reminders</span>
+        <span className="tp-header-arrow" aria-hidden>↗</span>
+      </button>
+
+      {isEmpty ? (
         <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted)", fontSize: 12 }}>Nothing needs attention right now.</div>
       ) : (
-        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8 }}>
-          {tasks.map((t) => (
-            <Link key={t.id} href="/tasks-goals/tasks" style={{ display: "flex", gap: 8, alignItems: "flex-start", textDecoration: "none", color: "inherit" }}>
-              <span style={{ width: 8, height: 8, borderRadius: "50%", background: urgencyColor(t), marginTop: 4, flex: "none" }} />
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 650, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</div>
-                <div style={{ fontSize: 11, color: "var(--muted)" }}>
-                  {t.amount != null ? `${fmt(t.amount)} ${t.currency} · ` : ""}{dueLabel(t)}
+        <div className="tp-groups">
+          {GROUPS.map((g) => {
+            const rows = rowsByGroup[g.key].slice(0, 2);
+            if (counts[g.key] === 0) return null;
+            return (
+              <div key={g.key} className="tp-group">
+                <div className="tp-group-head">
+                  <span className={`tp-dot ${g.dotClass}`} aria-hidden />
+                  <span className="tp-group-label">{g.label}</span>
+                  <span className="tp-group-count">{counts[g.key]}</span>
                 </div>
+                {rows.map((t) => (
+                  <button key={t.id} className="tp-item" onClick={onOpen}>
+                    <span className="tp-item-title">{t.title}</span>
+                    <span className="tp-item-due">{dueLabel(t)}</span>
+                  </button>
+                ))}
               </div>
-            </Link>
-          ))}
+            );
+          })}
         </div>
       )}
-      <Link href="/tasks-goals/tasks" className="btn" style={{ marginTop: 10, justifyContent: "center", flex: "none" }}>View All Tasks</Link>
+
+      <button className="btn tp-view-all" onClick={onOpen}>View All Tasks</button>
     </div>
   );
 }

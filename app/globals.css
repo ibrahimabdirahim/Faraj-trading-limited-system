@@ -803,12 +803,10 @@ tbody tr:hover td{background:var(--surface-2)}
 .dash-fit-kpis{flex:none}
 .dash-fit-charts{flex:1.35; min-height:280px; display:grid; grid-template-columns:1.3fr 1fr 1fr; gap:10px}
 .dash-fit-charts > *{min-height:0}
-/* Top Performing Branches (left, ~68%) + the compact Tasks & Reminders panel (right, ~32%) —
-   same row, per the dashboard design's own placement rule. TasksRemindersPanel reuses
-   .report-chart-card.compact (the same class BranchCashChart/ExpenseBreakdownChart use above),
-   so it inherits that class's sizing for free; TopBranchesTable gets an explicit rule below so
-   both children fill this row's height edge-to-edge instead of only the panel doing so. */
-.dash-fit-branches{flex:0.85; min-height:220px; display:grid; grid-template-columns:2fr 1fr; gap:10px}
+/* Top Performing Branches, full width — Tasks & Reminders used to share this row but now lives
+   in its own dedicated right-side column (see .dash-2col below), not nested in the center
+   content's flow. */
+.dash-fit-branches{flex:0.85; min-height:220px; display:grid; grid-template-columns:1fr; gap:10px}
 .dash-fit-branches > *{min-height:0; height:100%}
 .dash-fit-bottom{flex:0.85; min-height:220px; display:grid; grid-template-columns:1fr 1fr; gap:10px}
 .dash-fit-bottom > *{min-height:0; display:flex; flex-direction:column}
@@ -820,6 +818,17 @@ tbody tr:hover td{background:var(--surface-2)}
    1360px reading-width cap) and pull its padding in tight, per "maximize available width /
    reduce the sidebar gap." :has() is well-supported in every evergreen browser as of 2026. */
 .content:has(.dash-fit){max-width:none; padding:12px 16px 14px}
+
+/* Dashboard's top-level LEFT (sidebar, unchanged) / CENTER (.dash-fit) / RIGHT (Tasks &
+   Reminders) structure — .dash-2col is the CENTER+RIGHT pair, rendered by app/(app)/page.tsx as
+   siblings so Tasks & Reminders is its own persistent column starting at the TOP of the page,
+   not a widget nested partway down the center content's own flow. align-items:start keeps the
+   right column exactly as tall as its own content (the compact panel) rather than stretching to
+   match the center column's full height. */
+.dash-2col{display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:16px; align-items:start}
+.dash-2col-right{position:sticky; top:16px; display:flex; flex-direction:column; gap:16px}
+@media (max-width:1200px){ .dash-2col{grid-template-columns:minmax(0,1fr) 280px} }
+@media (max-width:1080px){ .dash-2col{grid-template-columns:1fr} .dash-2col-right{position:static} }
 @media (max-width:1080px){
   .dash-fit{min-height:0}
   /* Stacking to a single column drops the grid-row height every .report-chart-card.compact
@@ -841,14 +850,8 @@ tbody tr:hover td{background:var(--surface-2)}
      (a completely different section), and equal-specificity ties resolve by source position,
      not by which @media block looks more "final." This selector wins outright, unconditionally. */
   .dash-fit-charts > .report-chart-card.compact{height:220px}
-  /* Top Performing Branches + Tasks & Reminders stack vertically on mobile instead of sharing a
-     row — same two issues as above apply here too: the grid-row height every child relied on
-     disappears once this becomes a single column, and TasksRemindersPanel's .report-chart-card
-     .compact needs the same specificity-qualified override (not just a plain min-height) to
-     actually take effect over that class's own base rule. */
   .dash-fit-branches{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
   .dash-fit-branches > *{height:280px; flex-shrink:0}
-  .dash-fit-branches > .report-chart-card.compact{height:220px}
   .dash-fit-bottom{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
   .dash-panel-scroll{max-height:340px}
 }
@@ -1387,3 +1390,129 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
    reachable — same technique .fai-modal already uses (height:min(...,vh)) for its own tall
    content. */
 .task-wizard-body{max-height:min(520px,60vh);overflow-y:auto}
+
+/* ---- Dashboard Tasks & Reminders — compact preview panel ----
+   Lives inside .report-chart-card.compact (same card shell as every other dashboard-row
+   widget); everything below is this panel's own inner layout only. */
+.tp-card{cursor:default}
+.tp-header{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  background:none;border:none;padding:0;margin:0 0 8px;cursor:pointer;text-align:left;font:inherit;color:inherit;flex:none;
+}
+.tp-header-title{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:var(--text)}
+.tp-header-arrow{font-size:13px;color:var(--muted);transition:color .12s,transform .12s}
+.tp-header:hover .tp-header-arrow{color:var(--brand);transform:translate(1px,-1px)}
+.tp-lock{font-size:18px;line-height:1}
+.tp-groups{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+.tp-group-head{display:flex;align-items:center;gap:6px;margin-bottom:4px}
+.tp-dot{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}
+.tp-dot-crit{background:var(--crit)}
+.tp-dot-warn{background:var(--warn)}
+.tp-dot-info{background:var(--info)}
+.tp-group-label{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.tp-group-count{margin-left:auto;font-size:10.5px;font-weight:700;color:var(--text-2);background:var(--surface-2);border-radius:20px;padding:1px 7px}
+.tp-item{
+  display:flex;flex-direction:column;gap:1px;width:100%;text-align:left;background:none;border:none;
+  padding:3px 0 3px 13px;cursor:pointer;border-radius:6px;
+}
+.tp-item:hover{background:var(--surface-2)}
+.tp-item-title{font-size:12px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tp-item-due{font-size:10.5px;color:var(--muted)}
+.tp-view-all{margin-top:10px;justify-content:center;flex:none}
+
+/* ---- Dashboard Tasks & Reminders — full right-side drawer ----
+   Deliberately NOT a centered .overlay/.modal: no backdrop/scrim (the dashboard stays fully
+   visible and interactive to its left — see the panel spec's own "not like a modal" rule), a
+   fixed-position column pinned to the right edge, translated fully off-screen when closed and
+   slid in on open. aria-modal="false" on the element itself matches this: assistive tech is told
+   the rest of the page remains reachable, unlike a true modal dialog. */
+.tasks-drawer{
+  position:fixed;top:0;right:0;bottom:0;z-index:70;
+  width:440px;max-width:100vw;
+  background:var(--surface);border-left:1px solid var(--border);box-shadow:var(--shadow-lg);
+  display:flex;flex-direction:column;
+  transform:translateX(100%);transition:transform .25s ease-out;
+  visibility:hidden;
+}
+.tasks-drawer.tasks-drawer-open{transform:translateX(0);visibility:visible}
+@media (prefers-reduced-motion:reduce){.tasks-drawer{transition:none}}
+
+.tasks-drawer-header{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;
+  padding:16px 18px;border-bottom:1px solid var(--border);
+}
+.tasks-drawer-title{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:700;color:var(--text)}
+.tasks-drawer-close{
+  background:none;border:none;padding:6px;margin:-6px;border-radius:8px;cursor:pointer;color:var(--muted);
+  display:grid;place-items:center;transition:background-color .12s,color .12s;
+}
+.tasks-drawer-close:hover{background:var(--surface-2);color:var(--text)}
+.tasks-drawer-close:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+
+.tasks-drawer-tabs{
+  display:flex;gap:2px;margin:14px 18px 0;padding:3px;background:var(--surface-2);border-radius:10px;flex:none;
+}
+.tdw-tab{
+  flex:1;padding:7px 0;border:none;border-radius:8px;background:none;font-size:12.5px;font-weight:650;
+  color:var(--text-2);cursor:pointer;transition:background-color .15s,color .15s;
+}
+.tdw-tab-active{background:var(--surface);color:var(--brand);box-shadow:0 1px 2px rgba(16,22,26,.08)}
+
+.tasks-drawer-actions{padding:12px 18px 0;flex:none}
+.tasks-drawer-actions .btn-primary{width:100%;justify-content:center}
+
+.tasks-drawer-body{flex:1;min-height:0;overflow-y:auto;padding:14px 18px 20px}
+.tdw-loading,.tdw-empty{padding:40px 0;text-align:center;color:var(--muted);font-size:12.5px}
+
+.tdw-section{margin-bottom:18px}
+.tdw-section:last-child{margin-bottom:0}
+.tdw-section-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.tdw-section-head span:first-child{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.tdw-section-count{font-size:10.5px;font-weight:700;color:var(--text-2);background:var(--surface-2);border-radius:20px;padding:1px 8px}
+.tdw-section-list{display:flex;flex-direction:column}
+
+.tdw-task-item{
+  display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:none;border:none;
+  padding:9px 4px;cursor:pointer;border-radius:8px;border-bottom:1px solid var(--border);
+}
+.tdw-section-list .tdw-task-item:last-child{border-bottom:none}
+.tdw-task-item:hover{background:var(--surface-2)}
+.tdw-task-ico{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;flex:none}
+.tdw-task-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.tdw-task-title{font-size:13px;font-weight:620;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tdw-task-due{font-size:11px;color:var(--muted)}
+.tdw-prio{font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:20px;flex:none;white-space:nowrap}
+.tdw-prio-high{background:var(--crit-soft);color:var(--crit)}
+.tdw-prio-medium{background:var(--warn-soft);color:var(--warn)}
+.tdw-prio-low{background:var(--info-soft);color:var(--info)}
+
+.tdw-reminder-item{
+  display:flex;align-items:center;gap:10px;padding:9px 4px;border-bottom:1px solid var(--border);
+}
+.tdw-section-list .tdw-reminder-item:last-child{border-bottom:none}
+.tdw-reminder-ico{font-size:15px;flex:none}
+.tdw-reminder-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.tdw-reminder-title{font-size:13px;font-weight:620;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tdw-reminder-meta{font-size:11px;color:var(--muted)}
+.tdw-reminder-actions{display:flex;align-items:center;gap:2px;flex:none}
+.tdw-icon-btn{
+  width:30px;height:30px;display:grid;place-items:center;background:none;border:none;border-radius:8px;
+  color:var(--muted);cursor:pointer;transition:background-color .12s,color .12s;
+}
+.tdw-icon-btn:hover{background:var(--surface-2);color:var(--text)}
+.tdw-icon-btn:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.tdw-icon-btn-danger:hover{background:var(--crit-soft);color:var(--crit)}
+.tdw-snooze-menu{
+  position:absolute;top:calc(100% + 4px);right:0;z-index:5;min-width:130px;
+  background:var(--surface);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow-lg);
+  padding:4px;display:flex;flex-direction:column;gap:1px;
+}
+.tdw-snooze-menu button{
+  text-align:left;padding:7px 10px;border-radius:7px;border:none;background:none;font-size:12px;
+  color:var(--text-2);cursor:pointer;
+}
+.tdw-snooze-menu button:hover{background:var(--surface-2);color:var(--text)}
+
+@media (max-width:1439px){ .tasks-drawer{width:420px} }
+@media (max-width:1023px){ .tasks-drawer{width:min(65vw,420px)} }
+@media (max-width:767px){ .tasks-drawer{width:100vw} }

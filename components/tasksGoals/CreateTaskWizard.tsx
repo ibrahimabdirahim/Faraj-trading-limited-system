@@ -181,7 +181,12 @@ export default function CreateTaskWizard({
       const res = editing ? await updateTask({ ...input, id: task.id, version: task.version }) : await createTask(input);
       if (res.ok) {
         setOpen(false);
-        if (!editing) { reset(); onCreated?.(); }
+        if (!editing) reset();
+        // Fires on both create AND edit — an embedded caller (e.g. the Dashboard drawer's task
+        // detail pane) has no server-rendered page for router.refresh() to affect, so it relies on
+        // this callback alone to know a save happened; a page-shaped caller like TasksBoard simply
+        // never passes onCreated and is unaffected either way.
+        onCreated?.();
         toast(editing ? (isReminder ? "Reminder updated" : "Task updated") : (isReminder ? "Reminder created" : "Task created"), f.title);
         router.refresh();
       } else setError(res.error ?? "Could not save this task.");

@@ -22,10 +22,18 @@ const STATUS_CLASS: Record<string, string> = { todo: "pending", in_progress: "pe
 // Required / Faraj AI). All the action-calling logic below is unchanged from the old modal; only
 // the layout is page-shaped instead of overlay-shaped, plus the new activity/comment section.
 export default function TaskDetailView({
-  task, activity, canEdit, canDelete, canComplete, users, branches, suppliers,
+  task, activity, canEdit, canDelete, canComplete, users, branches, suppliers, onBack, onChanged,
 }: {
   task: TaskRow; activity: TaskActivityRow[]; canEdit: boolean; canDelete: boolean; canComplete: boolean;
   users: { id: string; name: string; roleName: string }[]; branches: { id: string; name: string }[]; suppliers: { id: string; name: string }[];
+  // Embedded contexts (e.g. the Dashboard's Tasks & Reminders drawer) pass these instead of
+  // relying on this component's default page-shaped behavior: `onBack` swaps the "Back to Tasks
+  // & Reminders" page link for a plain in-place callback (no navigation, the host stays mounted),
+  // and `onChanged` fires after any successful mutation so the host can re-fetch its own copy of
+  // this task instead of relying on router.refresh() (which only affects server-rendered pages,
+  // not a client-side drawer's already-fetched data). Both optional — the standalone
+  // /tasks-goals/tasks/[id] page passes neither and behaves exactly as before.
+  onBack?: () => void; onChanged?: () => void;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -45,7 +53,7 @@ export default function TaskDetailView({
     setBusy(true);
     try {
       const res = await action();
-      if (res.ok) { toast(successMsg, task.title); router.refresh(); setShowCancel(false); setShowComplete(false); }
+      if (res.ok) { toast(successMsg, task.title); router.refresh(); onChanged?.(); setShowCancel(false); setShowComplete(false); }
       else toast("Could not complete this action", res.error, "err");
     } catch (err) {
       if (isNextRedirectError(err)) throw err;
@@ -61,7 +69,7 @@ export default function TaskDetailView({
     setPosting(true);
     try {
       const res = await addTaskComment(task.id, comment);
-      if (res.ok) { setComment(""); router.refresh(); }
+      if (res.ok) { setComment(""); router.refresh(); onChanged?.(); }
       else toast("Could not post comment", res.error, "err");
     } catch (err) {
       if (isNextRedirectError(err)) throw err;
@@ -85,9 +93,15 @@ export default function TaskDetailView({
   return (
     <>
       <div style={{ marginBottom: 16 }}>
-        <Link href="/tasks-goals/tasks" style={{ fontSize: 12.5, color: "var(--muted)", display: "inline-flex", alignItems: "center", gap: 4, textDecoration: "none" }}>
-          <Icon name="chevronDown" size={13} style={{ transform: "rotate(90deg)" }} />Back to Tasks &amp; Reminders
-        </Link>
+        {onBack ? (
+          <button onClick={onBack} style={{ fontSize: 12.5, color: "var(--muted)", display: "inline-flex", alignItems: "center", gap: 4, background: "none", border: "none", padding: 0, cursor: "pointer", font: "inherit" }}>
+            <Icon name="chevronDown" size={13} style={{ transform: "rotate(90deg)" }} />Back
+          </button>
+        ) : (
+          <Link href="/tasks-goals/tasks" style={{ fontSize: 12.5, color: "var(--muted)", display: "inline-flex", alignItems: "center", gap: 4, textDecoration: "none" }}>
+            <Icon name="chevronDown" size={13} style={{ transform: "rotate(90deg)" }} />Back to Tasks &amp; Reminders
+          </Link>
+        )}
       </div>
 
       <div className="card" style={{ padding: 22, marginBottom: 16 }}>
@@ -153,7 +167,7 @@ export default function TaskDetailView({
         <div className="spacer" />
         {!active && canEdit && <button className="btn" disabled={busy} onClick={() => run(() => reopenTask(task.id, task.version), "Task reopened")}>Reopen</button>}
         {active && canEdit && <button className="btn" style={{ color: "var(--crit)" }} disabled={busy} onClick={() => setShowCancel(true)}>Cancel Task</button>}
-        {canEdit && active && <CreateTaskWizard task={editingTask} users={users} branches={branches} suppliers={suppliers} trigger={<button className="btn">Edit</button>} />}
+        {canEdit && active && <CreateTaskWizard task={editingTask} users={users} branches={branches} suppliers={suppliers} trigger={<button className="btn">Edit</button>} onCreated={onChanged} />}
         {canComplete && active && <button className="btn btn-primary" disabled={busy} onClick={() => setShowComplete(true)}>Mark Complete</button>}
       </div>
 
@@ -197,7 +211,7 @@ export default function TaskDetailView({
           description="This permanently removes the task and its history. This can't be undone."
           onClose={() => setShowDelete(false)}
           onConfirm={(password) => deleteTask(task.id, password)}
-          onSuccess={() => { setShowDelete(false); toast("Task deleted", task.title); router.push("/tasks-goals/tasks"); }}
+          onSuccess={() => { setShowDelete(false); toast("Task deleted", task.title); onChanged?.(); if (onBack) onBack(); else router.push("/tasks-goals/tasks"); }}
         />
       )}
     </>

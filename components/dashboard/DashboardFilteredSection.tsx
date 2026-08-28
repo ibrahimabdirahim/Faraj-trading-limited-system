@@ -1,15 +1,13 @@
 "use client";
 import { useState } from "react";
 import dynamic from "next/dynamic";
-import { Coins, DollarSign, PiggyBank, Warehouse, ClipboardList, Clock, Receipt } from "lucide-react";
+import { Coins, DollarSign, PiggyBank, Warehouse, ClipboardList, Receipt } from "lucide-react";
 import { fmt, fmtDateInput, MASKED_AMOUNT } from "@/lib/format";
 import type { BranchComparisonRow, DateRangePreset, SupplierPaymentSummary } from "@/lib/metrics";
-import type { TaskRow } from "@/lib/tasks";
 import StatCard from "@/components/shared/SummaryCard";
 import DualCurrencyStat from "./DualCurrencyStat";
 import KpiCard, { compareLabel } from "./KpiCard";
 import TopBranchesTable from "./TopBranchesTable";
-import TasksRemindersPanel from "./TasksRemindersPanel";
 import { ChartsRowSkeleton } from "@/components/shared/LoadingSkeletons";
 
 // The 3 recharts-based charts are the heaviest dependency on this page — lazy-loaded (no SSR)
@@ -30,7 +28,6 @@ export type DashboardFilteredData = {
     cdfSeries: number[] | null; usdSeries: number[] | null;
   };
   missingReportsCount: number; missingReportsPrevious: number; missingReportsDeltaPct: number;
-  pendingDistributionsCount: number; pendingDistributionsPrevious: number; pendingDistributionsDeltaPct: number;
   expenseBreakdown: { totalCdf: number | null; totalUsd: number | null; previousCdf: number | null; deltaPct: number | null; series: number[] | null; byCategory: ExpenseCategoryRow[] | null };
 };
 
@@ -52,14 +49,13 @@ const today = () => fmtDateInput(new Date());
 // comment — Available Cash is a running total, not a per-range figure).
 export default function DashboardFilteredSection({
   initialData, initialPreset, availableCash, warehouseStockTotal, lowStockCount, canViewBranchDetail,
-  supplierPaymentSummary, supplierMasked, taskPanel, taskPanelMasked,
+  supplierPaymentSummary, supplierMasked,
 }: {
   initialData: DashboardFilteredData; initialPreset: DateRangePreset;
   availableCash: { cdf: number | null; usd: number | null };
   warehouseStockTotal: number; lowStockCount: number;
   canViewBranchDetail: boolean;
   supplierPaymentSummary: SupplierPaymentSummary | null; supplierMasked: boolean;
-  taskPanel: TaskRow[]; taskPanelMasked: boolean;
 }) {
   const [preset, setPreset] = useState<DateRangePreset>(initialPreset);
   const [customMode, setCustomMode] = useState<"single" | "range" | null>(null);
@@ -172,14 +168,6 @@ export default function DashboardFilteredSection({
             </span>
           </div>
         </StatCard>
-        <StatCard icon={<Clock size={15} />} iconBg="var(--info-soft)" iconColor="var(--info)" label="Pending Distributions">
-          <div className="kpi-val num">{data.pendingDistributionsCount}</div>
-          <div className="kpi-second">
-            <span className="sm" style={{ color: data.pendingDistributionsDeltaPct <= 0 ? "var(--good)" : "var(--crit)" }}>
-              {data.pendingDistributionsDeltaPct <= 0 ? "▼" : "▲"} {Math.abs(data.pendingDistributionsDeltaPct).toFixed(0)}% {cmp}
-            </span>
-          </div>
-        </StatCard>
       </div>
 
       <DashboardCharts
@@ -194,7 +182,6 @@ export default function DashboardFilteredSection({
 
       <div className="dash-fit-branches">
         <TopBranchesTable rows={data.branchComparison} label={data.label} canViewBranchDetail={canViewBranchDetail} />
-        <TasksRemindersPanel tasks={taskPanel} masked={taskPanelMasked} />
       </div>
     </>
   );

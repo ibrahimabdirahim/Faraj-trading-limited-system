@@ -22,7 +22,7 @@ import {
 } from "@/lib/goals";
 import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
 import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
-import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, type BranchAccess } from "@/lib/branchAccess";
+import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
 import { fmt, fmtDate, money, distributionNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber } from "@/lib/format";
@@ -4103,6 +4103,36 @@ export async function cancelTask(id: string, version: number, reason: string) {
   return { ok: true };
 }
 
+function pad2(n: number): string { return String(n).padStart(2, "0"); }
+
+// Pushes a reminder's date/time forward by a fixed amount, right now — a one-off, user-initiated
+// "not now, later" action, distinct from computeNextReminderDate (which advances a REPEATING
+// reminder to its next scheduled occurrence after it already fired). Bases the push off whichever
+// is later, the reminder's current time or right now, so snoozing an already-overdue reminder
+// still lands `hours` from now rather than just barely past its original (already-passed) time.
+// Resets reminderNotifiedAt so the notification sweep treats the new time as unnotified, the same
+// convention findDueTaskNotifications' own caller already relies on.
+export async function snoozeReminder(id: string, version: number, hours: number) {
+  const user = await requirePermission("tasks", "edit");
+  const existing = await prisma.task.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Reminder not found." };
+  const ownerError = checkTaskOwnerAccess(user, existing);
+  if (ownerError) return ownerError;
+  if (!existing.reminderDate) return { ok: false, error: "This task has no reminder to snooze." };
+  const base = existing.reminderDate.getTime() > Date.now() ? existing.reminderDate : new Date();
+  const next = new Date(base.getTime() + hours * 60 * 60 * 1000);
+  const claim = await prisma.task.updateMany({
+    where: { id, version },
+    data: { reminderDate: next, reminderTime: `${pad2(next.getHours())}:${pad2(next.getMinutes())}`, reminderNotifiedAt: null, version: { increment: 1 } },
+  });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await audit(user.id, "update", "Task", `${existing.title} — reminder snoozed ${hours}h`);
+  await logTaskActivity({ taskId: id, userId: user.id, kind: "updated", note: `Reminder snoozed ${hours} hour${hours === 1 ? "" : "s"}.` });
+  revalidatePath("/tasks-goals");
+  revalidatePath("/");
+  return { ok: true };
+}
+
 // Allows an authorized user to add a progress-update note to a task — the same double-gate
 // (module permission + per-record ownership) every other Task mutation uses, since a comment is
 // still a form of "acting on this task."
@@ -4612,6 +4642,51 @@ export async function getAssignableUsers() {
 export async function getProductOptionsForTasks() {
   await requirePermission("tasks", "view");
   return prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } });
+}
+
+// Feeds FarajAIPanel's suggested-task card — bundles the 3 option lists CreateTaskWizard needs
+// into one call, fetched lazily only once a chat answer actually includes a suggestedTask (see
+// FarajAIPanel's own effect), mirroring ReportWizard's getProductOptionsForDailyReport
+// lazy-fetch-while-modal-is-open precedent rather than threading these lists through every page.
+export async function getTaskWizardOptions() {
+  const [users, branches, suppliers] = await Promise.all([
+    getAssignableUsers(),
+    (async () => {
+      const user = await requirePermission("tasks", "view");
+      const access = await getBranchAccess(user.id, user.roleRef?.key);
+      return prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } });
+    })(),
+    prisma.supplier.findMany({ where: { status: "Active" }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+  ]);
+  return { users, branches, suppliers };
+}
+
+// Feeds the Dashboard's Tasks & Reminders right-side drawer — lazy-fetched only once the drawer
+// is actually opened (same precedent as getTaskWizardOptions above), bundling everything the
+// drawer needs in one round trip: the caller's full authorized task list (exactly what
+// /tasks-goals/tasks itself fetches via getTaskList — no separate/duplicated query), the
+// create/edit wizard's option lists (via getTaskWizardOptions, reused as-is), and the same flat
+// permission checks that page's own server component already computes.
+export async function getTasksDrawerData() {
+  const user = await requirePermission("tasks", "view");
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
+  const [access, canCreate, canEdit, canDelete, canComplete] = await Promise.all([
+    getBranchAccess(user.id, user.roleRef?.key),
+    hasPermission(user.id, "tasks", "create"),
+    hasPermission(user.id, "tasks", "edit"),
+    hasPermission(user.id, "tasks", "delete"),
+    hasPermission(user.id, "tasks", "approve"),
+  ]);
+  // Reused verbatim from the full Tasks & Reminders page (getManagementSuggestions +
+  // ManagementSuggestions component) — the exact "detected issue -> recommended action ->
+  // Create Task" pipeline the drawer's own suggestion section below builds on, not a second copy
+  // of it. See ManagementSuggestions.tsx's own comment: read-only, never auto-creates anything.
+  const [tasks, options, managementSuggestions] = await Promise.all([
+    getTaskList(user.id, isAdminTier, access, {}),
+    getTaskWizardOptions(),
+    getManagementSuggestions(access),
+  ]);
+  return { tasks, ...options, managementSuggestions, currentUserId: user.id, isAdminTier, canCreate, canEdit, canDelete, canComplete };
 }
 
 // Feeds CreateTaskWizard's "Related Business Goal" picker — gated on BOTH tasks:view (the

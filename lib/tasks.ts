@@ -59,7 +59,13 @@ function toTaskRow(t: {
 // Admin-tier callers see every open task across the business (branch-restricted); everyone else
 // sees only what's assigned to them — mirrors "Normal users should only see tasks assigned to
 // them unless they have additional permissions" (server-enforced here, not just hidden UI).
-export async function getDashboardTaskPanel(userId: string, isAdminTier: boolean, access: BranchAccess, limit = 5): Promise<TaskRow[]> {
+//
+// Returns the TRUE overdue/due-today/upcoming counts (across every matching task, not just the
+// capped preview) alongside the capped `rows` — both come from the same single query, computed
+// from the full result before it's sliced, so the Dashboard's compact panel can show an accurate
+// "Overdue 7" badge even though it only lists the first couple of titles under it.
+export type DashboardTaskSummary = { overdueCount: number; dueTodayCount: number; upcomingCount: number; rows: TaskRow[] };
+export async function getDashboardTaskPanel(userId: string, isAdminTier: boolean, access: BranchAccess, limit = 5): Promise<DashboardTaskSummary> {
   const rows = await prisma.task.findMany({
     where: {
       status: { in: ["todo", "in_progress"] },
@@ -69,7 +75,12 @@ export async function getDashboardTaskPanel(userId: string, isAdminTier: boolean
   });
   const mapped = rows.map(toTaskRow);
   mapped.sort(compareTasks);
-  return mapped.slice(0, limit);
+  return {
+    overdueCount: mapped.filter((t) => t.overdue).length,
+    dueTodayCount: mapped.filter((t) => t.dueToday).length,
+    upcomingCount: mapped.filter((t) => !t.overdue && !t.dueToday).length,
+    rows: mapped.slice(0, limit),
+  };
 }
 
 export type MyTaskSummary = { overdue: number; dueToday: number; upcoming: number; completed: number };
