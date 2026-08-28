@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { checkPageAccess } from "@/lib/permissions";
+import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { REPORTS, SUPPLIER_REPORT_SLUGS } from "@/lib/reports";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
@@ -16,7 +16,7 @@ export default async function SupplierReportsPage() {
   if (!allowed) return <AccessDenied module="Supplier Reports" />;
   const reports = REPORTS.filter((r) => SUPPLIER_REPORT_SLUGS.includes(r.slug));
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [suppliers, branches, recentReportRows] = await Promise.all([
+  const [suppliers, branches, recentReportRows, canDeleteSuppliers] = await Promise.all([
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.generatedReport.findMany({
@@ -24,6 +24,7 @@ export default async function SupplierReportsPage() {
       orderBy: { generatedAt: "desc" }, take: 5,
       select: { id: true, slug: true, title: true, generatedAt: true },
     }),
+    hasPermission(user.id, "suppliers", "delete"),
   ]);
 
   return (
@@ -31,6 +32,10 @@ export default async function SupplierReportsPage() {
       reports={reports} suppliers={suppliers} branches={branches}
       canExport={canExportReports(user.roleRef?.key)} defaultSlug={reports[0]?.slug} recentReports={recentReportRows}
       allBranches={access.allBranches}
+      // Also true for an admin-tier user (canExportReports) — they could already delete via
+      // /reports/history, this just surfaces the same ability here too, matching
+      // deleteGeneratedReport's own combined check.
+      canDeletePurchase={canDeleteSuppliers || canExportReports(user.roleRef?.key)}
     />
   );
 }

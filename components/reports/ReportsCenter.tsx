@@ -1,8 +1,10 @@
 "use client";
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { fmtDate, fmtTime } from "@/lib/format";
 import { REPORT_CATEGORIES, REPORT_ACCENTS, reportCategoryEntry, categorizedSlugs, type ReportCategoryKey } from "@/lib/reportCategories";
+import DeleteReportButton from "./DeleteReportButton";
 import type { ReportMetaLite } from "./ReportToolbar";
 
 export type RecentReportRow = { id: string; slug: string; title: string; generatedAt: Date };
@@ -29,12 +31,17 @@ function ReportCard({ report, selected, onClick }: { report: ReportMetaLite; sel
 }
 
 export default function ReportsCenter({
-  reports, selectedSlug, onSelect, recentReports,
+  reports, selectedSlug, onSelect, recentReports, canDeletePurchase = false,
 }: {
   reports: ReportMetaLite[];
   selectedSlug: string;
   onSelect: (slug: string) => void;
   recentReports: RecentReportRow[];
+  // Scoped narrowly to "purchase" reports specifically — see deleteGeneratedReport's own
+  // comment in app/actions.ts for why the Suppliers Reports workspace gets its own
+  // suppliers:delete permission path instead of the admin-tier-only default every other report
+  // type still uses. Only ever passed true from app/(app)/suppliers/reports/page.tsx.
+  canDeletePurchase?: boolean;
 }) {
   const [expanded, setExpanded] = useState(true);
   const reportBySlug = useMemo(() => new Map(reports.map((r) => [r.slug, r])), [reports]);
@@ -94,10 +101,16 @@ export default function ReportsCenter({
           <div className="reports-center-recent-label"><Icon name="history" size={12} />Recent Reports</div>
           <div className="reports-center-recent-list">
             {recentReports.map((r) => (
-              <button type="button" key={r.id} className="reports-center-recent-item" onClick={() => pick(r.slug)}>
-                <b>{r.title}</b>
-                <span>{fmtDate(r.generatedAt)} · {fmtTime(r.generatedAt)}</span>
-              </button>
+              <div key={r.id} className="reports-center-recent-item">
+                <button type="button" className="reports-center-recent-item-select" onClick={() => pick(r.slug)}>
+                  <b>{r.title}</b>
+                  <span>{fmtDate(r.generatedAt)} · {fmtTime(r.generatedAt)}</span>
+                </button>
+                <div className="reports-center-recent-item-actions">
+                  <Link href={`/reports/history/${r.id}`} className="icon-btn" title="View report" aria-label="View report"><Icon name="eye" size={13} /></Link>
+                  {canDeletePurchase && r.slug === "purchase" && <DeleteReportButton id={r.id} title={r.title} />}
+                </div>
+              </div>
             ))}
           </div>
         </div>

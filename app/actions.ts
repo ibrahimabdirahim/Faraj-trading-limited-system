@@ -2353,16 +2353,26 @@ export async function generateReport(slug: string, filterState: Record<string, s
 // Soft-delete only, mirroring CurrencyConversion — the snapshot stays for audit purposes.
 // Gated by the same hardcoded admin-tier rule as every other report export/print action
 // (canExportReports), not the per-user permission matrix, so "delete with permission" means
-// exactly the same people who can already generate/download/print reports.
+// exactly the same people who can already generate/download/print reports — EXCEPT for a
+// Purchase report ("purchase" slug) specifically, where anyone with the Suppliers module's own
+// suppliers:delete permission is also allowed, so the Delete option surfaced inside the Suppliers
+// Reports workspace follows that module's own permission system rather than requiring admin-tier
+// (see components/reports/ReportsCenter.tsx). A saved report is a locked, read-only snapshot —
+// deleting one can never affect Supplier Outstanding, Goods Received, Inventory, Stock, or
+// Payments (see GeneratedReport's own schema comment); this only ever removes the snapshot row.
 export async function deleteGeneratedReport(id: string, reason?: string) {
   const user = await getCurrentUser();
   if (!user) return { ok: false, error: "Not authenticated." };
-  if (!canExportReports(user.roleRef?.key)) {
-    return { ok: false, error: "Only Super Administrator and General Administrator can delete generated reports." };
+  const report = await prisma.generatedReport.findUnique({ where: { id }, select: { slug: true, deletedAt: true } });
+  if (!report || report.deletedAt) return { ok: false, error: "Report not found." };
+  const allowedByPurchaseException = report.slug === "purchase" && (await hasPermission(user.id, "suppliers", "delete"));
+  if (!canExportReports(user.roleRef?.key) && !allowedByPurchaseException) {
+    return { ok: false, error: "You don't have permission to delete this report." };
   }
   await softDeleteGeneratedReport(id, user.id, reason || "");
   await audit(user.id, "delete", "GeneratedReport", `Report deleted${reason ? ` — ${reason}` : ""}`, undefined, undefined);
   revalidatePath("/reports/history");
+  revalidatePath("/suppliers/reports");
   return { ok: true as const };
 }
 
