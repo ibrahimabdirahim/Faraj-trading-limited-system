@@ -4,10 +4,12 @@ import dynamic from "next/dynamic";
 import { Coins, DollarSign, PiggyBank, Warehouse, ClipboardList, Clock, Receipt } from "lucide-react";
 import { fmt, fmtDateInput, MASKED_AMOUNT } from "@/lib/format";
 import type { BranchComparisonRow, DateRangePreset, SupplierPaymentSummary } from "@/lib/metrics";
+import type { TaskRow } from "@/lib/tasks";
 import StatCard from "@/components/shared/SummaryCard";
 import DualCurrencyStat from "./DualCurrencyStat";
 import KpiCard, { compareLabel } from "./KpiCard";
 import TopBranchesTable from "./TopBranchesTable";
+import TasksRemindersPanel from "./TasksRemindersPanel";
 import { ChartsRowSkeleton } from "@/components/shared/LoadingSkeletons";
 
 // The 3 recharts-based charts are the heaviest dependency on this page — lazy-loaded (no SSR)
@@ -50,13 +52,14 @@ const today = () => fmtDateInput(new Date());
 // comment — Available Cash is a running total, not a per-range figure).
 export default function DashboardFilteredSection({
   initialData, initialPreset, availableCash, warehouseStockTotal, lowStockCount, canViewBranchDetail,
-  supplierPaymentSummary, supplierMasked,
+  supplierPaymentSummary, supplierMasked, taskPanel, taskPanelMasked,
 }: {
   initialData: DashboardFilteredData; initialPreset: DateRangePreset;
   availableCash: { cdf: number | null; usd: number | null };
   warehouseStockTotal: number; lowStockCount: number;
   canViewBranchDetail: boolean;
   supplierPaymentSummary: SupplierPaymentSummary | null; supplierMasked: boolean;
+  taskPanel: TaskRow[]; taskPanelMasked: boolean;
 }) {
   const [preset, setPreset] = useState<DateRangePreset>(initialPreset);
   const [customMode, setCustomMode] = useState<"single" | "range" | null>(null);
@@ -191,6 +194,7 @@ export default function DashboardFilteredSection({
 
       <div className="dash-fit-branches">
         <TopBranchesTable rows={data.branchComparison} label={data.label} canViewBranchDetail={canViewBranchDetail} />
+        <TasksRemindersPanel tasks={taskPanel} masked={taskPanelMasked} />
       </div>
     </>
   );

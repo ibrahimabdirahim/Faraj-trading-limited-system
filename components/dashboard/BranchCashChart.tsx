@@ -1,5 +1,5 @@
 "use client";
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
+import { BarChart, Bar, LabelList, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 import { compact, fmt } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 
@@ -42,7 +42,7 @@ export default function BranchCashChart({ rows, masked }: { rows: Row[]; masked:
       <div className="report-section-title"><Icon name="chart" size={13} />Branch Cash Collection</div>
       <div style={{ flex: 1, minHeight: 0 }}>
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={rows} margin={{ top: 2, right: 6, left: -22, bottom: 0 }} barCategoryGap="22%">
+          <BarChart data={rows} margin={{ top: 16, right: 6, left: -22, bottom: 0 }} barCategoryGap="22%">
             <CartesianGrid stroke={GRID} vertical={false} />
             <XAxis dataKey="branchName" tickFormatter={shortName} tick={{ fontSize: 9.5, fill: AXIS }} axisLine={{ stroke: GRID }} tickLine={false} interval={0} height={16} />
             <YAxis tick={{ fontSize: 9.5, fill: AXIS }} axisLine={false} tickLine={false} tickFormatter={(v) => compact(v)} width={34} />
@@ -51,7 +51,19 @@ export default function BranchCashChart({ rows, masked }: { rows: Row[]; masked:
                 consistent brand green communicates "positive collection" across every branch —
                 not the per-branch identity color (row.color) used elsewhere in the app. No
                 target/quota data exists for branches, so bars are never colored by performance. */}
-            <Bar dataKey="revenueCdf" radius={[3, 3, 0, 0]} maxBarSize={34} fill="var(--faraj-green)" />
+            <Bar dataKey="revenueCdf" radius={[3, 3, 0, 0]} maxBarSize={34} fill="var(--faraj-green)">
+              {/* Direct value label above each bar — text token color (never the bar's own
+                  green), so the exact amount is visible at a glance without hovering; the
+                  Tooltip above still gives the precise figure + branch name on hover. Blank for
+                  a zero-value bar so an empty period doesn't sprout a floating "0". */}
+              <LabelList
+                dataKey="revenueCdf"
+                position="top"
+                offset={6}
+                formatter={(v) => (typeof v === "number" && v > 0 ? compact(v) : "")}
+                style={{ fontSize: 9.5, fill: "var(--text-2)", fontWeight: 600 }}
+              />
+            </Bar>
           </BarChart>
         </ResponsiveContainer>
       </div>

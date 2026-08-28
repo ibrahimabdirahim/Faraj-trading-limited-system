@@ -4,10 +4,13 @@ import Icon from "@/components/shared/Icon";
 import { getSystemHealthCheck } from "@/app/actions";
 import { toast } from "@/lib/toast";
 
-type Result = { name: string; status: "pass" | "warning" | "fail"; detail: string; issues: string[] };
+type Result = { name: string; status: "pass" | "warning" | "fail" | "unknown"; detail: string; issues: string[] };
 
-const STATUS_LABEL: Record<Result["status"], string> = { pass: "PASS", warning: "WARNING", fail: "FAIL" };
-const STATUS_TAG: Record<Result["status"], string> = { pass: "tag good", warning: "tag warn", fail: "tag crit" };
+// Green = Healthy, Yellow = Warning, Red = Error, Gray = Unknown — the same 4-color convention
+// this app already uses everywhere else for status (good/warn/crit), plus one new neutral tag
+// for "couldn't be determined," which is not the same thing as a confirmed failure.
+const STATUS_LABEL: Record<Result["status"], string> = { pass: "HEALTHY", warning: "WARNING", fail: "ERROR", unknown: "UNKNOWN" };
+const STATUS_TAG: Record<Result["status"], string> = { pass: "tag good", warning: "tag warn", fail: "tag crit", unknown: "tag neutral" };
 
 export default function HealthCheckPanel() {
   const [results, setResults] = useState<Result[] | null>(null);

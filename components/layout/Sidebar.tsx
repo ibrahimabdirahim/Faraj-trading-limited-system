@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, ClipboardList, Package, Boxes, Building2, Handshake, Truck,
-  Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon, ShieldCheck,
+  Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon, ListChecks, Target,
   type LucideIcon,
 } from "lucide-react";
 import Icon from "@/components/shared/Icon";
@@ -62,6 +62,12 @@ const NAV: { group: string; items: { href: string; label: string; icon?: LucideI
     { href: "/finance/expenses", label: "Expense Management", icon: Receipt, color: "var(--warn)", module: "expense-management" },
     { href: "/monthly-branch-profit", label: "Branch Performance", icon: BarChart3, color: "var(--cdf)", module: "monthly-branch-profit" },
     { href: "/reports", label: "Reports", icon: FileBarChart, color: "var(--info)", module: "reports" },
+    // Two independent sidebar items, two independent pages/permissions ("tasks" vs "goals" are
+    // already separate permission modules — see lib/permissionTypes.ts) — the shared tab strip
+    // that used to link them (components/tasksGoals/TasksGoalsTabs, now removed) is gone; each
+    // page is reached directly from here instead.
+    { href: "/tasks-goals/tasks", label: "Tasks & Reminders", icon: ListChecks, color: "var(--faraj-green)", module: "tasks" },
+    { href: "/tasks-goals/goals", label: "Business Goals", icon: Target, color: "var(--cdf)", module: "goals" },
   ] },
   { group: "Administration", items: [
     { href: "/users", label: "User Management", icon: Users, color: "var(--brand)", module: "user-management" },
@@ -70,11 +76,10 @@ const NAV: { group: string; items: { href: string; label: string; icon?: LucideI
   ] },
 ];
 
-export default function Sidebar({ userName, role, pending, companyName, companyLogo, permissions, isAdminTier }: { userName: string; role: string; pending: number; companyName: string; companyLogo: string; permissions: PermissionMap; isAdminTier: boolean }) {
+export default function Sidebar({ userName, role, pending, companyName, companyLogo, permissions }: { userName: string; role: string; pending: number; companyName: string; companyLogo: string; permissions: PermissionMap }) {
   const path = usePathname();
   const initials = userName.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
-  const HEALTH_CHECK_HREF = "/health-check";
-  const active = activeHref(path, [...NAV.flatMap((g) => g.items.map((it) => it.href)), ...(isAdminTier ? [HEALTH_CHECK_HREF] : [])]);
+  const active = activeHref(path, NAV.flatMap((g) => g.items.map((it) => it.href)));
   return (
     <aside className="sidebar">
       <Link href="/" className="brand" title="Go to Dashboard">
@@ -104,20 +109,6 @@ export default function Sidebar({ userName, role, pending, companyName, companyL
                 </Link>
               );
             })}
-            {/* Admin-tier-only, hard-coded rather than a permission-matrix module — see
-                getSystemHealthCheck's comment in app/actions.ts. Appended here rather than as a
-                NAV entry since every other item's visibility runs through the granular
-                `permissions` map, which this diagnostic deliberately bypasses. */}
-            {g.group === "Administration" && isAdminTier && (
-              <Link
-                href={HEALTH_CHECK_HREF}
-                className={`nav-item ${HEALTH_CHECK_HREF === active ? "active" : ""}`}
-                onClick={closeMobileNav}
-              >
-                <ShieldCheck className="ico" size={18} strokeWidth={2} style={{ "--nav-icon-color": "var(--good)" } as React.CSSProperties} />
-                System Health Check
-              </Link>
-            )}
           </div>
         ))}
       </nav>

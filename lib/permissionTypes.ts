@@ -12,6 +12,14 @@ export const MODULES = [
   // selling prices. A shared module would make that unenforceable; this one lets
   // inventory_officer simply have no grant on it at all (see ROLE_DEFAULTS below).
   "branch-pricing",
+  // Tasks & Goals's two sections share the existing 8-action vocabulary rather than gaining
+  // dedicated actions of their own (the spec's own "tasks:assign/complete", "goals:manage" are
+  // conceptual, not literal — a new action would ripple into every OTHER module's permission-
+  // matrix row too, e.g. "assign" showing up as a meaningless column on Products or Suppliers).
+  // Mapped as: view/create/edit/delete keep their normal meaning; "approve" is reused for the
+  // one terminal positive action each section has (marking a Task complete; achieving/closing a
+  // Goal) — see completeTask/achieveGoal/closeGoal in app/actions.ts for the exact gate.
+  "tasks", "goals",
 ] as const;
 export type Module = (typeof MODULES)[number];
 
@@ -86,6 +94,8 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     // action level via the same UserBranch/allBranches check confirmDistributionReceipt already
     // uses, not by this permission matrix, which only knows "can edit prices," not "which branch."
     "branch-pricing": ["view", "create", "edit"],
+    "tasks": ["view", "create", "edit", "approve"],
+    "goals": ["view"],
   },
   accountant: {
     "dashboard": ["view"],
@@ -101,6 +111,8 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     // (User Management) as needed, rather than every accountant getting them automatically.
     "expense-management": ["view", "create", "edit"],
     "branch-pricing": ["view"],
+    "tasks": ["view", "create", "edit", "approve"],
+    "goals": ["view"],
   },
   inventory_officer: {
     "dashboard": ["view"],
@@ -114,6 +126,8 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     // Deliberately NO "branch-pricing" grant at all — the Warehouse Manager (this role) must
     // never see or touch branch selling prices. Omitted, not set to [] or ["view"], so there's
     // no ambiguity: this role simply has no entry for this module.
+    "tasks": ["view", "create", "edit", "approve"],
+    "goals": ["view"],
   },
   auditor: Object.fromEntries(ALL_MODULES.map((m) => [m, ["view"] as const])),
   viewer: {
@@ -128,6 +142,8 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "product-distribution": ["view"],
     "expense-management": ["view"],
     "branch-pricing": ["view"],
+    "tasks": ["view"],
+    "goals": ["view"],
   },
 };
 

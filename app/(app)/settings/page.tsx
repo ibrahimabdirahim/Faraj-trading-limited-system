@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { getSettings } from "@/lib/settings";
-import { checkPageAccess } from "@/lib/permissions";
+import { checkPageAccess, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
 import { getCashResetPreview, getSystemResetPreview } from "@/app/actions";
 import { timeAgo } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
@@ -13,6 +13,7 @@ import ChangePasswordForm from "@/components/settings/ChangePasswordForm";
 import CashResetPanel from "@/components/settings/CashResetPanel";
 import SystemResetPanel from "@/components/settings/SystemResetPanel";
 import AuditChangeViewer from "@/components/settings/AuditChangeViewer";
+import HealthCheckPanel from "@/components/healthCheck/HealthCheckPanel";
 import AccessDenied from "@/components/shared/AccessDenied";
 
 export const dynamic = "force-dynamic";
@@ -25,6 +26,10 @@ export const dynamic = "force-dynamic";
 export default async function SettingsPage() {
   const { user, allowed: canViewSettings } = await checkPageAccess("settings", "view");
   const isSuperAdmin = user.roleRef.key === "super_admin";
+  // Same hard, admin-tier-only rule the standalone /health-check route has always used (see
+  // getSystemHealthCheck's own comment in app/actions.ts) — not a new permission-matrix module,
+  // just this section's visibility gate, unchanged from before it moved here.
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
 
   const settings = await getSettings();
   const branches = canViewSettings ? await prisma.branch.findMany({ orderBy: { sortOrder: "asc" } }) : [];
@@ -36,6 +41,7 @@ export default async function SettingsPage() {
     ...(canViewSettings ? [["#company", "Company & Currencies", "building"], ["#branches", "Branches", "branch"]] : []),
     ["#account", "My Account", "key"],
     ...(canViewSettings ? [["#backup", "Backup", "download"], ["#audit", "Audit Logs", "report"]] : []),
+    ...(isAdminTier ? [["#health-check", "System Health Check", "shield"]] : []),
     ...(isSuperAdmin ? [["#danger-zone", "Danger Zone", "alert"]] : []),
   ];
 
@@ -105,6 +111,14 @@ export default async function SettingsPage() {
                 ) : <p style={{ fontSize: 13, color: "var(--muted)" }}>No activity logged yet.</p>}
               </section>
             </>
+          )}
+
+          {isAdminTier && (
+            <section id="health-check" style={{ marginTop: 32 }}>
+              <h3 style={{ fontSize: 16, marginBottom: 4 }}>System Health Check</h3>
+              <p style={{ fontSize: 13, color: "var(--muted)", marginBottom: 12 }}>Database, server, application, Faraj AI, and configuration status, plus a live financial-integrity sweep.</p>
+              <HealthCheckPanel />
+            </section>
           )}
 
           {isSuperAdmin && resetPreview && systemResetPreview && (

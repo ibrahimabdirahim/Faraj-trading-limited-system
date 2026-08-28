@@ -84,6 +84,15 @@ model User {
   branchDispatchesCancelled      BranchGoodsDispatch[]     @relation("BranchDispatchCancelledBy")
   branchPaymentsCreated          BranchPayment[]           @relation("BranchPaymentCreatedBy")
   branchPaymentsApproved         BranchPayment[]           @relation("BranchPaymentApprovedBy")
+  tasksCreated                   Task[]                    @relation("TaskCreatedBy")
+  tasksAssigned                  Task[]                    @relation("TaskAssignedTo")
+  tasksCompleted                 Task[]                    @relation("TaskCompletedBy")
+  tasksCancelled                 Task[]                    @relation("TaskCancelledBy")
+  goalsResponsible               Goal[]                    @relation("GoalResponsible")
+  goalsCreated                   Goal[]                    @relation("GoalCreatedBy")
+  goalActivityLogs               GoalActivityLog[]          @relation("GoalActivityActor")
+  taskActivityLogs               TaskActivityLog[]          @relation("TaskActivityActor")
+  dismissedAttentionItems        DismissedAttentionItem[]
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -183,6 +192,8 @@ model Branch {
   goodsOpeningBalance BranchGoodsOpeningBalance?
   goodsDispatches   BranchGoodsDispatch[]
   payments          BranchPayment[]
+  tasks             Task[]
+  goals             Goal[]
 }
 
 model Category {
@@ -405,6 +416,7 @@ model Supplier {
   goodsReceipts    GoodsReceipt[]
   openingBalance   SupplierOpeningBalance?
   goodsSettlements SupplierGoodsSettlement[]
+  tasks            Task[]
 }
 
 // A supplier's balance carried forward as of a given date — not a fake purchase/payment. See
@@ -1218,4 +1230,224 @@ model SavedStatement {
 
   @@index([kind, generatedAt])
   @@index([generatedById])
+}
+
+// ============================================================================
+// TASKS & GOALS — management-planning tools, deliberately NOT financial records: creating,
+// completing, or cancelling a Task/Goal never touches a supplier/branch/inventory balance or
+// creates a transaction (see app/actions.ts's task/goal actions — none of them call any of the
+// canonical balance-fold functions as a write path, only as an optional read for Goal's
+// "sync from live data" action). branchId/supplierId here ARE real relations (unlike the
+// generic linkedRecordType/Id pair below) because branchId feeds real permission scoping
+// (checkBranchAccess/branchWhere, same as every other branch-scoped model) and supplierId
+// powers a real clickable link shown in the task detail view — both worth a proper FK.
+//
+// Reminders are NOT a separate model — see reminderDate/reminderTime below: a "reminder" is a
+// Task whose dueDate is left null and only the reminder fields are set. One list, one set of
+// filters, one notification path, instead of two parallel systems that could drift apart; the
+// UI's separate "+ Create Reminder" button just opens a lighter form over the same table.
+model Task {
+  id          String @id @default(cuid())
+  title       String
+  description String @default("")
+
+  // "reports" | "finance" | "suppliers" | "inventory" | "branches" | "distribution" | "staff" |
+  // "operations" | "business-goals" | "general" | "custom-reminder" — plus 6 pre-redesign values
+  // that all rename cleanly with no ambiguous remainder: "financial"→finance, "branch"→branches,
+  // "supplier"→suppliers, "management"→operations, "custom"→general ("inventory" unchanged). See
+  // lib/taskTypes.ts's TaskCategory/normalizeTaskCategory.
+  category String
+  priority String @default("medium") // "high" | "medium" | "low"
+  status   String @default("todo") // "todo" | "in_progress" | "completed" | "cancelled"
+  // Overdue is deliberately NOT a stored status — see isTaskOverdue in lib/tasks.ts. Storing it
+  // would immediately go stale (a task becomes overdue purely by the clock ticking past
+  // dueDate, with no user action), so every read path recomputes it from dueDate/status instead.
+
+  createdById  String?
+  createdBy    User?   @relation("TaskCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  assignedToId String?
+  assignedTo   User?   @relation("TaskAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+
+  dueDate      DateTime?
+  dueTime      String    @default("") // free-text "HH:MM", optional
+  reminderDate DateTime?
+  reminderTime String    @default("")
+  // Set the instant each notification actually fires, so a re-run of the reminder/due-today
+  // sweep (see checkTaskNotifications in app/actions.ts) can skip a task it already notified for
+  // — the one guard against duplicate notifications this feature needs, mirroring how the rest
+  // of the app prevents duplicates at the source-record level rather than in the notification
+  // table itself (see lib/notifications.ts).
+  reminderNotifiedAt DateTime?
+  dueTodayNotifiedAt DateTime?
+
+  // Repeat for the reminder ONLY — never respawns a new Task row. When checkTaskNotifications
+  // (app/actions.ts) fires a reminder, if this isn't "never" it advances reminderDate by the
+  // interval (or by reminderRepeatDays for "custom") and resets reminderNotifiedAt to null, so
+  // THIS SAME task's reminder keeps firing on schedule. True recurring tasks (auto-creating new
+  // task instances) are a deliberately separate, unbuilt concept.
+  reminderRepeat     String @default("never") // "never" | "daily" | "weekly" | "monthly" | "custom"
+  reminderRepeatDays Int? // only meaningful when reminderRepeat === "custom" — "every N days"
+
+  branchId   String?
+  branch     Branch?   @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  supplierId String?
+  supplier   Supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+
+  // Generic soft link for the remaining optional business-context types (Product/Purchase/
+  // Payment/Goods Settlement/Branch Dispatch) — an id+label snapshot, not a real FK. These never
+  // drive permission scoping (branchId/supplierId above are the two that do), so a dedicated
+  // relation column per type isn't worth quintupling this model just to link to them; the label
+  // is captured at creation time so the task still reads sensibly even if the underlying record
+  // is later edited or removed.
+  linkedRecordType  String? // "product" | "purchase" | "payment" | "settlement" | "dispatch"
+  linkedRecordId    String?
+  linkedRecordLabel String  @default("")
+
+  amount   Float?
+  currency String? // "CDF" | "USD" — never combined, same rule as every other financial figure
+
+  completedAt   DateTime?
+  completedById String?
+  completedBy   User?     @relation("TaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
+  cancelledAt   DateTime?
+  cancelledById String?
+  cancelledBy   User?     @relation("TaskCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancellationReason String @default("")
+
+  // A task can optionally support a Goal (e.g. "Prepare the August supplier payment plan" under
+  // a Monthly Cash Collection goal) — purely organizational, never affects the goal's own
+  // progress number.
+  goalId String?
+  goal   Goal?   @relation(fields: [goalId], references: [id], onDelete: SetNull)
+
+  activityLog TaskActivityLog[]
+
+  // Optimistic-concurrency token — see SupplierPayment.version's comment in this same file.
+  version   Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([assignedToId])
+  @@index([createdById])
+  @@index([status])
+  @@index([dueDate])
+  @@index([branchId])
+  @@index([supplierId])
+  @@index([goalId])
+}
+
+// The task's own user-facing timeline AND comment thread in one kind-discriminated table — a
+// "comment" entry's `note` IS the user's actual comment text; every other kind is a
+// system-generated one-liner. Distinct from AuditLog (no per-entity id to query) and mirrors
+// GoalActivityLog's exact pattern, minus previousValue/newValue since a Task has no numeric
+// progress concept to track. Written alongside every existing audit()/auditChange() call in a
+// Task mutation action, never replacing it.
+model TaskActivityLog {
+  id        String   @id @default(cuid())
+  taskId    String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  userId    String?
+  user      User?    @relation("TaskActivityActor", fields: [userId], references: [id], onDelete: SetNull)
+  kind      String   // created | updated | assigned | status_changed | comment | reminder_sent | completed | cancelled | reopened
+  note      String   @default("")
+  createdAt DateTime @default(now())
+
+  @@index([taskId])
+  @@index([createdAt])
+}
+
+// A per-user, per-item soft "I've seen this" ack for an Attention Required item (see
+// getManagementSuggestions in app/actions.ts) — dismissal expires after 24h (checked in that
+// function, not here), so a persistent unresolved problem resurfaces the next day rather than
+// being permanently hidden. itemKey is one of the fixed suggestion ids (e.g. "reports-missing",
+// "task-overdue") — never a per-record id, since every attention item is aggregate-level.
+model DismissedAttentionItem {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  itemKey     String
+  dismissedAt DateTime @default(now())
+
+  @@unique([userId, itemKey])
+  @@index([userId])
+}
+
+// Strategic planning, deliberately separate from Task (a goal has no assignee/priority/due-time
+// — it has a responsible person, a target value, and a progress figure instead). Never appears
+// on the main Dashboard (see components/dashboard/* — none of them import from lib/goals.ts);
+// lives only under Tasks & Goals → Business Goals.
+model Goal {
+  id          String @id @default(cuid())
+  name        String
+  description String @default("")
+
+  // "cash-collection" | "branch-expansion" | "debt-reduction" | "revenue-growth" |
+  // "inventory-improvement" | "supplier-management" | "team-performance" | "distribution-growth" |
+  // "operational-improvement" | "custom" — plus 3 pre-redesign legacy values still recognized for
+  // display only: "financial" | "sales" | "branch-performance" (see lib/goalTypes.ts's
+  // GoalCategory/LegacyGoalCategory/normalizeGoalCategory).
+  category String
+  scope    String // "company" | "branch"
+  branchId String?
+  branch   Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  responsibleId String?
+  responsible   User?   @relation("GoalResponsible", fields: [responsibleId], references: [id], onDelete: SetNull)
+
+  startDate  DateTime
+  targetDate DateTime
+
+  targetValue  Float
+  currentValue Float   @default(0)
+  currency     String? // "CDF" | "USD" — null for a non-monetary goal (e.g. a verification deadline)
+
+  // True only for a "cash-collection" goal where "Sync from live data" (lib/goals.ts) has been
+  // used at least once — pulls currentValue from the SAME canonical cash-collection function the
+  // rest of the app uses (getOverallCashCollected / the branch equivalent), never a re-derived
+  // figure. Everything else is always a manually-entered/updated number — seealso the schema
+  // header comment on why this isn't a live-recomputed value on every read.
+  autoTracked Boolean @default(false)
+
+  status String @default("not_started") // "not_started" | "in_progress" | "on_track" | "at_risk" | "achieved" | "closed"
+  notes  String @default("")
+
+  createdById String?
+  createdBy   User?   @relation("GoalCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  achievedAt DateTime?
+  closedAt   DateTime?
+
+  tasks Task[]
+  activityLog GoalActivityLog[]
+
+  version   Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status])
+  @@index([branchId])
+  @@index([category])
+}
+
+// A goal's own user-facing timeline — distinct from AuditLog (the company-wide security trail),
+// which has no generic entity-id field and so can't reliably answer "everything that happened to
+// THIS goal" (only a free-text `detail` string, fuzzy-matchable by name at best). Written
+// alongside every existing audit() call in a Goal mutation action, never replacing it — the two
+// serve different consumers. `synced_from_live_data` is logged as its own kind, distinct from
+// `progress_updated`, specifically so the detail page (and Faraj AI) can honestly show which
+// updates were calculated from real data vs. manually typed in.
+model GoalActivityLog {
+  id            String   @id @default(cuid())
+  goalId        String
+  goal          Goal     @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  userId        String?
+  user          User?    @relation("GoalActivityActor", fields: [userId], references: [id], onDelete: SetNull)
+  kind          String   // created | progress_updated | synced_from_live_data | status_changed | achieved | closed
+  previousValue Float?
+  newValue      Float?
+  note          String   @default("")
+  createdAt     DateTime @default(now())
+
+  @@index([goalId])
+  @@index([createdAt])
 }

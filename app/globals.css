@@ -10,6 +10,14 @@
   --cdf:#7C5CE0; --cdf-soft:#EEE9FB;
   --usd:#0E7C6B; --usd-soft:#E2F1ED;
   --info:#1478B4; --info-soft:#E4F1F8;
+  /* Goal-category accent colors — Team Performance/Distribution Growth/Operational Improvement
+     have no pre-existing match among the tokens above; Inventory Improvement reuses --chart-4
+     (amber) but needs its own -soft tint. Named (not --chart-N) since these are UI accent colors,
+     not dataviz categorical-series slots — see the comment on --chart-1..8 below. */
+  --gold:#CA8A04; --gold-soft:#FCF1D8;
+  --cyan:#0891B2; --cyan-soft:#DFF4F8;
+  --slate:#475569; --slate-soft:#E7EAEE;
+  --amber-soft:#FCF0D9;
   /* Chart categorical series — deliberately separate from the UI accent tokens above
      (--brand/--good/--warn/--crit are reserved for status meaning, not chart series/category
      identity; see the dataviz skill's categorical-palette validation). All 8 slots validated
@@ -43,6 +51,10 @@
     --crit:#F87171; --crit-soft:#2A1414; --cdf:#A78BFA; --cdf-soft:#1C1830;
     --usd:#22D3A0; --usd-soft:#0F2A24;
     --info:#5EB3E8; --info-soft:#132A3D;
+    --gold:#F0C040; --gold-soft:#2E2610;
+    --cyan:#22D3EE; --cyan-soft:#0B2A31;
+    --slate:#94A3B8; --slate-soft:#1E2733;
+    --amber-soft:#2E2410;
     --chart-1:#3987e5; --chart-2:#d95926; --chart-3:#199e70; --chart-4:#c98500; --chart-5:#d55181; --chart-6:#008300; --chart-7:#9085e9; --chart-8:#e66767;
     --shadow:0 1px 2px rgba(0,0,0,.45), 0 8px 28px -10px rgba(0,0,0,.6);
     --shadow-lg:0 16px 60px -14px rgba(0,0,0,.75);
@@ -57,6 +69,10 @@
   --crit:#F87171; --crit-soft:#2A1414; --cdf:#A78BFA; --cdf-soft:#1C1830;
   --usd:#22D3A0; --usd-soft:#0F2A24;
   --info:#5EB3E8; --info-soft:#132A3D;
+  --gold:#F0C040; --gold-soft:#2E2610;
+  --cyan:#22D3EE; --cyan-soft:#0B2A31;
+  --slate:#94A3B8; --slate-soft:#1E2733;
+  --amber-soft:#2E2410;
   --chart-1:#3987e5; --chart-2:#d95926; --chart-3:#199e70; --chart-4:#c98500; --chart-5:#d55181; --chart-6:#008300; --chart-7:#9085e9; --chart-8:#e66767;
   --shadow:0 1px 2px rgba(0,0,0,.45), 0 8px 28px -10px rgba(0,0,0,.6);
   --shadow-lg:0 16px 60px -14px rgba(0,0,0,.75);
@@ -70,6 +86,10 @@
   --crit:#DC2626; --crit-soft:#FBE7E7; --cdf:#7C5CE0; --cdf-soft:#EEE9FB;
   --usd:#0E7C6B; --usd-soft:#E2F1ED;
   --info:#1478B4; --info-soft:#E4F1F8;
+  --gold:#CA8A04; --gold-soft:#FCF1D8;
+  --cyan:#0891B2; --cyan-soft:#DFF4F8;
+  --slate:#475569; --slate-soft:#E7EAEE;
+  --amber-soft:#FCF0D9;
   --chart-1:#2a78d6; --chart-2:#eb6834; --chart-3:#1baf7a; --chart-4:#eda100; --chart-5:#e87ba4; --chart-6:#008300; --chart-7:#4a3aa7; --chart-8:#e34948;
 }
 *{box-sizing:border-box}
@@ -237,6 +257,7 @@ input,select,textarea{font-family:inherit}
 .tag.warn{background:var(--warn-soft);color:var(--warn)}
 .tag.crit{background:var(--crit-soft);color:var(--crit)}
 .tag.brand{background:var(--brand-soft);color:var(--brand-2)}
+.tag.neutral{background:var(--surface-2);color:var(--muted)}
 
 .lb-row{display:grid;grid-template-columns:24px 1fr auto;gap:12px;align-items:center;
   padding:11px 18px;border-top:1px solid var(--border)}
@@ -782,7 +803,13 @@ tbody tr:hover td{background:var(--surface-2)}
 .dash-fit-kpis{flex:none}
 .dash-fit-charts{flex:1.35; min-height:280px; display:grid; grid-template-columns:1.3fr 1fr 1fr; gap:10px}
 .dash-fit-charts > *{min-height:0}
-.dash-fit-branches{flex:0.85; min-height:220px; display:flex; flex-direction:column}
+/* Top Performing Branches (left, ~68%) + the compact Tasks & Reminders panel (right, ~32%) —
+   same row, per the dashboard design's own placement rule. TasksRemindersPanel reuses
+   .report-chart-card.compact (the same class BranchCashChart/ExpenseBreakdownChart use above),
+   so it inherits that class's sizing for free; TopBranchesTable gets an explicit rule below so
+   both children fill this row's height edge-to-edge instead of only the panel doing so. */
+.dash-fit-branches{flex:0.85; min-height:220px; display:grid; grid-template-columns:2fr 1fr; gap:10px}
+.dash-fit-branches > *{min-height:0; height:100%}
 .dash-fit-bottom{flex:0.85; min-height:220px; display:grid; grid-template-columns:1fr 1fr; gap:10px}
 .dash-fit-bottom > *{min-height:0; display:flex; flex-direction:column}
 .dash-panel-scroll{flex:1; min-height:0; overflow-y:auto}
@@ -795,7 +822,33 @@ tbody tr:hover td{background:var(--surface-2)}
 .content:has(.dash-fit){max-width:none; padding:12px 16px 14px}
 @media (max-width:1080px){
   .dash-fit{min-height:0}
+  /* Stacking to a single column drops the grid-row height every .report-chart-card.compact
+     child relies on (height:100%) — without an explicit height here each card (and its
+     ResponsiveContainer chart) collapses to just its title, invisible on mobile. Same fix
+     already applied to .profit-charts-grid below for the identical situation.
+     .dash-fit-charts > *{height:220px} alone is NOT enough: .report-chart-card.compact's own
+     base rule (two classes, height:100%) outranks a one-class-plus-universal-selector override
+     by specificity regardless of media-query source order, so that 220px silently lost every
+     time — confirmed by walking the full computed-style ancestor chain live. The fix has to
+     target .report-chart-card.compact directly, at equal specificity, so normal cascade order
+     (this rule comes later in the file) decides it. */
   .dash-fit-charts{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
+  .dash-fit-charts > *{flex-shrink:0}
+  /* Qualified with the parent class (3 classes' worth of specificity) rather than
+     .report-chart-card.compact alone (2 classes) — that lower-specificity form silently lost to
+     the card's own base rule (height:100%, also 2 classes) despite being written later inside
+     this media query: the base rule happens to sit even later in this file's source order
+     (a completely different section), and equal-specificity ties resolve by source position,
+     not by which @media block looks more "final." This selector wins outright, unconditionally. */
+  .dash-fit-charts > .report-chart-card.compact{height:220px}
+  /* Top Performing Branches + Tasks & Reminders stack vertically on mobile instead of sharing a
+     row — same two issues as above apply here too: the grid-row height every child relied on
+     disappears once this becomes a single column, and TasksRemindersPanel's .report-chart-card
+     .compact needs the same specificity-qualified override (not just a plain min-height) to
+     actually take effect over that class's own base rule. */
+  .dash-fit-branches{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
+  .dash-fit-branches > *{height:280px; flex-shrink:0}
+  .dash-fit-branches > .report-chart-card.compact{height:220px}
   .dash-fit-bottom{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
   .dash-panel-scroll{max-height:340px}
 }
@@ -1209,3 +1262,128 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 @media print{
   .statement-ledger-table tr{break-inside:avoid}
 }
+
+/* ---- Business Goals — executive dashboard redesign ----
+   KPI row + category filter panel + goal cards + insight row (donut/deadlines) + detail page.
+   Activity timeline deliberately reuses .feed/.feed-item/.feed-dot/.feed-txt/.feed-time as-is
+   (see UserDetailModal's own activity feed) rather than inventing a parallel timeline look. */
+.goal-kpi-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:18px}
+@media (max-width:1080px){ .goal-kpi-grid{grid-template-columns:repeat(3,1fr)} }
+@media (max-width:640px){ .goal-kpi-grid{grid-template-columns:repeat(2,1fr)} }
+
+/* minmax(0,1fr), not a bare 1fr — a grid track's default min size is its content's min-content,
+   so the goal cards grid / donut+deadlines text on the right column would otherwise force the
+   whole row wider than the viewport instead of wrapping/eliding. Found live: at a 390px mobile
+   viewport the page had ~2470px of horizontal overflow from exactly this. */
+.goal-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:16px;align-items:start}
+.goal-cat-panel-wrap{position:sticky;top:16px}
+.goal-cat-panel{display:flex;flex-direction:column;gap:2px}
+.goal-cat-item{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:10px;cursor:pointer;
+  font-size:12.8px;font-weight:560;color:var(--text-2);transition:background .12s,color .12s}
+.goal-cat-item:hover{background:var(--surface-2);color:var(--text)}
+.goal-cat-item.active{color:var(--text);font-weight:640}
+.goal-cat-ico{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;flex:none}
+.goal-cat-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.goal-cat-count{font-size:11px;font-weight:700;color:var(--muted);background:var(--surface-2);border-radius:20px;padding:1px 7px;flex:none}
+@media (max-width:900px){
+  .goal-layout{grid-template-columns:minmax(0,1fr)}
+  .goal-cat-panel-wrap{position:static}
+  .goal-cat-panel{flex-direction:row;gap:8px;overflow-x:auto;padding-bottom:2px;-webkit-overflow-scrolling:touch}
+  .goal-cat-item{flex:none}
+  .goal-cat-name{max-width:140px}
+}
+
+.goal-insight-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-top:20px}
+@media (max-width:900px){ .goal-insight-row{grid-template-columns:minmax(0,1fr)} }
+
+.goal-deadline-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border);
+  font-size:12.5px;color:inherit;text-decoration:none}
+.goal-deadline-row:last-child{border:none}
+.goal-deadline-ico{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;flex:none}
+.goal-deadline-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:560}
+.goal-deadline-days{flex:none;font-weight:700;font-size:11.5px}
+
+.goal-cat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.goal-cat-pick{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:14px;
+  border:1.5px solid var(--border);border-radius:12px;cursor:pointer;background:var(--surface);
+  transition:transform .12s,box-shadow .12s,border-color .12s;text-align:left}
+.goal-cat-pick:hover{transform:translateY(-2px);box-shadow:var(--shadow);border-color:var(--border-strong)}
+.goal-cat-pick-ico{width:34px;height:34px;border-radius:9px;display:grid;place-items:center}
+.goal-cat-pick-label{font-size:12.5px;font-weight:640}
+.goal-cat-pick-desc{font-size:10.5px;color:var(--muted);line-height:1.3}
+
+.goal-detail-grid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px}
+@media (max-width:900px){ .goal-detail-grid{grid-template-columns:minmax(0,1fr)} }
+
+/* ---- Tasks & Reminders — operational command center redesign ----
+   KPI row + category filter panel + task rows (a real CSS-grid "table" on desktop that collapses
+   to stacked cards on mobile via one media query, not two markups) + Attention Required + the
+   Faraj-AI suggested-task card. Category panel/wizard-grid classes are a deliberate duplicate of
+   the equivalent goal-cat rules (not a rename/share) — a small amount of CSS repetition traded
+   for zero risk of touching already-shipped Goals styles. */
+.task-kpi-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:18px}
+@media (max-width:1080px){ .task-kpi-grid{grid-template-columns:repeat(3,1fr)} }
+@media (max-width:640px){ .task-kpi-grid{grid-template-columns:repeat(2,1fr)} }
+
+.task-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:16px;align-items:start}
+.task-cat-panel-wrap{position:sticky;top:16px}
+.task-cat-panel{display:flex;flex-direction:column;gap:2px}
+.task-cat-item{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:10px;cursor:pointer;
+  font-size:12.8px;font-weight:560;color:var(--text-2);transition:background .12s,color .12s}
+.task-cat-item:hover{background:var(--surface-2);color:var(--text)}
+.task-cat-item.active{color:var(--text);font-weight:640}
+.task-cat-ico{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;flex:none}
+.task-cat-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task-cat-count{font-size:11px;font-weight:700;color:var(--muted);background:var(--surface-2);border-radius:20px;padding:1px 7px;flex:none}
+@media (max-width:900px){
+  .task-layout{grid-template-columns:minmax(0,1fr)}
+  .task-cat-panel-wrap{position:static}
+  .task-cat-panel{flex-direction:row;gap:8px;overflow-x:auto;padding-bottom:2px;-webkit-overflow-scrolling:touch}
+  .task-cat-item{flex:none}
+  .task-cat-name{max-width:140px}
+}
+
+.task-cat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.task-cat-pick{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:14px;
+  border:1.5px solid var(--border);border-radius:12px;cursor:pointer;background:var(--surface);
+  transition:transform .12s,box-shadow .12s,border-color .12s;text-align:left}
+.task-cat-pick:hover{transform:translateY(-2px);box-shadow:var(--shadow);border-color:var(--border-strong)}
+.task-cat-pick-ico{width:34px;height:34px;border-radius:9px;display:grid;place-items:center}
+.task-cat-pick-label{font-size:12.5px;font-weight:640}
+.task-cat-pick-desc{font-size:10.5px;color:var(--muted);line-height:1.3}
+
+.task-row{display:grid;grid-template-columns:28px minmax(0,2.2fr) minmax(0,1.3fr) 100px 150px 110px;
+  gap:14px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--border);transition:background .12s}
+.task-row:last-child{border:none}
+.task-row:hover{background:var(--surface-2)}
+.task-row-check{display:flex;align-items:center;justify-content:center}
+.task-row-main{display:flex;align-items:center;gap:8px;min-width:0;color:inherit;text-decoration:none}
+.task-row-meta{min-width:0;color:inherit;text-decoration:none;font-size:12px}
+.task-row-priority{display:flex;align-items:center;gap:6px;font-size:12px;color:inherit;text-decoration:none;white-space:nowrap}
+.task-row-due{font-size:12.5px;color:inherit;text-decoration:none;white-space:nowrap}
+.task-row-status{color:inherit;text-decoration:none}
+@media (max-width:768px){
+  .task-row{grid-template-columns:1fr;gap:6px;padding:14px 16px}
+  .task-row-check{justify-content:flex-start}
+}
+
+.task-check{appearance:none;-webkit-appearance:none;width:18px;height:18px;border-radius:5px;
+  border:1.5px solid var(--border-strong);cursor:pointer;position:relative;flex:none;
+  transition:background .12s,border-color .12s}
+.task-check:hover{border-color:var(--brand)}
+.task-check:checked{background:var(--brand);border-color:var(--brand)}
+.task-check:checked::after{content:"";position:absolute;left:5px;top:1px;width:5px;height:9px;
+  border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+
+.attention-item{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;
+  padding:10px 12px;background:var(--surface-2);border-radius:9px;flex-wrap:wrap}
+
+/* CreateTaskWizard's step-2 form has far more fields than any other single-step modal in the
+   app (title/description/priority/status/assignee/branch/due/related-goal/related-supplier/
+   related-product/reminder sub-section/notify/notes) — tall enough to push its own footer
+   Save/Create button below the fold. Rather than relying on the shared .overlay's own
+   overflow-y:auto (which scrolls the WHOLE modal including the header/footer out of view), this
+   caps just the body and scrolls it internally, keeping the footer's action button always
+   reachable — same technique .fai-modal already uses (height:min(...,vh)) for its own tall
+   content. */
+.task-wizard-body{max-height:min(520px,60vh);overflow-y:auto}

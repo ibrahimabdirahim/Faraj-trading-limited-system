@@ -6,14 +6,23 @@ import { prisma } from "@/lib/db";
 import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
 import { setSetting } from "@/lib/settings";
-import { requirePermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, canManageMonthlyProfit, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
+import { requirePermission, hasPermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, canManageMonthlyProfit, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
-import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, type ConversionType } from "@/lib/metrics";
+import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, type ConversionType } from "@/lib/metrics";
+import {
+  findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
+  TASK_CATEGORY_LABELS,
+} from "@/lib/tasks";
+import {
+  getLiveCashCollected, getGoalDetail, getGoalList, logGoalActivity, captureGoalBaselineIfApplicable,
+  getDebtReductionProgress, getBranchExpansionProgress, getGoalActivityLog,
+  GOAL_CATEGORY_LABELS, GOAL_STATUS_LABELS, isGoalOverdue,
+} from "@/lib/goals";
 import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
 import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
-import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
+import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, type BranchAccess } from "@/lib/branchAccess";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
 import { fmt, fmtDate, money, distributionNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber } from "@/lib/format";
@@ -3885,4 +3894,734 @@ export async function getSystemHealthCheck() {
   const results = await runSystemHealthCheck();
   await audit(user.id, "run", "SystemHealthCheck", `${results.filter((r) => r.status !== "pass").length} of ${results.length} checks flagged`);
   return { ok: true as const, results };
+}
+
+// ============================================================================
+// TASKS & GOALS — management-planning tools, deliberately never a financial record: nothing
+// below writes to a supplier/branch/inventory balance or creates a transaction. Goals'
+// "sync from live data" (syncGoalFromLiveData) only READS a canonical figure into currentValue;
+// it never feeds back the other way. See the schema-header comment on the Task/Goal models for
+// the fuller rationale (Reminders folded into Task, generic linkedRecord instead of 5 more FKs).
+
+export type TaskInput = {
+  title: string; description: string; category: string; priority: string;
+  assignedToId?: string;
+  dueDate?: string; dueTime?: string; reminderDate?: string; reminderTime?: string;
+  reminderRepeat?: string; reminderRepeatDays?: number;
+  branchId?: string; supplierId?: string;
+  linkedRecordType?: string; linkedRecordId?: string; linkedRecordLabel?: string;
+  amount?: number; currency?: string;
+  goalId?: string;
+  status?: string;
+  // Ephemeral, never persisted to the Task row: read once by createTask/updateTask to decide
+  // whether to call notifyUsers this one time (default true when omitted — matches the always-on
+  // behavior every existing caller already relies on).
+  notifyAssignee?: boolean;
+  // Ephemeral "Attach Notes" — if non-empty, logged as the task's first TaskActivityLog comment
+  // entry at creation, never written to any Task column (kept distinct from `description`).
+  initialNote?: string;
+};
+
+function validateTaskInput(input: TaskInput): { error: string } | { ok: true } {
+  if (!input.title.trim()) return { error: "Title is required." };
+  if (!Object.keys(TASK_CATEGORY_LABELS).includes(input.category)) return { error: "Invalid category." };
+  if (!["high", "medium", "low"].includes(input.priority)) return { error: "Invalid priority." };
+  if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
+  if (input.amount != null && (!Number.isFinite(input.amount) || input.amount < 0)) return { error: "Amount must be a positive number." };
+  if (input.reminderRepeat && !["never", "daily", "weekly", "monthly", "custom"].includes(input.reminderRepeat)) return { error: "Invalid reminder repeat." };
+  if (input.reminderRepeat === "custom" && (!input.reminderRepeatDays || input.reminderRepeatDays <= 0)) return { error: "Custom repeat needs a number of days greater than zero." };
+  if (input.status && !["todo", "in_progress", "completed", "cancelled"].includes(input.status)) return { error: "Invalid status." };
+  return { ok: true };
+}
+
+// "tasks:edit"/"tasks:approve" is a MODULE-level grant every non-admin role has by default —
+// it doesn't imply the caller may touch every task in the system. A regular user may only act
+// on a task they're the assignee or creator of (the same union getTaskList's "mine"/
+// "assigned-by-me" views already expose them to); admin-tier is unrestricted. Call this right
+// after fetching `existing` in every mutating Task action, mirroring checkBranchAccess's
+// { ok: false, error } | null shape.
+function checkTaskOwnerAccess(user: { id: string; roleRef?: { key: string } | null }, task: { assignedToId: string | null; createdById: string | null }): { ok: false; error: string } | null {
+  if (ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) return null;
+  if (task.assignedToId === user.id || task.createdById === user.id) return null;
+  return { ok: false, error: "You don't have access to this task." };
+}
+
+export async function createTask(input: TaskInput) {
+  const user = await requirePermission("tasks", "create");
+  const v = validateTaskInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+  if (input.branchId) {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+    if (branchError) return branchError;
+  }
+  const t = await prisma.task.create({
+    data: {
+      title: input.title.trim(), description: input.description || "", category: input.category, priority: input.priority,
+      status: input.status || "todo",
+      createdById: user.id, assignedToId: input.assignedToId || null,
+      dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null, dueTime: input.dueTime || "",
+      reminderDate: input.reminderDate ? new Date(`${input.reminderDate}T${input.reminderTime || "09:00"}:00`) : null, reminderTime: input.reminderTime || "",
+      reminderRepeat: input.reminderRepeat || "never", reminderRepeatDays: input.reminderRepeat === "custom" ? (input.reminderRepeatDays ?? null) : null,
+      branchId: input.branchId || null, supplierId: input.supplierId || null,
+      linkedRecordType: input.linkedRecordType || null, linkedRecordId: input.linkedRecordId || null, linkedRecordLabel: input.linkedRecordLabel || "",
+      amount: input.amount ?? null, currency: input.currency || null,
+      goalId: input.goalId || null,
+    },
+    include: { assignedTo: true },
+  });
+  await audit(user.id, "create", "Task", `${t.title}${t.assignedTo ? ` — assigned to ${t.assignedTo.name}` : ""}`);
+  await logTaskActivity({ taskId: t.id, userId: user.id, kind: "created", note: t.assignedTo ? `Assigned to ${t.assignedTo.name}.` : "" });
+  if (input.initialNote?.trim()) {
+    await logTaskActivity({ taskId: t.id, userId: user.id, kind: "comment", note: input.initialNote.trim() });
+  }
+  if (input.assignedToId && input.assignedToId !== user.id && input.notifyAssignee !== false) {
+    await notifyUsers([input.assignedToId], {
+      type: "task-assigned", title: "Task Assigned", body: `You have been assigned: ${t.title}`, href: "/tasks-goals/tasks",
+    });
+  }
+  revalidatePath("/tasks-goals");
+  revalidatePath("/");
+  return { ok: true, id: t.id };
+}
+
+export type TaskUpdateInput = TaskInput & { id: string; version: number };
+export async function updateTask(input: TaskUpdateInput) {
+  const user = await requirePermission("tasks", "edit");
+  const v = validateTaskInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+  const existing = await prisma.task.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Task not found." };
+  const ownerError = checkTaskOwnerAccess(user, existing);
+  if (ownerError) return ownerError;
+  if (input.branchId) {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+    if (branchError) return branchError;
+  }
+  const claim = await prisma.task.updateMany({
+    where: { id: input.id, version: input.version },
+    data: {
+      title: input.title.trim(), description: input.description || "", category: input.category, priority: input.priority,
+      dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null, dueTime: input.dueTime || "",
+      reminderDate: input.reminderDate ? new Date(`${input.reminderDate}T${input.reminderTime || "09:00"}:00`) : null, reminderTime: input.reminderTime || "",
+      reminderRepeat: input.reminderRepeat || "never", reminderRepeatDays: input.reminderRepeat === "custom" ? (input.reminderRepeatDays ?? null) : null,
+      branchId: input.branchId || null, supplierId: input.supplierId || null,
+      linkedRecordType: input.linkedRecordType || null, linkedRecordId: input.linkedRecordId || null, linkedRecordLabel: input.linkedRecordLabel || "",
+      amount: input.amount ?? null, currency: input.currency || null,
+      // Confirmed-fixed bug: this update previously never touched goalId at all — a task's
+      // "Related Business Goal" link could be set at creation but never changed or cleared later.
+      goalId: input.goalId || null,
+      assignedToId: input.assignedToId || null,
+      version: { increment: 1 },
+    },
+  });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await auditChange(user.id, "update", "Task", input.title.trim(), { title: existing.title, priority: existing.priority, category: existing.category }, { title: input.title.trim(), priority: input.priority, category: input.category });
+  await logTaskActivity({ taskId: input.id, userId: user.id, kind: "updated", note: "Task details updated." });
+  const newAssignedToId = input.assignedToId || null;
+  if (newAssignedToId && newAssignedToId !== existing.assignedToId && newAssignedToId !== user.id && input.notifyAssignee !== false) {
+    await notifyUsers([newAssignedToId], { type: "task-assigned", title: "Task Assigned", body: `You have been assigned: ${input.title.trim()}`, href: "/tasks-goals/tasks" });
+  }
+  revalidatePath("/tasks-goals");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+export async function reassignTask(id: string, assignedToId: string | null, version: number) {
+  const user = await requirePermission("tasks", "edit");
+  const existing = await prisma.task.findUnique({ where: { id }, include: { assignedTo: true } });
+  if (!existing) return { ok: false, error: "Task not found." };
+  const ownerError = checkTaskOwnerAccess(user, existing);
+  if (ownerError) return ownerError;
+  const newAssignee = assignedToId ? await prisma.user.findUnique({ where: { id: assignedToId } }) : null;
+  if (assignedToId && !newAssignee) return { ok: false, error: "User not found." };
+  const claim = await prisma.task.updateMany({ where: { id, version }, data: { assignedToId: assignedToId || null, version: { increment: 1 } } });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await audit(user.id, existing.assignedToId ? "reassign" : "assign", "Task", `${existing.title}: ${existing.assignedTo?.name ?? "unassigned"} → ${newAssignee?.name ?? "unassigned"}`);
+  await logTaskActivity({ taskId: id, userId: user.id, kind: "assigned", note: `${existing.assignedTo?.name ?? "Unassigned"} → ${newAssignee?.name ?? "Unassigned"}` });
+  if (assignedToId && assignedToId !== user.id) {
+    await notifyUsers([assignedToId], { type: "task-assigned", title: "Task Assigned", body: `You have been assigned: ${existing.title}`, href: "/tasks-goals/tasks" });
+  }
+  revalidatePath("/tasks-goals");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+export async function completeTask(id: string, version: number, note?: string) {
+  const user = await requirePermission("tasks", "approve");
+  const existing = await prisma.task.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Task not found." };
+  const ownerError = checkTaskOwnerAccess(user, existing);
+  if (ownerError) return ownerError;
+  if (existing.status === "completed") return { ok: false, error: "This task is already completed." };
+  if (existing.status === "cancelled") return { ok: false, error: "A cancelled task can't be completed — reopen it first." };
+  const claim = await prisma.task.updateMany({
+    where: { id, version },
+    data: { status: "completed", completedAt: new Date(), completedById: user.id, version: { increment: 1 } },
+  });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await audit(user.id, "complete", "Task", existing.title);
+  await logTaskActivity({ taskId: id, userId: user.id, kind: "completed", note: note?.trim() || "" });
+  revalidatePath("/tasks-goals");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+export async function reopenTask(id: string, version: number) {
+  const user = await requirePermission("tasks", "edit");
+  const existing = await prisma.task.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Task not found." };
+  const ownerError = checkTaskOwnerAccess(user, existing);
+  if (ownerError) return ownerError;
+  const claim = await prisma.task.updateMany({
+    where: { id, version },
+    data: { status: "todo", completedAt: null, completedById: null, cancelledAt: null, cancelledById: null, cancellationReason: "", version: { increment: 1 } },
+  });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await audit(user.id, "reopen", "Task", existing.title);
+  await logTaskActivity({ taskId: id, userId: user.id, kind: "reopened" });
+  revalidatePath("/tasks-goals");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+export async function cancelTask(id: string, version: number, reason: string) {
+  const user = await requirePermission("tasks", "edit");
+  const existing = await prisma.task.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Task not found." };
+  const ownerError = checkTaskOwnerAccess(user, existing);
+  if (ownerError) return ownerError;
+  if (existing.status === "completed") return { ok: false, error: "A completed task can't be cancelled." };
+  const claim = await prisma.task.updateMany({
+    where: { id, version },
+    data: { status: "cancelled", cancelledAt: new Date(), cancelledById: user.id, cancellationReason: reason || "", version: { increment: 1 } },
+  });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await audit(user.id, "cancel", "Task", `${existing.title}${reason ? ` — ${reason}` : ""}`);
+  await logTaskActivity({ taskId: id, userId: user.id, kind: "cancelled", note: reason || "" });
+  revalidatePath("/tasks-goals");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+// Allows an authorized user to add a progress-update note to a task — the same double-gate
+// (module permission + per-record ownership) every other Task mutation uses, since a comment is
+// still a form of "acting on this task."
+export async function addTaskComment(taskId: string, note: string) {
+  const user = await requirePermission("tasks", "edit");
+  const trimmed = note.trim();
+  if (!trimmed) return { ok: false, error: "Comment can't be empty." };
+  const existing = await prisma.task.findUnique({ where: { id: taskId } });
+  if (!existing) return { ok: false, error: "Task not found." };
+  const ownerError = checkTaskOwnerAccess(user, existing);
+  if (ownerError) return ownerError;
+  await logTaskActivity({ taskId, userId: user.id, kind: "comment", note: trimmed });
+  revalidatePath(`/tasks-goals/tasks/${taskId}`);
+  return { ok: true };
+}
+
+// Same re-check as getTaskDetailAction (module permission alone isn't enough) — the activity log
+// is a task-scoped detail, not a company-wide list.
+export async function getTaskActivityLogAction(id: string) {
+  const user = await requirePermission("tasks", "view");
+  const task = await prisma.task.findUnique({ where: { id }, select: { assignedToId: true, createdById: true } });
+  if (!task) return [];
+  const ownerError = checkTaskOwnerAccess(user, task);
+  if (ownerError) return [];
+  return getTaskActivityLog(id);
+}
+
+export async function deleteTask(id: string, password: string) {
+  const user = await requirePermission("tasks", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.task.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Task not found." };
+  const ownerError = checkTaskOwnerAccess(user, existing);
+  if (ownerError) return ownerError;
+  await prisma.task.delete({ where: { id } });
+  await audit(user.id, "delete", "Task", existing.title);
+  revalidatePath("/tasks-goals");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+// Runs the reminder/due-today notification sweep — see findDueTaskNotifications's own comment
+// for why this is called opportunistically from the layout instead of a cron job. Marks each
+// task's own …NotifiedAt the instant its notification is sent, in the SAME pass, so a second
+// concurrent page load can't double-fire it.
+export async function checkTaskNotifications() {
+  const due = await findDueTaskNotifications();
+  for (const t of due) {
+    if (!t.assignedToId) continue;
+    if (t.kind === "reminder") {
+      await prisma.task.update({ where: { id: t.id }, data: { reminderNotifiedAt: new Date() } });
+      await notifyUsers([t.assignedToId], { type: "task-reminder", title: "Reminder", body: t.title, href: "/tasks-goals/tasks" });
+      await logTaskActivity({ taskId: t.id, userId: null, kind: "reminder_sent" });
+      // Repeat the REMINDER only — never spawns a new Task row (see computeNextReminderDate's
+      // own comment). Re-fetches the fields needed to compute the next occurrence since
+      // findDueTaskNotifications' own projection doesn't carry them.
+      const full = await prisma.task.findUnique({ where: { id: t.id }, select: { reminderDate: true, reminderRepeat: true, reminderRepeatDays: true } });
+      if (full?.reminderDate && full.reminderRepeat !== "never") {
+        const next = computeNextReminderDate(full.reminderDate, full.reminderRepeat, full.reminderRepeatDays);
+        if (next) await prisma.task.update({ where: { id: t.id }, data: { reminderDate: next, reminderNotifiedAt: null } });
+      }
+    } else {
+      await prisma.task.update({ where: { id: t.id }, data: { dueTodayNotifiedAt: new Date() } });
+      await notifyUsers([t.assignedToId], { type: "task-due-today", title: "Task Due Today", body: t.title, href: "/tasks-goals/tasks" });
+    }
+  }
+}
+
+// ---- Business Goals ----
+
+export type GoalInput = {
+  name: string; description: string; category: string; scope: string;
+  branchId?: string; responsibleId?: string;
+  startDate: string; targetDate: string; targetValue: number; currency?: string;
+  notes?: string;
+};
+
+function validateGoalInput(input: GoalInput): { error: string } | { ok: true } {
+  if (!input.name.trim()) return { error: "Goal name is required." };
+  // Accepts the 10 current categories AND the legacy ones an existing goal might still carry (an
+  // edit that doesn't touch category must not be rejected) — GOAL_CATEGORY_LABELS is the single
+  // source of truth for every recognized value, new or legacy (lib/goalTypes.ts).
+  if (!Object.keys(GOAL_CATEGORY_LABELS).includes(input.category)) return { error: "Invalid category." };
+  if (!["company", "branch"].includes(input.scope)) return { error: "Invalid scope." };
+  if (input.scope === "branch" && !input.branchId) return { error: "A branch goal needs a branch selected." };
+  if (!input.startDate || !input.targetDate) return { error: "Start and target dates are required." };
+  if (new Date(input.targetDate) < new Date(input.startDate)) return { error: "Target date can't be before the start date." };
+  if (!Number.isFinite(input.targetValue) || input.targetValue <= 0) return { error: "Target value must be greater than zero." };
+  if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
+  return { ok: true };
+}
+
+// Mirrors checkTaskOwnerAccess for Goals: "goals:edit"/"goals:approve" is a module-level grant,
+// not access to every goal. A company-scoped goal (branchId: null) stays open to anyone with the
+// permission — same as getGoalList's own rule — but a branch-scoped goal requires the caller to
+// actually have access to that branch, admin-tier excepted.
+async function checkGoalBranchAccess(user: { id: string; roleRef?: { key: string } | null }, goal: { branchId: string | null }): Promise<{ ok: false; error: string } | null> {
+  if (!goal.branchId) return null;
+  if (ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) return null;
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  if (canAccessBranch(access, goal.branchId)) return null;
+  return { ok: false, error: "You don't have access to this goal." };
+}
+
+export async function createGoal(input: GoalInput) {
+  const user = await requirePermission("goals", "create");
+  const v = validateGoalInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+  if (input.scope === "branch" && input.branchId) {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+    if (branchError) return branchError;
+  }
+  const g = await prisma.goal.create({
+    data: {
+      name: input.name.trim(), description: input.description || "", category: input.category, scope: input.scope,
+      branchId: input.scope === "branch" ? (input.branchId || null) : null,
+      responsibleId: input.responsibleId || null,
+      startDate: new Date(input.startDate + "T00:00:00"), targetDate: new Date(input.targetDate + "T00:00:00"),
+      targetValue: input.targetValue, currency: input.currency || null,
+      notes: input.notes || "", createdById: user.id,
+    },
+  });
+  await audit(user.id, "create", "Goal", `${g.name} — target ${g.targetValue}${g.currency ? ` ${g.currency}` : ""}`);
+  await logGoalActivity({ goalId: g.id, userId: user.id, kind: "created", newValue: g.targetValue, note: `Target: ${g.targetValue}${g.currency ? ` ${g.currency}` : ""}` });
+  // Debt Reduction / Branch Expansion capture their starting point immediately, once, so later
+  // "Sync from live data" calls have something real to measure progress against — a no-op for
+  // every other category (see captureGoalBaselineIfApplicable's own comment).
+  await captureGoalBaselineIfApplicable(g.id, user.id, g.category, g.currency);
+  revalidatePath("/tasks-goals/goals");
+  return { ok: true, id: g.id };
+}
+
+export type GoalUpdateInput = GoalInput & { id: string; version: number };
+export async function updateGoal(input: GoalUpdateInput) {
+  const user = await requirePermission("goals", "edit");
+  const v = validateGoalInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+  const existing = await prisma.goal.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Goal not found." };
+  const branchErr = await checkGoalBranchAccess(user, existing);
+  if (branchErr) return branchErr;
+  const claim = await prisma.goal.updateMany({
+    where: { id: input.id, version: input.version },
+    data: {
+      name: input.name.trim(), description: input.description || "", category: input.category, scope: input.scope,
+      branchId: input.scope === "branch" ? (input.branchId || null) : null,
+      responsibleId: input.responsibleId || null,
+      startDate: new Date(input.startDate + "T00:00:00"), targetDate: new Date(input.targetDate + "T00:00:00"),
+      targetValue: input.targetValue, currency: input.currency || null,
+      notes: input.notes || "", version: { increment: 1 },
+    },
+  });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await auditChange(user.id, "update", "Goal", input.name.trim(), { targetValue: existing.targetValue, status: existing.status }, { targetValue: input.targetValue, status: existing.status });
+  if (existing.targetValue !== input.targetValue) {
+    await logGoalActivity({ goalId: input.id, userId: user.id, kind: "progress_updated", previousValue: existing.targetValue, newValue: input.targetValue, note: "Target value edited." });
+  }
+  revalidatePath("/tasks-goals/goals");
+  revalidatePath(`/tasks-goals/goals/${input.id}`);
+  return { ok: true };
+}
+
+export async function updateGoalProgress(id: string, currentValue: number, version: number) {
+  const user = await requirePermission("goals", "edit");
+  if (!Number.isFinite(currentValue) || currentValue < 0) return { ok: false, error: "Progress value must be a positive number." };
+  const existing = await prisma.goal.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Goal not found." };
+  const branchErr = await checkGoalBranchAccess(user, existing);
+  if (branchErr) return branchErr;
+  // Manually updating progress on an auto-tracked goal is still allowed (an authorized user may
+  // know the live figure is temporarily wrong) but intentionally turns auto-tracking off, so a
+  // later "Sync from live data" doesn't silently clobber their manual correction.
+  const claim = await prisma.goal.updateMany({
+    where: { id, version },
+    data: { currentValue, autoTracked: false, version: { increment: 1 } },
+  });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await auditChange(user.id, "progress", "Goal", existing.name, { currentValue: existing.currentValue }, { currentValue });
+  await logGoalActivity({ goalId: id, userId: user.id, kind: "progress_updated", previousValue: existing.currentValue, newValue: currentValue, note: "Progress updated manually." });
+  revalidatePath("/tasks-goals/goals");
+  revalidatePath(`/tasks-goals/goals/${id}`);
+  return { ok: true };
+}
+
+// Live-data integration — offered for Cash Collection (existing), Branch Expansion, and Debt
+// Reduction (both new: see getBranchExpansionProgress/getDebtReductionProgress in lib/goals.ts).
+// Every other category stays manual-only, matching GOAL_CATEGORY_META's autoTrackable flag in
+// components/tasksGoals/goalCategoryMeta.ts (kept in sync manually — the UI only ever renders
+// this action's button when that flag is true, so reaching this branch for an unsupported
+// category means either a stale UI or a deliberate API call, both worth a clear error either way).
+export async function syncGoalFromLiveData(id: string, version: number) {
+  const user = await requirePermission("goals", "edit");
+  const existing = await prisma.goal.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Goal not found." };
+  const branchErr = await checkGoalBranchAccess(user, existing);
+  if (branchErr) return branchErr;
+
+  let currentValue: number;
+  if (existing.category === "cash-collection") {
+    const live = await getLiveCashCollected(existing);
+    currentValue = existing.currency === "USD" ? live.cashUsd : live.cashCdf;
+  } else if (existing.category === "branch-expansion") {
+    const progress = await getBranchExpansionProgress(existing.id);
+    currentValue = progress.opened;
+  } else if (existing.category === "debt-reduction") {
+    const progress = await getDebtReductionProgress(existing.id, existing.currency === "USD" ? "USD" : "CDF");
+    currentValue = progress.reducedBy;
+  } else {
+    return { ok: false, error: "Live-data sync isn't available for this goal's category — use manual progress updates instead." };
+  }
+
+  const claim = await prisma.goal.updateMany({ where: { id, version }, data: { currentValue, autoTracked: true, version: { increment: 1 } } });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await auditChange(user.id, "progress", "Goal", `${existing.name} (synced from live data)`, { currentValue: existing.currentValue }, { currentValue });
+  await logGoalActivity({ goalId: id, userId: user.id, kind: "synced_from_live_data", previousValue: existing.currentValue, newValue: currentValue, note: `Synced from live ${GOAL_CATEGORY_LABELS[existing.category as keyof typeof GOAL_CATEGORY_LABELS] ?? existing.category} data.` });
+  revalidatePath("/tasks-goals/goals");
+  revalidatePath(`/tasks-goals/goals/${id}`);
+  return { ok: true, currentValue };
+}
+
+export async function achieveGoal(id: string, version: number) {
+  const user = await requirePermission("goals", "approve");
+  const existing = await prisma.goal.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Goal not found." };
+  const branchErr = await checkGoalBranchAccess(user, existing);
+  if (branchErr) return branchErr;
+  const claim = await prisma.goal.updateMany({ where: { id, version }, data: { status: "achieved", achievedAt: new Date(), version: { increment: 1 } } });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await audit(user.id, "achieve", "Goal", existing.name);
+  await logGoalActivity({ goalId: id, userId: user.id, kind: "achieved", note: "Goal marked achieved." });
+  revalidatePath("/tasks-goals/goals");
+  revalidatePath(`/tasks-goals/goals/${id}`);
+  return { ok: true };
+}
+
+export async function updateGoalStatus(id: string, status: string, version: number) {
+  const user = await requirePermission("goals", "edit");
+  if (!["not_started", "in_progress", "on_track", "at_risk"].includes(status)) return { ok: false, error: "Invalid status." };
+  const existing = await prisma.goal.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Goal not found." };
+  const branchErr = await checkGoalBranchAccess(user, existing);
+  if (branchErr) return branchErr;
+  const claim = await prisma.goal.updateMany({ where: { id, version }, data: { status, version: { increment: 1 } } });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await audit(user.id, "update", "Goal", `${existing.name}: ${existing.status} → ${status}`);
+  await logGoalActivity({ goalId: id, userId: user.id, kind: "status_changed", note: `${GOAL_STATUS_LABELS[existing.status as keyof typeof GOAL_STATUS_LABELS] ?? existing.status} → ${GOAL_STATUS_LABELS[status as keyof typeof GOAL_STATUS_LABELS] ?? status}` });
+  revalidatePath("/tasks-goals/goals");
+  revalidatePath(`/tasks-goals/goals/${id}`);
+  return { ok: true };
+}
+
+export async function closeGoal(id: string, version: number) {
+  const user = await requirePermission("goals", "approve");
+  const existing = await prisma.goal.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Goal not found." };
+  const branchErr = await checkGoalBranchAccess(user, existing);
+  if (branchErr) return branchErr;
+  const claim = await prisma.goal.updateMany({ where: { id, version }, data: { status: "closed", closedAt: new Date(), version: { increment: 1 } } });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await audit(user.id, "close", "Goal", existing.name);
+  await logGoalActivity({ goalId: id, userId: user.id, kind: "closed", note: "Goal closed." });
+  revalidatePath("/tasks-goals/goals");
+  revalidatePath(`/tasks-goals/goals/${id}`);
+  return { ok: true };
+}
+
+export async function deleteGoal(id: string, password: string) {
+  const user = await requirePermission("goals", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.goal.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Goal not found." };
+  const branchErr = await checkGoalBranchAccess(user, existing);
+  if (branchErr) return branchErr;
+  await prisma.goal.delete({ where: { id } });
+  await audit(user.id, "delete", "Goal", existing.name);
+  revalidatePath("/tasks-goals/goals");
+  return { ok: true };
+}
+
+// ---- Smart management/attention suggestions (read-only — never creates/modifies a record on
+// its own) ---- `area`/`kind`/`priority`/`deadline`/`viewHref` let the "Attention Required" panel
+// (and Faraj AI) render richer items than a bare title/detail/prefill; `kind:"view"` items link to
+// an existing record/filtered list rather than proposing a new task. Every item is aggregate-level
+// (e.g. "3 tasks are overdue" as ONE item, never one per task/goal) to keep this panel bounded —
+// matching the 4 pre-existing suggestions' own style, not a per-record feed.
+export type AttentionItem = {
+  id: string; area: "supplier" | "branch" | "reports" | "inventory" | "goal" | "task";
+  kind: "create_task" | "view";
+  title: string; detail: string; priority: "critical" | "high" | "medium";
+  deadline?: string; viewHref?: string; prefill?: Partial<TaskInput>;
+};
+// Retained as an alias — every existing call site (and the type's own long-standing name) still
+// reads naturally as "a suggestion," even though the shape now also covers pure "go look at this"
+// items with no task to create.
+export type ManagementSuggestion = AttentionItem;
+
+const DISMISS_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+async function getDismissedItemKeys(userId: string): Promise<Set<string>> {
+  const rows = await prisma.dismissedAttentionItem.findMany({
+    where: { userId, dismissedAt: { gt: new Date(Date.now() - DISMISS_WINDOW_MS) } },
+    select: { itemKey: true },
+  });
+  return new Set(rows.map((r) => r.itemKey));
+}
+
+export async function dismissAttentionItem(itemKey: string) {
+  const user = await requirePermission("tasks", "view");
+  await prisma.dismissedAttentionItem.upsert({
+    where: { userId_itemKey: { userId: user.id, itemKey } },
+    create: { userId: user.id, itemKey },
+    update: { dismissedAt: new Date() },
+  });
+  return { ok: true };
+}
+
+// Branch-scoping now happens ONCE, here, for both the "Attention Required" UI panel and Faraj AI
+// (lib/aiContext.ts calls this directly instead of maintaining its own separate post-hoc filter).
+// Previously only the branch-low-collection suggestion was ever branch-scoped at all — reports-
+// missing and inventory-low-stock silently counted every branch company-wide regardless of who
+// was asking. All four (plus the 3 new items below) are now consistently scoped: supplier-balance
+// stays company-wide (supplier balances aren't branch-scoped in this schema at all — the same
+// reasoning already established for Goals' Debt Reduction category); everything else is filtered
+// to the caller's accessible branches unless they have allBranches.
+export async function getManagementSuggestions(access: BranchAccess): Promise<AttentionItem[]> {
+  const user = await requirePermission("tasks", "view");
+  const items: AttentionItem[] = [];
+
+  // Supplier — large outstanding balance (reuses the exact canonical balance function every
+  // other supplier screen uses; never re-derives it). Company-wide by nature.
+  const suppliers = await getSuppliersWithBalances();
+  const worstSupplier = suppliers
+    .filter((s) => s.balanceCdf > 5_000_000 || s.balanceUsd > 2_000)
+    .sort((a, b) => (b.balanceCdf + b.balanceUsd * 2800) - (a.balanceCdf + a.balanceUsd * 2800))[0];
+  if (worstSupplier) {
+    items.push({
+      id: "supplier-balance", area: "supplier", kind: "create_task", priority: "high",
+      title: `Supplier ${worstSupplier.name} has a large outstanding balance`,
+      detail: `Outstanding: ${worstSupplier.balanceCdf ? `${fmt(worstSupplier.balanceCdf)} CDF` : ""}${worstSupplier.balanceCdf && worstSupplier.balanceUsd ? " · " : ""}${worstSupplier.balanceUsd ? `$${fmt(worstSupplier.balanceUsd)}` : ""}`,
+      prefill: { title: `Review payment plan — ${worstSupplier.name}`, category: "suppliers", priority: "high", supplierId: worstSupplier.id },
+    });
+  }
+
+  // Branches this caller can actually see — the floor every branch-scoped item below filters
+  // against.
+  const today = startOfToday();
+  const accessibleBranches = await prisma.branch.findMany({
+    where: { type: "branch", active: true, ...branchWhere(access) },
+    select: { id: true, name: true },
+  });
+  const accessibleBranchIds = new Set(accessibleBranches.map((b) => b.id));
+  const todaysReports = await prisma.dailyReport.findMany({
+    where: { date: today, status: "approved", deletedAt: null, branchId: { in: [...accessibleBranchIds] } },
+    select: { branchId: true, cashCdf: true },
+  });
+
+  // Branch — lowest cash collection today among the caller's accessible branches that reported.
+  if (todaysReports.length >= 2) {
+    const lowest = [...todaysReports].sort((a, b) => a.cashCdf - b.cashCdf)[0];
+    const branchName = accessibleBranches.find((b) => b.id === lowest.branchId)?.name;
+    if (branchName) {
+      items.push({
+        id: "branch-low-collection", area: "branch", kind: "create_task", priority: "medium",
+        title: `${branchName} cash collection is below other branches today`,
+        detail: `Collected ${fmt(lowest.cashCdf)} CDF today, the lowest of ${todaysReports.length} branches reporting.`,
+        prefill: { title: `Focus on ${branchName} — cash collection`, category: "branches", priority: "medium", branchId: lowest.branchId },
+      });
+    }
+  }
+
+  // Reports — missing daily reports today, now counted over only the caller's accessible
+  // branches (previously a silent company-wide count regardless of who was asking).
+  const missing = accessibleBranches.length - todaysReports.length;
+  if (missing > 0) {
+    items.push({
+      id: "reports-missing", area: "reports", kind: "create_task", priority: "high",
+      title: `${missing} Daily Report${missing === 1 ? " is" : "s are"} missing today`,
+      detail: "Several branches have not submitted their daily report.",
+      prefill: { title: "Follow up on missing Daily Reports", category: "reports", priority: "medium" },
+    });
+  }
+
+  // Inventory — products below their low-stock threshold, filtered to the caller's accessible
+  // branches (reuses the exact same function the Dashboard's own "Low Stock Alerts" widget is
+  // built from; each row already carries its own branchId).
+  const lowStock = (await getLowStockProducts()).filter((l) => access.allBranches || accessibleBranchIds.has(l.branchId));
+  if (lowStock.length > 0) {
+    items.push({
+      id: "inventory-low-stock", area: "inventory", kind: "create_task", priority: "medium",
+      title: `${lowStock.length} product${lowStock.length === 1 ? " is" : "s are"} below the low-stock level`,
+      detail: "Review warehouse inventory.",
+      prefill: { title: "Review low-stock inventory", category: "inventory", priority: "medium" },
+    });
+  }
+
+  // Task — the caller's own already-scoped overdue tasks (admin-tier: company-wide branch-
+  // scoped; everyone else: only their own, per getTaskList's existing visibility rule).
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
+  const myTasks = await getTaskList(user.id, isAdminTier, access, {});
+  const overdueTasks = myTasks.filter((t) => t.overdue);
+  if (overdueTasks.length > 0) {
+    items.push({
+      id: "task-overdue", area: "task", kind: "view", priority: "critical",
+      title: `${overdueTasks.length} task${overdueTasks.length === 1 ? " is" : "s are"} overdue`,
+      detail: "Past their due date and still not completed or cancelled.",
+      viewHref: "/tasks-goals/tasks?view=overdue",
+    });
+  }
+
+  // Goal — at-risk or overdue goals (gated on goals:view, since a caller without it shouldn't
+  // even know goal names/counts exist).
+  if (await hasPermission(user.id, "goals", "view")) {
+    const goals = await getGoalList(access.allBranches ? null : access.branchIds, {});
+    const needsAttention = goals.filter((g) => g.status === "at_risk" || isGoalOverdue(g));
+    if (needsAttention.length > 0) {
+      items.push({
+        id: "goal-at-risk", area: "goal", kind: "view", priority: "high",
+        title: `${needsAttention.length} goal${needsAttention.length === 1 ? " needs" : "s need"} attention`,
+        detail: "At risk or past their target date.",
+        viewHref: "/tasks-goals/goals",
+        prefill: { title: "Review goal performance", category: "business-goals", priority: "medium" },
+      });
+    }
+  }
+
+  // Unassigned high-priority task — admin-tier only (a non-admin already only ever sees their
+  // own tasks, so "unassigned" is meaningless to them), branch-scoped the same way getTaskList's
+  // admin-tier branch filter already works.
+  if (isAdminTier) {
+    const unassigned = await prisma.task.count({
+      where: { assignedToId: null, priority: "high", status: { in: ["todo", "in_progress"] }, ...branchWhere(access) },
+    });
+    if (unassigned > 0) {
+      items.push({
+        id: "task-unassigned-high-priority", area: "task", kind: "view", priority: "high",
+        title: `${unassigned} high-priority task${unassigned === 1 ? " has" : "s have"} no one assigned`,
+        detail: "Assign an owner so these don't fall through the cracks.",
+        viewHref: "/tasks-goals/tasks?view=all",
+      });
+    }
+  }
+
+  const dismissed = await getDismissedItemKeys(user.id);
+  return items.filter((i) => !dismissed.has(i.id));
+}
+
+// Both detail actions re-check the SAME visibility rule their list views (getTaskList/
+// getGoalList) already apply — module permission alone isn't enough here, since every role
+// has "tasks:view"/"goals:view" by default. Without this, a non-admin could fetch another
+// user's task (or a goal scoped to a branch they can't access) by guessing/enumerating an id,
+// even though the list UI would never show it to them. See spec's own "URL manipulation cannot
+// bypass access" requirement.
+export async function getTaskDetailAction(id: string) {
+  const user = await requirePermission("tasks", "view");
+  const task = await getTaskDetail(id);
+  if (!task) return null;
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
+  if (!isAdminTier && task.assignedToId !== user.id && task.createdById !== user.id) return null;
+  if (task.branchId) {
+    const access = await getBranchAccess(user.id, user.roleRef?.key);
+    if (!canAccessBranch(access, task.branchId)) return null;
+  }
+  return task;
+}
+
+export async function getGoalDetailAction(id: string) {
+  const user = await requirePermission("goals", "view");
+  const goal = await getGoalDetail(id);
+  if (!goal) return null;
+  if (goal.branchId) {
+    const access = await getBranchAccess(user.id, user.roleRef?.key);
+    if (!canAccessBranch(access, goal.branchId)) return null;
+  }
+  return goal;
+}
+
+// Same re-check as getGoalDetailAction (branch access isn't implied by "goals:view" alone) —
+// the activity log is a goal-scoped detail, not a company-wide list, so it gets the identical
+// per-record access check rather than trusting the caller already passed it once elsewhere.
+export async function getGoalActivityLogAction(id: string) {
+  const user = await requirePermission("goals", "view");
+  const goal = await getGoalDetail(id);
+  if (!goal) return [];
+  if (goal.branchId) {
+    const access = await getBranchAccess(user.id, user.roleRef?.key);
+    if (!canAccessBranch(access, goal.branchId)) return [];
+  }
+  return getGoalActivityLog(id);
+}
+
+// Active users for the "Assigned To" / "Responsible" pickers — name + role label, matching the
+// same minimal shape used elsewhere in the app for a user picker.
+export async function getAssignableUsers() {
+  await requirePermission("tasks", "view");
+  const users = await prisma.user.findMany({
+    where: { active: true },
+    orderBy: { name: "asc" },
+    select: { id: true, name: true, roleRef: { select: { name: true } } },
+  });
+  return users.map((u) => ({ id: u.id, name: u.name, roleName: u.roleRef.name }));
+}
+
+// Feeds CreateTaskWizard's "Related Product" picker — a plain link (Task.linkedRecordType/Id/
+// Label), never a quantity/stock-receipt concern, so this deliberately does NOT reuse
+// ProductQuickEntry (oriented around creating stock receipts) or getProductOptionsForDailyReport
+// (gated on daily-reports:view, the wrong permission for a Tasks user).
+export async function getProductOptionsForTasks() {
+  await requirePermission("tasks", "view");
+  return prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } });
+}
+
+// Feeds CreateTaskWizard's "Related Business Goal" picker — gated on BOTH tasks:view (the
+// caller must be able to create/edit tasks at all) AND goals:view (linking a task to a goal
+// shouldn't expose goal names to someone unauthorized to see goals at all), and branch-scoped
+// the same way every other goal list already is.
+export async function getGoalOptionsForTasks() {
+  const user = await requirePermission("tasks", "view");
+  if (!(await hasPermission(user.id, "goals", "view"))) return [];
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const goals = await getGoalList(access.allBranches ? null : access.branchIds, {});
+  return goals.map((g) => ({ id: g.id, name: g.name }));
 }

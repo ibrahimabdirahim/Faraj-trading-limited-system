@@ -1,11 +1,11 @@
 import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
-import { getEffectivePermissions, ADMIN_TIER_ROLE_KEYS } from "@/lib/permissions";
-import type { RoleKey } from "@/lib/permissionTypes";
+import { getEffectivePermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/db";
 import { startOfToday } from "@/lib/metrics";
 import { getUnreadCount } from "@/lib/notifications";
+import { checkTaskNotifications } from "@/app/actions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import Sidebar from "@/components/layout/Sidebar";
 import Topbar from "@/components/layout/Topbar";
@@ -42,6 +42,13 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     // branches reported today" progress must only ever offer/count branches this user is
     // actually authorized for — same branch-access rule as every other branch-scoped surface.
     const access = await getBranchAccess(user.id, user.roleRef?.key);
+    // Opportunistic sweep for due task reminders/due-today notifications — see
+    // findDueTaskNotifications' own comment (lib/tasks.ts) for why this runs here instead of a
+    // cron job. Awaited before getUnreadCount below so a notification created by THIS sweep is
+    // reflected in the bell count on the very same page load, not one request later. Never lets
+    // a failure here take down the whole layout — it's a best-effort maintenance sweep, not
+    // essential to rendering the page.
+    await checkTaskNotifications().catch(() => {});
     let reportsToday: number;
     [settings, permissions, branches, reportsToday, unreadNotifications] = await Promise.all([
       getSettings(),
@@ -64,7 +71,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <input type="checkbox" id="mobile-nav" className="mobile-nav-check" aria-hidden="true" />
       <label htmlFor="mobile-nav" className="mobile-nav-backdrop" aria-hidden="true" />
       <div className="app">
-        <Sidebar userName={user.name} role={user.roleRef.name} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} isAdminTier={ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)} />
+        <Sidebar userName={user.name} role={user.roleRef.name} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} />
         <div className="main">
           <Topbar userName={user.name} role={user.roleRef.name} unreadNotifications={unreadNotifications} canCreateReport={permissions["daily-reports"].create} />
           <div className="content">{children}</div>

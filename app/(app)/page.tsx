@@ -6,7 +6,9 @@ import {
 } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone, formatLocalDateLabel, getGreeting } from "@/lib/timezone";
-import { checkPageAccess, hasPermission, canManageMonthlyProfit } from "@/lib/permissions";
+import { checkPageAccess, hasPermission, canManageMonthlyProfit, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
+import { getBranchAccess } from "@/lib/branchAccess";
+import { getDashboardTaskPanel } from "@/lib/tasks";
 import { getWarehouseStockTotal } from "@/lib/distribution";
 import { getDashboardFilteredData } from "@/lib/dashboardData";
 import { getMonthlyBranchProfits, getMonthlyProfitKpis, getBranchProfitTrend } from "@/lib/branchProfit";
@@ -27,9 +29,10 @@ export const dynamic = "force-dynamic";
 // point-in-time widgets below it resolve independently. Renders no wrapping DOM node of its own
 // (a plain function returning JSX) so DashboardFilteredSection's own top-level elements land as
 // direct children of .dash-fit — required for their flex/grid sizing to apply (see globals.css).
-async function FilteredDashboardSection({ userId }: { userId: string }) {
+async function FilteredDashboardSection({ userId, roleKey }: { userId: string; roleKey: string | null | undefined }) {
   const { from, to, label } = resolveDateRange("today");
-  const [data, overallCash, warehouseStockTotal, lowStockProducts, canViewBranchDetail, canViewFinance, canViewSuppliers] = await Promise.all([
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
+  const [data, overallCash, warehouseStockTotal, lowStockProducts, canViewBranchDetail, canViewFinance, canViewSuppliers, canViewTasks, branchAccess] = await Promise.all([
     getDashboardFilteredData(userId, from, to, label),
     getOverallCashCollected(),
     getWarehouseStockTotal(),
@@ -37,12 +40,17 @@ async function FilteredDashboardSection({ userId }: { userId: string }) {
     hasPermission(userId, "branches", "view"),
     hasPermission(userId, "finance", "view"),
     hasPermission(userId, "suppliers", "view"),
+    hasPermission(userId, "tasks", "view"),
+    getBranchAccess(userId, roleKey),
   ]);
   const availableCashRaw = await getAvailableCash(overallCash);
   const availableCash = canViewFinance ? availableCashRaw : { cdf: null, usd: null };
   // Point-in-time, like Available Cash/Warehouse Stock above — never refetched when the
   // Dashboard's date-range filter changes (see DashboardFilteredSection's own comment on why).
   const supplierPaymentSummary = canViewSuppliers ? await getSupplierPaymentSummary() : null;
+  // Same point-in-time treatment — the compact Tasks & Reminders panel doesn't move with the
+  // date-range filter either (it's "what needs attention right now," not a per-range figure).
+  const taskPanel = canViewTasks ? await getDashboardTaskPanel(userId, isAdminTier, branchAccess) : [];
 
   return (
     <DashboardFilteredSection
@@ -51,6 +59,7 @@ async function FilteredDashboardSection({ userId }: { userId: string }) {
       lowStockCount={lowStockProducts.length}
       canViewBranchDetail={canViewBranchDetail}
       supplierPaymentSummary={supplierPaymentSummary} supplierMasked={!canViewSuppliers}
+      taskPanel={taskPanel} taskPanelMasked={!canViewTasks}
     />
   );
 }
@@ -132,7 +141,7 @@ export default async function DashboardPage() {
         </div>
 
         <Suspense fallback={<FilteredSectionSkeleton />}>
-          <FilteredDashboardSection userId={user.id} />
+          <FilteredDashboardSection userId={user.id} roleKey={user.roleRef?.key} />
         </Suspense>
 
         <div className="dash-fit-bottom">
