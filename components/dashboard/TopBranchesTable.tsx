@@ -50,7 +50,11 @@ export default function TopBranchesTable({ rows, label, canViewBranchDetail }: {
           <div style={{ color: "var(--muted)", fontSize: 12, padding: "10px 0" }}>No active branches yet.</div>
         ) : (
           <div className="dash-panel-scroll table-wrap">
-            <table className="dash-table">
+            {/* branch-table-desktop, not the shared .dash-table class alone — .dash-table is also
+                used by SupplierPaymentSummaryWidget/PerformanceComparisonTable, which have no
+                mobile card-list fallback; this extra class scopes the ≤768px hide to only THIS
+                table, never those. */}
+            <table className="dash-table branch-table-desktop">
               <thead>
                 <tr>
                   <th>#</th><th>Branch</th><th>Cash</th><th>Received</th>
@@ -96,6 +100,36 @@ export default function TopBranchesTable({ rows, label, canViewBranchDetail }: {
                 })}
               </tbody>
             </table>
+
+            {/* Mobile-only compact card list — same `ranked` array as the table above, zero extra
+                fetch, just a second, narrower-screen-friendly presentation of the same rows (see
+                .mobile-branch-list in globals.css, table hidden / list shown only ≤768px). A plain
+                table forces horizontal scrolling on a phone; this reflows the same 4 key facts
+                (rank, cash, performance, trend) into one readable row per branch instead. */}
+            <div className="mobile-branch-list">
+              {ranked.map((r, i) => {
+                const color = scoreColor(r.performanceScore);
+                const trendUp = r.trendPct >= 0;
+                return (
+                  <button
+                    key={r.id} className="mbl-row"
+                    disabled={!canViewBranchDetail}
+                    onClick={() => { if (canViewBranchDetail) setOpenId(r.id); }}
+                  >
+                    <div className="mbl-row-top">
+                      <span className="mbl-rank">{i + 1}</span>
+                      <span className="mbl-dot" style={{ background: r.color }} />
+                      <span className="mbl-name">{r.name}</span>
+                      <span className="mbl-perf" style={{ color }}>{r.performanceScore}</span>
+                    </div>
+                    <div className="mbl-row-bottom">
+                      <span>Cash: {r.revenueCdf === null ? MASKED_AMOUNT : compact(r.revenueCdf)}</span>
+                      <span style={{ color: trendUp ? "var(--good)" : "var(--crit)" }}>{trendUp ? "▲" : "▼"} {Math.abs(r.trendPct).toFixed(0)}%</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>

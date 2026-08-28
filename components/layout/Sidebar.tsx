@@ -14,7 +14,9 @@ import type { PermissionMap, Module } from "@/lib/permissionTypes";
 // `path.startsWith(href)` would be a bare string-prefix test and wrongly match unrelated
 // sibling routes purely because their names overlap, e.g. "/reports-daily".startsWith("/reports")
 // is true even though Daily Reports and Reports are unrelated top-level pages).
-function matchesRoute(path: string, href: string): boolean {
+// Exported — MobileBottomNav reuses this exact matcher for its own active-item highlighting
+// rather than re-implementing route matching a second time.
+export function matchesRoute(path: string, href: string): boolean {
   return href === "/" ? path === "/" : path === href || path.startsWith(href + "/");
 }
 

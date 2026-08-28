@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { startOfToday, addDays, getOpeningCashBalance, getOverallCashCollected, getAvailableCash, getCurrencyConversionHistory } from "@/lib/metrics";
+import { getCurrentExchangeRate, getExchangeRateHistory } from "@/lib/currencySettlement";
 import { getExpenseManagementDashboardSummary } from "@/lib/expenses";
 import { checkPageAccess, canManageOpeningBalance, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere } from "@/lib/branchAccess";
@@ -15,6 +16,7 @@ import NegativeBalanceBadge from "@/components/shared/NegativeBalanceBadge";
 import OpeningBalanceForm from "@/components/finance/OpeningBalanceForm";
 import AddConvertedUsdForm from "@/components/finance/AddConvertedUsdForm";
 import CurrencyConversionHistory from "@/components/finance/CurrencyConversionHistory";
+import ExchangeRatePanel from "@/components/finance/ExchangeRatePanel";
 
 export const dynamic = "force-dynamic";
 
@@ -80,7 +82,10 @@ export default async function FinancePage() {
 
   // Opening Cash Balance + the Available Cash figures it feeds into (see lib/metrics.ts —
   // never counted toward Cash Collected Today / Total Cash Collected / Daily Reports above).
-  const [opening, overallCash, conversions, expenseSummary] = await Promise.all([getOpeningCashBalance(), getOverallCashCollected(), getCurrencyConversionHistory(), getExpenseManagementDashboardSummary()]);
+  const [opening, overallCash, conversions, expenseSummary, currentRate, rateHistory] = await Promise.all([
+    getOpeningCashBalance(), getOverallCashCollected(), getCurrencyConversionHistory(), getExpenseManagementDashboardSummary(),
+    getCurrentExchangeRate(), getExchangeRateHistory(),
+  ]);
   const availableCash = await getAvailableCash(overallCash);
 
   const exportColumns = ["Day", "Cash Collected (CDF)", "Expenses (CDF)", "Net Profit (CDF)"];
@@ -188,6 +193,8 @@ export default async function FinancePage() {
       <div style={{ marginTop: 16 }}>
         <CurrencyConversionHistory rows={conversions} canEdit={canEditConversion} canDelete={canDeleteConversion} canApprove={canApproveConversion} />
       </div>
+
+      <ExchangeRatePanel current={currentRate} history={rateHistory} canEdit={canAddConversion} />
     </>
   );
 }

@@ -18,7 +18,7 @@ export default async function DailyReportsPage() {
     prisma.dailyReport.findMany({
       where: { deletedAt: null, ...branchWhere(access) },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
-      include: { branch: true, expenses: true, createdBy: true, receipts: { include: { product: true } }, receiptLines: true },
+      include: { branch: true, expenses: true, createdBy: true, receipts: { include: { product: true } }, receiptLines: true, branchPayments: { select: { id: true } } },
       take: 300,
     }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
@@ -45,6 +45,8 @@ export default async function DailyReportsPage() {
       cashCdf: r.cashCdf,
       cashUsd: r.cashUsd,
       expCdf, expUsd,
+      source: r.source,
+      linkedPaymentCount: r.branchPayments.length,
       status: r.status === "approved" ? "approved" : "pending",
       locked: r.locked,
       createdByName: r.createdBy?.name ?? "—",

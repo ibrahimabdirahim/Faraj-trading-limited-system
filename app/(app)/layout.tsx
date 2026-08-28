@@ -9,6 +9,7 @@ import { checkTaskNotifications } from "@/app/actions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import Sidebar from "@/components/layout/Sidebar";
 import Topbar from "@/components/layout/Topbar";
+import MobileBottomNav from "@/components/layout/MobileBottomNav";
 import ToastHost from "@/components/shared/ToastHost";
 import ReportWizard from "@/components/daily-reports/ReportWizard";
 import IdleTimeoutMonitor from "@/components/shared/IdleTimeoutMonitor";
@@ -73,9 +74,12 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <div className="app">
         <Sidebar userName={user.name} role={user.roleRef.name} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} />
         <div className="main">
-          <Topbar userName={user.name} role={user.roleRef.name} unreadNotifications={unreadNotifications} canCreateReport={permissions["daily-reports"].create} />
+          <Topbar userName={user.name} role={user.roleRef.name} unreadNotifications={unreadNotifications} canCreateReport={permissions["daily-reports"].create} companyName={settings.companyName} />
           <div className="content">{children}</div>
         </div>
+        {/* Mobile-only (see .mobile-bottom-nav in globals.css) — always mounted, hidden via CSS
+            above the mobile breakpoint so there's no layout shift crossing it. */}
+        <MobileBottomNav permissions={permissions} pending={pending} />
         <ToastHost />
         <ReportWizard branches={branches} canCreateProduct={permissions["products"].create} />
         <IdleTimeoutMonitor />

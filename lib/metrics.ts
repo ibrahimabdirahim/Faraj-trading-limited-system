@@ -65,25 +65,37 @@ export async function getBranchMetrics(restrictToBranchIds?: string[]): Promise<
 
   // Everything the per-branch loop below needs, fetched in bulk up front (a handful of
   // queries total) instead of 4 separate round-trips per branch.
-  const [todayReports, lastReportDates, weeklyValByBranch, monthlyValByBranch] = await Promise.all([
+  const [todayReports, lastReportDates, weeklyValByBranch, monthlyValByBranch, orphanedToday] = await Promise.all([
     prisma.dailyReport.findMany({ where: { branchId: { in: branchIds }, date: today, deletedAt: null }, include: { expenses: true } }),
     prisma.dailyReport.groupBy({ by: ["branchId"], where: { branchId: { in: branchIds }, deletedAt: null }, _max: { date: true } }),
     latestValuationUsdByBranch(branchIds, "weekly"),
     latestValuationUsdByBranch(branchIds, "monthly"),
+    // Approved Branch Payments with NO Daily Report link at all, today (2026-08-28 fix) — same
+    // shared calculation getBranchComparison/getOverallCashCollected use (see
+    // orphanedBranchPaymentsByBranch's own comment), so /branches and /inventory (this
+    // function's own callers) can never disagree with the Dashboard about which payments count.
+    orphanedBranchPaymentsByBranch(branchIds, { from: today, to: addDays(today, 1) }),
   ]);
   const todayReportByBranch = new Map(todayReports.map((r) => [r.branchId, r]));
   const lastReportDateByBranch = new Map(lastReportDates.map((g) => [g.branchId, g._max.date]));
 
   const metrics: Omit<BranchMetric, "rank" | "score" | "health">[] = branches.map((b) => {
     const report = todayReportByBranch.get(b.id);
-    const exp = report ? sumExpenses(report.expenses) : { cdf: 0, usd: 0 };
+    // reportedToday/status still reflect the report's OWN submission state regardless of
+    // approval (unchanged) — only the money figures below are gated to approved, matching the
+    // "confirmed money" boundary getOverallCashCollected/getBranchComparison already use.
+    const approvedReport = report?.status === "approved" ? report : null;
+    const exp = approvedReport ? sumExpenses(approvedReport.expenses) : { cdf: 0, usd: 0 };
+    const orphan = orphanedToday.get(b.id) ?? { cdf: 0, usd: 0 };
+    const cashCdf = (approvedReport?.cashCdf ?? 0) + orphan.cdf;
+    const cashUsd = (approvedReport?.cashUsd ?? 0) + orphan.usd;
     return {
       id: b.id, name: b.name, manager: b.manager, color: b.color,
       reportedToday: !!report,
       status: report ? (report.status === "approved" ? "approved" : "pending") : "missing",
-      cashCdf: report?.cashCdf ?? 0, cashUsd: report?.cashUsd ?? 0,
+      cashCdf, cashUsd,
       expCdf: exp.cdf, expUsd: exp.usd,
-      profitCdf: report ? Math.max(0, (report.cashCdf) - exp.cdf) : 0,
+      profitCdf: Math.max(0, cashCdf - exp.cdf),
       lastReport: lastReportDateByBranch.get(b.id) ?? null,
       weeklyValUsd: weeklyValByBranch.get(b.id) ?? null, monthlyValUsd: monthlyValByBranch.get(b.id) ?? null,
     };
@@ -281,10 +293,17 @@ export const getBranchComparison = cache(async (from: Date, to: Date, restrictTo
   // The current and previous comparison windows are adjacent, so one query spanning
   // [prevFrom, to) covers both — replacing what used to be 2 report queries + 1 receipt
   // query + 1 "latest report" query PER BRANCH with 2 queries total, regardless of branch count.
-  const [allReports, allReceipts, monthlyProfits] = await Promise.all([
+  const [allReports, allReceipts, monthlyProfits, curUnlinkedByBranch, prevUnlinkedByBranch] = await Promise.all([
     prisma.dailyReport.findMany({ where: { branchId: { in: branchIds }, date: { gte: prevFrom, lt: to }, deletedAt: null }, include: { expenses: true } }),
     prisma.stockReceipt.findMany({ where: { branchId: { in: branchIds }, date: { gte: from, lt: to } }, select: { branchId: true, productId: true, quantity: true } }),
     wholeMonth ? getMonthlyBranchProfits(wholeMonth.month, wholeMonth.year) : Promise.resolve(null),
+    // Approved Branch Payments with NO Daily Report link at all (2026-08-28 fix) — same shared
+    // calculation getOverallCashCollected/getCashCollectedInRange and getBranchMetrics use (see
+    // orphanedBranchPaymentsByBranch's own comment), so the Dashboard's "Branch Cash Collection"
+    // chart and "Top Performing Branches" table (both fed by this function) can never disagree
+    // with the company-wide Cash Collected KPI or the /branches page about which payments count.
+    orphanedBranchPaymentsByBranch(branchIds, { from, to }),
+    orphanedBranchPaymentsByBranch(branchIds, { from: prevFrom, to: from }),
   ]);
   const monthlyProfitByBranch = new Map((monthlyProfits ?? []).map((r) => [r.branchId, r]));
 
@@ -303,22 +322,27 @@ export const getBranchComparison = cache(async (from: Date, to: Date, restrictTo
     const branchReports = reportsByBranch.get(b.id) ?? [];
     const curReports = branchReports.filter((r) => r.date >= from && r.date < to);
     const prevReports = branchReports.filter((r) => r.date >= prevFrom && r.date < from);
+    const curUnlinked = curUnlinkedByBranch.get(b.id) ?? { cdf: 0, usd: 0 };
+    const prevUnlinked = prevUnlinkedByBranch.get(b.id) ?? { cdf: 0, usd: 0 };
     // Revenue/expense sums count only approved reports — same "confirmed money" boundary as
     // getOverallCashCollected/getCashCollectedInRange everywhere else in this file. curReports/
     // prevReports themselves stay unfiltered (any status) because reportsSubmitted and
     // lastReportStatus below need to see pending reports too — only the money sums are gated.
     const cur = sumRevenueAndExpenses(curReports.filter((r) => r.status === "approved"));
     const prev = sumRevenueAndExpenses(prevReports.filter((r) => r.status === "approved"));
+    const curRevenueCdf = cur.revenueCdf + curUnlinked.cdf;
+    const curRevenueUsd = cur.revenueUsd + curUnlinked.usd;
+    const prevRevenueCdf = prev.revenueCdf + prevUnlinked.cdf;
     const branchReceipts = receiptsByBranch.get(b.id) ?? [];
     const report = curReports.length ? curReports.reduce((latest, r) => (r.date > latest.date ? r : latest)) : null;
 
-    const trendPct = prev.revenueCdf ? ((cur.revenueCdf - prev.revenueCdf) / prev.revenueCdf) * 100 : (cur.revenueCdf > 0 ? 100 : 0);
+    const trendPct = prevRevenueCdf ? ((curRevenueCdf - prevRevenueCdf) / prevRevenueCdf) * 100 : (curRevenueCdf > 0 ? 100 : 0);
 
     return {
       id: b.id, name: b.name, manager: b.manager, color: b.color, rank: 0,
-      revenueCdf: cur.revenueCdf, revenueUsd: cur.revenueUsd,
+      revenueCdf: curRevenueCdf, revenueUsd: curRevenueUsd,
       expenseCdf: cur.expenseCdf, expenseUsd: cur.expenseUsd,
-      profitCdf: Math.max(0, cur.revenueCdf - cur.expenseCdf),
+      profitCdf: Math.max(0, curRevenueCdf - cur.expenseCdf),
       productsReceivedQty: branchReceipts.reduce((a, r) => a + r.quantity, 0),
       productsReceivedCount: new Set(branchReceipts.map((r) => r.productId)).size,
       reportsSubmitted: curReports.length,
@@ -456,26 +480,98 @@ export function maskRevenue<T extends { revenueCdf: number; revenueUsd: number }
 //     expenses — this is the only figure money leaving the business reduces.
 // ============================================================================
 
-// All-time cash collected across every approved (locked) report on record — the "Overall"
-// half of the dashboard's cash card. Pending/missing reports don't count as collected yet,
-// and soft-deleted reports are excluded like everywhere else.
-export const getOverallCashCollected = cache(async (): Promise<{ cashCdf: number; cashUsd: number }> => {
-  const agg = await prisma.dailyReport.aggregate({
-    where: { status: "approved", deletedAt: null },
-    _sum: { cashCdf: true, cashUsd: true },
+// Approved Branch Payments that have NO Daily Report link, grouped per branch (2026-08-28 fix,
+// extracted 2026-08-28 as the ONE shared calculation — see the "consistency across the system"
+// requirement this satisfies). Every per-branch AND company-wide "approved cash collected"
+// figure in this file goes through this one function, so none of them can ever disagree about
+// which payments count as orphaned or double-count one that's actually already represented by a
+// linked Daily Report: getOverallCashCollected/getCashCollectedInRange (company-wide, via
+// orphanedBranchPaymentsTotal below), getBranchComparison (Dashboard's Branch Cash Collection
+// chart + Top Performing Branches), and getBranchMetrics (/branches, /inventory) all call this
+// directly instead of re-deriving their own "which payments are orphaned" logic.
+//
+// Two genuinely different reasons a payment ends up unlinked (see resolveBranchPaymentLink in
+// lib/branchDailyLink.ts), and they need OPPOSITE treatment here:
+//   1. A manual/other Daily Report already exists for that branch+date — that report's own
+//      cashCdf/cashUsd (a human-entered figure) already represents what was collected that day.
+//      Adding the payment's amount here too would silently blend an unrelated transaction into
+//      someone's real, independently-typed report. Per resolveBranchPaymentLink's own comment,
+//      this was always the deliberate design ("stays standalone... doesn't ALSO become part of
+//      that day's reporting total") — left untouched.
+//   2. No Daily Report exists for that branch+date at all — most commonly because the payment's
+//      own auto-created report was later deleted (DailyReport.onDelete: SetNull unlinks the
+//      payment rather than corrupting it — see BranchPayment.dailyReportId's schema comment).
+//      Nothing else represents that day's collection, so this really was cash collected and
+//      approved that never got counted anywhere — this is the actual bug being fixed. Included
+//      here, once, directly.
+// Distinguishing the two only needs currently-derivable state (does ANY report exist for that
+// branch+date, regardless of ITS OWN status), never a stored flag — consistent with every other
+// calculation in this file never caching what it can recompute. `branchIds` narrows the query
+// (every per-branch caller already knows its own branch set); omitted means every branch.
+async function orphanedBranchPaymentsByBranch(branchIds?: string[], range?: { from: Date; to: Date }): Promise<Map<string, { cdf: number; usd: number }>> {
+  const unlinked = await prisma.branchPayment.findMany({
+    where: {
+      status: "approved", dailyReportId: null,
+      ...(branchIds ? { branchId: { in: branchIds } } : {}),
+      ...(range ? { date: { gte: range.from, lt: range.to } } : {}),
+    },
+    select: { branchId: true, date: true, amountCdf: true, amountUsd: true },
   });
-  return { cashCdf: agg._sum.cashCdf ?? 0, cashUsd: agg._sum.cashUsd ?? 0 };
+  const result = new Map<string, { cdf: number; usd: number }>();
+  if (unlinked.length === 0) return result;
+  const existingReports = await prisma.dailyReport.findMany({
+    where: { OR: unlinked.map((p) => ({ branchId: p.branchId, date: p.date })) },
+    select: { branchId: true, date: true },
+  });
+  const occupied = new Set(existingReports.map((r) => `${r.branchId}|${r.date.getTime()}`));
+  for (const p of unlinked) {
+    if (occupied.has(`${p.branchId}|${p.date.getTime()}`)) continue; // a manual/other report already represents this day
+    const cur = result.get(p.branchId) ?? { cdf: 0, usd: 0 };
+    cur.cdf += p.amountCdf; cur.usd += p.amountUsd;
+    result.set(p.branchId, cur);
+  }
+  return result;
+}
+
+// Company-wide total — thin sum over the same shared per-branch calculation above, so this can
+// never drift from what the per-branch figures (which must add up to it, per the "sum of
+// branches equals the company-wide KPI" requirement) individually show.
+async function getOrphanedBranchPaymentsTotal(range?: { from: Date; to: Date }): Promise<{ cdf: number; usd: number }> {
+  const byBranch = await orphanedBranchPaymentsByBranch(undefined, range);
+  let cdf = 0, usd = 0;
+  for (const v of byBranch.values()) { cdf += v.cdf; usd += v.usd; }
+  return { cdf, usd };
+}
+
+// All-time cash collected across every approved (locked) report on record, PLUS every approved
+// Branch Payment that never got a chance to be represented by any Daily Report (see
+// getOrphanedBranchPaymentsTotal) — the "Overall" half of the dashboard's cash card.
+// Pending/missing reports don't count as collected yet, and soft-deleted reports are excluded
+// like everywhere else.
+export const getOverallCashCollected = cache(async (): Promise<{ cashCdf: number; cashUsd: number }> => {
+  const [agg, orphaned] = await Promise.all([
+    prisma.dailyReport.aggregate({
+      where: { status: "approved", deletedAt: null },
+      _sum: { cashCdf: true, cashUsd: true },
+    }),
+    getOrphanedBranchPaymentsTotal(),
+  ]);
+  return { cashCdf: (agg._sum.cashCdf ?? 0) + orphaned.cdf, cashUsd: (agg._sum.cashUsd ?? 0) + orphaned.usd };
 });
 
-// Same boundary as getOverallCashCollected (approved reports only), just scoped to an arbitrary
-// [from,to) range instead of all-time — the Dashboard's "Cash Collected" KPI, which moves with
-// the global date filter (unlike Available Cash, a running balance that never does).
+// Same boundary as getOverallCashCollected (approved reports + orphaned Branch Payments), just
+// scoped to an arbitrary [from,to) range instead of all-time — the Dashboard's "Cash Collected"
+// KPI, which moves with the global date filter (unlike Available Cash, a running balance that
+// never does).
 export async function getCashCollectedInRange(from: Date, to: Date): Promise<{ cashCdf: number; cashUsd: number }> {
-  const agg = await prisma.dailyReport.aggregate({
-    where: { status: "approved", deletedAt: null, date: { gte: from, lt: to } },
-    _sum: { cashCdf: true, cashUsd: true },
-  });
-  return { cashCdf: agg._sum.cashCdf ?? 0, cashUsd: agg._sum.cashUsd ?? 0 };
+  const [agg, orphaned] = await Promise.all([
+    prisma.dailyReport.aggregate({
+      where: { status: "approved", deletedAt: null, date: { gte: from, lt: to } },
+      _sum: { cashCdf: true, cashUsd: true },
+    }),
+    getOrphanedBranchPaymentsTotal({ from, to }),
+  ]);
+  return { cashCdf: (agg._sum.cashCdf ?? 0) + orphaned.cdf, cashUsd: (agg._sum.cashUsd ?? 0) + orphaned.usd };
 }
 
 // Range-scoped supplier payment total — approved SupplierPayments only, dated within [from,to).

@@ -41,7 +41,14 @@ const SECURITY_HEADERS = [
   { key: "X-Frame-Options", value: "DENY" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
+  // microphone=(self) — Faraj AI's voice input needs it; everything else stays fully disabled.
+  // This header is a hard, page-level policy that overrides the browser's own permission prompt
+  // entirely: with microphone=() (the previous value), the browser refuses getUserMedia/
+  // SpeechRecognition with NotAllowedError unconditionally, before the user is ever asked —
+  // regardless of any Chrome site setting or OS-level mic permission granted. That's the actual
+  // root cause behind "permission denied" persisting even after every user-facing permission was
+  // confirmed allowed; this header simply never let the request reach the permission system.
+  { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=(), payment=(), usb=()" },
 ];
 
 const nextConfig: NextConfig = {

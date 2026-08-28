@@ -423,3 +423,25 @@ export async function getDistributionVsReceivedByBranch(from: Date, to: Date): P
     })
     .filter((r) => r.distributedQty > 0 || r.receivedQty > 0);
 }
+
+// The cross-product movement ranking Faraj AI's inventory section reuses for "which product is
+// moving fastest" style questions — no such ranking existed anywhere before (only the
+// single-product getProductDistributionStats below). Filtered to approved/completed
+// distributions only (matching getProductDistributionStats's own, more accurate precedent,
+// rather than getDistributionVsReceivedByBranch's status-blind behavior above — a pre-existing
+// inconsistency between those two sibling functions, left alone, not fixed here).
+export type TopDistributedProduct = { productId: string; productName: string; distributedQty: number };
+export async function getTopDistributedProducts(from: Date, to: Date, limit = 8): Promise<TopDistributedProduct[]> {
+  const rows = await prisma.distributionLine.groupBy({
+    by: ["productId"],
+    where: { distribution: { date: { gte: from, lt: to }, status: { in: ["approved", "completed"] } } },
+    _sum: { quantitySent: true },
+    orderBy: { _sum: { quantitySent: "desc" } },
+    take: limit,
+  });
+  const products = await prisma.product.findMany({ where: { id: { in: rows.map((r) => r.productId) } }, select: { id: true, name: true } });
+  const nameById = new Map(products.map((p) => [p.id, p.name]));
+  return rows
+    .map((r) => ({ productId: r.productId, productName: nameById.get(r.productId) ?? "—", distributedQty: r._sum.quantitySent ?? 0 }))
+    .filter((r) => r.distributedQty > 0);
+}

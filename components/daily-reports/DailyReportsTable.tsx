@@ -34,6 +34,12 @@ export type DailyReportRow = {
   cashUsd: number;
   expCdf: number;
   expUsd: number;
+  // "WhatsApp" (the schema default — every manually-typed report, regardless of how the branch
+  // actually phoned it in) vs "Branch Payment" (auto-created/rolled-into from one or more
+  // approved-or-pending Branch Payments — see lib/branchDailyLink.ts). Rendered as a subtle badge
+  // only for the latter; a normal report shows nothing extra.
+  source: string;
+  linkedPaymentCount: number;
   status: "approved" | "pending";
   locked: boolean;
   createdByName: string;
@@ -185,7 +191,17 @@ export default function DailyReportsTable({
                     <td><RowCheckbox checked={isSelected(r.id)} onChange={() => toggle(r.id)} label={`Select ${r.branchName} report`} /></td>
                     <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{reportNumber(r.branchName, r.date)}</td>
                     <td className="num">{fmtDate(r.date)}</td>
-                    <td><div className="t-name">{r.branchName}</div><div className="t-sub">{r.branchManager}</div></td>
+                    <td>
+                      <div className="t-name">{r.branchName}</div>
+                      <div className="t-sub">
+                        {r.branchManager}
+                        {r.source === "Branch Payment" && (
+                          <span className="tag neutral" style={{ marginLeft: 6, verticalAlign: "middle" }} title={`Derived from ${r.linkedPaymentCount} branch payment${r.linkedPaymentCount === 1 ? "" : "s"}`}>
+                            Via Branch Payment
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="num">{fmt(r.cashCdf)}</td>
                     <td className="num">{r.cashUsd ? "$" + fmt(r.cashUsd) : "—"}</td>
                     <td className="num">{r.expCdf ? fmt(r.expCdf) + " FC" : "—"}{r.expUsd ? " + $" + fmt(r.expUsd) : ""}</td>

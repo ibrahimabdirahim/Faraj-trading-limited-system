@@ -4,6 +4,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import ThemeToggle from "@/components/layout/ThemeToggle";
 import NewReportButton from "@/components/daily-reports/NewReportButton";
+import FarajAIPanel from "@/components/layout/FarajAIPanel";
 import { getNotificationsAction, markNotificationRead, markAllNotificationsRead } from "@/app/actions";
 import { timeAgo } from "@/lib/format";
 import type { SearchResult } from "@/lib/search";
@@ -84,6 +85,40 @@ function NotificationBell({ initialUnread }: { initialUnread: number }) {
         </div>
       )}
     </div>
+  );
+}
+
+// One unified entry point for every "Faraj AI" capability, per the Dashboard redesign spec —
+// deliberately NOT a large Dashboard card, just this compact top-right nav menu. Only
+// "Management Attention" / "Recommended Actions" are wired to something real: the exact same
+// getManagementSuggestions() data already built for the Tasks & Goals module (real supplier/
+// The dropdown menu this used to open (AI Business Summary / Ask About Your Business /
+// Management Attention / Recommended Actions / Performance Insights / Voice Questions / Voice
+// Responses as seven separate destinations) is gone by design — clicking the button now opens
+// ONE unified chat panel directly. Every one of those capabilities lives inside that single
+// conversation now: ask "what needs my attention" instead of reading a menu item's count, click
+// the "Today's Business Summary" suggestion instead of a separate tab, use the mic inline instead
+// of a "Voice Questions" menu entry that only pointed at the same input.
+function FarajAIMenu({ userName }: { userName: string }) {
+  const [open, setOpen] = useState(false);
+  // Mounted on first click, then never unmounted again for the rest of the page's life — closing
+  // just hides the panel (see FarajAIPanel's own `open` prop), which is what lets the whole
+  // conversation (messages, follow-up module/period memory, feedback markers) survive close and
+  // reopen using plain component state, no sessionStorage round-trip required. A real page
+  // refresh still resets everything, since that destroys this component entirely.
+  const [everOpened, setEverOpened] = useState(false);
+
+  return (
+    <>
+      <button className="icon-btn" style={{ width: "auto", padding: "0 10px", gap: 6, display: "inline-flex", alignItems: "center" }} title="Faraj AI" aria-label="Faraj AI" onClick={() => { setOpen(true); setEverOpened(true); }}>
+        <span aria-hidden>🤖</span>
+        {/* Hidden on mobile (see .fai-btn-label in globals.css) so this button shrinks to
+            icon-only, matching every other top-actions button there and freeing up room for
+            .topbar-brand instead of crowding it out. */}
+        <span className="fai-btn-label" style={{ fontSize: 12.5, fontWeight: 650 }}>Faraj AI</span>
+      </button>
+      {everOpened && <FarajAIPanel userName={userName} open={open} onClose={() => setOpen(false)} />}
+    </>
   );
 }
 
@@ -201,7 +236,7 @@ function GlobalSearch() {
   );
 }
 
-export default function Topbar({ userName, role, unreadNotifications, canCreateReport }: { userName: string; role: string; unreadNotifications: number; canCreateReport: boolean }) {
+export default function Topbar({ userName, role, unreadNotifications, canCreateReport, companyName }: { userName: string; role: string; unreadNotifications: number; canCreateReport: boolean; companyName: string }) {
   const path = usePathname();
   const inSuppliers = path.startsWith("/suppliers");
   const initials = userName.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
@@ -209,9 +244,13 @@ export default function Topbar({ userName, role, unreadNotifications, canCreateR
   return (
     <header className="topbar">
       <label htmlFor="mobile-nav" className="mobile-nav-btn" aria-label="Open navigation menu"><Icon name="menu" size={20} /></label>
+      {/* Fills the space GlobalSearch leaves behind on mobile (.search is display:none there) —
+          see .topbar-brand in globals.css, hidden by default, shown only at the mobile breakpoint. */}
+      <span className="topbar-brand">{companyName}</span>
       <GlobalSearch />
       <div className="top-actions">
         <NotificationBell initialUnread={unreadNotifications} />
+        <FarajAIMenu userName={userName} />
         <ThemeToggle />
         {canCreateReport && !inSuppliers && <NewReportButton />}
         <div className="top-profile">

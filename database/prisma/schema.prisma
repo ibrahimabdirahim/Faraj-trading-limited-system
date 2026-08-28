@@ -97,6 +97,8 @@ model User {
   goalActivityLogs               GoalActivityLog[]          @relation("GoalActivityActor")
   taskActivityLogs               TaskActivityLog[]          @relation("TaskActivityActor")
   dismissedAttentionItems        DismissedAttentionItem[]
+  aiFeedback                     AiFeedback[]               @relation("AiFeedbackUser")
+  aiUsageLogs                    AiUsageLog[]               @relation("AiUsageUser")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -1311,6 +1313,53 @@ model AuditLog {
   @@index([userId])
   @@index([targetUserId])
   @@index([branchName])
+}
+
+// Faraj AI — Phase 7 (Feedback and Learning). One row per 👍/👎 a user gives on a Faraj AI
+// answer. Never used to automatically retrain/fine-tune the model — it's read-only input for a
+// future administrator-facing insights view (not built yet; see AiUsageLog below for the same
+// deferral). `conversationId`/`messageId` are client-generated ids from the chat panel, not
+// foreign keys to a stored conversation (there is no Conversation/ChatMessage model — chat
+// history itself only ever lives in the browser's sessionStorage, per the existing Faraj AI
+// design), so a feedback row is a standalone record, not a graph.
+model AiFeedback {
+  id             String   @id @default(cuid())
+  userId         String?
+  user           User?    @relation("AiFeedbackUser", fields: [userId], references: [id], onDelete: SetNull)
+  conversationId String
+  messageId      String
+  question       String
+  response       String
+  feedbackType   String   @default("helpful") // helpful | not_helpful
+  feedbackReason String?  // incorrect_information | did_not_understand | too_much_detail | not_enough_detail | not_relevant | other
+  createdAt      DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+  @@index([feedbackType])
+}
+
+// Faraj AI — Phase 8 (Analytics). One row per askFarajAI call, written best-effort (a logging
+// failure must never break the actual chat response — see lib/aiAnalytics.ts). Deliberately
+// stores only classification metadata and token counts, never the question/answer text itself,
+// an API key, or any business data.
+model AiUsageLog {
+  id            String   @id @default(cuid())
+  userId        String?
+  user          User?    @relation("AiUsageUser", fields: [userId], references: [id], onDelete: SetNull)
+  intent        String   // GREETING | GENERAL_CONVERSATION | SYSTEM_HELP | BUSINESS_SUMMARY | FOLLOW_UP | FINANCIAL_QUESTION | BRANCH_QUESTION | SUPPLIER_QUESTION | INVENTORY_QUESTION | TASK_QUESTION | GOAL_QUESTION | BUSINESS_QUESTION | UNKNOWN
+  module        String?
+  inputMethod   String   @default("text") // text | voice
+  usedLocalOnly Boolean  @default(false)
+  responseMs    Int?
+  inputTokens   Int?
+  outputTokens  Int?
+  ok            Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+  @@index([intent])
 }
 
 // A locked snapshot of a report at the moment it was generated (see generateReport in

@@ -1,0 +1,356 @@
+import "server-only";
+// Faraj AI — Layer 1 (business data aggregation) + Layer 2 (permission filtering), combined.
+//
+// This is the ONLY place that assembles what Faraj AI is allowed to see. Every section below
+// reuses an existing canonical function from lib/metrics.ts, lib/expenses.ts, lib/distribution.ts,
+// lib/tasks.ts, or app/actions.ts's getManagementSuggestions — nothing here re-derives a
+// financial figure (cash, balances, expenses, settlement totals) that already has a home
+// elsewhere. If a figure needs to change, fix it at its source, not here.
+//
+// Permission filtering happens by construction, not by hiding fields after the fact: a section
+// is only ever fetched (never just masked) when the caller's own hasPermission()/getBranchAccess()
+// checks allow it — matching the exact masking convention the Dashboard already uses (see
+// DashboardFilteredSection's financeMasked/expensesMasked/supplierMasked pattern). A section the
+// caller can't see is `null` in the returned context, and null sections are never sent to the AI
+// model at all (see lib/ai.ts) — there is no path for unauthorized data to reach the prompt.
+import {
+  resolveDateRange, previousPeriod, addDays, type DateRangePreset,
+  getBranchComparison, getCashCollectedInRange, getAvailableCash, getOverallCashCollected,
+  getSupplierPaymentSummary, getPaymentsMadeInRange, getGoodsSettlementsSummary,
+  getLowStockProducts, getMissingReportsSummary, getActiveBranchCount, getActiveProductCount,
+  getBranchOpeningPositionForMonthlyProfit, getBranchTotalPosition, getBranchesWithGoodsBalances,
+} from "./metrics";
+import { getCompanyExpenseBreakdown } from "./expenses";
+import { getDistributions, getWarehouseStockTotal, getDistributionVsReceivedByBranch, getTopDistributedProducts } from "./distribution";
+import { getMyTaskSummary, getTaskList } from "./tasks";
+import { getGoalList } from "./goals";
+import { isGoalOverdue } from "./goalTypes";
+import { getBranchAccess, type BranchAccess } from "./branchAccess";
+import { hasPermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "./permissions";
+import { getManagementSuggestions, type ManagementSuggestion } from "@/app/actions";
+
+// The section keys of BusinessContext that can be selectively fetched — kept here (rather than
+// re-derived from `keyof BusinessContext`) since not every BusinessContext key is a fetchable
+// section (periodLabel/from/to/scope/managementSuggestions always come along for free with any
+// call). Reused by lib/aiIntent.ts's module-detection keyword map, so a new section added here
+// should get a matching keyword entry there too.
+export type SectionKey = "cash" | "branches" | "suppliers" | "goodsSettlements" | "inventory" | "expenses" | "tasks" | "goals";
+
+function deltaPct(value: number, previousValue: number): number {
+  return previousValue ? ((value - previousValue) / previousValue) * 100 : (value > 0 ? 100 : 0);
+}
+
+export type BusinessContext = {
+  periodLabel: string;
+  from: string; to: string; // ISO — included so the AI can be explicit about the window it's describing
+  scope: { allBranches: boolean; branchCount: number };
+  cash: null | {
+    collectedCdf: number; collectedUsd: number;
+    collectedCdfDeltaPct: number; collectedUsdDeltaPct: number;
+    availableCdf: number; availableUsd: number;
+  };
+  branches: null | {
+    rows: {
+      name: string; branchId: string; revenueCdf: number; revenueUsd: number; performanceScore: number; trendPct: number; reportsSubmitted: number; lastReportStatus: string;
+      // Cash position (Monthly Branch Profit ledger — BranchOpeningBalance), goods ledger
+      // (Branch Accounts — BranchGoodsOpeningBalance/BranchGoodsDispatch/BranchPayment), and
+      // distribution quantities (Product Distribution — a DIFFERENT feature/ledger from goods
+      // dispatch, quantity- not value-based) — added so a follow-up like "their opening balance
+      // and goods dispatched" always has real data to answer from once "branches" is fetched at
+      // all. See `figuresNote` below for which of these are period-scoped vs. a live snapshot.
+      cashOpeningCdf: number; cashOpeningUsd: number; cashCurrentCdf: number; cashCurrentUsd: number;
+      goodsOpeningCdf: number; goodsOpeningUsd: number; goodsDispatchedCdf: number; goodsDispatchedUsd: number;
+      goodsPaidCdf: number; goodsPaidUsd: number; goodsOutstandingCdf: number; goodsOutstandingUsd: number;
+      distributedQty: number; receivedQty: number;
+      // Phase 2 (Data Quality) — was a real BranchGoodsOpeningBalance row ever recorded for this
+      // branch, or is goodsOpeningCdf/Usd above just the ?? 0 fallback with nothing behind it?
+      // Already available on the same already-fetched getBranchesWithGoodsBalances row (its own
+      // openingEffectiveDate is null exactly when no row exists) — this only surfaces a field
+      // that was being silently discarded, never a new query. Zero equivalent exists for the
+      // CASH opening ledger (getBranchOpeningPositionForMonthlyProfit collapses "no row" and
+      // "row is 0" to the same number before it ever reaches this file) — see lib/aiDataQuality.ts's
+      // own comment on why that side stays a disclosed limitation for this phase.
+      goodsOpeningRecordExists: boolean;
+      // Already computed by getBranchComparison (never a new query) — a DIFFERENT, revenue-based
+      // classification lens than bestName/worstName below (which is performanceScore-based). The
+      // two can legitimately disagree for the same branch — see the hard rule in lib/ai.ts.
+      badges: ("best" | "attention" | "improved")[];
+    }[];
+    bestName: string | null; worstName: string | null;
+    zeroActivityBranchNames: string[];
+    missingReportsCount: number; totalBranches: number;
+    // Deliberately NOT named "scopeNote" — lib/ai.ts's contextToPromptJson already injects a
+    // literal `scopeNote` key onto this section for permission-scope framing, then spreads
+    // `...ctx.branches`; reusing that key here would silently delete that sentence.
+    figuresNote: string;
+  };
+  suppliers: null | {
+    totalSuppliers: number; paidCount: number; partialCount: number; unpaidCount: number;
+    totalOutstandingCdf: number; totalOutstandingUsd: number;
+    // SIGNED — a negative value is a real overpayment/credit, never clamped or abs()'d.
+    topBalances: { name: string; balanceCdf: number; balanceUsd: number; status: string }[];
+    paymentsThisPeriodCdf: number; paymentsThisPeriodUsd: number; paymentsThisPeriodCount: number;
+  };
+  goodsSettlements: null | { count: number; totalCdf: number; totalUsd: number; supplierNames: string[] };
+  inventory: null | {
+    warehouseStockTotal: number; lowStockCount: number; lowStockItems: { productName: string; branchName: string; severity: string }[]; pendingDistributionsCount: number;
+    // Only populated when the caller ALSO has products:view (a deliberately stricter dual-gate
+    // than inventory:view alone) — a product-catalog count and a cross-product movement ranking,
+    // both absent otherwise (undefined, not just empty, so the model can tell "not authorized"
+    // apart from "authorized but genuinely zero movement").
+    totalProducts?: number; topMovers?: { productName: string; distributedQty: number }[];
+  };
+  expenses: null | { totalCdf: number; totalUsd: number; deltaPctCdf: number; byCategory: { categoryName: string; cdf: number; usd: number }[] };
+  tasks: null | {
+    overdueCount: number; dueTodayCount: number; upcomingCount: number; completedCount: number; overdueHighPriorityTitles: string[];
+    // rows lets the model reason over individual tasks (incl. goal linkage) the same way
+    // goals.rows already lets it reason over individual goals — never company-wide for a
+    // non-admin caller; scopeNote says which regime applies, embedded directly in the data (not
+    // just prose), same precedent as companyWideCash/branches/goals.
+    // id is this task's own record id — lets the model give a real per-task deep link
+    // (/tasks-goals/tasks/{id}) instead of only ever linking to the generic list page.
+    rows: { id: string; title: string; category: string; priority: string; status: string; dueDate: string | null; assignedToName: string | null; branchName: string | null; goalId: string | null; goalName: string | null; overdue: boolean; dueToday: boolean }[];
+    scopeNote: string;
+  };
+  goals: null | {
+    totalCount: number; atRiskCount: number; achievedCount: number; overdueCount: number;
+    // currentValue/targetValue/currency/autoTracked let the model state a REAL number, not just a
+    // percentage, while being explicit about whether that number is `autoTracked` (calculated
+    // from live Faraj OS data — see lib/goals.ts's getLiveCashCollected/getDebtReductionProgress/
+    // getBranchExpansionProgress) or manually reported — see the hard rule in lib/ai.ts that
+    // forces this distinction into every answer that cites a goal's progress.
+    // id is this goal's own record id — lets the model give a real per-goal deep link
+    // (/tasks-goals/goals/{id}) instead of only ever linking to the generic list page.
+    rows: { id: string; name: string; category: string; status: string; progressPct: number; targetDate: string; currentValue: number; targetValue: number; currency: string | null; autoTracked: boolean; overdue: boolean }[];
+  };
+  managementSuggestions: ManagementSuggestion[]; // reused verbatim from the Tasks & Goals module, never re-derived
+};
+
+// One call, built entirely from what `userId` is actually authorized to see right now — never
+// cached across users/periods (each caller's permission set and requested window differ).
+//
+// `sections`, when provided, is an ALLOW-list: a section only builds if it's both authorized
+// AND in this set — permission gating stays the single source of truth, this is purely an
+// additional filter, never a bypass. Omitted (the default — every caller before this feature
+// existed), every authorized section builds, exactly as before this parameter was added.
+export async function getBusinessContext(userId: string, roleKey: string | null | undefined, preset: DateRangePreset, customFrom?: string, customTo?: string, sections?: SectionKey[]): Promise<BusinessContext> {
+  const { from, to, label } = resolveDateRange(preset, customFrom, customTo);
+  const prev = previousPeriod(from, to);
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
+  const wants = (key: SectionKey) => !sections || sections.includes(key);
+
+  const [canViewFinance, canViewSuppliers, canViewExpenses, canViewInventory, canViewProducts, canViewTasks, canViewGoals, access] = await Promise.all([
+    hasPermission(userId, "finance", "view"),
+    hasPermission(userId, "suppliers", "view"),
+    hasPermission(userId, "expense-management", "view"),
+    hasPermission(userId, "inventory", "view"),
+    hasPermission(userId, "products", "view"),
+    hasPermission(userId, "tasks", "view"),
+    hasPermission(userId, "goals", "view"),
+    getBranchAccess(userId, roleKey),
+  ]);
+
+  // Company-wide cash (getCashCollectedInRange has no branch filter — it's the same unrestricted
+  // total the Dashboard KPI shows everyone) is gated on `access.allBranches` in ADDITION to
+  // finance:view — found live: a branch-restricted user asking "how much did MY branch collect"
+  // was answered with this figure mislabeled as their own branch's number. The real Finance page
+  // (app/(app)/finance/page.tsx) branch-scopes its own "cash today" KPI via branchWhere(access)
+  // for exactly this reason; Faraj AI now follows that stricter, branch-aware precedent rather
+  // than the Dashboard's looser one, since a restricted user asking about "their" cash should
+  // never receive a company-wide figure passed off as branch-specific. A restricted user's own
+  // branch figure is still fully available via the `branches` section below (already filtered to
+  // access.branchIds) — only the company-wide aggregate is withheld from them here.
+  const cash = canViewFinance && access.allBranches && wants("cash") ? await buildCash(from, to, prev) : null;
+  const branches = canViewFinance && wants("branches") ? await buildBranches(from, to, access) : null;
+  const suppliers = canViewSuppliers && wants("suppliers") ? await buildSuppliers(from, to) : null;
+  const goodsSettlements = canViewSuppliers && wants("goodsSettlements") ? await getGoodsSettlementsSummary(from, to) : null;
+  const inventory = canViewInventory && wants("inventory") ? await buildInventory(from, to, access, canViewProducts) : null;
+  const expenses = canViewExpenses && wants("expenses") ? await buildExpenses(from, to, prev) : null;
+  const tasks = canViewTasks && wants("tasks") ? await buildTasks(userId, isAdminTier, access) : null;
+  const goals = canViewGoals && wants("goals") ? await buildGoals(access) : null;
+  // Read-only signals already built for the Tasks & Goals module — reused, not re-derived. Gated
+  // on "tasks:view" (the same permission getManagementSuggestions itself requires) so this never
+  // throws for a user who lacks it. getManagementSuggestions(access) now does its OWN
+  // branch-scoping internally (every item, not just branch-low-collection — see its own comment
+  // in app/actions.ts), so no separate post-hoc filter is needed here anymore. Only pulled in on
+  // a full (unscoped) fetch — a narrowly-scoped module question (e.g. a pure finance question)
+  // has no business reason to also carry cross-module attention signals.
+  const managementSuggestions = canViewTasks && !sections ? await getManagementSuggestions(access) : [];
+
+  return {
+    periodLabel: label, from: from.toISOString(), to: to.toISOString(),
+    scope: { allBranches: access.allBranches, branchCount: access.allBranches ? await getActiveBranchCount() : access.branchIds.length },
+    cash, branches, suppliers, goodsSettlements, inventory, expenses, tasks, goals, managementSuggestions,
+  };
+}
+
+async function buildCash(from: Date, to: Date, prev: { from: Date; to: Date }): Promise<NonNullable<BusinessContext["cash"]>> {
+  const [current, previous, overall] = await Promise.all([
+    getCashCollectedInRange(from, to),
+    getCashCollectedInRange(prev.from, prev.to),
+    getOverallCashCollected(),
+  ]);
+  const available = await getAvailableCash(overall);
+  return {
+    collectedCdf: current.cashCdf, collectedUsd: current.cashUsd,
+    collectedCdfDeltaPct: deltaPct(current.cashCdf, previous.cashCdf), collectedUsdDeltaPct: deltaPct(current.cashUsd, previous.cashUsd),
+    availableCdf: available.cdf, availableUsd: available.usd,
+  };
+}
+
+async function buildBranches(from: Date, to: Date, access: BranchAccess): Promise<NonNullable<BusinessContext["branches"]>> {
+  const branchIds = access.allBranches ? undefined : access.branchIds;
+  const [rows, missing, totalBranches, goodsBalances, distByBranch] = await Promise.all([
+    getBranchComparison(from, to, branchIds),
+    getMissingReportsSummary(from, to),
+    getActiveBranchCount(),
+    getBranchesWithGoodsBalances(branchIds), // already access-scoped via its own branchIds param
+    getDistributionVsReceivedByBranch(from, to), // NOT access-scoped — see the comment below
+  ]);
+
+  // getBranchTotalPosition/getBranchOpeningPositionForMonthlyProfit want a calendar month, not a
+  // date range — derived from the LAST INCLUDED day, since resolveDateRange's `to` is always an
+  // EXCLUSIVE upper bound (e.g. "today" returns `to: addDays(today, 1)`); using `to` directly
+  // would silently roll into the wrong month whenever that exclusive boundary crosses a month
+  // line (e.g. "yesterday" on the 1st of a month).
+  const lastDay = addDays(to, -1);
+  const month = lastDay.getMonth() + 1;
+  const year = lastDay.getFullYear();
+  const cashPositions = await Promise.all(
+    rows.map((r) => Promise.all([
+      getBranchOpeningPositionForMonthlyProfit(r.id, month, year),
+      getBranchTotalPosition(r.id, month, year),
+    ])),
+  );
+
+  const goodsByBranch = new Map(goodsBalances.map((g) => [g.id, g]));
+  // getDistributionVsReceivedByBranch (lib/distribution.ts) has no branchIds/active filter of
+  // its own and drops zero-activity branches from its result entirely — unlike every other
+  // function in this file. NEVER spread its result directly; only ever looked up per
+  // already-access-scoped branch below (via `rows`, which IS properly scoped), defaulting to 0
+  // for a branch it omitted — so a restricted caller can never see another branch's figures
+  // through this one weaker-filtered function.
+  const distMap = new Map(distByBranch.map((d) => [d.branchId, d]));
+
+  const reporting = rows.filter((r) => r.lastReportStatus === "approved");
+  const best = reporting.length ? [...reporting].sort((a, b) => b.performanceScore - a.performanceScore)[0] : null;
+  const worst = reporting.length > 1 ? [...reporting].sort((a, b) => a.performanceScore - b.performanceScore)[0] : null;
+  return {
+    rows: rows.map((r, i) => {
+      const goods = goodsByBranch.get(r.id);
+      const dist = distMap.get(r.id);
+      const [cashOpening, cashCurrent] = cashPositions[i];
+      return {
+        name: r.name, branchId: r.id, revenueCdf: r.revenueCdf, revenueUsd: r.revenueUsd,
+        performanceScore: r.performanceScore, trendPct: r.trendPct, reportsSubmitted: r.reportsSubmitted, lastReportStatus: r.lastReportStatus,
+        cashOpeningCdf: cashOpening.cdf, cashOpeningUsd: cashOpening.usd,
+        cashCurrentCdf: cashCurrent.cdf, cashCurrentUsd: cashCurrent.usd,
+        goodsOpeningCdf: goods?.openingCdf ?? 0, goodsOpeningUsd: goods?.openingUsd ?? 0,
+        goodsDispatchedCdf: goods?.dispatchedCdf ?? 0, goodsDispatchedUsd: goods?.dispatchedUsd ?? 0,
+        goodsPaidCdf: goods?.paidCdf ?? 0, goodsPaidUsd: goods?.paidUsd ?? 0,
+        goodsOutstandingCdf: goods?.balanceCdf ?? 0, goodsOutstandingUsd: goods?.balanceUsd ?? 0,
+        goodsOpeningRecordExists: goods?.openingEffectiveDate != null,
+        distributedQty: dist?.distributedQty ?? 0, receivedQty: dist?.receivedQty ?? 0,
+        badges: r.badges,
+      };
+    }),
+    bestName: best?.name ?? null, worstName: worst?.name ?? null,
+    zeroActivityBranchNames: rows.filter((r) => r.revenueCdf === 0 && r.revenueUsd === 0).map((r) => r.name),
+    missingReportsCount: missing.missingCount, totalBranches,
+    figuresNote: "cashOpening/cashCurrent are the branch's cash position for the calendar month containing the period's last day; goods figures (opening/dispatched/paid/outstanding) are a live running balance, not filtered to the requested period; distributedQty/receivedQty ARE scoped to the requested period.",
+  };
+}
+
+async function buildSuppliers(from: Date, to: Date): Promise<NonNullable<BusinessContext["suppliers"]>> {
+  const [summary, payments] = await Promise.all([
+    getSupplierPaymentSummary(),
+    getPaymentsMadeInRange(from, to),
+  ]);
+  // topOutstanding is sorted by balance descending, so it naturally surfaces the LARGEST real
+  // balance first — including a large negative (heavy overpayment) if that's genuinely the
+  // extreme in either direction is not reordered here; the signed values are passed through as-is.
+  return {
+    totalSuppliers: summary.totalSuppliers, paidCount: summary.paidCount, partialCount: summary.partialCount, unpaidCount: summary.unpaidCount,
+    totalOutstandingCdf: summary.totalOutstandingCdf, totalOutstandingUsd: summary.totalOutstandingUsd,
+    topBalances: summary.topOutstanding.map((r) => ({ name: r.name, balanceCdf: r.balanceCdf, balanceUsd: r.balanceUsd, status: r.status })),
+    paymentsThisPeriodCdf: payments.cdf, paymentsThisPeriodUsd: payments.usd, paymentsThisPeriodCount: payments.count,
+  };
+}
+
+async function buildInventory(from: Date, to: Date, access: BranchAccess, canViewProducts: boolean): Promise<NonNullable<BusinessContext["inventory"]>> {
+  const [warehouseStockTotal, lowStock, pending] = await Promise.all([
+    getWarehouseStockTotal(),
+    getLowStockProducts(),
+    getDistributions({ status: "pending", from, to, branchIds: access.allBranches ? undefined : access.branchIds }),
+  ]);
+  const base = {
+    warehouseStockTotal, lowStockCount: lowStock.length,
+    lowStockItems: lowStock.slice(0, 8).map((l) => ({ productName: l.productName, branchName: l.branchName, severity: l.severity })),
+    pendingDistributionsCount: pending.length,
+  };
+  // Deliberately stricter than inventory:view alone — a user without products:view never sees
+  // the catalog count or movement ranking through Faraj AI, even though they can see stock/
+  // low-stock figures (the real Products page is a separate permission from Inventory).
+  if (!canViewProducts) return base;
+  const [totalProducts, topMovers] = await Promise.all([
+    getActiveProductCount(),
+    getTopDistributedProducts(from, to),
+  ]);
+  return { ...base, totalProducts, topMovers };
+}
+
+async function buildExpenses(from: Date, to: Date, prev: { from: Date; to: Date }): Promise<NonNullable<BusinessContext["expenses"]>> {
+  const [current, previous] = await Promise.all([
+    getCompanyExpenseBreakdown(from, to),
+    getCompanyExpenseBreakdown(prev.from, prev.to),
+  ]);
+  return {
+    totalCdf: current.totalCdf, totalUsd: current.totalUsd,
+    deltaPctCdf: deltaPct(current.totalCdf, previous.totalCdf),
+    byCategory: current.byCategory.map((c) => ({ categoryName: c.categoryName, cdf: c.cdf, usd: c.usd })),
+  };
+}
+
+async function buildTasks(userId: string, isAdminTier: boolean, access: BranchAccess): Promise<NonNullable<BusinessContext["tasks"]>> {
+  // `rows` lets the model reason over individual tasks (title/category/priority/goal linkage —
+  // e.g. "what tasks are connected to the debt reduction goal") the same way goals.rows already
+  // lets it reason over individual goals, rather than only ever seeing bare counts.
+  const toRow = (t: { id: string; title: string; category: string; priority: string; status: string; dueDate: Date | null; assignedToName: string | null; branchName: string | null; goalId: string | null; goalName: string | null; overdue: boolean; dueToday: boolean }) => ({
+    id: t.id, title: t.title, category: t.category, priority: t.priority, status: t.status,
+    dueDate: t.dueDate ? t.dueDate.toISOString() : null, assignedToName: t.assignedToName, branchName: t.branchName,
+    goalId: t.goalId, goalName: t.goalName, overdue: t.overdue, dueToday: t.dueToday,
+  });
+  if (!isAdminTier) {
+    const [summary, mine] = await Promise.all([getMyTaskSummary(userId), getTaskList(userId, false, access, {})]);
+    return {
+      overdueCount: summary.overdue, dueTodayCount: summary.dueToday, upcomingCount: summary.upcoming, completedCount: summary.completed,
+      overdueHighPriorityTitles: [], rows: mine.slice(0, 30).map(toRow), scopeNote: "your own assigned tasks only — not company-wide",
+    };
+  }
+  // Admin-tier: company-wide (branch-scoped) task health, not just "my tasks" — matches the same
+  // visibility rule getTaskList/getDashboardTaskPanel already apply for admin-tier callers.
+  const all = await getTaskList(userId, true, access, {});
+  const overdue = all.filter((t) => t.overdue);
+  const dueToday = all.filter((t) => t.dueToday);
+  const upcoming = all.filter((t) => !t.overdue && !t.dueToday && !["completed", "cancelled"].includes(t.status));
+  const completed = all.filter((t) => t.status === "completed");
+  return {
+    overdueCount: overdue.length, dueTodayCount: dueToday.length, upcomingCount: upcoming.length, completedCount: completed.length,
+    overdueHighPriorityTitles: overdue.filter((t) => t.priority === "high").slice(0, 5).map((t) => t.title),
+    rows: all.slice(0, 30).map(toRow), scopeNote: "company-wide, branch-scoped to what you're authorized to see",
+  };
+}
+
+async function buildGoals(access: BranchAccess): Promise<NonNullable<BusinessContext["goals"]>> {
+  const rows = await getGoalList(access.allBranches ? null : access.branchIds, {});
+  return {
+    totalCount: rows.length,
+    atRiskCount: rows.filter((g) => g.status === "at_risk").length,
+    achievedCount: rows.filter((g) => g.status === "achieved").length,
+    overdueCount: rows.filter((g) => isGoalOverdue(g)).length,
+    rows: rows.slice(0, 15).map((g) => ({
+      id: g.id, name: g.name, category: g.category, status: g.status, progressPct: g.progressPct, targetDate: g.targetDate.toISOString(),
+      currentValue: g.currentValue, targetValue: g.targetValue, currency: g.currency, autoTracked: g.autoTracked, overdue: isGoalOverdue(g),
+    })),
+  };
+}
