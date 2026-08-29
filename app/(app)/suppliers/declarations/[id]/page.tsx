@@ -78,6 +78,12 @@ export default async function DeclarationDetailPage({ params }: { params: Promis
         </div>
         {d.reference && <div style={{ marginTop: 14 }}><div className="field-label">Description / Reference</div><div style={{ fontSize: 13.5 }}>{d.reference}</div></div>}
         {d.notes && <div style={{ marginTop: 14 }}><div className="field-label">Notes</div><div style={{ fontSize: 13.5 }}>{d.notes}</div></div>}
+        {d.products.length > 0 && (
+          <div style={{ marginTop: 14 }}>
+            <div className="field-label">Products</div>
+            <div style={{ fontSize: 13.5 }}>{d.products.map((p) => `${p.productName} — ${fmtQty(p.quantity)}`).join(", ")}</div>
+          </div>
+        )}
       </div>
 
       <div className="card" style={{ padding: 18, marginBottom: 16 }}>

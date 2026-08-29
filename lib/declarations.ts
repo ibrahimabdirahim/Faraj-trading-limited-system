@@ -36,6 +36,10 @@ export type DeclarationRow = {
   id: string; version: number; seq: number; declarationNumber: string; supplierId: string; supplierName: string;
   date: Date; reference: string; currency: string; totalAmount: number; paid: number; outstanding: number;
   status: string; goodsReceiptCount: number; notes: string;
+  // Aggregated across every StockReceipt line actually linked to this declaration (the per-line
+  // source of truth — see StockReceipt.declarationId's own schema comment), one entry per
+  // distinct product, summed across however many separate Goods Received transactions used it.
+  products: { productName: string; quantity: number }[];
 };
 
 // List with computed balances — the Declarations list page. `supplierId`, when given, narrows
@@ -49,14 +53,18 @@ export async function getDeclarationsWithBalances(supplierId?: string): Promise<
       supplier: true,
       payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, settlementDirection: true, exchangeRate: true } },
       goodsReceipts: { select: { id: true } },
+      stockReceipts: { select: { quantity: true, product: { select: { name: true } } } },
     },
   });
   return declarations.map((d) => {
     const { paid, outstanding } = foldDeclarationBalance(d.totalAmount, d.currency as "CDF" | "USD", d.payments);
+    const byProduct = new Map<string, number>();
+    for (const sr of d.stockReceipts) byProduct.set(sr.product.name, (byProduct.get(sr.product.name) ?? 0) + sr.quantity);
     return {
       id: d.id, version: d.version, seq: d.seq, declarationNumber: d.declarationNumber, supplierId: d.supplierId, supplierName: d.supplier.name,
       date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, paid, outstanding,
       status: d.status, goodsReceiptCount: d.goodsReceipts.length, notes: d.notes,
+      products: [...byProduct.entries()].map(([productName, quantity]) => ({ productName, quantity })),
     };
   });
 }
@@ -78,6 +86,12 @@ export type DeclarationDetail = {
   id: string; version: number; seq: number; declarationNumber: string; supplierId: string; supplierName: string;
   date: Date; reference: string; currency: string; totalAmount: number; paid: number; outstanding: number;
   status: string; notes: string; createdByName: string;
+  // One row per distinct product, summed across every Goods Received line linked to this
+  // declaration — Part 2's "one Declaration, multiple products" view.
+  products: { productName: string; quantity: number }[];
+  // One row per Goods Received transaction that has at least one line linked to this
+  // declaration — `lines` only lists THIS declaration's own lines from that receipt, never a
+  // receipt's other, differently- (or non-) declared products.
   goodsReceipts: { id: string; date: Date; branchName: string; note: string; status: string; lines: { productName: string; quantity: number }[] }[];
   payments: {
     id: string; version: number; seq: number; date: Date; amountCdf: number; amountUsd: number;
@@ -86,28 +100,51 @@ export type DeclarationDetail = {
   }[];
 };
 
-// Full detail — the Declaration detail page (Summary + linked Goods Received + Payments).
+// Full detail — the Declaration detail page (Summary + linked Products + Goods Received +
+// Payments). "Linked Products"/"Linked Goods Received" are both derived from stockReceipts (the
+// per-line source of truth), not from the goodsReceipts relation — a receipt can have some
+// lines under this declaration and other lines under a different one (or none), so reading from
+// the whole-receipt relation would have shown every product on that receipt, not just this
+// declaration's own.
 export async function getDeclarationDetail(id: string): Promise<DeclarationDetail | null> {
   const d = await prisma.declaration.findFirst({
     where: { id, deletedAt: null },
     include: {
       supplier: true,
       createdBy: true,
-      goodsReceipts: { orderBy: { date: "desc" }, include: { branch: true, receipts: { include: { product: true } } } },
+      stockReceipts: {
+        orderBy: { date: "desc" },
+        include: { product: true, goodsReceipt: { include: { branch: true } } },
+      },
       payments: { orderBy: { date: "desc" }, include: { createdBy: true } },
     },
   });
   if (!d) return null;
   const approvedPayments = d.payments.filter((p) => p.status === "approved");
   const { paid, outstanding } = foldDeclarationBalance(d.totalAmount, d.currency as "CDF" | "USD", approvedPayments);
+
+  const byProduct = new Map<string, number>();
+  for (const sr of d.stockReceipts) byProduct.set(sr.product.name, (byProduct.get(sr.product.name) ?? 0) + sr.quantity);
+
+  // Group this declaration's own lines by their parent Goods Received transaction — a
+  // goodsReceiptId can be null (a stock-in with no Goods Received at all, e.g. a Daily Report
+  // stock-in that happened to reference this declaration is not a real scenario today, but the
+  // relation is nullable at the schema level, so this guards against it defensively).
+  const byReceipt = new Map<string, { id: string; date: Date; branchName: string; note: string; status: string; lines: { productName: string; quantity: number }[] }>();
+  for (const sr of d.stockReceipts) {
+    if (!sr.goodsReceipt) continue;
+    const g = sr.goodsReceipt;
+    const existing = byReceipt.get(g.id);
+    if (existing) existing.lines.push({ productName: sr.product.name, quantity: sr.quantity });
+    else byReceipt.set(g.id, { id: g.id, date: g.date, branchName: g.branch.name, note: g.note, status: g.status, lines: [{ productName: sr.product.name, quantity: sr.quantity }] });
+  }
+
   return {
     id: d.id, version: d.version, seq: d.seq, declarationNumber: d.declarationNumber, supplierId: d.supplierId, supplierName: d.supplier.name,
     date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, paid, outstanding,
     status: d.status, notes: d.notes, createdByName: d.createdBy?.name ?? "—",
-    goodsReceipts: d.goodsReceipts.map((g) => ({
-      id: g.id, date: g.date, branchName: g.branch.name, note: g.note, status: g.status,
-      lines: g.receipts.map((r) => ({ productName: r.product.name, quantity: r.quantity })),
-    })),
+    products: [...byProduct.entries()].map(([productName, quantity]) => ({ productName, quantity })),
+    goodsReceipts: [...byReceipt.values()].sort((a, b) => b.date.getTime() - a.date.getTime()),
     payments: d.payments.map((p) => ({
       id: p.id, version: p.version, seq: p.seq, date: p.date, amountCdf: p.amountCdf, amountUsd: p.amountUsd,
       settlementDirection: p.settlementDirection, exchangeRate: p.exchangeRate,

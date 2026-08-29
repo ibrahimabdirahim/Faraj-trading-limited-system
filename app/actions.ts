@@ -894,11 +894,23 @@ export async function deleteSupplier(id: string, password: string) {
 
 export type GoodsReceiptInput = {
   supplierId: string; branchId: string; date: string; note: string; attachment?: string;
-  // Purely a traceability reference — see Declaration's own schema comment. Never required
-  // (Part 5's own explicit rule: "Do not automatically force a Declaration").
-  declarationId?: string | null;
-  lines: { productId: string; quantity: number }[];
+  // Per-line, not a single top-level field — one Goods Received transaction can mix products
+  // under different declarations (or none) in the same save (e.g. Rice -> DEC-001, Sugar -> no
+  // declaration, Oil -> DEC-002). Purely a traceability reference — see StockReceipt.
+  // declarationId's own schema comment. Never required (Part 5's own explicit rule: "Do not
+  // automatically force a Declaration").
+  lines: { productId: string; quantity: number; declarationId?: string | null }[];
 };
+
+// GoodsReceipt.declarationId stays populated only as a convenience "whole-receipt" link — set
+// when every line shares the exact same declaration, null the moment they differ (or none is
+// set at all). The real, always-correct source of truth is each StockReceipt row's own
+// declarationId; this is purely for the existing receipt-level badge/filter UI that predates
+// per-line declarations.
+function commonDeclarationId(lines: { declarationId?: string | null }[]): string | null {
+  const ids = new Set(lines.map((l) => l.declarationId || null));
+  return ids.size === 1 ? [...ids][0] : null;
+}
 
 export async function createGoodsReceipt(input: GoodsReceiptInput) {
   const user = await requirePermission("suppliers", "create");
@@ -917,8 +929,8 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
   const gr = await prisma.goodsReceipt.create({
     data: {
       supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", attachment: input.attachment || null, createdById: user.id,
-      declarationId: input.declarationId || null,
-      receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date })) },
+      declarationId: commonDeclarationId(lines),
+      receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date, declarationId: l.declarationId || null })) },
     },
     include: { receipts: true },
   });
@@ -973,8 +985,8 @@ export async function updateGoodsReceipt(input: GoodsReceiptInput & { id: string
       where: { id: input.id },
       data: {
         supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", attachment: input.attachment || null,
-        declarationId: input.declarationId || null,
-        receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date })) },
+        declarationId: commonDeclarationId(lines),
+        receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date, declarationId: l.declarationId || null })) },
       },
       include: { receipts: true },
     });
@@ -1173,10 +1185,13 @@ export async function deleteDeclaration(id: string, password: string, reason?: s
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
   const d = await prisma.declaration.findFirst({
     where: { id, deletedAt: null },
-    include: { supplier: true, _count: { select: { goodsReceipts: true, payments: true } } },
+    // stockReceipts (the per-line link) is the real source of truth for "is any product
+    // actually linked" — a receipt whose lines are split across several declarations never sets
+    // the whole-receipt goodsReceipts relation, so that alone would under-count real history.
+    include: { supplier: true, _count: { select: { goodsReceipts: true, stockReceipts: true, payments: true } } },
   });
   if (!d) return { ok: false, error: "Declaration not found." };
-  const hasHistory = d._count.goodsReceipts > 0 || d._count.payments > 0;
+  const hasHistory = d._count.goodsReceipts > 0 || d._count.stockReceipts > 0 || d._count.payments > 0;
   if (hasHistory) {
     await prisma.declaration.update({ where: { id }, data: { deletedAt: new Date(), deletedById: user.id, deletionReason: reason || "" } });
     await audit(user.id, "delete", "Declaration", `${d.declarationNumber} · ${d.supplier.name} — archived (had linked goods receipts/payments, history preserved)${reason ? ` · Reason: ${reason}` : ""}`);
@@ -2041,7 +2056,7 @@ export async function getSupplierPaymentsPage(offset: number) {
 export async function getGoodsReceiptsPage(offset: number) {
   await requirePermission("suppliers", "view");
   const receipts = await prisma.goodsReceipt.findMany({
-    orderBy: { date: "desc" }, include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } }, purchases: { select: { id: true } }, declaration: { select: { id: true, declarationNumber: true } } },
+    orderBy: { date: "desc" }, include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true, declaration: { select: { declarationNumber: true } } } }, purchases: { select: { id: true } }, declaration: { select: { id: true, declarationNumber: true } } },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = receipts.length > SUPPLIER_LIST_PAGE_SIZE;
@@ -2050,7 +2065,7 @@ export async function getGoodsReceiptsPage(offset: number) {
     note: r.note, attachment: r.attachment, createdByName: r.createdBy?.name ?? "—", status: r.status, locked: r.locked,
     hasLinkedPurchase: r.purchases.length > 0,
     declarationId: r.declarationId, declarationNumber: r.declaration?.declarationNumber ?? null,
-    lines: r.receipts.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity })),
+    lines: r.receipts.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity, declarationId: l.declarationId, declarationNumber: l.declaration?.declarationNumber ?? null })),
   }));
   return { items, hasMore };
 }

@@ -350,10 +350,23 @@ model StockReceipt {
   note               String            @default("")
   date               DateTime          @default(now())
 
+  // Per-product-line Declaration link (2026-08-29) — lives here, not only on the parent
+  // GoodsReceipt, because a single Goods Received transaction can mix products under different
+  // declarations (or none) in the same save: Rice -> DEC-001, Sugar -> no declaration, Oil ->
+  // DEC-002, all in one receipt. GoodsReceipt.declarationId still exists as a convenience
+  // "whole-receipt" link (set when every line in that receipt shares one common declaration, null
+  // otherwise) — this is the actual source of truth for "which declaration is THIS product line
+  // under." Purely a traceability reference, same non-propagating design as
+  // GoodsReceipt.declarationId: never derives or changes Declaration.totalAmount.
+  // onDelete: SetNull — deleting a Declaration must never delete or corrupt real stock history.
+  declarationId      String?
+  declaration        Declaration?      @relation("StockReceiptDeclaration", fields: [declarationId], references: [id], onDelete: SetNull)
+
   @@index([branchId])
   @@index([reportId])
   @@index([distributionLineId])
   @@index([date])
+  @@index([declarationId])
 }
 
 model Expense {
@@ -639,6 +652,9 @@ model Declaration {
   deletionReason String    @default("")
 
   goodsReceipts GoodsReceipt[]
+  // The actual per-product-line linkage (see StockReceipt.declarationId's own comment) —
+  // goodsReceipts above stays only as the legacy/convenience whole-receipt link.
+  stockReceipts StockReceipt[]       @relation("StockReceiptDeclaration")
   payments      DeclarationPayment[]
 
   @@index([supplierId])

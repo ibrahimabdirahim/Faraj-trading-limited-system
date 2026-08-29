@@ -28,8 +28,10 @@ export type GoodsReceiptRow = {
   id: string; date: Date; supplierId: string; supplierName: string; branchId: string; branchName: string;
   note: string; attachment: string | null; createdByName: string; status: string; locked: boolean;
   hasLinkedPurchase: boolean;
+  // Whole-receipt convenience link only (set when every line shares one declaration) — the
+  // per-line declarationId/declarationNumber below is the actual source of truth.
   declarationId: string | null; declarationNumber: string | null;
-  lines: { productId: string; productName: string; quantity: number }[];
+  lines: { productId: string; productName: string; quantity: number; declarationId: string | null; declarationNumber: string | null }[];
 };
 
 const PAGE_SIZE = 300;
@@ -85,7 +87,7 @@ function RowActions({ row, suppliers, branches, products, canApprove, canEdit, c
       {!row.locked && canEdit && (
         <RecordGoodsReceivedForm
           suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct}
-          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date.toISOString().slice(0, 10), note: row.note, attachment: row.attachment, declarationId: row.declarationId, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity })) }}
+          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date.toISOString().slice(0, 10), note: row.note, attachment: row.attachment, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, declarationId: l.declarationId })) }}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}
@@ -180,7 +182,7 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
                     {r.declarationNumber && <span className="status pending" style={{ marginLeft: 6 }} title="Linked to a Declaration"><i />{r.declarationNumber}</span>}
                   </td>
                   <td className="t-sub">{r.branchName}</td>
-                  <td className="t-sub">{r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</td>
+                  <td className="t-sub">{r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}${l.declarationNumber ? ` (${l.declarationNumber})` : ""}`).join(", ")}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
                   <td className="t-sub">{r.createdByName}</td>
                   <td><RowActions row={r} suppliers={suppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>

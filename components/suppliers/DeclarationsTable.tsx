@@ -20,6 +20,7 @@ export type DeclarationRow = {
   id: string; version: number; declarationNumber: string; supplierId: string; supplierName: string;
   date: Date; reference: string; currency: string; totalAmount: number; paid: number; outstanding: number;
   status: string; goodsReceiptCount: number; notes: string;
+  products: { productName: string; quantity: number }[];
 };
 
 const FILTER_DEFAULTS = { q: "", status: "all" };
@@ -47,7 +48,7 @@ function RowActions({ row, suppliers, canEdit, canDelete, onDeleted }: {
       {confirmDelete && (
         <ConfirmDeleteModal
           title="Delete this declaration?"
-          description={row.goodsReceiptCount > 0 || row.paid > 0
+          description={row.goodsReceiptCount > 0 || row.products.length > 0 || row.paid > 0
             ? `${row.declarationNumber} has linked goods received or payment history — it will be archived (hidden from lists) rather than erased, keeping that history intact.`
             : `This removes ${row.declarationNumber} from ${row.supplierName}. This can't be undone.`}
           onClose={() => setConfirmDelete(false)}
@@ -86,8 +87,8 @@ export default function DeclarationsTable({ rows: initialRows, suppliers, canEdi
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<DeclarationRow, "date" | "total" | "outstanding">(filtered, SORTERS, { key: "date", dir: "desc" });
 
-  const exportColumns = ["Declaration #", "Supplier", "Date", "Currency", "Total", "Paid", "Outstanding", "Status", "Goods Receipts"];
-  const exportRows = sorted.map((r) => [r.declarationNumber, r.supplierName, fmtDate(r.date), r.currency, r.totalAmount, r.paid, r.outstanding, r.status, r.goodsReceiptCount]);
+  const exportColumns = ["Declaration #", "Supplier", "Date", "Products", "Currency", "Total", "Paid", "Outstanding", "Status"];
+  const exportRows = sorted.map((r) => [r.declarationNumber, r.supplierName, fmtDate(r.date), r.products.map((p) => `${p.productName} ×${p.quantity}`).join("; ") || "—", r.currency, r.totalAmount, r.paid, r.outstanding, r.status]);
 
   if (rows.length === 0) {
     return <EmptyState icon="file" title="No declarations yet" description="Create a Declaration to track a supplier's import/customs shipment as its own payable obligation." />;
@@ -120,7 +121,7 @@ export default function DeclarationsTable({ rows: initialRows, suppliers, canEdi
               <SortableHeader label="Total" sortKey="total" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Paid</th>
               <SortableHeader label="Outstanding" sortKey="outstanding" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Goods Receipts</th><th>Status</th><th></th>
+              <th>Products</th><th>Status</th><th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => (
@@ -131,7 +132,7 @@ export default function DeclarationsTable({ rows: initialRows, suppliers, canEdi
                   <td className="num">{money(r.totalAmount, r.currency as "CDF" | "USD")}</td>
                   <td className="num">{money(r.paid, r.currency as "CDF" | "USD")}</td>
                   <td className="num" style={{ fontWeight: 700, color: r.outstanding > 0 ? "var(--crit)" : undefined }}>{money(r.outstanding, r.currency as "CDF" | "USD")}</td>
-                  <td className="num">{r.goodsReceiptCount}</td>
+                  <td className="t-sub">{r.products.length === 0 ? "—" : r.products.map((p) => `${p.productName} ×${p.quantity}`).join(", ")}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={r.status === "open" ? "Open" : "Closed"} /></td>
                   <td><RowActions row={r} suppliers={suppliers} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} /></td>
                 </tr>
