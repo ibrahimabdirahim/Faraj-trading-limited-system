@@ -4,7 +4,7 @@
 // the three can never disagree about what a row looks like or how a total was computed.
 // Deliberately NOT in lib/statementReport.ts, which is `import "server-only"` and would break
 // the client bundle if a client component imported it.
-import { fmt, fmtAccounting, fmtDate, fmtQty } from "./format";
+import { fmt, fmtDate, fmtQty } from "./format";
 import type { CurrencyStatement } from "./statementReport";
 
 // Every amount carries both its display string (what the on-screen table and PDF cells render
@@ -48,9 +48,14 @@ export function buildSummaryRow(entityName: string, statement: CurrencyStatement
   const totalCredit = statement.rows.reduce((a, r) => a + r.credit, 0);
   return {
     entityName, currency: statement.currency,
-    opening: fmtAccounting(statement.openingBalance), openingValue: statement.openingBalance, openingNegative: statement.openingBalance < 0,
+    // Plain minus-sign notation (fmt), not accounting-style parentheses — matches the sign
+    // convention every other Branch Outstanding Balance surface uses (Branch List/Accounts/
+    // Reports), so this figure can never look different from the same number shown elsewhere
+    // even though the two are mathematically identical (fixed 2026-08-29 at the business's
+    // explicit request: one visible sign convention system-wide).
+    opening: fmt(statement.openingBalance), openingValue: statement.openingBalance, openingNegative: statement.openingBalance < 0,
     debit: fmt(totalDebit), debitValue: totalDebit, credit: fmt(totalCredit), creditValue: totalCredit,
-    closing: fmtAccounting(statement.closingBalance), closingValue: statement.closingBalance, closingNegative: statement.closingBalance < 0,
+    closing: fmt(statement.closingBalance), closingValue: statement.closingBalance, closingNegative: statement.closingBalance < 0,
   };
 }
 
@@ -78,7 +83,7 @@ export function buildEntityLedgerRows(entityName: string, statement: CurrencySta
       qty: r.quantity != null ? fmtQty(r.quantity) : "—", qtyValue: r.quantity ?? null,
       unitValue: r.unitValue != null ? fmt(r.unitValue) : "—", unitValueValue: r.unitValue ?? null,
       debit: r.debit ? fmt(r.debit) : "—", debitValue: r.debit, credit: r.credit ? fmt(r.credit) : "—", creditValue: r.credit,
-      balance: fmtAccounting(r.balance), balanceValue: r.balance, balanceNegative: r.balance < 0,
+      balance: fmt(r.balance), balanceValue: r.balance, balanceNegative: r.balance < 0,
     });
   }
   rows.push({

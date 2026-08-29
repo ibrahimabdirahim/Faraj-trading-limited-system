@@ -9,11 +9,13 @@ import { DOC_THEME, hexToRgb } from "./docTheme";
 
 export const THIN_BORDER = { style: "thin" as const, color: { argb: "FFE6EAE8" } };
 
-// A cell that's really a formatted number in disguise — "5,000,000", "(500,000)" (accounting
-// negative — see lib/format.ts's fmtAccounting), "5,000,000 CDF", "$5,000.50" — gets converted
-// to a REAL Excel number with Excel's own number format applied, instead of staying a text
-// string Excel can't sum/sort. Anything that doesn't cleanly parse (dates, references,
-// descriptions, "—") is left as plain text. Never rounds/alters the value itself.
+// A cell that's really a formatted number in disguise — "5,000,000", "-500,000", "(500,000)"
+// (accounting-negative — see lib/format.ts's fmtAccounting; no longer produced by the Statement
+// of Account path, which now uses the plain minus-sign convention like everywhere else, but this
+// parser stays defensive and still recognizes the parenthesized form too), "5,000,000 CDF",
+// "$5,000.50" — gets converted to a REAL Excel number with Excel's own number format applied,
+// instead of staying a text string Excel can't sum/sort. Anything that doesn't cleanly parse
+// (dates, references, descriptions, "—") is left as plain text. Never rounds/alters the value itself.
 export function parseNumericCell(raw: string): { value: number; numFmt: string } | null {
   const s = raw.trim();
   if (!s || s === "—") return null;
@@ -30,8 +32,9 @@ export function parseNumericCell(raw: string): { value: number; numFmt: string }
   return { value, numFmt };
 }
 
-// A leading "-" or a parenthesized figure ("(500,000)", the accounting-negative convention used
-// by Statement of Account documents — see lib/format.ts's fmtAccounting) both mean negative.
+// A leading "-" or a parenthesized figure ("(500,000)", the accounting-negative convention — see
+// lib/format.ts's fmtAccounting, unused by the Statement of Account path as of 2026-08-29, kept
+// defensive here in case anything else ever produces it) both mean negative.
 export function looksNegative(raw: string): boolean {
   const s = raw.trim();
   return s.startsWith("-") || s.startsWith("(");

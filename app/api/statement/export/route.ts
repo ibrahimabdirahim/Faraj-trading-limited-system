@@ -40,11 +40,14 @@ const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "U
 // columns stay summable and pivot-table-friendly in the downloaded file. Line-item Debit/Credit
 // cells show an em dash for a genuine zero (matching the "—" the on-screen table and PDF already
 // show for "no debit/credit this row"); Balance/Total/Closing cells show a plain "0" instead,
-// matching what fmt()/fmtAccounting() already rendered there before this change. Qty uses its own
-// format since quantities can be fractional (e.g. weights), unlike whole-currency amounts.
-const XL_LINE_NUM_FMT = '#,##0;[Red](#,##0);"—"';
-const XL_NUM_FMT = '#,##0;[Red](#,##0)';
-const XL_QTY_FMT = '#,##0.##;[Red](#,##0.##);"—"';
+// matching what fmt() already renders there. Negative uses a literal minus sign (never Excel's
+// own accounting-style parenthesized negative section) so a negative Outstanding/Closing Balance
+// reads exactly the same here as on the Branch List/Accounts/Reports pages and the PDF/on-screen
+// table — still red, via Excel's own [Red] negative-section color, just not parenthesized. Qty
+// uses its own format since quantities can be fractional (e.g. weights), unlike whole-currency amounts.
+const XL_LINE_NUM_FMT = '#,##0;[Red]-#,##0;"—"';
+const XL_NUM_FMT = '#,##0;[Red]-#,##0';
+const XL_QTY_FMT = '#,##0.##;[Red]-#,##0.##;"—"';
 
 type AutoTableCell = string | { content: string; colSpan?: number; styles?: Record<string, unknown> };
 
