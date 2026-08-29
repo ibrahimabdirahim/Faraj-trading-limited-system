@@ -356,6 +356,14 @@ export const getBranchComparison = cache(async (from: Date, to: Date, restrictTo
     };
   });
 
+  return rankAndScoreBranchRows(rows);
+});
+
+// Sort-by-revenue, rank, progress-bar-%, performance-score, and best/improved/attention badge
+// assignment — pure post-processing over already-computed rows, with no date-range dependency
+// of its own. Extracted so getAllTimeBranchPerformance (below) can share the exact same ranking
+// math as getBranchComparison instead of a second, driftable copy of it.
+function rankAndScoreBranchRows(rows: BranchComparisonRow[]): BranchComparisonRow[] {
   rows.sort((a, b) => b.revenueCdf - a.revenueCdf);
   rows.forEach((r, i) => (r.rank = i + 1));
   const topRevenue = Math.max(1, rows[0]?.revenueCdf ?? 0);
@@ -368,6 +376,9 @@ export const getBranchComparison = cache(async (from: Date, to: Date, restrictTo
 
   if (rows.length) {
     if (rows[0].revenueCdf > 0) rows[0].badges.push("best");
+    // "Improved" only means something when trendPct reflects a real vs-previous-period
+    // comparison — getAllTimeBranchPerformance passes trendPct: 0 for every row (no previous
+    // period precedes "all time"), so this naturally never fires there, which is correct.
     const mostImproved = [...rows].sort((a, b) => b.trendPct - a.trendPct)[0];
     if (mostImproved && mostImproved.trendPct > 0 && mostImproved.id !== rows[0].id) mostImproved.badges.push("improved");
     const worst = [...rows].sort((a, b) => a.revenueCdf - b.revenueCdf)[0];
@@ -375,6 +386,67 @@ export const getBranchComparison = cache(async (from: Date, to: Date, restrictTo
   }
 
   return rows;
+}
+
+// All-time counterpart to getBranchComparison, for the Dashboard's "Top Performing Branches"
+// panel specifically — that panel answers "which branches have performed best since the system
+// started," which must NOT move when the Dashboard's date filter changes (unlike "Branch Cash
+// Collection", which stays on getBranchComparison(from, to) and DOES follow the filter). Reuses
+// the exact same approved-only / orphaned-Branch-Payment-no-double-counting rules as
+// getBranchComparison (sumRevenueAndExpenses, orphanedBranchPaymentsByBranch) with every date
+// bound simply omitted — the same "all-time = no date clause at all" convention already used by
+// getOverallCashCollected, never a fixed epoch-date stand-in. No previous-period/trendPct concept
+// applies to an all-time total, so trendPct is always 0 (neutral, never fabricated); no single
+// calendar month applies either, so monthlyProfit is always null here (see BranchComparisonRow's
+// own comment on that field) — TopBranchesTable already renders both cases correctly today.
+export const getAllTimeBranchPerformance = cache(async (restrictToBranchIds?: string[]): Promise<BranchComparisonRow[]> => {
+  const branches = await prisma.branch.findMany({ where: { type: "branch", active: true, ...(restrictToBranchIds ? { id: { in: restrictToBranchIds } } : {}) }, orderBy: { sortOrder: "asc" } });
+  const branchIds = branches.map((b) => b.id);
+
+  const [allReports, allReceipts, unlinkedByBranch] = await Promise.all([
+    prisma.dailyReport.findMany({ where: { branchId: { in: branchIds }, deletedAt: null }, include: { expenses: true } }),
+    prisma.stockReceipt.findMany({ where: { branchId: { in: branchIds } }, select: { branchId: true, productId: true, quantity: true } }),
+    orphanedBranchPaymentsByBranch(branchIds),
+  ]);
+
+  const reportsByBranch = new Map<string, typeof allReports>();
+  for (const r of allReports) {
+    const list = reportsByBranch.get(r.branchId);
+    if (list) list.push(r); else reportsByBranch.set(r.branchId, [r]);
+  }
+  const receiptsByBranch = new Map<string, typeof allReceipts>();
+  for (const rc of allReceipts) {
+    const list = receiptsByBranch.get(rc.branchId);
+    if (list) list.push(rc); else receiptsByBranch.set(rc.branchId, [rc]);
+  }
+
+  const rows: BranchComparisonRow[] = branches.map((b) => {
+    const branchReports = reportsByBranch.get(b.id) ?? [];
+    const unlinked = unlinkedByBranch.get(b.id) ?? { cdf: 0, usd: 0 };
+    // Same "money sums count approved only, reportsSubmitted/lastReportStatus see every status"
+    // split as getBranchComparison — see its own comment for why.
+    const cur = sumRevenueAndExpenses(branchReports.filter((r) => r.status === "approved"));
+    const revenueCdf = cur.revenueCdf + unlinked.cdf;
+    const revenueUsd = cur.revenueUsd + unlinked.usd;
+    const branchReceipts = receiptsByBranch.get(b.id) ?? [];
+    const report = branchReports.length ? branchReports.reduce((latest, r) => (r.date > latest.date ? r : latest)) : null;
+
+    return {
+      id: b.id, name: b.name, manager: b.manager, color: b.color, rank: 0,
+      revenueCdf, revenueUsd,
+      expenseCdf: cur.expenseCdf, expenseUsd: cur.expenseUsd,
+      profitCdf: Math.max(0, revenueCdf - cur.expenseCdf),
+      productsReceivedQty: branchReceipts.reduce((a, r) => a + r.quantity, 0),
+      productsReceivedCount: new Set(branchReceipts.map((r) => r.productId)).size,
+      reportsSubmitted: branchReports.length,
+      lastReportStatus: report ? (report.status === "approved" ? "approved" : "pending") : "missing",
+      reportCreatedAt: report?.createdAt ?? null,
+      trendPct: 0, progressPct: 0, performanceScore: 0, badges: [],
+      monthlyProfit: null,
+    };
+  });
+
+  return rankAndScoreBranchRows(rows);
 });
 
 export type BranchMonthlyPerformanceRow = {
@@ -476,8 +548,9 @@ export function maskRevenue<T extends { revenueCdf: number; revenueUsd: number }
 //     new reports are approved. Expenses, purchases, and supplier payments must
 //     NEVER be subtracted from it, anywhere, under any circumstance.
 //   - Available Cash (getAvailableCash): current spendable cash. Computed FROM
-//     Overall Cash Collected, minus approved supplier payments and approved
-//     expenses — this is the only figure money leaving the business reduces.
+//     Overall Cash Collected, minus approved supplier payments, approved Branch
+//     Payments, and approved expenses — this is the only figure money leaving
+//     the business reduces.
 // ============================================================================
 
 // Approved Branch Payments that have NO Daily Report link, grouped per branch (2026-08-28 fix,

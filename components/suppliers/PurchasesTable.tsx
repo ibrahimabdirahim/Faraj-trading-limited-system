@@ -1,6 +1,5 @@
 "use client";
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
@@ -36,7 +35,7 @@ export type PurchaseRow = {
 // (not deleting) is the only safe way to reverse one that's already affected the supplier's
 // balance. Requires both a reason (kept permanently on the record, shown in Supplier Detail and
 // the audit log) and the acting user's own password, same re-auth bar as a hard delete.
-function VoidPurchaseModal({ row, onClose, onSuccess }: { row: PurchaseRow; onClose: () => void; onSuccess: () => void }) {
+function VoidPurchaseModal({ row, onClose, onSuccess }: { row: PurchaseRow; onClose: () => void; onSuccess: (reason: string) => void }) {
   const [reason, setReason] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -47,7 +46,7 @@ function VoidPurchaseModal({ row, onClose, onSuccess }: { row: PurchaseRow; onCl
     setError(null);
     try {
       const res = await voidSupplierPurchase(row.id, reason, password);
-      if (res.ok) onSuccess();
+      if (res.ok) onSuccess(reason);
       else setError(res.error ?? "Something went wrong.");
     } catch (err) {
       if (isNextRedirectError(err)) throw err;
@@ -62,7 +61,7 @@ function VoidPurchaseModal({ row, onClose, onSuccess }: { row: PurchaseRow; onCl
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" style={{ maxWidth: 440 }}>
         <div className="modal-head"><Icon name="alert" size={20} stroke={2} /><h3>Void this purchase?</h3>
-          <button className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
+          <button type="button" className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
         <div className="modal-body">
           <p style={{ fontSize: 13 }}>
             This removes {fmt(row.totalAmount)} {row.currency} from {row.supplierName}&apos;s outstanding balance and every report/statement going forward. The original record is kept, never deleted — it stays visible on the supplier&apos;s detail page marked as voided.
@@ -82,9 +81,9 @@ function VoidPurchaseModal({ row, onClose, onSuccess }: { row: PurchaseRow; onCl
           {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
         </div>
         <div className="modal-foot">
-          <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
           <div className="spacer" />
-          <button className="btn btn-primary" style={{ background: "var(--warn)", borderColor: "var(--warn)" }} disabled={busy || !password || !reason.trim()} onClick={confirm}>
+          <button type="button" className="btn btn-primary" style={{ background: "var(--warn)", borderColor: "var(--warn)" }} disabled={busy || !password || !reason.trim()} onClick={confirm}>
             {busy ? "Voiding…" : "Void purchase"}
           </button>
         </div>
@@ -101,11 +100,15 @@ function isOverdue(row: PurchaseRow): boolean {
   return !!row.dueDate && row.dueDate.getTime() < Date.now() && row.supplierHasBalance;
 }
 
-function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, products, canCreateProduct }: {
+function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, products, canCreateProduct, onVoided, onDeleted }: {
   row: PurchaseRow; suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
+  // Updates this ONE row directly in the table's own client-side state instead of
+  // router.refresh() — see PurchasesTable's own comment on why: a full route refresh re-suspends
+  // this page under app/(app)/suppliers/loading.tsx, which was the actual cause of "the whole
+  // page disappears/reloads" reported against this exact delete flow.
+  onVoided: (id: string, reason: string) => void; onDeleted: (id: string) => void;
 }) {
-  const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmVoid, setConfirmVoid] = useState(false);
 
@@ -125,13 +128,13 @@ function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, product
           }}
         />
       )}
-      {!row.voided && canDelete && <button className="icon-btn" title="Void purchase" aria-label="Void purchase" onClick={() => setConfirmVoid(true)}><Icon name="alert" size={15} /></button>}
-      {row.voided && canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
+      {!row.voided && canDelete && <button type="button" className="icon-btn" title="Void purchase" aria-label="Void purchase" onClick={() => setConfirmVoid(true)}><Icon name="alert" size={15} /></button>}
+      {row.voided && canDelete && <button type="button" className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
       {confirmVoid && (
         <VoidPurchaseModal
           row={row}
           onClose={() => setConfirmVoid(false)}
-          onSuccess={() => { setConfirmVoid(false); toast("Purchase voided", row.supplierName); router.refresh(); }}
+          onSuccess={(reason) => { setConfirmVoid(false); toast("Purchase voided", row.supplierName); onVoided(row.id, reason); }}
         />
       )}
       {confirmDelete && (
@@ -140,7 +143,7 @@ function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, product
           description={`${row.supplierName}'s balance is unaffected either way — this was already voided. This only removes the record itself, permanently.`}
           onClose={() => setConfirmDelete(false)}
           onConfirm={(password) => deleteSupplierPurchase(row.id, password)}
-          onSuccess={() => { setConfirmDelete(false); toast("Purchase deleted", row.supplierName); router.refresh(); }}
+          onSuccess={() => { setConfirmDelete(false); toast("Purchase deleted", row.supplierName); onDeleted(row.id); }}
         />
       )}
     </div>
@@ -151,10 +154,24 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
   rows: PurchaseRow[]; suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
 }) {
-  const { items: rows, hasMore, loading, loadMore } = useLoadMore<PurchaseRow>({
+  const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<PurchaseRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getSupplierPurchasesPage,
   });
   const [{ q, from, to }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
+
+  // Update this table's own client-side row state directly instead of router.refresh() after a
+  // void/delete — a full route refresh re-suspends this page under the shared
+  // app/(app)/suppliers/loading.tsx skeleton (header + table replaced entirely) while the
+  // server re-fetches, which is what "the whole purchases page disappears/reloads" actually
+  // was. The mutation itself already happened server-side (and already calls revalidatePath, so
+  // a later real navigation still sees fresh data) — this just keeps the currently-mounted page,
+  // its filters, and scroll position untouched, updating only the affected row.
+  function handleVoided(id: string, reason: string) {
+    setItems((prev) => prev.map((r) => (r.id === id ? { ...r, voided: true, voidReason: reason } : r)));
+  }
+  function handleDeleted(id: string) {
+    setItems((prev) => prev.filter((r) => r.id !== id));
+  }
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !`${r.supplierName} ${r.invoiceNumber}`.toLowerCase().includes(q.toLowerCase())) return false;
@@ -231,7 +248,7 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
                   <td className="num">{fmt(r.totalAmount)}</td>
                   <td className="t-sub">{r.currency}</td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} suppliers={suppliers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
+                  <td><RowActions row={r} suppliers={suppliers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onVoided={handleVoided} onDeleted={handleDeleted} /></td>
                 </tr>
               ))}
             </tbody>

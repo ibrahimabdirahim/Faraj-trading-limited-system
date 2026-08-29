@@ -22,6 +22,10 @@ type ExpenseCategoryRow = { categoryName: string; color: string | null; cdf: num
 export type DashboardFilteredData = {
   label: string;
   branchComparison: BranchRow[];
+  // All-time (system start → now), never re-scoped by the filter above — see
+  // getAllTimeBranchPerformance in lib/metrics.ts. Feeds TopBranchesTable only;
+  // branchComparison (range-scoped) still feeds the "Branch Cash Collection" chart.
+  topBranches: BranchRow[];
   cashCollected: {
     cdf: number | null; usd: number | null;
     cdfDeltaPct: number | null; usdDeltaPct: number | null;
@@ -185,7 +189,10 @@ export default function DashboardFilteredSection({
       />
 
       <div className="dash-fit-branches">
-        <TopBranchesTable rows={data.branchComparison} label={data.label} canViewBranchDetail={canViewBranchDetail} />
+        {/* All-time by design (see DashboardFilteredData's own comment) — deliberately NOT
+            data.label, which is the filter's own range label ("Today", "This Week", …) and
+            would otherwise mislabel this panel's actually-all-time figures. */}
+        <TopBranchesTable rows={data.topBranches} label="All-time" canViewBranchDetail={canViewBranchDetail} />
       </div>
     </>
   );
