@@ -55,15 +55,10 @@ export default function BranchPerformanceOverviewTable({ rows, canViewDetail }: 
                     </span>
                   </td>
                   <td className="num">{r.cashCdf ? fmt(r.cashCdf) : "—"}</td>
-                  {/* balanceCdf/balanceUsd now use the POSITIVE-means-owed convention (see
-                      foldBranchGoodsBalance in lib/metrics.ts) — red text flags a branch that
-                      owes money (positive), the noteworthy case. NegativeBalanceBadge's own
-                      trigger stays literally `< 0` (unchanged) since its label is a factual
-                      "this number is negative" note (now meaning in-credit), not reworded. */}
-                  <td className="num" style={{ fontWeight: 700, color: r.balanceCdf > 0 ? "var(--crit)" : "var(--text)" }}>
+                  <td className="num" style={{ fontWeight: 700, color: r.balanceCdf < 0 ? "var(--crit)" : "var(--text)" }}>
                     {fmt(r.balanceCdf)}{r.balanceCdf < 0 && <NegativeBalanceBadge />}
                   </td>
-                  <td className="num" style={{ fontWeight: 700, color: r.balanceUsd > 0 ? "var(--crit)" : "var(--text)" }}>
+                  <td className="num" style={{ fontWeight: 700, color: r.balanceUsd < 0 ? "var(--crit)" : "var(--text)" }}>
                     {r.balanceUsd ? `$${fmt(r.balanceUsd, 2)}` : "—"}{r.balanceUsd < 0 && <NegativeBalanceBadge />}
                   </td>
                   <td className="t-sub">{r.lastReport ? fmtDate(r.lastReport) : "—"}</td>

@@ -8,10 +8,12 @@ import { applyCurrencySettlementDirection, type SettlementDirection } from "@/li
 
 type Txn = { date: Date; type: string; reference: string; description: string; amount: number; status: string };
 
-// Merges approved dispatches (+) and approved payments (−) into one running-balance ledger, CDF
+// Merges approved dispatches (−) and approved payments (+) into one running-balance ledger, CDF
 // and USD kept as separate running totals — exactly the "Transaction History" shape the spec
 // describes (Date/Type/Reference/Debit-Increase/Credit-Decrease/Balance After), built from the
 // same canonical figures getBranchGoodsDetail already returns, never re-derived independently.
+// Negative = owed (see foldBranchGoodsBalance in lib/metrics.ts) — a dispatch deepens the debt,
+// a payment reduces it.
 function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") {
   const txns: Txn[] = [];
   if (currency === "CDF" ? detail.openingCdf !== 0 : detail.openingUsd !== 0) {
@@ -19,13 +21,16 @@ function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") {
   }
   for (const d of detail.dispatches) {
     if (d.currency !== currency || d.status !== "approved") continue;
-    // A charge against the branch — subtracts, same direction as foldBranchGoodsBalance.
+    // A charge against the branch — negative = owed, so this SUBTRACTS (pushes the balance
+    // further negative), same direction as foldBranchGoodsBalance/buildBranchStatement's
+    // deltaSign: -1.
     txns.push({ date: d.date, type: "Goods Dispatched", reference: branchDispatchNumber(d.seq), description: `${d.lines.length} product${d.lines.length === 1 ? "" : "s"}`, amount: -d.totalValue, status: d.status });
   }
   for (const p of detail.payments) {
     if (p.status !== "approved") continue;
     // Same fold the server uses (applyCurrencySettlementDirection) — a settled payment credits
-    // only ONE currency's ledger, matching foldBranchGoodsBalance exactly (never both).
+    // only ONE currency's ledger, matching foldBranchGoodsBalance exactly (never both). ADDS
+    // (reduces what's owed, moves the balance back toward/through zero).
     const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, p.settlementDirection as SettlementDirection, p.exchangeRate);
     const amt = currency === "CDF" ? applied.cdf : applied.usd;
     if (!amt) continue;

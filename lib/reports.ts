@@ -1,6 +1,7 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
+import { getDeclarationsWithBalances } from "./declarations";
 import { fmt, fmtDate, money, reportNumber, companyExpenseNumber, goodsSettlementNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
@@ -29,6 +30,7 @@ export const REPORTS: ReportMeta[] = [
   { slug: "payment", title: "Payment report", subtitle: "Supplier payment history", color: "var(--good)" },
   { slug: "goods-received", title: "Goods received report", subtitle: "Stock received from suppliers", color: "var(--cdf)" },
   { slug: "outstanding-balance", title: "Outstanding balance report", subtitle: "What's owed, per supplier", color: "var(--brand)" },
+  { slug: "declaration", title: "Declaration report", subtitle: "Declarations, linked products & payment history", color: "var(--warn)" },
   { slug: "branch-settlement", title: "Branch Settlement Report", subtitle: "Goods dispatched, payments & outstanding balance, per branch", color: "var(--cdf)" },
   { slug: "distribution", title: "Distribution report", subtitle: "Stock sent from warehouse to branches", color: "var(--cdf)" },
   { slug: "company-expense", title: "Expense management report", subtitle: "Head Office & company expenses", color: "var(--crit)" },
@@ -45,7 +47,7 @@ export function reportMeta(slug: string): ReportMeta {
 // everything else lives behind /reports (gated on "reports" view). Shared here so the
 // PDF/Excel export routes can require the same permission as whichever page linked to them,
 // regardless of which page the request actually came from.
-export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "outstanding-balance"];
+export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "outstanding-balance", "declaration"];
 
 // "branch-settlement" lives behind /branches/accounts/report (gated on "branches" view) — same
 // carve-out pattern as SUPPLIER_REPORT_SLUGS above, just for the Branch Accounts module instead.
@@ -254,13 +256,20 @@ async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSu
   const { from, to } = resolveUnboundedRange(filters);
   const dateWhere = { date: { gte: from, lt: to } };
   const branchWhere = filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {};
-  const reports = await prisma.dailyReport.findMany({
-    where: { status: "approved", deletedAt: null, ...dateWhere, ...branchWhere },
-    include: { expenses: true },
-  });
-  const payments = await prisma.supplierPayment.findMany({
-    where: { status: "approved", ...dateWhere, ...branchWhere, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
-  });
+  const reportBranchIds = filters.branchId ? [filters.branchId] : filters.branchIds;
+  const [reports, payments, orphaned] = await Promise.all([
+    prisma.dailyReport.findMany({
+      where: { status: "approved", deletedAt: null, ...dateWhere, ...branchWhere },
+      include: { expenses: true },
+    }),
+    prisma.supplierPayment.findMany({
+      where: { status: "approved", ...dateWhere, ...branchWhere, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
+    }),
+    // Same approved-only + orphaned-Branch-Payment rule getCashCollectedInRange/
+    // getBranchComparison use everywhere else — without this, this Summary block's own "Total
+    // Revenue" could disagree with the Dashboard's Cash Collected KPI for the same range.
+    orphanedBranchPaymentsByBranch(reportBranchIds, { from, to }),
+  ]);
 
   let revenueCdf = 0, revenueUsd = 0, expCdf = 0, expUsd = 0, transactionCount = 0;
   const branchIds = new Set<string>();
@@ -272,6 +281,10 @@ async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSu
       if (e.currency === "USD") expUsd += e.amount; else expCdf += e.amount;
       transactionCount += 1;
     }
+  }
+  for (const [branchId, v] of orphaned) {
+    revenueCdf += v.cdf; revenueUsd += v.usd;
+    branchIds.add(branchId);
   }
   let paymentsCdf = 0, paymentsUsd = 0;
   for (const p of payments) {
@@ -348,46 +361,28 @@ function applyCurrencyFilter(table: ReportTable, currency?: "CDF" | "USD"): Repo
 
 // Shared shape for Daily / Custom / Monthly / Finance — a per-branch cash+expense+profit
 // summary over an arbitrary date range, optionally narrowed to one branch and/or one status.
+// Delegates to getBranchComparison — the exact same canonical, approved-only + orphaned-
+// Branch-Payment figures the Dashboard's Branch Comparison and the Branch Report (branchTable,
+// below) already use — instead of its own raw dailyReport.findMany+reduce, which previously
+// missed both the approved-only rule and orphaned Branch Payments and could show a different
+// total than the Dashboard for the same range.
 async function branchSummaryTable(opts: { slug: string; title: string; subtitle: string; from: Date; to: Date; filters: ReportFilters }): Promise<ReportTableBase> {
   const { slug, title, subtitle, from, to, filters } = opts;
-  const branches = filters.branchId
-    ? await prisma.branch.findMany({ where: { id: filters.branchId } })
-    : filters.branchIds
-      ? await prisma.branch.findMany({ where: { id: { in: filters.branchIds } }, orderBy: { sortOrder: "asc" } })
-      : await prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" } });
+  const branchIds = filters.branchId ? [filters.branchId] : filters.branchIds;
+  let rows = await getBranchComparison(from, to, branchIds);
+  // Money is always approved-only (see getBranchComparison) — a status filter here means "only
+  // show branches whose latest report has this status," mirroring branchTable's own precedent,
+  // not "only sum reports with this status."
+  if (filters.status) rows = rows.filter((r) => r.lastReportStatus === filters.status);
 
   const columns = ["Branch", "Manager", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Profit CDF", "Status"];
-  const rows: (string | number)[][] = [];
-
-  // One query covering every branch's reports in range, grouped back out per branch below —
-  // avoids an N+1 round-trip per branch on every Daily/Monthly/Annual/Custom/Finance report.
-  const allReports = await prisma.dailyReport.findMany({
-    where: { branchId: { in: branches.map((b) => b.id) }, date: { gte: from, lt: to }, deletedAt: null, ...(filters.status ? { status: filters.status } : {}) },
-    include: { expenses: true },
-    orderBy: { date: "desc" },
-  });
-  const reportsByBranch = new Map<string, typeof allReports>();
-  for (const r of allReports) {
-    const list = reportsByBranch.get(r.branchId);
-    if (list) list.push(r); else reportsByBranch.set(r.branchId, [r]);
-  }
-
-  for (const b of branches) {
-    const reports = reportsByBranch.get(b.id) ?? [];
-    const cashCdf = reports.reduce((a, r) => a + r.cashCdf, 0);
-    const cashUsd = reports.reduce((a, r) => a + r.cashUsd, 0);
-    let expCdf = 0, expUsd = 0;
-    for (const r of reports) for (const e of r.expenses) { if (e.currency === "USD") expUsd += e.amount; else expCdf += e.amount; }
-    const profitCdf = Math.max(0, cashCdf - expCdf);
-    const status = reports.length === 0 ? "missing" : reports[0].status === "approved" ? "approved" : "pending";
-    rows.push([b.name, b.manager, cashCdf, cashUsd, expCdf, expUsd, profitCdf, status]);
-  }
+  const tableRows: (string | number)[][] = rows.map((r) => [r.name, r.manager, r.revenueCdf, r.revenueUsd, r.expenseCdf, r.expenseUsd, r.profitCdf, r.lastReportStatus]);
 
   const totals: (string | number)[] = ["Total", ""];
-  for (let i = 2; i <= 6; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
+  for (let i = 2; i <= 6; i++) totals.push(tableRows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
   totals.push("");
 
-  return { slug, title, subtitle, generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6], resolvedFrom: from, resolvedTo: to };
+  return { slug, title, subtitle, generatedAt: new Date(), columns, rows: tableRows, totals, numericCols: [2, 3, 4, 5, 6], resolvedFrom: from, resolvedTo: to };
 }
 
 async function dailyTable(filters: ReportFilters): Promise<ReportTableBase> {
@@ -443,28 +438,45 @@ async function weeklyTable(filters: ReportFilters): Promise<ReportTableBase> {
   const rows: (string | number)[][] = [];
   let tCdf = 0, tUsd = 0, tExpCdf = 0, tExpUsd = 0;
 
+  const branchIds = filters.branchId ? [filters.branchId] : filters.branchIds;
+
   // One query covering the whole week, grouped back out per day below — avoids an N+1
-  // round-trip per day (same pattern branchSummaryTable uses per branch).
-  const allReports = await prisma.dailyReport.findMany({
-    where: {
-      date: { gte: startDay, lt: addDays(endDay, 1) }, deletedAt: null,
-      ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
-      ...(filters.status ? { status: filters.status } : {}),
-    },
-    include: { expenses: true },
-  });
+  // round-trip per day (same pattern branchSummaryTable uses per branch). Approved-only, plus
+  // one orphanedBranchPaymentsByBranch call per day — the same "confirmed money" rule
+  // getCashCollectedInRange/getBranchComparison use everywhere else, so this report can't
+  // disagree with the Dashboard for the same days. Money is always approved-only, so (unlike the
+  // old behavior) filters.status no longer gates which reports get summed here.
+  const [allReports, orphanedByDayEntries] = await Promise.all([
+    prisma.dailyReport.findMany({
+      where: {
+        date: { gte: startDay, lt: addDays(endDay, 1) }, deletedAt: null, status: "approved",
+        ...(branchIds ? { branchId: { in: branchIds } } : {}),
+      },
+      include: { expenses: true },
+    }),
+    Promise.all(
+      Array.from({ length: 7 }, (_, i) => addDays(startDay, i)).map(async (d) => {
+        const orphaned = await orphanedBranchPaymentsByBranch(branchIds, { from: d, to: addDays(d, 1) });
+        let cdf = 0, usd = 0;
+        for (const v of orphaned.values()) { cdf += v.cdf; usd += v.usd; }
+        return [d.getTime(), { cdf, usd }] as const;
+      }),
+    ),
+  ]);
   const reportsByDay = new Map<number, typeof allReports>();
   for (const r of allReports) {
     const key = dayStart(r.date).getTime();
     const list = reportsByDay.get(key);
     if (list) list.push(r); else reportsByDay.set(key, [r]);
   }
+  const orphanedByDay = new Map(orphanedByDayEntries);
 
   for (let i = 6; i >= 0; i--) {
     const d = addDays(endDay, -i);
     const reps = reportsByDay.get(d.getTime()) ?? [];
-    const cdf = reps.reduce((a, r) => a + r.cashCdf, 0);
-    const usd = reps.reduce((a, r) => a + r.cashUsd, 0);
+    const orphan = orphanedByDay.get(d.getTime()) ?? { cdf: 0, usd: 0 };
+    const cdf = reps.reduce((a, r) => a + r.cashCdf, 0) + orphan.cdf;
+    const usd = reps.reduce((a, r) => a + r.cashUsd, 0) + orphan.usd;
     let expCdf = 0, expUsd = 0;
     for (const r of reps) for (const e of r.expenses) { if (e.currency === "USD") expUsd += e.amount; else expCdf += e.amount; }
     tCdf += cdf; tUsd += usd; tExpCdf += expCdf; tExpUsd += expUsd;
@@ -884,6 +896,41 @@ async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTa
   };
 }
 
+// Delegates to getDeclarationsWithBalances (lib/declarations.ts) — the single canonical source
+// for Declaration Number/Supplier/Total/Paid/Outstanding/Linked Products/Payment History,
+// instead of re-deriving foldDeclarationBalance's math here. A Declaration is a financial
+// obligation SEPARATE from Supplier Outstanding (see the Declaration model's own schema
+// comment) — this report never mixes the two, matching outstandingBalanceTable right above it,
+// which covers Supplier Outstanding only.
+async function declarationTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  let declarations = (await getDeclarationsWithBalances(filters.supplierId)).filter((d) => d.date >= from && d.date < to);
+  if (filters.currency) declarations = declarations.filter((d) => d.currency === filters.currency);
+  if (filters.status === "approved") declarations = declarations.filter((d) => d.outstanding <= 0);
+  else if (filters.status === "pending") declarations = declarations.filter((d) => d.outstanding > 0);
+
+  const columns = ["Declaration #", "Supplier", "Date", "Reference", "Currency", "Total", "Paid", "Outstanding", "Status", "Linked Products", "Payment History"];
+  const rows = declarations.map((d) => [
+    d.declarationNumber, d.supplierName, fmtDate(d.date), d.reference || "—", d.currency,
+    d.totalAmount, d.paid, d.outstanding, d.status,
+    d.products.length ? d.products.map((p) => `${p.productName} (${p.quantity})`).join(", ") : "—",
+    d.paymentCount === 0 ? "No payments" : `${d.paymentCount} payment${d.paymentCount === 1 ? "" : "s"} — last ${fmtDate(d.lastPaymentDate!)}`,
+  ]);
+  const totalsByCurrency: Record<string, { total: number; paid: number; outstanding: number }> = {};
+  for (const d of declarations) {
+    const cur = (totalsByCurrency[d.currency] ??= { total: 0, paid: 0, outstanding: 0 });
+    cur.total += d.totalAmount; cur.paid += d.paid; cur.outstanding += d.outstanding;
+  }
+  const totalsLabel = (key: "total" | "paid" | "outstanding") =>
+    Object.entries(totalsByCurrency).map(([cur, v]) => `${cur} ${v[key].toLocaleString()}`).join(" · ") || "—";
+  const totals: (string | number)[] = ["Total", "", "", "", "", totalsLabel("total"), totalsLabel("paid"), totalsLabel("outstanding"), "", "", ""];
+  return {
+    slug: "declaration", title: "Declaration Report", subtitle: unboundedSubtitle("Supplier declarations", from, to, defaulted),
+    generatedAt: new Date(), columns, rows, totals, numericCols: [5, 6, 7],
+    resolvedFrom: from, resolvedTo: to,
+  };
+}
+
 // Branch Accounts' Settlement Report — one canonical source (getBranchesWithGoodsBalances,
 // same function the Branch List/Branch Detail/dispatch/payment forms all read) for Opening ->
 // Dispatched -> Payments -> Outstanding, CDF and USD each independently. Branch access is
@@ -1231,6 +1278,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     case "payment": table = await paymentTable(filters); break;
     case "goods-received": table = await goodsReceivedTable(filters); break;
     case "outstanding-balance": table = await outstandingBalanceTable(filters); break;
+    case "declaration": table = await declarationTable(filters); break;
     case "branch-settlement": table = await branchSettlementTable(filters); break;
     case "distribution": table = await distributionTable(filters); break;
     case "company-expense": table = await companyExpenseTable(filters); break;

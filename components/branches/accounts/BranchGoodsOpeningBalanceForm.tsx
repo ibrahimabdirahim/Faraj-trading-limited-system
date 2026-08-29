@@ -87,7 +87,7 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
                 </select>
               </div>
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
-                OPENING BALANCE — enter CDF, USD, or both. Type a minus sign if this branch started with a credit instead of an amount owed.
+                OPENING BALANCE — enter CDF, USD, or both. Negative means this branch started already owing the company; type a plus sign (or just a positive number) if it started with a credit instead.
               </div>
               <div className="field-row" style={{ marginBottom: 16 }}>
                 <div className="fg"><label className="field-label">Opening Balance (CDF)</label>

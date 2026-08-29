@@ -252,9 +252,19 @@ export type BranchComparisonRow = {
   monthlyProfit: { amount: number; currency: string } | null;
 };
 
+// Same "confirmed money" boundary as getBranchMetrics/getBranchComparison: only approved
+// reports' cash/expenses count, and an approved Branch Payment with no Daily Report link at all
+// for this branch+range is added on top — without both of these, getBranchDetail (this
+// function's only caller) could show a different weekly/monthly revenue than the Dashboard's
+// own Branch Detail drawer sits right next to (getBranchMetrics), for the same branch and range.
 async function branchRevenueBetween(branchId: string, from: Date, to: Date) {
-  const reports = await prisma.dailyReport.findMany({ where: { branchId, date: { gte: from, lt: to }, deletedAt: null }, include: { expenses: true } });
-  return sumRevenueAndExpenses(reports);
+  const [reports, orphaned] = await Promise.all([
+    prisma.dailyReport.findMany({ where: { branchId, status: "approved", date: { gte: from, lt: to }, deletedAt: null }, include: { expenses: true } }),
+    orphanedBranchPaymentsByBranch([branchId], { from, to }),
+  ]);
+  const summed = sumRevenueAndExpenses(reports);
+  const orphan = orphaned.get(branchId) ?? { cdf: 0, usd: 0 };
+  return { revenueCdf: summed.revenueCdf + orphan.cdf, revenueUsd: summed.revenueUsd + orphan.usd, expenseCdf: summed.expenseCdf, expenseUsd: summed.expenseUsd };
 }
 
 function sumRevenueAndExpenses(reports: { cashCdf: number; cashUsd: number; expenses: { amount: number; currency: string }[] }[]) {
@@ -581,7 +591,12 @@ export function maskRevenue<T extends { revenueCdf: number; revenueUsd: number }
 // branch+date, regardless of ITS OWN status), never a stored flag — consistent with every other
 // calculation in this file never caching what it can recompute. `branchIds` narrows the query
 // (every per-branch caller already knows its own branch set); omitted means every branch.
-async function orphanedBranchPaymentsByBranch(branchIds?: string[], range?: { from: Date; to: Date }): Promise<Map<string, { cdf: number; usd: number }>> {
+// Exported (not just used internally by getOverallCashCollected/getCashCollectedInRange/
+// getBranchComparison/getAllTimeBranchPerformance below) so any OTHER caller needing "cash
+// collected, correctly including orphaned Branch Payments" — e.g. lib/goals.ts's Goal
+// auto-tracking — can reuse this exact function instead of re-deriving its own, inevitably
+// incomplete copy of the same logic.
+export async function orphanedBranchPaymentsByBranch(branchIds?: string[], range?: { from: Date; to: Date }): Promise<Map<string, { cdf: number; usd: number }>> {
   const unlinked = await prisma.branchPayment.findMany({
     where: {
       status: "approved", dailyReportId: null,
@@ -592,8 +607,16 @@ async function orphanedBranchPaymentsByBranch(branchIds?: string[], range?: { fr
   });
   const result = new Map<string, { cdf: number; usd: number }>();
   if (unlinked.length === 0) return result;
+  // deletedAt: null — a soft-deleted report (see softDeleteReport) still occupies its
+  // branchId+date slot (never hard-removed) but must never "occupy" this check: it's already
+  // excluded from every cash-collected figure itself, so a payment this trashed report used to
+  // link to (unlinked back to dailyReportId: null on the same delete) must still count here as
+  // genuinely orphaned — without this filter, that already-approved payment's cash silently
+  // vanishes from Available Cash/Cash Collected/Branch Comparison the moment its report is
+  // trashed, the opposite failure mode from double-counting but just as real a violation of
+  // "one source of truth."
   const existingReports = await prisma.dailyReport.findMany({
-    where: { OR: unlinked.map((p) => ({ branchId: p.branchId, date: p.date })) },
+    where: { OR: unlinked.map((p) => ({ branchId: p.branchId, date: p.date })), deletedAt: null },
     select: { branchId: true, date: true },
   });
   const occupied = new Set(existingReports.map((r) => `${r.branchId}|${r.date.getTime()}`));
@@ -746,7 +769,14 @@ export async function getBranchDetail(branchId: string): Promise<BranchDetail | 
   const today = startOfToday();
   const todayReport = await prisma.dailyReport.findUnique({ where: { branchId_date: { branchId, date: today }, deletedAt: null }, include: { expenses: true } });
   const lastReport = await prisma.dailyReport.findFirst({ where: { branchId, deletedAt: null }, orderBy: { date: "desc" } });
-  const exp = todayReport ? sumExpenses(todayReport.expenses) : { cdf: 0, usd: 0 };
+  // "Today" money is gated to approved only, same "confirmed money" boundary getBranchMetrics
+  // (the ranking cards this drawer opens FROM) already uses — status above still reflects the
+  // report's own submission state regardless of approval, only these figures are gated.
+  const approvedTodayReport = todayReport?.status === "approved" ? todayReport : null;
+  const exp = approvedTodayReport ? sumExpenses(approvedTodayReport.expenses) : { cdf: 0, usd: 0 };
+  const orphanToday = (await orphanedBranchPaymentsByBranch([branchId], { from: today, to: addDays(today, 1) })).get(branchId) ?? { cdf: 0, usd: 0 };
+  const todayRevenueCdf = (approvedTodayReport?.cashCdf ?? 0) + orphanToday.cdf;
+  const todayRevenueUsd = (approvedTodayReport?.cashUsd ?? 0) + orphanToday.usd;
 
   const receipts = await prisma.stockReceipt.findMany({ where: { branchId, date: { gte: today, lt: addDays(today, 1) } } });
 
@@ -769,9 +799,9 @@ export async function getBranchDetail(branchId: string): Promise<BranchDetail | 
   return {
     id: branch.id, name: branch.name, manager: branch.manager, color: branch.color, notes: branch.notes,
     status: todayReport ? (todayReport.status === "approved" ? "approved" : "pending") : "missing",
-    revenueCdf: todayReport?.cashCdf ?? 0, revenueUsd: todayReport?.cashUsd ?? 0,
+    revenueCdf: todayRevenueCdf, revenueUsd: todayRevenueUsd,
     expenseCdf: exp.cdf, expenseUsd: exp.usd,
-    profitCdf: (todayReport?.cashCdf ?? 0) - exp.cdf,
+    profitCdf: todayRevenueCdf - exp.cdf,
     productsReceivedQty: receipts.reduce((a, r) => a + r.quantity, 0),
     inventoryWeeklyUsd: weeklyVal?.valueUsd ?? null,
     inventoryMonthlyUsd: monthlyVal?.valueUsd ?? null,
@@ -1120,29 +1150,30 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 // one shared function that either could need to change independently of the other).
 // ============================================================================
 
-// THE canonical "opening + dispatched − paid = outstanding" composition for a branch's goods
+// THE canonical "opening − dispatched + paid = outstanding" composition for a branch's goods
 // account — every branch-goods-balance function below calls this instead of re-deriving the
-// formula, so they can never disagree. Outstanding is "how much the branch currently owes the
-// company for goods," matching BranchGoodsOpeningBalanceForm's own real data-entry convention
-// (its own on-screen instruction: "type a minus sign if this branch started with a CREDIT
-// instead of an amount OWED" — i.e. positive = owed, negative = credit, by default). Goods
-// dispatched to the branch are a charge against it (add — receiving goods on credit increases
-// what it owes), and a payment is a credit to it (subtract — moves what's owed back toward/
-// through zero). Never ABS()'d or clamped — the sign IS the meaning. Dispatches/payments dated
-// BEFORE the opening balance's effectiveDate are excluded — assumed already included in that
-// opening figure (same convention as SupplierOpeningBalance/BranchOpeningBalance); a branch with
-// no opening balance row has no such cutoff, so its full history counts.
+// formula, so they can never disagree. Confirmed business rule: NEGATIVE = the branch owes the
+// company (more negative = owes more), ZERO = fully settled, POSITIVE = the branch has a
+// credit/overpayment. Goods dispatched to the branch increase what it owes (subtract — pushes
+// the balance further negative), and a payment reduces what it owes (add — moves the balance
+// back toward/through zero). Never ABS()'d or clamped — the sign IS the meaning. Dispatches/
+// payments dated BEFORE the opening balance's effectiveDate are excluded — assumed already
+// included in that opening figure (same convention as SupplierOpeningBalance/BranchOpeningBalance);
+// a branch with no opening balance row has no such cutoff, so its full history counts.
 //
-// Fixed 2026-08-28: this formula previously computed `opening - dispatched + paid` (dispatch
-// SUBTRACTED, payment ADDED) — the exact opposite of the sign the opening-balance form has
-// always told users to enter. A branch manager who followed the form's own instructions (typing
-// a plain positive number for "amount owed") would see Outstanding go DOWN when more goods were
-// dispatched and UP when a payment was approved — backwards from real accounting. Every caller
-// of this function already reuses its output as-is (see this file's own "one authoritative
-// calculation" design), so fixing the arithmetic here corrects every consumer at once; the
-// handful of call sites that separately re-derived the OLD per-line direction (a payment/dispatch
-// form's own live preview, a statement report's running balance, and sign-based color/badge
-// logic) are fixed alongside this in the same change — see their own updated comments.
+// Fixed 2026-08-28, then REVERTED 2026-08-29: the 2026-08-28 change flipped this to
+// `opening + dispatched - paid` (positive = owed), reasoning that the opening-balance form's own
+// instruction text said "positive = owed." That reasoning was backwards — the form's own code
+// comment (BranchGoodsOpeningBalanceForm.tsx's parseNum) already documented negative-as-owed as
+// the legitimate case, and the business confirmed explicitly, with worked examples, that negative
+// = owed is the correct, original convention. Restored to the pre-2026-08-28 formula; the
+// on-screen instruction text (which had it backwards independently of the 08-28 bug) is corrected
+// alongside this. Every caller of this function already reuses its output as-is (see this file's
+// own "one authoritative calculation" design), so fixing the arithmetic here corrects every
+// consumer at once; the handful of call sites that separately re-derived the per-line direction (a
+// payment/dispatch form's own live preview, a statement report's running balance, and sign-based
+// color/badge logic, plus Faraj AI's own narration rules) are reverted alongside this in the same
+// change — see their own updated comments.
 export function foldBranchGoodsBalance(
   dispatches: { totalValue: number; currency: string; date: Date }[],
   payments: { amountCdf: number; amountUsd: number; date: Date; settlementDirection?: string | null; exchangeRate?: number | null }[],
@@ -1164,8 +1195,8 @@ export function foldBranchGoodsBalance(
     paidUsd += applied.usd;
   }
   return {
-    balanceCdf: (opening?.amountCdf ?? 0) + dispatchedCdf - paidCdf,
-    balanceUsd: (opening?.amountUsd ?? 0) + dispatchedUsd - paidUsd,
+    balanceCdf: (opening?.amountCdf ?? 0) - dispatchedCdf + paidCdf,
+    balanceUsd: (opening?.amountUsd ?? 0) - dispatchedUsd + paidUsd,
     dispatchedCdf, dispatchedUsd, paidCdf, paidUsd,
   };
 }

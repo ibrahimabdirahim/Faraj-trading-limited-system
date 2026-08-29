@@ -241,6 +241,21 @@ export function buildChartSpecs(table: ReportTable): ChartSeries[] {
       }
       break;
     }
+    // declarationTable() keeps one currency per row (each Declaration is denominated in exactly
+    // one of CDF/USD — see the schema comment) rather than splitting into "X CDF"/"X USD"
+    // columns like every other supplier report — so a chart here must first split rows by
+    // currency itself, never sum Outstanding/Total across rows of different currencies together.
+    case "declaration": {
+      const currIdx = col("Currency"), supplierIdx = col("Supplier"), outstandingIdx = col("Outstanding");
+      if (currIdx !== -1 && supplierIdx !== -1 && outstandingIdx !== -1) {
+        for (const cur of ["CDF", "USD"] as const) {
+          const rows = table.rows.filter((r) => r[currIdx] === cur);
+          const d = donutGroupSum(rows, supplierIdx, outstandingIdx, `Outstanding by Supplier (${cur})`);
+          if (d) specs.push(d);
+        }
+      }
+      break;
+    }
     // inventoryTable() only has Branch/Weekly/Monthly valuation columns — no Product or
     // Warehouse dimension, so "stock value by product" / "warehouse vs branch" (from the spec's
     // per-report chart list) aren't buildable here without fabricating data.

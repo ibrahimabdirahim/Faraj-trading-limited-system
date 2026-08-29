@@ -73,13 +73,13 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
   // Same fold the server uses (applyCurrencySettlementDirection) — one payment settles exactly
   // one currency's balance, never both, so this preview can never suggest a double deduction.
   const applied = applyCurrencySettlementDirection(cdfVal, usdVal, settlementDirection, rateVal || null);
-  // Payment is a credit to the branch — see foldBranchGoodsBalance in lib/metrics.ts. The current
-  // outstanding balance (shown below, can already be negative — i.e. the branch overpaid/is in
-  // credit) is informational only; a payment is never capped by it (matches Supplier Payment's
-  // own no-overpay-guard rule), so paying more than what's owed is expected and simply produces a
-  // negative (in-credit) new balance.
-  const afterCdf = balance ? balance.balanceCdf - applied.cdf : null;
-  const afterUsd = balance ? balance.balanceUsd - applied.usd : null;
+  // Payment reduces what the branch owes — negative = owed, so this ADDS (moves the balance back
+  // toward/through zero). See foldBranchGoodsBalance in lib/metrics.ts. The current outstanding
+  // balance (shown below, ordinarily negative — the branch owes) is informational only; a
+  // payment is never capped by it (matches Supplier Payment's own no-overpay-guard rule), so
+  // paying more than what's owed is expected and simply produces a positive (in-credit) new balance.
+  const afterCdf = balance ? balance.balanceCdf + applied.cdf : null;
+  const afterUsd = balance ? balance.balanceUsd + applied.usd : null;
 
   function reset() {
     setBranchId(branches[0]?.id ?? ""); setDate(today()); setAmountCdf(""); setAmountUsd("");

@@ -132,20 +132,24 @@ function checkSupplierBalances(suppliers: NonNullable<BusinessContext["suppliers
   return out;
 }
 
-// Branch goods ledger can also go negative (the branch has paid back more than it was dispatched
-// — a credit position, per lib/aiContext.ts's figuresNote) — same signed-value principle,
-// categorized as negative_balance (not overpayment) since this is an internal branch ledger, not
-// a third-party payment relationship.
+// Branch goods ledger sign convention (confirmed 2026-08-29, opposite of the Supplier balance
+// convention checked above): NEGATIVE = the branch owes the company (the ordinary, expected
+// state for a branch that has been dispatched goods it hasn't fully paid back yet — not flagged
+// here, since flagging every branch's normal debt would be pure noise). POSITIVE is the
+// noteworthy, unusual case — the branch has paid back more than it was dispatched, a credit/
+// overpayment position, same signed-value principle as the Supplier check above but the OPPOSITE
+// sign, categorized as negative_balance for historical continuity of the category name even
+// though the trigger here is a positive figure.
 function checkBranchGoodsBalances(branches: NonNullable<BusinessContext["branches"]>): DataQualityIssue[] {
   const out: DataQualityIssue[] = [];
   for (const r of branches.rows) {
-    if (r.goodsOutstandingCdf < 0 || r.goodsOutstandingUsd < 0) {
+    if (r.goodsOutstandingCdf > 0 || r.goodsOutstandingUsd > 0) {
       const parts: string[] = [];
-      if (r.goodsOutstandingCdf < 0) parts.push(`${r.goodsOutstandingCdf.toLocaleString()} CDF`);
-      if (r.goodsOutstandingUsd < 0) parts.push(`${r.goodsOutstandingUsd.toLocaleString()} USD`);
+      if (r.goodsOutstandingCdf > 0) parts.push(`${r.goodsOutstandingCdf.toLocaleString()} CDF`);
+      if (r.goodsOutstandingUsd > 0) parts.push(`${r.goodsOutstandingUsd.toLocaleString()} USD`);
       out.push(issue({
         severity: "info", category: "negative_balance", affectedModule: "branches", affectedEntity: r.name,
-        message: `${r.name}'s goods balance is negative (${parts.join(", ")}) — a credit position (paid back more than dispatched), not a shortfall.`,
+        message: `${r.name}'s goods balance is positive (${parts.join(", ")}) — a credit position (paid back more than dispatched), not an amount owed.`,
       }));
     }
   }

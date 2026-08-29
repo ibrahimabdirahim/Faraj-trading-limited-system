@@ -1,7 +1,7 @@
 import "server-only";
 import { prisma } from "./db";
 import { goalProgressPct, type GoalRow } from "./goalTypes";
-import { getSupplierPaymentSummary, getActiveBranchCount } from "./metrics";
+import { getSupplierPaymentSummary, getActiveBranchCount, orphanedBranchPaymentsByBranch } from "./metrics";
 
 export * from "./goalTypes";
 
@@ -58,19 +58,24 @@ export async function getGoalDetail(id: string): Promise<GoalRow | null> {
 // The one "smart" auto-tracking this build supports (see the schema comment on Goal.autoTracked)
 // — pulls the real, already-canonical cash-collected figure for the goal's own [startDate,
 // targetDate) window, scoped to its branch if it has one. Never invents a new aggregation: the
-// company-wide case is the exact query getCashCollectedInRange (lib/metrics.ts) runs; the
-// branch case is the same filter shape with one more real column (branchId) added, since that
-// company-wide function has no branch parameter to reuse directly.
+// approved-Daily-Report half is the exact query getCashCollectedInRange (lib/metrics.ts) runs,
+// and the orphaned-Branch-Payment half reuses that same function's own helper
+// (orphanedBranchPaymentsByBranch) rather than silently omitting it — a goal whose only cash in
+// its window came from an unlinked, approved Branch Payment must count that cash exactly like
+// every other cash-collected figure in the app does.
 export async function getLiveCashCollected(goal: { scope: string; branchId: string | null; startDate: Date; targetDate: Date }): Promise<{ cashCdf: number; cashUsd: number }> {
-  const agg = await prisma.dailyReport.aggregate({
-    where: {
-      status: "approved", deletedAt: null,
-      date: { gte: goal.startDate, lt: goal.targetDate },
-      ...(goal.scope === "branch" && goal.branchId ? { branchId: goal.branchId } : {}),
-    },
-    _sum: { cashCdf: true, cashUsd: true },
-  });
-  return { cashCdf: agg._sum.cashCdf ?? 0, cashUsd: agg._sum.cashUsd ?? 0 };
+  const branchIds = goal.scope === "branch" && goal.branchId ? [goal.branchId] : undefined;
+  const range = { from: goal.startDate, to: goal.targetDate };
+  const [agg, orphaned] = await Promise.all([
+    prisma.dailyReport.aggregate({
+      where: { status: "approved", deletedAt: null, date: { gte: goal.startDate, lt: goal.targetDate }, ...(branchIds ? { branchId: { in: branchIds } } : {}) },
+      _sum: { cashCdf: true, cashUsd: true },
+    }),
+    orphanedBranchPaymentsByBranch(branchIds, range),
+  ]);
+  let orphanedCdf = 0, orphanedUsd = 0;
+  for (const v of orphaned.values()) { orphanedCdf += v.cdf; orphanedUsd += v.usd; }
+  return { cashCdf: (agg._sum.cashCdf ?? 0) + orphanedCdf, cashUsd: (agg._sum.cashUsd ?? 0) + orphanedUsd };
 }
 
 // --- Goal activity log — the goal's own user-facing timeline (Activity History / Performance

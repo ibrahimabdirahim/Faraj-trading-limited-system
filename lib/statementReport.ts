@@ -13,10 +13,10 @@
 // decoupled from `delta` (the actual signed effect on the running balance). For Supplier the two
 // happen to agree (purchase=+debit, payment/settlement=-credit, exactly foldOpeningBalance's own
 // signs). For Branch they do NOT: a dispatch is shown under "Debit" for readability (goods sent
-// out) and ADDS to the balance (a charge against the branch), while a payment is shown under
-// "Credit" but SUBTRACTS (a credit reduces what's owed) — this is foldBranchGoodsBalance's own
-// convention ("opening + dispatched − paid"; see that function's comment), not a generic
-// accounting debit/credit rule. Never invert this to match a generic "debit adds, credit
+// out) but SUBTRACTS from the balance (deepens the debt — negative = owed), while a payment is
+// shown under "Credit" but ADDS (a payment reduces what's owed) — this is foldBranchGoodsBalance's
+// own, confirmed convention ("opening − dispatched + paid"; see that function's comment), not a
+// generic accounting debit/credit rule. Never invert this to match a generic "debit adds, credit
 // subtracts" mental model — that was tried and corrected earlier in this codebase specifically
 // because it gave the wrong sign for branch balances.
 import "server-only";
@@ -263,10 +263,10 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
 
   for (const d of branch.goodsDispatches) {
     if (d.date < from || d.date >= to) continue;
-    // Shown under "Debit" (goods sent out) and ADDS to the balance — see foldBranchGoodsBalance
-    // (positive = owed, matching BranchGoodsOpeningBalanceForm's own data-entry convention).
+    // Shown under "Debit" (goods sent out) but SUBTRACTS from the balance — see
+    // foldBranchGoodsBalance (negative = owed; a dispatch deepens the debt).
     const entries = splitEntriesByLines(d.lines.map((l) => ({ ...l, unitValue: l.unitPrice })), d.totalValue, {
-      date: d.date, reference: branchDispatchNumber(d.seq), description: "Goods Dispatched", kind: "goods", column: "debit", deltaSign: 1,
+      date: d.date, reference: branchDispatchNumber(d.seq), description: "Goods Dispatched", kind: "goods", column: "debit", deltaSign: -1,
     });
     (d.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
   }
@@ -276,9 +276,10 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     // Same fold the server uses (applyCurrencySettlementDirection) — a settled payment credits
     // only ONE currency, matching foldBranchGoodsBalance exactly (never both, never neither).
     const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, p.settlementDirection as SettlementDirection, p.exchangeRate);
-    // Shown under "Credit" but SUBTRACTS from the balance — see foldBranchGoodsBalance.
-    if (applied.cdf !== 0) cdfEntries.push({ date: p.date, reference: ref, description: `Payment Received (${p.method})`, debit: 0, credit: applied.cdf, delta: -applied.cdf, kind: "payment" });
-    if (applied.usd !== 0) usdEntries.push({ date: p.date, reference: ref, description: `Payment Received (${p.method})`, debit: 0, credit: applied.usd, delta: -applied.usd, kind: "payment" });
+    // Shown under "Credit" and ADDS to the balance — see foldBranchGoodsBalance (a payment
+    // reduces the debt, moving the balance back toward/through zero).
+    if (applied.cdf !== 0) cdfEntries.push({ date: p.date, reference: ref, description: `Payment Received (${p.method})`, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment" });
+    if (applied.usd !== 0) usdEntries.push({ date: p.date, reference: ref, description: `Payment Received (${p.method})`, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment" });
   }
 
   return {

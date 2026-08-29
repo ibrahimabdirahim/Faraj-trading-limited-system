@@ -47,11 +47,8 @@ export default function BranchAccountsListTable({ rows, branches, openingRows, c
                 <td className="num">{r.dispatchedUsd ? `$${fmt(r.dispatchedUsd)}` : "—"}</td>
                 <td className="num">{r.paidCdf ? fmt(r.paidCdf) : "—"}</td>
                 <td className="num">{r.paidUsd ? `$${fmt(r.paidUsd)}` : "—"}</td>
-                {/* negColor flags NEGATIVE red — balanceCdf/balanceUsd now use the POSITIVE-means-owed
-                    convention (see foldBranchGoodsBalance in lib/metrics.ts), so the value passed
-                    here is negated to keep flagging "this branch owes money" red, not "in credit". */}
-                <td className="num" style={{ fontWeight: 700, color: negColor(-r.balanceCdf) }}>{fmt(r.balanceCdf)}</td>
-                <td className="num" style={{ fontWeight: 700, color: negColor(-r.balanceUsd) }}>{r.balanceUsd ? `$${fmt(r.balanceUsd)}` : "—"}</td>
+                <td className="num" style={{ fontWeight: 700, color: negColor(r.balanceCdf) }}>{fmt(r.balanceCdf)}</td>
+                <td className="num" style={{ fontWeight: 700, color: negColor(r.balanceUsd) }}>{r.balanceUsd ? `$${fmt(r.balanceUsd)}` : "—"}</td>
                 <td style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
                   {canEdit && <BranchGoodsOpeningBalanceForm branches={branches} existing={openingRows} editBranchId={r.id} />}
                   <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setViewing(r.id)}><Icon name="eye" size={15} /></button>

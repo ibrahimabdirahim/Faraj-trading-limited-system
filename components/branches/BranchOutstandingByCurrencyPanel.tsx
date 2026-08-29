@@ -18,9 +18,7 @@ export default function BranchOutstandingByCurrencyPanel({ cdf, usd }: { cdf: nu
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 600 }}>CDF</div>
-            {/* cdf/usd now use the POSITIVE-means-owed convention (see foldBranchGoodsBalance in
-                lib/metrics.ts) — flag positive (owed) as the noteworthy state. */}
-            <div className={`num ${cdf < 0 ? "negative" : ""}`} style={{ fontSize: 16, fontWeight: 750, color: cdf > 0 ? "var(--crit)" : "var(--text)" }}>
+            <div className={`num ${cdf < 0 ? "negative" : ""}`} style={{ fontSize: 16, fontWeight: 750, color: cdf < 0 ? "var(--crit)" : "var(--text)" }}>
               {fmt(cdf)}{cdf < 0 && <NegativeBalanceBadge />}
             </div>
           </div>

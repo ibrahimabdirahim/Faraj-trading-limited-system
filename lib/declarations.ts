@@ -40,31 +40,43 @@ export type DeclarationRow = {
   // source of truth — see StockReceipt.declarationId's own schema comment), one entry per
   // distinct product, summed across however many separate Goods Received transactions used it.
   products: { productName: string; quantity: number }[];
+  // Payment History summary — approved DeclarationPayments only, same boundary foldDeclarationBalance
+  // itself uses for `paid`/`outstanding`. Full per-payment detail (method/reference/notes/who) stays
+  // on getDeclarationDetail's own `payments` array; this is just enough for a list/report row.
+  paymentCount: number;
+  lastPaymentDate: Date | null;
 };
 
-// List with computed balances — the Declarations list page. `supplierId`, when given, narrows
-// to one supplier's declarations (e.g. the Goods Received form's own picker uses the more
-// specific getOpenDeclarationsForSupplier below instead, which also filters to status="open").
+// List with computed balances — the Declarations list page (and the Declaration Report, see
+// lib/reports.ts's declarationTable, which reuses this instead of re-deriving the same balance
+// math). `supplierId`, when given, narrows to one supplier's declarations (e.g. the Goods
+// Received form's own picker uses the more specific getOpenDeclarationsForSupplier below
+// instead, which also filters to status="open").
 export async function getDeclarationsWithBalances(supplierId?: string): Promise<DeclarationRow[]> {
   const declarations = await prisma.declaration.findMany({
     where: { deletedAt: null, ...(supplierId ? { supplierId } : {}) },
     orderBy: { date: "desc" },
     include: {
       supplier: true,
-      payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, settlementDirection: true, exchangeRate: true } },
+      payments: { select: { amountCdf: true, amountUsd: true, settlementDirection: true, exchangeRate: true, status: true, date: true } },
       goodsReceipts: { select: { id: true } },
       stockReceipts: { select: { quantity: true, product: { select: { name: true } } } },
     },
   });
   return declarations.map((d) => {
-    const { paid, outstanding } = foldDeclarationBalance(d.totalAmount, d.currency as "CDF" | "USD", d.payments);
+    const approvedPayments = d.payments.filter((p) => p.status === "approved");
+    const { paid, outstanding } = foldDeclarationBalance(d.totalAmount, d.currency as "CDF" | "USD", approvedPayments);
     const byProduct = new Map<string, number>();
     for (const sr of d.stockReceipts) byProduct.set(sr.product.name, (byProduct.get(sr.product.name) ?? 0) + sr.quantity);
+    const lastPaymentDate = approvedPayments.length
+      ? approvedPayments.reduce((latest, p) => (p.date > latest ? p.date : latest), approvedPayments[0].date)
+      : null;
     return {
       id: d.id, version: d.version, seq: d.seq, declarationNumber: d.declarationNumber, supplierId: d.supplierId, supplierName: d.supplier.name,
       date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, paid, outstanding,
       status: d.status, goodsReceiptCount: d.goodsReceipts.length, notes: d.notes,
       products: [...byProduct.entries()].map(([productName, quantity]) => ({ productName, quantity })),
+      paymentCount: approvedPayments.length, lastPaymentDate,
     };
   });
 }

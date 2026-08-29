@@ -4209,6 +4209,11 @@ export async function approveBranchPayment(id: string) {
   revalidatePath("/reports-daily");
   revalidatePath("/finance");
   revalidatePath("/monthly-branch-profit");
+  // /branches (getBranchMetrics/getBranchComparison) folds an orphaned approved Branch Payment
+  // directly into its own "Today's Collections"/comparison figures — approving one changes what
+  // that page shows just as much as approving a Daily Report does (which already revalidates
+  // this path via approveReport), so this needs the same coverage.
+  revalidatePath("/branches");
   return { ok: true };
 }
 
@@ -4231,6 +4236,7 @@ export async function unapproveBranchPayment(id: string) {
   revalidatePath("/reports-daily");
   revalidatePath("/finance");
   revalidatePath("/monthly-branch-profit");
+  revalidatePath("/branches");
   return { ok: true };
 }
 
