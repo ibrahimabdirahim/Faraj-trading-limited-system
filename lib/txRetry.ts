@@ -58,6 +58,11 @@ export const LOCK = {
   // concurrent creates for the SAME entity only (different suppliers/branches never block each
   // other), so the second request's check always runs after the first one's create has
   // committed.
+  DECLARATION_BALANCE: 7, // objId = hashtext(declarationId) — per-declaration, not global. Guards
+  // approveDeclarationPayment's read-check-write against that ONE declaration's outstanding
+  // balance, same reasoning as SUPPLIER_BALANCE/BRANCH_GOODS_BALANCE — two declarations' balances
+  // never interact, so approvals against different declarations at the same instant never block
+  // each other.
 } as const;
 
 export async function withAdvisoryLock<T>(

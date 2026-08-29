@@ -1,0 +1,132 @@
+"use client";
+import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import Icon from "@/components/shared/Icon";
+import { toast } from "@/lib/toast";
+import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
+import EmptyState from "@/components/shared/EmptyState";
+import SearchInput from "@/components/shared/SearchInput";
+import EntityFilter from "@/components/shared/EntityFilter";
+import SortableHeader from "@/components/shared/SortableHeader";
+import StatusBadge from "@/components/shared/StatusBadge";
+import ExportToolbar from "@/components/shared/ExportToolbar";
+import { useSortableRows } from "@/lib/useSortableRows";
+import { useUrlFilters } from "@/lib/useUrlFilters";
+import { deleteDeclaration } from "@/app/actions";
+import { fmtDate, money } from "@/lib/format";
+import DeclarationForm from "./DeclarationForm";
+
+export type DeclarationRow = {
+  id: string; version: number; declarationNumber: string; supplierId: string; supplierName: string;
+  date: Date; reference: string; currency: string; totalAmount: number; paid: number; outstanding: number;
+  status: string; goodsReceiptCount: number; notes: string;
+};
+
+const FILTER_DEFAULTS = { q: "", status: "all" };
+const STATUS_TONE = { open: "approved", closed: "missing" } as const;
+
+function RowActions({ row, suppliers, canEdit, canDelete }: {
+  row: DeclarationRow; suppliers: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean;
+}) {
+  const router = useRouter();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  return (
+    <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
+      <Link href={`/suppliers/declarations/${row.id}`} className="icon-btn" title="View details" aria-label="View details"><Icon name="eye" size={15} /></Link>
+      {canEdit && (
+        <DeclarationForm
+          suppliers={suppliers}
+          declaration={{ id: row.id, version: row.version, declarationNumber: row.declarationNumber, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), reference: row.reference, currency: row.currency, totalAmount: row.totalAmount, notes: row.notes, status: row.status }}
+          trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
+        />
+      )}
+      {canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
+      {confirmDelete && (
+        <ConfirmDeleteModal
+          title="Delete this declaration?"
+          description={row.goodsReceiptCount > 0 || row.paid > 0
+            ? `${row.declarationNumber} has linked goods received or payment history — it will be archived (hidden from lists) rather than erased, keeping that history intact.`
+            : `This removes ${row.declarationNumber} from ${row.supplierName}. This can't be undone.`}
+          onClose={() => setConfirmDelete(false)}
+          onConfirm={(password) => deleteDeclaration(row.id, password)}
+          onSuccess={() => { setConfirmDelete(false); toast("Declaration deleted", row.declarationNumber); router.refresh(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+const SORTERS = { date: (r: DeclarationRow) => r.date.getTime(), total: (r: DeclarationRow) => r.totalAmount, outstanding: (r: DeclarationRow) => r.outstanding };
+
+export default function DeclarationsTable({ rows, suppliers, canEdit, canDelete, canExport }: {
+  rows: DeclarationRow[]; suppliers: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+}) {
+  const [{ q, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
+
+  const filtered = useMemo(() => rows.filter((r) => {
+    if (q && !`${r.declarationNumber} ${r.supplierName} ${r.reference}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (status !== "all" && r.status !== status) return false;
+    return true;
+  }), [rows, q, status]);
+
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<DeclarationRow, "date" | "total" | "outstanding">(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const exportColumns = ["Declaration #", "Supplier", "Date", "Currency", "Total", "Paid", "Outstanding", "Status", "Goods Receipts"];
+  const exportRows = sorted.map((r) => [r.declarationNumber, r.supplierName, fmtDate(r.date), r.currency, r.totalAmount, r.paid, r.outstanding, r.status, r.goodsReceiptCount]);
+
+  if (rows.length === 0) {
+    return <EmptyState icon="file" title="No declarations yet" description="Create a Declaration to track a supplier's import/customs shipment as its own payable obligation." />;
+  }
+  const active = !!(q || status !== "all");
+  return (
+    <>
+      <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
+          <div className="fg" style={{ minWidth: 220 }}>
+            <label className="field-label">Search</label>
+            <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search declaration #, supplier, reference…" />
+          </div>
+          <div className="fg" style={{ minWidth: 140 }}>
+            <label className="field-label">Status</label>
+            <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "open", label: "Open" }, { value: "closed", label: "Closed" }]} />
+          </div>
+          {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
+          {canExport && <ExportToolbar filename="declarations" title="Declarations" columns={exportColumns} rows={exportRows} />}
+        </div>
+      </div>
+      {sorted.length === 0 ? (
+        <EmptyState icon="file" title="No declarations match these filters" action={<button className="btn" onClick={resetFilters}>Reset filters</button>} />
+      ) : (
+        <div className="card table-wrap">
+          <table>
+            <thead><tr>
+              <th>Declaration #</th><th>Supplier</th>
+              <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <SortableHeader label="Total" sortKey="total" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Paid</th>
+              <SortableHeader label="Outstanding" sortKey="outstanding" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Goods Receipts</th><th>Status</th><th></th>
+            </tr></thead>
+            <tbody>
+              {sorted.map((r) => (
+                <tr key={r.id}>
+                  <td className="t-name">{r.declarationNumber}</td>
+                  <td className="t-sub">{r.supplierName}</td>
+                  <td className="num">{fmtDate(r.date)}</td>
+                  <td className="num">{money(r.totalAmount, r.currency as "CDF" | "USD")}</td>
+                  <td className="num">{money(r.paid, r.currency as "CDF" | "USD")}</td>
+                  <td className="num" style={{ fontWeight: 700, color: r.outstanding > 0 ? "var(--crit)" : undefined }}>{money(r.outstanding, r.currency as "CDF" | "USD")}</td>
+                  <td className="num">{r.goodsReceiptCount}</td>
+                  <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={r.status === "open" ? "Open" : "Closed"} /></td>
+                  <td><RowActions row={r} suppliers={suppliers} canEdit={canEdit} canDelete={canDelete} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}

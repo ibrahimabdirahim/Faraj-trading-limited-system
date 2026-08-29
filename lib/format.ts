@@ -100,6 +100,14 @@ export function branchPaymentNumber(seq: number): string {
   return `BP-${1000 + seq}`;
 }
 
+// Human-facing Declaration Payment reference ("DECP-1004") — same convention, built from
+// DeclarationPayment.seq. The Declaration itself uses its own user-typed declarationNumber
+// (e.g. "DEC-2026-001") instead of this seq-based scheme — that field is a real business/customs
+// reference, not an internal display number.
+export function declarationPaymentNumber(seq: number): string {
+  return `DECP-${1000 + seq}`;
+}
+
 // A report's totals row label ("Total", "Total (approved)", ...) reads stronger in all-caps —
 // applied at render time only, in every one of the 4 report surfaces (in-app preview, print,
 // PDF, Excel) that draw a totals row, so they all agree; the underlying ReportTable.totals

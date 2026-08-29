@@ -549,8 +549,8 @@ export function maskRevenue<T extends { revenueCdf: number; revenueUsd: number }
 //     NEVER be subtracted from it, anywhere, under any circumstance.
 //   - Available Cash (getAvailableCash): current spendable cash. Computed FROM
 //     Overall Cash Collected, minus approved supplier payments, approved Branch
-//     Payments, and approved expenses — this is the only figure money leaving
-//     the business reduces.
+//     Payments, approved Declaration Payments, and approved expenses — this is
+//     the only figure money leaving the business reduces.
 // ============================================================================
 
 // Approved Branch Payments that have NO Daily Report link, grouped per branch (2026-08-28 fix,
@@ -1310,6 +1310,21 @@ export const getSupplierPaymentsTotal = cache(async (scope: "today" | "all"): Pr
   return sumPayments(rows);
 });
 
+// All-time Declaration Payments, approved only — deducted from Available Cash, mirroring
+// getSupplierPaymentsTotal's own role exactly (2026-08-28). Deliberately the RAW, unconverted
+// amountCdf/amountUsd sum, never foldDeclarationBalance's settlement-aware fold — a Declaration
+// Payment's settlementDirection only decides which currency's DECLARATION Outstanding it settles,
+// never which currency's cash physically left (same "real cash vs. debt settlement" separation
+// every other payment model in this app already follows — see getBranchPaymentsTotal's own
+// comment for the fullest version of this reasoning). Not branch-cash-collection-linked like
+// BranchPayment (a Declaration Payment never creates/links a Daily Report), so unlike
+// getBranchPaymentsTotal there's no "already counted elsewhere" exclusion to worry about — every
+// approved row counts directly, exactly once, same as Supplier Payments.
+export const getDeclarationPaymentsTotal = cache(async (): Promise<{ cdf: number; usd: number }> => {
+  const rows = await prisma.declarationPayment.findMany({ where: { status: "approved" }, select: { amountCdf: true, amountUsd: true } });
+  return sumPayments(rows);
+});
+
 // Total branch payments, all-time, approved only — deducted from Available Cash (getAvailableCash
 // below), mirroring getSupplierPaymentsTotal's own role exactly. Deliberately uses sumPayments
 // (the plain, unconverted amountCdf/amountUsd sum), NOT foldBranchGoodsBalance's settlement-aware
@@ -1516,10 +1531,11 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
   // payment regardless of its date, matching that unbounded sum exactly.
   const reportsNetFloor = opening && opening.effectiveDate <= new Date() ? opening.effectiveDate : null;
 
-  const [allTimeExpenses, allTimePayments, allTimeBranchPayments, conversions, otherCompanyExpenses] = await Promise.all([
+  const [allTimeExpenses, allTimePayments, allTimeBranchPayments, allTimeDeclarationPayments, conversions, otherCompanyExpenses] = await Promise.all([
     getAllTimeApprovedExpenses(),
     getSupplierPaymentsTotal("all"),
     getBranchPaymentsTotal(reportsNetFloor),
+    getDeclarationPaymentsTotal(),
     getCurrencyConversionCashImpact(),
     getApprovedCompanyExpensesTotal(),
   ]);
@@ -1550,8 +1566,8 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
     : { cdf: overallCash.cashCdf - allTimeExpenses.cdf, usd: overallCash.cashUsd - allTimeExpenses.usd };
 
   return {
-    cdf: openingCdf + reportsNet.cdf - allTimePayments.cdf - allTimeBranchPayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf,
-    usd: openingUsd + reportsNet.usd - allTimePayments.usd - allTimeBranchPayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd,
+    cdf: openingCdf + reportsNet.cdf - allTimePayments.cdf - allTimeBranchPayments.cdf - allTimeDeclarationPayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf,
+    usd: openingUsd + reportsNet.usd - allTimePayments.usd - allTimeBranchPayments.usd - allTimeDeclarationPayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd,
   };
 }
 

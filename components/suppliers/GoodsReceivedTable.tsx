@@ -28,6 +28,7 @@ export type GoodsReceiptRow = {
   id: string; date: Date; supplierId: string; supplierName: string; branchId: string; branchName: string;
   note: string; attachment: string | null; createdByName: string; status: string; locked: boolean;
   hasLinkedPurchase: boolean;
+  declarationId: string | null; declarationNumber: string | null;
   lines: { productId: string; productName: string; quantity: number }[];
 };
 
@@ -79,7 +80,7 @@ function RowActions({ row, suppliers, branches, products, canApprove, canEdit, c
       {!row.locked && canEdit && (
         <RecordGoodsReceivedForm
           suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct}
-          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date.toISOString().slice(0, 10), note: row.note, attachment: row.attachment, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity })) }}
+          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date.toISOString().slice(0, 10), note: row.note, attachment: row.attachment, declarationId: row.declarationId, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity })) }}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}
@@ -167,6 +168,7 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
                     {r.supplierName}
                     {r.attachment && <Icon name="file" size={12} style={{ marginLeft: 5, color: "var(--muted)" }} />}
                     {r.hasLinkedPurchase && <span className="status approved" style={{ marginLeft: 6 }} title="Has a linked purchase invoice"><i />Invoiced</span>}
+                    {r.declarationNumber && <span className="status pending" style={{ marginLeft: 6 }} title="Linked to a Declaration"><i />{r.declarationNumber}</span>}
                   </td>
                   <td className="t-sub">{r.branchName}</td>
                   <td className="t-sub">{r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</td>
