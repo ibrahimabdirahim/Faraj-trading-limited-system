@@ -53,12 +53,12 @@ export default function AddSupplierForm() {
 
   return (
     <>
-      <button className="btn btn-primary" onClick={() => { setF(EMPTY); setOpen(true); }}><Icon name="plus" className="ico" size={16} />Add supplier</button>
+      <button type="button" className="btn btn-primary" onClick={() => { setF(EMPTY); setOpen(true); }}><Icon name="plus" className="ico" size={16} />Add supplier</button>
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal" style={{ maxWidth: 480 }}>
             <div className="modal-head"><Icon name="truck" size={20} stroke={2} /><h3>Add Supplier</h3>
-              <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
+              <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div className="field-row">
                 <div className="fg"><label className="field-label">Supplier name</label><input className="field" value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Kamoa Trading Co." autoFocus /></div>
@@ -93,7 +93,7 @@ export default function AddSupplierForm() {
 
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || !f.name.trim()} onClick={save}>{saving ? "Adding…" : "Add supplier"}</button></div>
+            <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving || !f.name.trim()} onClick={save}>{saving ? "Adding…" : "Add supplier"}</button></div>
           </div>
         </div>
       )}

@@ -1,5 +1,5 @@
 "use client";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { fmtDate, money, negColor } from "@/lib/format";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
@@ -23,8 +23,26 @@ const SORTERS = { name: (s: SupplierBalance) => s.name, balance: (s: SupplierBal
 const PAYMENT_TONE: Record<SupplierPaymentStatus, "approved" | "pending" | "blocked"> = { paid: "approved", partial: "pending", unpaid: "blocked" };
 const PAYMENT_LABEL: Record<SupplierPaymentStatus, string> = { paid: "Paid", partial: "Partially Paid", unpaid: "Unpaid" };
 
-export default function SuppliersTable({ suppliers, canCreate, canEdit, canDelete, canExport }: { suppliers: SupplierBalance[]; canCreate: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean }) {
+export default function SuppliersTable({ suppliers: initialSuppliers, canCreate, canEdit, canDelete, canExport }: { suppliers: SupplierBalance[]; canCreate: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean }) {
   const [{ q, status, paymentStatus }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
+
+  // Own copy of the row list instead of reading `initialSuppliers` directly, so a delete can
+  // remove just that one row from THIS state — see handleDeleted below for why: calling
+  // router.refresh() after a delete re-suspends this whole page under the shared
+  // app/(app)/suppliers/loading.tsx skeleton, which is what actually produced "No suppliers
+  // match these filters" flashing up (a stale, momentarily-empty filtered view during the
+  // refetch), not a real absence of matching suppliers. Render-time resync (not an effect) if
+  // the server ever sends fresh `initialSuppliers` for an unrelated reason (e.g. this page is
+  // revisited via back/forward nav) — same pattern as lib/useLoadMore.ts.
+  const [suppliers, setSuppliers] = useState(initialSuppliers);
+  const [syncedFrom, setSyncedFrom] = useState(initialSuppliers);
+  if (syncedFrom !== initialSuppliers) {
+    setSyncedFrom(initialSuppliers);
+    setSuppliers(initialSuppliers);
+  }
+  function handleDeleted(id: string) {
+    setSuppliers((prev) => prev.filter((s) => s.id !== id));
+  }
 
   const filtered = useMemo(() => suppliers.filter((s) => {
     if (q && !`${s.name} ${s.company} ${s.contactPerson}`.toLowerCase().includes(q.toLowerCase())) return false;
@@ -90,7 +108,7 @@ export default function SuppliersTable({ suppliers, canCreate, canEdit, canDelet
                     {s.balanceUsd ? <> · <span style={{ color: negColor(s.balanceUsd) }}>{money(s.balanceUsd, "USD")}</span></> : null}
                   </td>
                   <td className="num">{s.lastPurchaseAt ? fmtDate(s.lastPurchaseAt) : "—"}</td>
-                  <td><SupplierRowActions supplier={s} canEdit={canEdit} canDelete={canDelete} /></td>
+                  <td><SupplierRowActions supplier={s} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} /></td>
                 </tr>
                 );
               })}

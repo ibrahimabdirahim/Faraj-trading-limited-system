@@ -21,7 +21,14 @@ function parseNum(s: string): number {
   return negative ? -n : n;
 }
 
-export default function SupplierRowActions({ supplier, canEdit, canDelete }: { supplier: SupplierBalance; canEdit: boolean; canDelete: boolean }) {
+export default function SupplierRowActions({ supplier, canEdit, canDelete, onDeleted }: {
+  supplier: SupplierBalance; canEdit: boolean; canDelete: boolean;
+  // Removes this one row from SuppliersTable's own client-side state directly instead of
+  // router.refresh() — see that component's own comment on why: a full route refresh re-suspends
+  // this page under the shared app/(app)/suppliers/loading.tsx skeleton, which was the actual
+  // cause of "No suppliers match these filters" flashing up on delete.
+  onDeleted: (id: string) => void;
+}) {
   const router = useRouter();
   const [view, setView] = useState(false);
   const [edit, setEdit] = useState(false);
@@ -57,9 +64,9 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete }: { s
   return (
     <>
       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-        <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setView(true)}><Icon name="eye" size={15} /></button>
-        {canEdit && <button className="icon-btn" title="Edit supplier" aria-label="Edit supplier" onClick={() => { setError(null); setEdit(true); }}><Icon name="edit" size={15} /></button>}
-        {canDelete && <button className="icon-btn" title="Delete supplier" aria-label="Delete supplier" onClick={() => { setError(null); setConfirmDelete(true); }}><Icon name="trash" size={15} /></button>}
+        <button type="button" className="icon-btn" title="View details" aria-label="View details" onClick={() => setView(true)}><Icon name="eye" size={15} /></button>
+        {canEdit && <button type="button" className="icon-btn" title="Edit supplier" aria-label="Edit supplier" onClick={() => { setError(null); setEdit(true); }}><Icon name="edit" size={15} /></button>}
+        {canDelete && <button type="button" className="icon-btn" title="Delete supplier" aria-label="Delete supplier" onClick={() => { setError(null); setConfirmDelete(true); }}><Icon name="trash" size={15} /></button>}
       </div>
 
       {view && <SupplierDetailModal supplierId={supplier.id} onClose={() => setView(false)} />}
@@ -68,7 +75,7 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete }: { s
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setEdit(false); }}>
           <div className="modal" style={{ maxWidth: 480 }}>
             <div className="modal-head"><Icon name="edit" size={20} stroke={2} /><h3>Edit Supplier</h3>
-              <button className="close" onClick={() => setEdit(false)}><Icon name="x" size={18} /></button></div>
+              <button type="button" className="close" onClick={() => setEdit(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div className="field-row">
                 <div className="fg"><label className="field-label">Supplier name</label><input className="field" value={f.name} onChange={(e) => set("name", e.target.value)} /></div>
@@ -103,7 +110,7 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete }: { s
 
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setEdit(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={busy || !f.name.trim()} onClick={save}>{busy ? "Saving…" : "Save changes"}</button></div>
+            <div className="modal-foot"><button type="button" className="btn" onClick={() => setEdit(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={busy || !f.name.trim()} onClick={save}>{busy ? "Saving…" : "Save changes"}</button></div>
           </div>
         </div>
       )}
@@ -115,7 +122,7 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete }: { s
           confirmLabel="Delete supplier"
           onClose={() => setConfirmDelete(false)}
           onConfirm={(password) => deleteSupplier(supplier.id, password)}
-          onSuccess={() => { setConfirmDelete(false); toast("Supplier deleted", supplier.name); router.refresh(); }}
+          onSuccess={() => { setConfirmDelete(false); toast("Supplier deleted", supplier.name); onDeleted(supplier.id); }}
         />
       )}
     </>
