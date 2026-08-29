@@ -1208,7 +1208,16 @@ export type BranchGoodsBalance = {
   openingCdf: number; openingUsd: number; openingEffectiveDate: Date | null; openingNote: string;
 };
 
-export async function getBranchesWithGoodsBalances(branchIds?: string[]): Promise<BranchGoodsBalance[]> {
+// `range`, when given, scopes this to a period instead of the live all-time balance — Opening
+// becomes the branch's real running balance as of just before `range.from` (same
+// foldBranchGoodsBalance fold, just restricted to dispatches/payments dated before it),
+// Dispatched/Paid become PERIOD-ONLY totals (only transactions inside [from,to)), and the
+// returned balanceCdf/Usd is the period's Closing Balance — Opening − Period Dispatched + Period
+// Paid. This is the exact same opening/period/closing derivation buildBranchStatement
+// (lib/statementReport.ts) already uses for the Branch Statement of Account, so a ranged call
+// here can never disagree with a Branch Statement for the same branch+range. Omitting `range`
+// (every caller except branchSettlementTable) keeps today's exact all-time behavior.
+export async function getBranchesWithGoodsBalances(branchIds?: string[], range?: { from: Date; to: Date }): Promise<BranchGoodsBalance[]> {
   const branches = await prisma.branch.findMany({
     where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) },
     orderBy: { sortOrder: "asc" },
@@ -1219,12 +1228,32 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[]): Promis
     },
   });
   return branches.map((b) => {
-    const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance);
+    if (!range) {
+      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance);
+      return {
+        id: b.id, name: b.name, manager: b.manager,
+        balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd,
+        openingCdf: b.goodsOpeningBalance?.amountCdf ?? 0, openingUsd: b.goodsOpeningBalance?.amountUsd ?? 0,
+        openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ?? null, openingNote: b.goodsOpeningBalance?.notes ?? "",
+      };
+    }
+    const opening = foldBranchGoodsBalance(
+      b.goodsDispatches.filter((d) => d.date < range.from),
+      b.payments.filter((p) => p.date < range.from),
+      b.goodsOpeningBalance,
+    );
+    const closing = foldBranchGoodsBalance(
+      b.goodsDispatches.filter((d) => d.date >= range.from && d.date < range.to),
+      b.payments.filter((p) => p.date >= range.from && p.date < range.to),
+      { amountCdf: opening.balanceCdf, amountUsd: opening.balanceUsd, effectiveDate: range.from },
+    );
     return {
       id: b.id, name: b.name, manager: b.manager,
-      balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd,
-      openingCdf: b.goodsOpeningBalance?.amountCdf ?? 0, openingUsd: b.goodsOpeningBalance?.amountUsd ?? 0,
-      openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ?? null, openingNote: b.goodsOpeningBalance?.notes ?? "",
+      balanceCdf: closing.balanceCdf, balanceUsd: closing.balanceUsd,
+      dispatchedCdf: closing.dispatchedCdf, dispatchedUsd: closing.dispatchedUsd,
+      paidCdf: closing.paidCdf, paidUsd: closing.paidUsd,
+      openingCdf: opening.balanceCdf, openingUsd: opening.balanceUsd,
+      openingEffectiveDate: range.from, openingNote: b.goodsOpeningBalance?.notes ?? "",
     };
   });
 }

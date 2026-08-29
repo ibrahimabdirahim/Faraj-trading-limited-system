@@ -936,17 +936,31 @@ async function declarationTable(filters: ReportFilters): Promise<ReportTableBase
 // Dispatched -> Payments -> Outstanding, CDF and USD each independently. Branch access is
 // already resolved into filters.branchIds by resolveReportBranchFilters before this runs —
 // never trusts a client-supplied branch list.
+//
+// No date filter picked: an all-time live snapshot, same convention as Suppliers'
+// outstandingBalanceTable ("As of {today}" — clearly not period-scoped, per that same
+// convention). A date filter picked: getBranchesWithGoodsBalances' ranged mode returns the exact
+// same Opening(before range)/Period Dispatched/Period Payments/Closing derivation
+// buildBranchStatement (lib/statementReport.ts) uses for the Branch Statement of Account, so this
+// report can never disagree with a Branch Statement for the same branch+range — column headers
+// and the subtitle are relabeled for that case so the UI honestly signals the different context.
 async function branchSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
-  let balances = await getBranchesWithGoodsBalances(filters.branchIds);
+  const ranged = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
+  let balances = await getBranchesWithGoodsBalances(filters.branchIds, ranged);
   if (filters.branchId) balances = balances.filter((b) => b.id === filters.branchId);
-  const columns = ["Branch", "Opening CDF", "Dispatched CDF", "Payments CDF", "Outstanding CDF", "Opening USD", "Dispatched USD", "Payments USD", "Outstanding USD"];
+  const columns = ranged
+    ? ["Branch", "Opening CDF (before range)", "Period Dispatched CDF", "Period Payments CDF", "Closing Balance CDF", "Opening USD (before range)", "Period Dispatched USD", "Period Payments USD", "Closing Balance USD"]
+    : ["Branch", "Opening CDF", "Dispatched CDF", "Payments CDF", "Outstanding CDF", "Opening USD", "Dispatched USD", "Payments USD", "Outstanding USD"];
   const rows = balances.map((b) => [b.name, b.openingCdf, b.dispatchedCdf, b.paidCdf, b.balanceCdf, b.openingUsd, b.dispatchedUsd, b.paidUsd, b.balanceUsd]);
   const totals: (string | number)[] = ["Total"];
   for (let i = 1; i <= 8; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
   return {
     slug: "branch-settlement", title: "Branch Settlement Report",
-    subtitle: `As of ${fmtDate(new Date())} — Opening + Goods Dispatched − Payments = Outstanding Balance`,
+    subtitle: ranged
+      ? `${rangeLabel(ranged.from, ranged.to)} — Opening (before range) − Period Dispatched + Period Payments = Closing Balance`
+      : `As of ${fmtDate(new Date())} — Opening − Goods Dispatched + Payments = Outstanding Balance`,
     generatedAt: new Date(), columns, rows, totals, numericCols: [1, 2, 3, 4, 5, 6, 7, 8],
+    resolvedFrom: ranged?.from, resolvedTo: ranged?.to,
   };
 }
 
