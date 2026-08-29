@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getCompanyExpenseDetail } from "@/lib/expenses";
+import { getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { companyExpenseNumber, fmtDate, fmtTime, money } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -18,6 +19,14 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
   const { id } = await params;
   const e = await getCompanyExpenseDetail(id);
   if (!e) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="This expense no longer exists." hint={false} /></div>;
+
+  // Company expenses are branch-scoped (see getCompanyExpenses' own comment: a branch-restricted
+  // caller never sees a branchId=null "company-wide" expense either, on the list OR here) —
+  // "expense-management:view" alone is a generic module check, not a per-branch one, so a direct
+  // URL visit must re-check the SAME branch access the list page already filters by.
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const canView = access.allBranches || (e.branchId ? canAccessBranch(access, e.branchId) : false);
+  if (!canView) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="You are not assigned to the branch this expense belongs to." /></div>;
 
   return (
     <>

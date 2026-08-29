@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { getCompanyExpenseDetail } from "@/lib/expenses";
 import { hasPermission } from "@/lib/permissions";
+import { getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { companyExpenseNumber, fmtDate, fmtTime, money } from "@/lib/format";
 import { DOC_THEME } from "@/lib/docTheme";
 import AutoPrint from "@/components/reports/AutoPrint";
@@ -28,6 +29,13 @@ export default async function PrintExpensePage({ params }: { params: Promise<{ i
   const { id } = await params;
   const [e, settings] = await Promise.all([getCompanyExpenseDetail(id), getSettings()]);
   if (!e) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="This expense no longer exists." hint={false} /></div>;
+
+  // Same branch-scoping the on-screen detail page enforces (getCompanyExpenses excludes a
+  // branch-restricted caller from a branchId=null "company-wide" expense too) — a direct print
+  // URL must re-check it, not just the generic expense-management:view/export permissions above.
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const canView = access.allBranches || (e.branchId ? canAccessBranch(access, e.branchId) : false);
+  if (!canView) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="You are not assigned to the branch this expense belongs to." /></div>;
 
   const now = new Date();
 

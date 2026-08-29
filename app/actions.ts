@@ -912,6 +912,12 @@ function commonDeclarationId(lines: { declarationId?: string | null }[]): string
   return ids.size === 1 ? [...ids][0] : null;
 }
 
+// Same shape used for both the incoming submission and a candidate duplicate's own lines —
+// sorted so line order (which the form/network can reorder) never causes a false mismatch.
+function lineFingerprint(lines: { productId: string; quantity: number }[]): string {
+  return lines.map((l) => `${l.productId}:${l.quantity}`).sort().join("|");
+}
+
 export async function createGoodsReceipt(input: GoodsReceiptInput) {
   const user = await requirePermission("suppliers", "create");
   const lines = input.lines.filter((l) => l.productId && l.quantity > 0);
@@ -926,14 +932,33 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
   const branchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, branch);
   if (branchError) return branchError;
 
-  const gr = await prisma.goodsReceipt.create({
-    data: {
-      supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", attachment: input.attachment || null, createdById: user.id,
-      declarationId: commonDeclarationId(lines),
-      receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date, declarationId: l.declarationId || null })) },
-    },
-    include: { receipts: true },
-  });
+  let gr;
+  try {
+    gr = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
+      // Goods Received has no single monetary total to match on (unlike Purchase/Payment/
+      // Dispatch), so the duplicate check compares the full product+quantity line set instead —
+      // same supplier+branch+date, submitted again within the recent-submit window, with an
+      // identical set of lines is a double-submission, not a second genuine delivery.
+      const candidates = await tx.goodsReceipt.findMany({
+        where: { supplierId: input.supplierId, branchId: input.branchId, date, createdAt: { gte: recentSubmitWindow() } },
+        include: { receipts: { select: { productId: true, quantity: true } } },
+      });
+      const incomingFingerprint = lineFingerprint(lines);
+      const dup = candidates.find((c) => lineFingerprint(c.receipts) === incomingFingerprint);
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      return tx.goodsReceipt.create({
+        data: {
+          supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", attachment: input.attachment || null, createdById: user.id,
+          declarationId: commonDeclarationId(lines),
+          receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date, declarationId: l.declarationId || null })) },
+        },
+        include: { receipts: true },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
 
   if (gr.receipts.length > 0) {
     await prisma.stockMovement.createMany({
