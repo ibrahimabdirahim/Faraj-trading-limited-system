@@ -151,12 +151,12 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
             <label className="field-label">End date</label>
             <input type="date" className="field" value={to} onChange={(e) => setFilter("to", e.target.value)} />
           </div>
-          {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
+          {active && <button type="button" className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
           {canExport && <ExportToolbar filename="supplier-purchases" title="Supplier Purchases" columns={exportColumns} rows={exportRows} />}
         </div>
       </div>
       {sorted.length === 0 ? (
-        <EmptyState icon="finance" title="No purchases match these filters" action={<button className="btn" onClick={resetFilters}>Reset filters</button>} />
+        <EmptyState icon="finance" title="No purchases match these filters" action={<button type="button" className="btn" onClick={resetFilters}>Reset filters</button>} />
       ) : (
         <div className="card table-wrap">
           <table>

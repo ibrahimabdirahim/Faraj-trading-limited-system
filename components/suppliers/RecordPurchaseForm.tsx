@@ -120,15 +120,15 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
   return (
     <>
       {editing ? (
-        <button className="icon-btn" title="Edit purchase" aria-label="Edit purchase" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
+        <button type="button" className="icon-btn" title="Edit purchase" aria-label="Edit purchase" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
       ) : (
-        <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Record purchase</button>
+        <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Record purchase</button>
       )}
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal" style={{ maxWidth: 560 }}>
             <div className="modal-head"><Icon name="finance" size={20} stroke={2} /><h3>{editing ? "Edit Purchase" : "Record Purchase"}</h3>
-              <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
+              <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div className="field-row">
                 <div className="fg"><label className="field-label">Supplier</label>
@@ -172,11 +172,11 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
                       />
                       <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
                       <input className="field num" placeholder="Unit cost" value={l.unitCost} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, unitCost: e.target.value } : x))} />
-                      <button className="rm-line" onClick={() => updateLines(lines.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
+                      <button type="button" className="rm-line" onClick={() => updateLines(lines.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
                     </div>
                   ))}
                 </div>
-                <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add line item</button>
+                <button type="button" className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add line item</button>
                 {lines.some((l) => l.productName.trim() && parseNum(l.quantity) > 0) && (
                   <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "6px 0 0" }}>
                     Line items total: {fmt(lines.reduce((a, l) => a + calculateLineTotal(parseNum(l.quantity), parseNum(l.unitCost)), 0))} — auto-filled into Amount below, still editable.
@@ -204,7 +204,7 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Record purchase"}</button></div>
+            <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Record purchase"}</button></div>
           </div>
         </div>
       )}

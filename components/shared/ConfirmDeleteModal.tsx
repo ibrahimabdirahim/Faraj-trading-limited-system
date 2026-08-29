@@ -42,7 +42,7 @@ export default function ConfirmDeleteModal({
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" style={{ maxWidth: 420 }}>
         <div className="modal-head"><Icon name="trash" size={20} stroke={2} /><h3>{title}</h3>
-          <button className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
+          <button type="button" className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
         <div className="modal-body">
           <p style={{ fontSize: 13 }}>{description}</p>
           <div style={{ marginTop: 12 }}>
@@ -57,9 +57,9 @@ export default function ConfirmDeleteModal({
           {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
         </div>
         <div className="modal-foot">
-          <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
           <div className="spacer" />
-          <button className="btn btn-primary" style={{ background: "var(--crit)", borderColor: "var(--crit)" }} disabled={busy || !password} onClick={confirm}>
+          <button type="button" className="btn btn-primary" style={{ background: "var(--crit)", borderColor: "var(--crit)" }} disabled={busy || !password} onClick={confirm}>
             {busy ? "Deleting…" : confirmLabel}
           </button>
         </div>
