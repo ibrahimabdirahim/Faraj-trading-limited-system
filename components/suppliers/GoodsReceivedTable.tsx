@@ -37,9 +37,14 @@ const PAGE_SIZE = 300;
 const SORTERS = { date: (r: GoodsReceiptRow) => r.date.getTime() };
 const getId = (r: GoodsReceiptRow) => r.id;
 
-function RowActions({ row, suppliers, branches, products, canApprove, canEdit, canDelete, canCreateProduct }: {
+function RowActions({ row, suppliers, branches, products, canApprove, canEdit, canDelete, canCreateProduct, onDeleted }: {
   row: GoodsReceiptRow; suppliers: Supplier[]; branches: Branch[]; products: ProductOption[];
   canApprove: boolean; canEdit: boolean; canDelete: boolean; canCreateProduct: boolean;
+  // Removes this row from GoodsReceivedTable's own client-side state directly instead of
+  // router.refresh() on delete — a full route refresh re-suspends this page under the shared
+  // app/(app)/suppliers/loading.tsx skeleton, which is what caused "No X match these filters" to
+  // flash up on both the Purchases and Supplier List pages (same root cause, fixed here too).
+  onDeleted: (id: string) => void;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -93,7 +98,7 @@ function RowActions({ row, suppliers, branches, products, canApprove, canEdit, c
           description={`This removes the record from ${row.supplierName} at ${row.branchName} on ${fmtDate(row.date)}. Stock movement history is kept.`}
           onClose={() => setConfirmDelete(false)}
           onConfirm={(password) => deleteGoodsReceipt(row.id, password)}
-          onSuccess={() => { setConfirmDelete(false); toast("Goods receipt deleted", row.supplierName); router.refresh(); }}
+          onSuccess={() => { setConfirmDelete(false); toast("Goods receipt deleted", row.supplierName); onDeleted(row.id); }}
         />
       )}
     </div>
@@ -105,10 +110,14 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
   canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean; canCreateProduct: boolean;
 }) {
   const router = useRouter();
-  const { items: rows, hasMore, loading, loadMore } = useLoadMore<GoodsReceiptRow>({
+  const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<GoodsReceiptRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getGoodsReceiptsPage,
   });
   const [q, setQ] = useState("");
+
+  function handleDeleted(id: string) {
+    setItems((prev) => prev.filter((r) => r.id !== id));
+  }
 
   const filtered = useMemo(() => rows.filter((r) => (
     !q || `${r.supplierName} ${r.branchName}`.toLowerCase().includes(q.toLowerCase())
@@ -174,7 +183,7 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
                   <td className="t-sub">{r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} suppliers={suppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateProduct={canCreateProduct} /></td>
+                  <td><RowActions row={r} suppliers={suppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
                 </tr>
               ))}
             </tbody>

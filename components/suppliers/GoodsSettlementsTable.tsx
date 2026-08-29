@@ -1,5 +1,5 @@
 "use client";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import StatusBadge from "@/components/shared/StatusBadge";
@@ -21,12 +21,28 @@ const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
 const SORTERS = { date: (r: GoodsSettlementRow) => new Date(r.date).getTime(), value: (r: GoodsSettlementRow) => r.totalValue };
 
 export default function GoodsSettlementsTable({
-  rows, suppliers, branches, branchNames, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
+  rows: initialRows, suppliers, branches, branchNames, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
 }: {
   rows: GoodsSettlementRow[]; suppliers: Supplier[]; branches: Branch[]; branchNames: Record<string, string>;
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
 }) {
+  // Own copy of the row list so a delete can remove just that one row directly instead of
+  // forcing a router.refresh() — see SuppliersTable's own comment for the full reasoning
+  // (a full route refresh re-suspends this page under the shared
+  // app/(app)/suppliers/loading.tsx skeleton, which produced "No settlements match these
+  // filters" on delete). Render-time resync (not an effect) if the server ever sends fresh
+  // `initialRows` for an unrelated reason.
+  const [rows, setRows] = useState(initialRows);
+  const [syncedFrom, setSyncedFrom] = useState(initialRows);
+  if (syncedFrom !== initialRows) {
+    setSyncedFrom(initialRows);
+    setRows(initialRows);
+  }
+  function handleDeleted(id: string) {
+    setRows((prev) => prev.filter((r) => r.id !== id));
+  }
+
   const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => rows.filter((r) => {
@@ -87,7 +103,7 @@ export default function GoodsSettlementsTable({
                   <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
                   <td className="t-sub">{r.lines.length}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                  <td><GoodsSettlementRowActions row={r} suppliers={suppliers} branches={branches} branchName={branchNames[r.branchId] ?? "—"} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
+                  <td><GoodsSettlementRowActions row={r} suppliers={suppliers} branches={branches} branchName={branchNames[r.branchId] ?? "—"} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
                 </tr>
               ))}
             </tbody>

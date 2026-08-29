@@ -1,6 +1,5 @@
 "use client";
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
@@ -26,10 +25,12 @@ export type DeclarationRow = {
 const FILTER_DEFAULTS = { q: "", status: "all" };
 const STATUS_TONE = { open: "approved", closed: "missing" } as const;
 
-function RowActions({ row, suppliers, canEdit, canDelete }: {
+function RowActions({ row, suppliers, canEdit, canDelete, onDeleted }: {
   row: DeclarationRow; suppliers: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean;
+  // Removes this row from DeclarationsTable's own client-side state directly instead of
+  // router.refresh() on delete — see SuppliersTable's own comment for why.
+  onDeleted: (id: string) => void;
 }) {
-  const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   return (
@@ -51,7 +52,7 @@ function RowActions({ row, suppliers, canEdit, canDelete }: {
             : `This removes ${row.declarationNumber} from ${row.supplierName}. This can't be undone.`}
           onClose={() => setConfirmDelete(false)}
           onConfirm={(password) => deleteDeclaration(row.id, password)}
-          onSuccess={() => { setConfirmDelete(false); toast("Declaration deleted", row.declarationNumber); router.refresh(); }}
+          onSuccess={() => { setConfirmDelete(false); toast("Declaration deleted", row.declarationNumber); onDeleted(row.id); }}
         />
       )}
     </div>
@@ -60,9 +61,21 @@ function RowActions({ row, suppliers, canEdit, canDelete }: {
 
 const SORTERS = { date: (r: DeclarationRow) => r.date.getTime(), total: (r: DeclarationRow) => r.totalAmount, outstanding: (r: DeclarationRow) => r.outstanding };
 
-export default function DeclarationsTable({ rows, suppliers, canEdit, canDelete, canExport }: {
+export default function DeclarationsTable({ rows: initialRows, suppliers, canEdit, canDelete, canExport }: {
   rows: DeclarationRow[]; suppliers: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
 }) {
+  // Own copy of the row list so a delete can remove just that one row directly instead of
+  // forcing a router.refresh() — see SuppliersTable's own comment for the full reasoning.
+  const [rows, setRows] = useState(initialRows);
+  const [syncedFrom, setSyncedFrom] = useState(initialRows);
+  if (syncedFrom !== initialRows) {
+    setSyncedFrom(initialRows);
+    setRows(initialRows);
+  }
+  function handleDeleted(id: string) {
+    setRows((prev) => prev.filter((r) => r.id !== id));
+  }
+
   const [{ q, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => rows.filter((r) => {
@@ -120,7 +133,7 @@ export default function DeclarationsTable({ rows, suppliers, canEdit, canDelete,
                   <td className="num" style={{ fontWeight: 700, color: r.outstanding > 0 ? "var(--crit)" : undefined }}>{money(r.outstanding, r.currency as "CDF" | "USD")}</td>
                   <td className="num">{r.goodsReceiptCount}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={r.status === "open" ? "Open" : "Closed"} /></td>
-                  <td><RowActions row={r} suppliers={suppliers} canEdit={canEdit} canDelete={canDelete} /></td>
+                  <td><RowActions row={r} suppliers={suppliers} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} /></td>
                 </tr>
               ))}
             </tbody>

@@ -68,11 +68,14 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function GoodsSettlementRowActions({
-  row, suppliers, branches, branchName, canEdit, canApprove, canDelete, products, canCreateProduct,
+  row, suppliers, branches, branchName, canEdit, canApprove, canDelete, products, canCreateProduct, onDeleted,
 }: {
   row: GoodsSettlementRow; suppliers: Supplier[]; branches: Branch[]; branchName: string;
   canEdit: boolean; canApprove: boolean; canDelete: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
+  // Removes this row from GoodsSettlementsTable's own client-side state directly instead of
+  // router.refresh() on delete — see SuppliersTable's own comment for why.
+  onDeleted: (id: string) => void;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -168,7 +171,7 @@ export default function GoodsSettlementRowActions({
           description={`This permanently removes ${row.supplierName}'s settlement record.`}
           onClose={() => setShowDelete(false)}
           onConfirm={(password) => deleteSupplierGoodsSettlement(row.id, password)}
-          onSuccess={() => { setShowDelete(false); toast("Settlement deleted", goodsSettlementNumber(row.seq)); router.refresh(); }}
+          onSuccess={() => { setShowDelete(false); toast("Settlement deleted", goodsSettlementNumber(row.seq)); onDeleted(row.id); }}
         />
       )}
       {showView && <GoodsSettlementDetailModal row={row} branchName={branchName} onClose={() => setShowView(false)} />}

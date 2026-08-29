@@ -32,9 +32,14 @@ export type PaymentRow = {
   branchId: string | null; branchName: string | null;
 };
 
-function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }: {
+function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete, onDeleted }: {
   row: PaymentRow; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[]; branches: { id: string; name: string }[];
   canApprove: boolean; canEdit: boolean; canDelete: boolean;
+  // Removes this row from PaymentsTable's own client-side state directly instead of
+  // router.refresh() on delete — see PurchasesTable/SuppliersTable's own comment for why: a full
+  // route refresh re-suspends this page under the shared app/(app)/suppliers/loading.tsx
+  // skeleton, which is what caused "No X match these filters" to flash up.
+  onDeleted: (id: string) => void;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -96,7 +101,7 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete }
           description={`This increases ${row.supplierName}'s outstanding balance back and restores Available Cash by the same amount. This can't be undone.`}
           onClose={() => setConfirmDelete(false)}
           onConfirm={(password) => deleteSupplierPayment(row.id, password)}
-          onSuccess={() => { setConfirmDelete(false); toast("Payment deleted", row.supplierName); router.refresh(); }}
+          onSuccess={() => { setConfirmDelete(false); toast("Payment deleted", row.supplierName); onDeleted(row.id); }}
         />
       )}
       {showView && <SupplierPaymentDetailModal row={row} onClose={() => setShowView(false)} />}
@@ -114,10 +119,14 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
   canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean;
 }) {
   const router = useRouter();
-  const { items: rows, hasMore, loading, loadMore } = useLoadMore<PaymentRow>({
+  const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<PaymentRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getSupplierPaymentsPage,
   });
   const [{ q, from, to, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
+
+  function handleDeleted(id: string) {
+    setItems((prev) => prev.filter((r) => r.id !== id));
+  }
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !`${r.supplierName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(q.toLowerCase())) return false;
@@ -230,7 +239,7 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
                   <td className="t-sub">{r.branchName || "—"}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
+                  <td><RowActions row={r} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} /></td>
                 </tr>
               ))}
             </tbody>

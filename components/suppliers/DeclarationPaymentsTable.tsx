@@ -25,9 +25,14 @@ function describeAmounts(cdf: number, usd: number): string {
   return parts.join(" + ") || "0";
 }
 
-function RowActions({ row, declaration, canApprove, canEdit, canDelete }: {
+function RowActions({ row, declaration, canApprove, canEdit, canDelete, onDeleted }: {
   row: DeclarationPaymentRow; declaration: { id: string; declarationNumber: string; currency: string; outstanding: number };
   canApprove: boolean; canEdit: boolean; canDelete: boolean;
+  // Removes this row from DeclarationPaymentsTable's own client-side state directly instead of
+  // router.refresh() on delete — see SuppliersTable's own comment for why. Approve/unapprove
+  // still refresh (the declaration's own Outstanding figure, rendered by the parent detail page,
+  // needs a real server recompute either way).
+  onDeleted: (id: string) => void;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -87,17 +92,34 @@ function RowActions({ row, declaration, canApprove, canEdit, canDelete }: {
           description={`This increases ${declaration.declarationNumber}'s outstanding balance back. This can't be undone.`}
           onClose={() => setConfirmDelete(false)}
           onConfirm={(password) => deleteDeclarationPayment(row.id, password)}
-          onSuccess={() => { setConfirmDelete(false); toast("Payment deleted", declaration.declarationNumber); router.refresh(); }}
+          onSuccess={() => { setConfirmDelete(false); toast("Payment deleted", declaration.declarationNumber); onDeleted(row.id); }}
         />
       )}
     </div>
   );
 }
 
-export default function DeclarationPaymentsTable({ rows, declaration, canApprove, canEdit, canDelete }: {
+export default function DeclarationPaymentsTable({ rows: initialRows, declaration, canApprove, canEdit, canDelete }: {
   rows: DeclarationPaymentRow[]; declaration: { id: string; declarationNumber: string; currency: string; outstanding: number };
   canApprove: boolean; canEdit: boolean; canDelete: boolean;
 }) {
+  // Own copy of the row list so a delete can remove just that one row directly instead of
+  // forcing a router.refresh() — see SuppliersTable's own comment for the full reasoning. Safe
+  // here specifically because deleteDeclarationPayment only ever applies to a still-pending
+  // payment (a locked/approved one shows Unapprove instead, never Delete — see RowActions
+  // above), and a pending payment never contributed to `declaration.outstanding` in the first
+  // place (Outstanding = Total - APPROVED payments only), so removing it locally can never
+  // leave that figure stale.
+  const [rows, setRows] = useState(initialRows);
+  const [syncedFrom, setSyncedFrom] = useState(initialRows);
+  if (syncedFrom !== initialRows) {
+    setSyncedFrom(initialRows);
+    setRows(initialRows);
+  }
+  function handleDeleted(id: string) {
+    setRows((prev) => prev.filter((r) => r.id !== id));
+  }
+
   if (rows.length === 0) {
     return <EmptyState icon="coins" title="No payments recorded" description="Add a Declaration Payment to reduce this declaration's outstanding balance." />;
   }
@@ -117,7 +139,7 @@ export default function DeclarationPaymentsTable({ rows, declaration, canApprove
               <td className="t-sub">{r.referenceNumber || "—"}</td>
               <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
               <td className="t-sub">{r.createdByName}</td>
-              <td><RowActions row={r} declaration={declaration} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
+              <td><RowActions row={r} declaration={declaration} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} /></td>
             </tr>
           ))}
         </tbody>
