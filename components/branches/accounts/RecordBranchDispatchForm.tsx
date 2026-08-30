@@ -16,7 +16,14 @@ type Branch = { id: string; name: string };
 // the source of truth, typed or picked — never required to match the Products table. productId
 // is an optional link to a registered product, set only via ProductQuickEntry (search/select/
 // quick-create); it never causes a Product/inventory record to be created beyond that link.
-type DispatchLine = { productId: string | null; productName: string; quantity: string; unitPrice: string };
+// autoFilled is purely a UI hint ("Auto-filled from product saved price") — it never changes what
+// gets saved. Set the moment a product with a saved price (Product.baseCost, in the SAME
+// currency as this dispatch — never silently converted) is selected; cleared the instant the user
+// types into the price field themselves, so overriding it is always possible and never fights the
+// hint. The saved product price itself is never written back to — this dispatch line stores its
+// own independent unitPrice/lineTotal snapshot (see branchDispatchLineData in app/actions.ts),
+// exactly like every other line-item price in this app.
+type DispatchLine = { productId: string | null; productName: string; quantity: string; unitPrice: string; autoFilled: boolean };
 type Dispatch = {
   id: string; version: number; branchId: string; date: string; currency: string; notes: string;
   lines: { productId: string | null; productName: string; quantity: number; unitPrice: number }[];
@@ -31,7 +38,7 @@ const formatTyped = (raw: string): string => {
   const digits = raw.replace(/[^0-9]/g, "");
   return digits ? Number(digits).toLocaleString("en-US") : "";
 };
-const EMPTY_LINE: DispatchLine = { productId: null, productName: "", quantity: "", unitPrice: "" };
+const EMPTY_LINE: DispatchLine = { productId: null, productName: "", quantity: "", unitPrice: "", autoFilled: false };
 
 // Goods sent from the warehouse to a branch — a financial commitment the branch now owes for.
 // Each line's value is Quantity × Unit Price, calculated live for display as the user types (pure
@@ -51,7 +58,10 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
   const [currency, setCurrency] = useState(dispatch?.currency ?? "CDF");
   const [notes, setNotes] = useState(dispatch?.notes ?? "");
   const [lines, setLines] = useState<DispatchLine[]>(
-    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitPrice: formatTyped(String(l.unitPrice)) })) : [{ ...EMPTY_LINE }]
+    // Editing an existing dispatch seeds its own already-saved historical prices — never shown
+    // as "auto-filled" (that hint only means "this session just pulled it from the product's
+    // current saved price", not "this is what the product happens to cost today").
+    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitPrice: formatTyped(String(l.unitPrice)), autoFilled: false })) : [{ ...EMPTY_LINE }]
   );
   // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
   // created in one line row is immediately selectable in every other row without a page refetch.
@@ -181,15 +191,41 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
                         <ProductQuickEntry
                           products={productList}
                           value={{ productId: l.productId, productName: l.productName }}
-                          onChange={(v) => { setLines(lines.map((x, j) => j === i ? { ...x, productId: v.productId, productName: v.productName } : x)); setError(null); }}
+                          onChange={(v) => {
+                            // Saved-price auto-fill — only when the selected product actually has
+                            // one (baseCost > 0) AND it's saved in the SAME currency this dispatch
+                            // line is in (never silently converted across currencies). No saved
+                            // price (or a currency mismatch) clears the price for manual entry —
+                            // never leaves a stale price from whatever was typed for the last
+                            // product in this row.
+                            const product = v.productId ? productList.find((p) => p.id === v.productId) : undefined;
+                            const hasSavedPrice = !!product && (product.baseCost ?? 0) > 0 && product.currency === currency;
+                            setLines(lines.map((x, j) => j === i ? {
+                              ...x, productId: v.productId, productName: v.productName,
+                              unitPrice: hasSavedPrice ? formatTyped(String(product!.baseCost)) : "",
+                              autoFilled: hasSavedPrice,
+                            } : x));
+                            setError(null);
+                          }}
                           onProductCreated={(p) => setProductList((prev) => [...prev, p])}
                           canCreateProduct={canCreateProduct}
                           placeholder="e.g. Bunga, Cement, Diesel…"
                         />
                         <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} />
-                        <div className="cur-input">
-                          <span className="pre">{currency === "USD" ? "$" : "FC"}</span>
-                          <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.unitPrice} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, unitPrice: formatTyped(e.target.value) } : x)); setError(null); }} placeholder="0" />
+                        <div>
+                          <div className="cur-input">
+                            <span className="pre">{currency === "USD" ? "$" : "FC"}</span>
+                            {/* User can always override — typing here immediately clears the
+                                "auto-filled" hint below, since the price is no longer just the
+                                product's saved one. The saved product price itself is never
+                                touched by this; only this dispatch line's own value changes. */}
+                            <input
+                              className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.unitPrice}
+                              onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, unitPrice: formatTyped(e.target.value), autoFilled: false } : x)); setError(null); }}
+                              placeholder="Enter price manually"
+                            />
+                          </div>
+                          {l.autoFilled && <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>Auto-filled from product saved price</div>}
                         </div>
                         <div className="num bd-line-total" title="Quantity × Unit Price — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
                         <button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button>

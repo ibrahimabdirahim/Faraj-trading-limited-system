@@ -6,7 +6,11 @@ import { toast } from "@/lib/toast";
 import { createProduct } from "@/app/actions";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
-export type ProductOption = { id: string; name: string; unit: string; barcode: string | null };
+// baseCost/currency are optional — only the callers that need a saved-price auto-fill (Branch
+// Goods Dispatch) select them; every other consumer of this shared type (Supplier Purchases,
+// Goods Received, Supplier Goods Settlement, Product Distribution, Stock Adjustment, Inventory)
+// omits them and simply never reads them, so this stays a pure additive change for those forms.
+export type ProductOption = { id: string; name: string; unit: string; barcode: string | null; baseCost?: number; currency?: string };
 export type ProductQuickEntryValue = { productId: string | null; productName: string };
 
 // One shared search/select/manual-entry/quick-create product field, used identically across

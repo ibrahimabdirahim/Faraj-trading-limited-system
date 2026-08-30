@@ -25,7 +25,9 @@ export default async function BranchGoodsDispatchPage() {
   const [dispatches, branches, products] = await Promise.all([
     prisma.branchGoodsDispatch.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, lines: true }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
+    // baseCost/currency feed RecordBranchDispatchForm's saved-price auto-fill (see that form's
+    // own comment) — the only one of this page's consumers that needs them.
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true, baseCost: true, currency: true } }),
   ]);
 
   const rows: BranchDispatchRow[] = dispatches.map((d) => ({
