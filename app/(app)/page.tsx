@@ -1,23 +1,21 @@
 import { Suspense } from "react";
 import {
   resolveDateRange, getRecentActivity, getOverallCashCollected, getAvailableCash,
-  getSubmittedTodayCount, getActiveBranchCount, getLowStockProducts, getBranchMonthlyPerformance,
+  getSubmittedTodayCount, getActiveBranchCount, getLowStockProducts,
   getSupplierPaymentSummary,
 } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone, formatLocalDateLabel, getGreeting } from "@/lib/timezone";
-import { checkPageAccess, hasPermission, canManageMonthlyProfit, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
+import { checkPageAccess, hasPermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { getDashboardTaskPanel } from "@/lib/tasks";
 import { getWarehouseStockTotal } from "@/lib/distribution";
 import { getDashboardFilteredData } from "@/lib/dashboardData";
-import { getMonthlyBranchProfits, getMonthlyProfitKpis, getBranchProfitTrend } from "@/lib/branchProfit";
 import { getWorkspaceData } from "@/lib/workspace";
 import DashboardHero from "@/components/dashboard/DashboardHero";
 import DashboardFilteredSection from "@/components/dashboard/DashboardFilteredSection";
 import LowStockAlerts from "@/components/dashboard/LowStockAlerts";
 import ActivityTimeline from "@/components/dashboard/ActivityTimeline";
-import MonthlyProfitSection from "@/components/dashboard/MonthlyProfitSection";
 import TasksRemindersColumn from "@/components/dashboard/TasksRemindersColumn";
 import DashboardFooter from "@/components/dashboard/DashboardFooter";
 import Workspace from "@/components/workspace/Workspace";
@@ -84,27 +82,6 @@ async function LowStockSection() {
 async function ActivitySection({ tz }: { tz: string }) {
   const activity = await getRecentActivity();
   return <ActivityTimeline activity={activity} tz={tz} />;
-}
-
-// Server-fetches the current month's data up front (same default-then-client-refetch pattern as
-// FilteredDashboardSection) plus a fixed trailing-12-month trend — the section's own month/year
-// picker refetches just the KPIs/comparison via /api/monthly-profit-data on change.
-async function MonthlyProfitDashboardSection() {
-  const now = new Date();
-  const month = now.getMonth() + 1, year = now.getFullYear();
-  const [kpis, rows, trend, performanceRows] = await Promise.all([
-    getMonthlyProfitKpis(month, year),
-    getMonthlyBranchProfits(month, year),
-    getBranchProfitTrend(12),
-    getBranchMonthlyPerformance(month, year),
-  ]);
-  return (
-    <MonthlyProfitSection
-      initialMonth={month} initialYear={year} initialData={{ kpis, rows }}
-      initialPerformanceRows={performanceRows}
-      trendPeriods={trend.periods} trendSeries={trend.series}
-    />
-  );
 }
 
 // Mirrors DashboardFilteredSection's own top-level structure (filter bar + 6 KPIs + 3 charts +
@@ -188,17 +165,6 @@ export default async function DashboardPage() {
           </Suspense>
         </aside>
       </div>
-
-      {/* Outside .dash-fit deliberately — this section has its own month/year picker, not the
-          global from/to filter above, and is allowed to add a little page scroll (see its own
-          comment in MonthlyProfitSection.tsx). Rendered only for Super Administrator/General
-          Administrator — canManageMonthlyProfit is the same hard rule the module's own
-          page/actions enforce, not a new one. */}
-      {canManageMonthlyProfit(user.roleRef?.key) && (
-        <Suspense fallback={null}>
-          <MonthlyProfitDashboardSection />
-        </Suspense>
-      )}
 
       <DashboardFooter />
     </>
