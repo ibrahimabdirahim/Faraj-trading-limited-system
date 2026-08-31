@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 export default async function ExpenseCategoriesPage() {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
-  if (!allowed) return <AccessDenied module="Expense Management" />;
+  if (!allowed) return <AccessDenied module="Expenses" />;
   const [canCreate, canEdit, canDelete] = await Promise.all([
     hasPermission(user.id, "expense-management", "create"),
     hasPermission(user.id, "expense-management", "edit"),

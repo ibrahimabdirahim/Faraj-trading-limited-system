@@ -23,7 +23,7 @@ export default async function PrintExpensePage({ params }: { params: Promise<{ i
   // lib/reports.ts's export-gate carve-out for "company-expense"), printing here checks the
   // module's own "export" permission instead of the Reports Center's admin-tier-only rule.
   if (!(await hasPermission(user.id, "expense-management", "export"))) {
-    return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="Printing requires Expense Management export permission." /></div>;
+    return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="Printing requires Expenses export permission." /></div>;
   }
 
   const { id } = await params;

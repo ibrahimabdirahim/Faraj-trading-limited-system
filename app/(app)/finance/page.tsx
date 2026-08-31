@@ -97,7 +97,7 @@ export default async function FinancePage() {
         title="Finance"
         subtitle="Cash collection · profit & loss · daily, weekly and monthly summaries"
         actions={<>
-          <Link href="/finance/expenses" className="btn"><Icon name="coins" className="ico" size={15} />Expense Management</Link>
+          <Link href="/finance/expenses" className="btn"><Icon name="coins" className="ico" size={15} />Expenses</Link>
           {canExport && <ExportToolbar filename="finance-summary" title="Finance — Weekly Profit & Loss" columns={exportColumns} rows={exportRows} />}
         </>}
       />

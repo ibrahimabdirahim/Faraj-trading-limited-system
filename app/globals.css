@@ -817,7 +817,29 @@ tbody tr:hover td{background:var(--surface-2)}
 /* Widen the dashboard to the full space next to the sidebar (every other page keeps the
    1360px reading-width cap) and pull its padding in tight, per "maximize available width /
    reduce the sidebar gap." :has() is well-supported in every evergreen browser as of 2026. */
-.content:has(.dash-fit){max-width:none; padding:12px 16px 14px}
+.content:has(.dash-fit){max-width:none; padding:10px 16px 10px}
+/* Desktop viewport fit — the SAME mechanism this file already trusts for mobile (see
+   `.content{height:calc(...); overflow-y:auto}` under the ≤768px mobile shell further down: a
+   capped box height with internal auto-scroll, never a hard clip), extended to desktop and
+   scoped to the Dashboard alone via :has(.dash-fit). .dash-fit's own min-height budget above is
+   completely untouched — still just a floor inside this box — so if it (or, for admin tiers,
+   MonthlyProfitDashboardSection) genuinely needs more room than fits, THIS box scrolls
+   internally; the page/sidebar/topbar never do. This is deliberately not the hard
+   height+overflow:hidden .dash-fit's own comment describes trying once and reverting (it
+   silently clipped the Top Branches table to zero height) — overflow-y:auto here can only ever
+   add a scrollbar, never hide content. display:flex + margin-top:auto on .dash-footer is what
+   pins the footer to the bottom of this box exactly (not just after the content) whenever the
+   content is shorter than the available height. */
+.content:has(.dash-fit){height:calc(100vh - 130px); overflow-y:auto; display:flex; flex-direction:column}
+.dash-footer{margin-top:auto; flex:none; padding:10px 0 2px; border-top:1px solid var(--border);
+  text-align:center; font-size:11px; color:var(--faint)}
+@media (max-width:1080px){
+  /* Same call as .dash-fit{min-height:0} right below — mobile/tablet already accepts natural
+     page scroll (see that rule's own comment); the ≤768px block further down replaces this
+     entirely anyway with its own fixed-topbar version, so this only matters for the 769–1080px
+     tablet band, where the viewport-fit attempt is dropped the same way .dash-fit's own is. */
+  .content:has(.dash-fit){height:auto; overflow-y:visible}
+}
 
 /* Dashboard's top-level LEFT (sidebar, unchanged) / CENTER (.dash-fit) / RIGHT (Tasks &
    Reminders) structure — .dash-2col is the CENTER+RIGHT pair, rendered by app/(app)/page.tsx as
@@ -1071,6 +1093,18 @@ tbody tr:hover td{background:var(--surface-2)}
    of a fixed pixel height, so the 3-across chart row scales with the viewport. */
 .report-chart-card.compact{padding:10px 12px 6px; height:100%; display:flex; flex-direction:column; margin-bottom:0}
 .report-chart-card.compact .report-section-title{margin:0 0 4px; font-size:11px}
+
+/* Expenses page — the Summary/Analytics row lives BELOW the full-width table, never beside it as
+   a narrow sidebar (that .dash-2col arrangement is what squeezed the table into a 320px column —
+   see ExpensesTable.tsx's own note). A plain responsive grid, page-scoped rather than a .dash-2col
+   variant, so it can't affect any other page. Explicit height on the compact chart cards mirrors
+   .dash-fit-charts' own fix below for the identical "height:100% needs a resolved row height"
+   issue — a percentage height against an otherwise auto-sized grid row can collapse to just the
+   card's title with nothing to anchor it to. */
+.expenses-summary-grid{display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin-top:24px}
+.expenses-summary-grid > .report-chart-card.compact{height:240px}
+@media (max-width:1080px){ .expenses-summary-grid{grid-template-columns:repeat(2,1fr)} }
+@media (max-width:640px){ .expenses-summary-grid{grid-template-columns:1fr} }
 
 /* ---- Branches Overview dashboard (Branches → Overview tab only) ---- */
 /* 3-panel financial/risk row: trend chart gets more room than the two compact side panels,

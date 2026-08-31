@@ -19,6 +19,7 @@ import LowStockAlerts from "@/components/dashboard/LowStockAlerts";
 import ActivityTimeline from "@/components/dashboard/ActivityTimeline";
 import MonthlyProfitSection from "@/components/dashboard/MonthlyProfitSection";
 import TasksRemindersColumn from "@/components/dashboard/TasksRemindersColumn";
+import DashboardFooter from "@/components/dashboard/DashboardFooter";
 import Workspace from "@/components/workspace/Workspace";
 import { KpiGridSkeleton, ChartSkeleton, BranchRankingSkeleton, ActivitySkeleton } from "@/components/shared/LoadingSkeletons";
 
@@ -198,6 +199,8 @@ export default async function DashboardPage() {
           <MonthlyProfitDashboardSection />
         </Suspense>
       )}
+
+      <DashboardFooter />
     </>
   );
 }

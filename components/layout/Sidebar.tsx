@@ -61,7 +61,7 @@ const NAV: { group: string; items: { href: string; label: string; icon?: LucideI
   ] },
   { group: "Finance & Insight", items: [
     { href: "/finance", label: "Finance", icon: Wallet, color: "var(--good)", module: "finance" },
-    { href: "/finance/expenses", label: "Expense Management", icon: Receipt, color: "var(--warn)", module: "expense-management" },
+    { href: "/finance/expenses", label: "Expenses", icon: Receipt, color: "var(--warn)", module: "expense-management" },
     { href: "/monthly-branch-profit", label: "Branch Performance", icon: BarChart3, color: "var(--cdf)", module: "monthly-branch-profit" },
     { href: "/reports", label: "Reports", icon: FileBarChart, color: "var(--info)", module: "reports" },
     // Tasks & Reminders deliberately has NO sidebar item — the Dashboard's own top-right panel

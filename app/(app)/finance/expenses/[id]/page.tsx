@@ -13,7 +13,7 @@ const STATUS_CLASS: Record<string, string> = { draft: "missing", submitted: "pen
 
 export default async function ExpenseDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
-  if (!allowed) return <AccessDenied module="Expense Management" />;
+  if (!allowed) return <AccessDenied module="Expenses" />;
   const canExport = await hasPermission(user.id, "expense-management", "export");
 
   const { id } = await params;

@@ -13,7 +13,7 @@ type Branch = { id: string; name: string };
 const today = () => new Date().toISOString().slice(0, 10);
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const PAYMENT_METHODS = ["Cash", "Bank", "Mobile Money"];
-const EMPTY = { date: today(), categoryId: "", description: "", vendorName: "", branchId: "", currency: "CDF", amount: "", paymentMethod: "Cash", receiptImage: "", notes: "" };
+const EMPTY = { date: today(), categoryId: "", description: "", vendorName: "", branchId: "", scope: "company", currency: "CDF", amount: "", paymentMethod: "Cash", receiptImage: "", notes: "" };
 
 export default function NewExpenseForm({
   categories, branches, expenseId, trigger,
@@ -42,7 +42,8 @@ export default function NewExpenseForm({
         if (cancelled || !d) return;
         setF({
           date: d.date.toISOString().slice(0, 10), categoryId: d.categoryId, description: d.description,
-          vendorName: d.vendorName, branchId: d.branchId ?? "", currency: d.currency, amount: String(d.amount),
+          vendorName: d.vendorName, branchId: d.branchId ?? "", scope: d.branchId ? "branch" : "company",
+          currency: d.currency, amount: String(d.amount),
           paymentMethod: d.paymentMethod, receiptImage: d.receiptImage ?? "", notes: d.notes,
         });
         setVersion(d.version);
@@ -72,6 +73,7 @@ export default function NewExpenseForm({
     setError(null);
     const amount = parseNum(f.amount);
     if (!f.categoryId || !f.description.trim() || !amount) { setError("Category, description, and a non-zero amount are required."); return; }
+    if (f.scope === "branch" && !f.branchId) { setError("Select which branch this expense belongs to, or switch to Head Office / Company Expense."); return; }
     if (editing && version === null) { setError("Still loading this expense — please wait a moment and try again."); return; }
     setSaving(true);
     try {
@@ -123,13 +125,31 @@ export default function NewExpenseForm({
                         {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                       </select>
                     </div>
-                    <div className="fg"><label className="field-label">Branch (optional)</label>
-                      <select className="field" value={f.branchId} onChange={(e) => set("branchId", e.target.value)}>
-                        <option value="">Head Office / not branch-specific</option>
-                        {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                      </select>
-                    </div>
                   </div>
+
+                  {/* Expense Scope — purely a UI grouping over the same branchId field the backend
+                      already has (CompanyExpense.branchId is nullable — Head Office is simply
+                      branchId: null, exactly as it's always been). Choosing "Branch Expense"
+                      reveals the branch picker; choosing "Head Office" clears branchId back to "". */}
+                  <label className="field-label" style={{ marginTop: 10 }}>Expense Scope</label>
+                  <div style={{ display: "flex", gap: 16, marginBottom: f.branchId || f.scope === "branch" ? 8 : 0 }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
+                      <input type="radio" name="expense-scope" checked={f.scope !== "branch"} onChange={() => { set("scope", "company"); set("branchId", ""); }} />
+                      Head Office / Company Expense
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
+                      <input type="radio" name="expense-scope" checked={f.scope === "branch"} onChange={() => set("scope", "branch")} />
+                      Branch Expense
+                    </label>
+                  </div>
+                  {f.scope === "branch" ? (
+                    <select className="field" value={f.branchId} onChange={(e) => set("branchId", e.target.value)}>
+                      <option value="">Select branch…</option>
+                      {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </select>
+                  ) : (
+                    <div className="field" style={{ color: "var(--muted)", display: "flex", alignItems: "center" }}>Head Office</div>
+                  )}
 
                   <label className="field-label">Description</label>
                   <input className="field" value={f.description} onChange={(e) => set("description", e.target.value)} placeholder="e.g. January office rent" />

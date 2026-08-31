@@ -252,16 +252,16 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
   if (can("expense-management")) {
     // Same exclusion as getCompanyExpenses(lib/expenses.ts): a branch-restricted caller never
     // sees a branchId=null "company-wide" expense either — {in:[...]} doesn't match null.
-    const companyExpenseBranchFilter = access.allBranches ? {} : { branchId: { in: access.branchIds } };
+    // branchWhere(access) — same canonical helper every other block in this file already uses.
     tasks.push(
       prisma.companyExpense.findMany({
-        where: { ...companyExpenseBranchFilter, ...keywordWhere(keywords, (k) => [
+        where: { ...branchWhere(access), ...keywordWhere(keywords, (k) => [
           { description: ci(k) }, { vendorName: ci(k) }, { category: { name: ci(k) } }, { notes: ci(k) },
         ]) },
         include: { category: true },
         take: TAKE,
       }).then((rows) => rows.map((e) => ({
-        module: "Expense Management", id: e.id,
+        module: "Expenses", id: e.id,
         title: `${companyExpenseNumber(e.seq)} — ${e.category.name}`,
         subtitle: e.description,
         createdAt: e.createdAt, status: e.status, href: `/finance/expenses/${e.id}`,

@@ -27,7 +27,7 @@ export async function getExpenseCategories(includeInactive = true): Promise<Expe
 
 export type CompanyExpenseListRow = {
   id: string; seq: number; date: Date; categoryName: string; description: string;
-  vendorName: string; branchName: string | null; currency: string; amount: number;
+  vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
   paymentMethod: string; status: string; createdByName: string;
 };
 
@@ -54,7 +54,7 @@ export async function getCompanyExpenses(filters: {
   });
   return rows.map((e) => ({
     id: e.id, seq: e.seq, date: e.date, categoryName: e.category.name, description: e.description,
-    vendorName: e.vendorName, branchName: e.branch?.name ?? null, currency: e.currency, amount: e.amount,
+    vendorName: e.vendorName, branchId: e.branchId, branchName: e.branch?.name ?? null, currency: e.currency, amount: e.amount,
     paymentMethod: e.paymentMethod, status: e.status, createdByName: e.createdBy?.name ?? "—",
   }));
 }
@@ -116,6 +116,25 @@ export async function getCompanyExpenseBreakdown(from: Date, to: Date): Promise<
   return { totalCdf, totalUsd, byCategory };
 }
 
+export type PaymentTypeBreakdownRow = { paymentMethod: string; cdf: number; usd: number };
+
+// Same shape and boundary as getCompanyExpenseBreakdown right above (approved only, [from,to)),
+// just grouped by paymentMethod instead of category — a sibling function for the Expenses page's
+// "By Payment Type" panel, not a re-derivation of the category breakdown's own math.
+export async function getCompanyExpensePaymentTypeBreakdown(from: Date, to: Date): Promise<PaymentTypeBreakdownRow[]> {
+  const rows = await prisma.companyExpense.findMany({
+    where: { status: "approved", date: { gte: from, lt: to } },
+    select: { paymentMethod: true, amount: true, currency: true },
+  });
+  const byMethod = new Map<string, PaymentTypeBreakdownRow>();
+  for (const r of rows) {
+    const existing = byMethod.get(r.paymentMethod) ?? { paymentMethod: r.paymentMethod, cdf: 0, usd: 0 };
+    if (r.currency === "USD") existing.usd += r.amount; else existing.cdf += r.amount;
+    byMethod.set(r.paymentMethod, existing);
+  }
+  return [...byMethod.values()].sort((a, b) => (b.cdf - a.cdf) || (b.usd - a.usd));
+}
+
 // 7-day trailing daily series of approved company-expense CDF totals — the Today's Expenses
 // KPI's sparkline. Mirrors getCashCollectedSeries's bucketByDay pattern in lib/metrics.ts.
 export async function getCompanyExpenseSeries(): Promise<number[]> {
@@ -130,7 +149,7 @@ export async function getCompanyExpenseSeries(): Promise<number[]> {
 export type ExpenseManagementDashboardSummary = {
   todayCdf: number; todayUsd: number;
   weekCdf: number; weekUsd: number;
-  monthCdf: number; monthUsd: number;
+  monthCdf: number; monthUsd: number; monthCount: number;
   allTimeCdf: number; allTimeUsd: number;
   largestApproved: { description: string; amount: number; currency: string } | null;
   pendingApprovalCount: number;
@@ -159,7 +178,9 @@ export const getExpenseManagementDashboardSummary = cache(async (): Promise<Expe
   return {
     todayCdf: sum(todayRows, "CDF"), todayUsd: sum(todayRows, "USD"),
     weekCdf: sum(weekRows, "CDF"), weekUsd: sum(weekRows, "USD"),
-    monthCdf: sum(monthRows, "CDF"), monthUsd: sum(monthRows, "USD"),
+    // monthCount feeds the Expenses page's "Expenses Count" and "Average Expense" KPI cards —
+    // reuses monthRows (already fetched above for monthCdf/monthUsd), never a second query.
+    monthCdf: sum(monthRows, "CDF"), monthUsd: sum(monthRows, "USD"), monthCount: monthRows.length,
     allTimeCdf: allTime.cdf, allTimeUsd: allTime.usd,
     largestApproved: largest ? { description: largest.description, amount: largest.amount, currency: largest.currency } : null,
     pendingApprovalCount,

@@ -1,5 +1,5 @@
 "use client";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
@@ -16,16 +16,17 @@ type Branch = { id: string; name: string };
 
 export type ExpenseListRow = {
   id: string; seq: number; date: Date; categoryName: string; description: string;
-  vendorName: string; branchName: string | null; currency: string; amount: number;
+  vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
   paymentMethod: string; status: string; createdByName: string;
 };
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approved", rejected: "blocked", cancelled: "blocked" } as const;
 
-const FILTER_DEFAULTS = { q: "", status: "", branch: "all", from: "", to: "" };
+const FILTER_DEFAULTS = { q: "", status: "", branch: "all", category: "all", method: "all", from: "", to: "" };
 // Module-level, not inline — useSortableRows depends on this staying stable across renders.
 const SORTERS = { date: (r: ExpenseListRow) => r.date.getTime(), amount: (r: ExpenseListRow) => r.amount };
+const PAGE_SIZE_OPTIONS = [15, 30, 50];
 
 export default function ExpensesTable({
   rows, categories, branches, canEdit, canApprove, canDelete, canExport,
@@ -33,16 +34,25 @@ export default function ExpensesTable({
   rows: ExpenseListRow[]; categories: Category[]; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
 }) {
-  const [{ q, status, branch, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
+  const [{ q, status, branch, category, method, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0]);
+
+  // Payment types offered in the filter come from what's actually been recorded, not a
+  // hand-duplicated copy of NewExpenseForm's own PAYMENT_METHODS list — stays correct on its own
+  // if a method is ever added at the data level without a matching code change here.
+  const paymentTypes = useMemo(() => [...new Set(rows.map((r) => r.paymentMethod))].sort(), [rows]);
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (status && r.status !== status) return false;
-    if (branch !== "all" && (r.branchName || "Head Office") !== branch) return false;
+    if (branch !== "all" && (r.branchId ?? "head-office") !== branch) return false;
+    if (category !== "all" && r.categoryName !== category) return false;
+    if (method !== "all" && r.paymentMethod !== method) return false;
     if (q && !`${r.description} ${r.vendorName} ${r.categoryName}`.toLowerCase().includes(q.toLowerCase())) return false;
     if (from && r.date < new Date(from + "T00:00:00")) return false;
     if (to && r.date > new Date(to + "T23:59:59")) return false;
     return true;
-  }), [rows, status, branch, q, from, to]);
+  }), [rows, status, branch, category, method, q, from, to]);
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<ExpenseListRow, "date" | "amount">(filtered, SORTERS, { key: "date", dir: "desc" });
 
@@ -50,6 +60,13 @@ export default function ExpensesTable({
   // expense is single-currency per row, so this is just a per-currency bucket sum.
   const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.amount, 0), [sorted]);
   const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.amount, 0), [sorted]);
+
+  // Clamped, not effect-reset — narrowing a filter or changing page size never strands the user
+  // on a now-empty page N; the displayed page silently steps back to the last valid one instead
+  // of needing a render-triggering effect to "fix" the stored page number after the fact.
+  const pageCount = Math.max(1, Math.ceil(sorted.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pageRows = sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   const exportColumns = ["Reference", "Date", "Category", "Description", "Vendor", "Branch", "Amount", "Currency", "Method", "Status", "Recorded By"];
   const exportRows = sorted.map((r) => [companyExpenseNumber(r.seq), fmtDate(r.date), r.categoryName, r.description, r.vendorName || "—", r.branchName || "Head Office", r.amount, r.currency, r.paymentMethod, STATUS_LABEL[r.status] ?? r.status, r.createdByName]);
@@ -59,15 +76,22 @@ export default function ExpensesTable({
   }
 
   return (
-    <>
+    // A single wrapping element, not a bare Fragment — this component's filter toolbar, table
+    // card, and pagination bar are three separate top-level pieces; without this wrapper they'd
+    // render as three separate DOM siblings wherever this component is placed, which breaks badly
+    // if a parent ever lays this out as a multi-column grid/flex row (each piece would land in
+    // its own column instead of staying together as one block).
+    <div className="expenses-table-block">
       <div style={{ display: "flex", gap: 10, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
         {["", "draft", "submitted", "approved", "rejected", "cancelled"].map((s) => (
           <button key={s || "all"} className={`btn ${status === s ? "btn-primary" : ""}`} style={{ padding: "6px 12px", fontSize: 12.5 }} onClick={() => setFilter("status", s)}>
             {s ? STATUS_LABEL[s] : "All"}
           </button>
         ))}
-        <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search description, vendor, category…" width={260} />
-        <EntityFilter value={branch} onChange={(v) => setFilter("branch", v)} allLabel="All branches" options={[{ value: "Head Office", label: "Head Office" }, ...branches.map((b) => ({ value: b.name, label: b.name }))]} />
+        <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search expenses…" width={220} />
+        <EntityFilter value={branch} onChange={(v) => setFilter("branch", v)} allLabel="All branches" options={[{ value: "head-office", label: "Head Office" }, ...branches.map((b) => ({ value: b.id, label: b.name }))]} />
+        <EntityFilter value={category} onChange={(v) => setFilter("category", v)} allLabel="All categories" options={categories.map((c) => ({ value: c.name, label: c.name }))} />
+        <EntityFilter value={method} onChange={(v) => setFilter("method", v)} allLabel="All payment types" options={paymentTypes.map((m) => ({ value: m, label: m }))} />
         <input type="date" className="field" style={{ width: "auto" }} value={from} onChange={(e) => setFilter("from", e.target.value)} aria-label="Start date" />
         <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
         <input type="date" className="field" style={{ width: "auto" }} value={to} onChange={(e) => setFilter("to", e.target.value)} aria-label="End date" />
@@ -76,40 +100,57 @@ export default function ExpensesTable({
       {sorted.length === 0 ? (
         <EmptyState icon="search" title="No expenses match these filters" />
       ) : (
-        <div className="card table-wrap">
-          <table>
-            <thead><tr>
-              <th>Reference</th>
-              <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Category</th><th>Description</th><th>Vendor</th><th>Branch</th>
-              <SortableHeader label="Amount" sortKey="amount" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Method</th><th>Status</th><th>Recorded By</th><th></th>
-            </tr></thead>
-            <tbody>
-              {sorted.map((r) => (
-                <tr key={r.id}>
-                  <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{companyExpenseNumber(r.seq)}</td>
-                  <td className="num">{fmtDate(r.date)}</td>
-                  <td><span className="prod-cat">{r.categoryName}</span></td>
-                  <td className="t-sub">{r.description}</td>
-                  <td className="t-sub">{r.vendorName || "—"}</td>
-                  <td className="t-sub">{r.branchName || "Head Office"}</td>
-                  <td className="num" style={{ fontWeight: 600 }}>{money(r.amount, r.currency as "CDF" | "USD")}</td>
-                  <td className="t-sub">{r.paymentMethod}</td>
-                  <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                  <td className="t-sub">{r.createdByName}</td>
-                  <td><ExpenseRowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} /></td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot><tr className="report-totals-row">
-              <td colSpan={6}>TOTAL EXPENSES</td>
-              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
-              <td colSpan={4}></td>
-            </tr></tfoot>
-          </table>
-        </div>
+        <>
+          <div className="card table-wrap">
+            <table>
+              <thead><tr>
+                <th>Reference</th>
+                <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+                <th>Category</th><th>Description</th><th>Vendor</th><th>Branch</th>
+                <SortableHeader label="Amount" sortKey="amount" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+                <th>Method</th><th>Status</th><th>Recorded By</th><th></th>
+              </tr></thead>
+              <tbody>
+                {pageRows.map((r) => (
+                  <tr key={r.id}>
+                    <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{companyExpenseNumber(r.seq)}</td>
+                    <td className="num">{fmtDate(r.date)}</td>
+                    <td><span className="prod-cat">{r.categoryName}</span></td>
+                    <td className="t-sub">{r.description}</td>
+                    <td className="t-sub">{r.vendorName || "—"}</td>
+                    <td className="t-sub">{r.branchName || "Head Office"}</td>
+                    <td className="num" style={{ fontWeight: 600 }}>{money(r.amount, r.currency as "CDF" | "USD")}</td>
+                    <td className="t-sub">{r.paymentMethod}</td>
+                    <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
+                    <td className="t-sub">{r.createdByName}</td>
+                    <td><ExpenseRowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} /></td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr className="report-totals-row">
+                <td colSpan={6}>TOTAL — ALL FILTERED RESULTS</td>
+                <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
+                <td colSpan={4}></td>
+              </tr></tfoot>
+            </table>
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, flexWrap: "wrap", gap: 10 }}>
+            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
+              Showing {(currentPage - 1) * pageSize + 1} to {Math.min(currentPage * pageSize, sorted.length)} of {sorted.length} expense{sorted.length === 1 ? "" : "s"}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <select className="field" style={{ width: "auto" }} value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} aria-label="Rows per page">
+                {PAGE_SIZE_OPTIONS.map((n) => <option key={n} value={n}>{n} / page</option>)}
+              </select>
+              <div style={{ display: "flex", gap: 4 }}>
+                <button className="btn" style={{ padding: "5px 10px" }} disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)} aria-label="Previous page">‹</button>
+                <span style={{ fontSize: 12.5, padding: "5px 10px", color: "var(--muted)" }}>{currentPage} / {pageCount}</span>
+                <button className="btn" style={{ padding: "5px 10px" }} disabled={currentPage >= pageCount} onClick={() => setPage(currentPage + 1)} aria-label="Next page">›</button>
+              </div>
+            </div>
+          </div>
+        </>
       )}
-    </>
+    </div>
   );
 }

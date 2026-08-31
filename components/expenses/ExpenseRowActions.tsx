@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -73,6 +73,19 @@ export default function ExpenseRowActions({
   const [showReject, setShowReject] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  // Same outside-click-to-close pattern as Topbar.tsx's notification/search menus — one
+  // established convention, not a new one invented for this table.
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onClickOutside(e: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onClickOutside);
+    return () => document.removeEventListener("mousedown", onClickOutside);
+  }, [menuOpen]);
 
   async function doSubmit() {
     setBusy(true);
@@ -119,21 +132,41 @@ export default function ExpenseRowActions({
     }
   }
 
+  // Same condition set as before, just organized into "always visible" (View) vs. "behind the
+  // More menu" — no permission or status gate changed, only where each button renders.
+  const canShowEdit = ["draft", "rejected"].includes(row.status) && canEdit;
+  const canShowSubmit = row.status === "draft" && canEdit;
+  const canShowApprove = row.status === "submitted" && canApprove;
+  const canShowReject = row.status === "submitted" && canApprove;
+  const canShowUnapprove = row.status === "approved" && canEdit;
+  const canShowCancel = ["draft", "submitted"].includes(row.status) && canEdit;
+  const canShowDelete = ["draft", "rejected", "cancelled"].includes(row.status) && canDelete;
+  const hasMoreActions = canShowEdit || canShowSubmit || canShowApprove || canShowReject || canShowUnapprove || canShowCancel || canShowDelete;
+
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       <Link href={`/finance/expenses/${row.id}`} className="icon-btn" title="View" aria-label="View"><Icon name="eye" size={15} /></Link>
-      {["draft", "rejected"].includes(row.status) && canEdit && (
-        <NewExpenseForm
-          categories={categories} branches={branches} expenseId={row.id}
-          trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
-        />
+      {hasMoreActions && (
+        <div ref={menuRef} style={{ position: "relative" }}>
+          <button className="icon-btn" title="More" aria-label="More actions" onClick={() => setMenuOpen((v) => !v)}><Icon name="more" size={15} /></button>
+          {menuOpen && (
+            <div className="search-results" style={{ top: "calc(100% + 4px)", right: 0, left: "auto", width: 190, padding: 4 }}>
+              {canShowEdit && (
+                <NewExpenseForm
+                  categories={categories} branches={branches} expenseId={row.id}
+                  trigger={<span className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }} onClick={() => setMenuOpen(false)}><Icon name="edit" size={14} />Edit</span>}
+                />
+              )}
+              {canShowSubmit && <button className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }} disabled={busy} onClick={() => { setMenuOpen(false); doSubmit(); }}><Icon name="check" size={14} />Submit for approval</button>}
+              {canShowApprove && <button className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }} disabled={busy} onClick={() => { setMenuOpen(false); doApprove(); }}><Icon name="check" size={14} />Approve</button>}
+              {canShowReject && <button className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }} onClick={() => { setMenuOpen(false); setShowReject(true); }}><Icon name="x" size={14} />Reject</button>}
+              {canShowUnapprove && <button className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }} disabled={busy} onClick={() => { setMenuOpen(false); doUnapprove(); }}><Icon name="unlock" size={14} />Unapprove</button>}
+              {canShowCancel && <button className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }} onClick={() => { setMenuOpen(false); setShowCancel(true); }}><Icon name="trash" size={14} />Cancel</button>}
+              {canShowDelete && <button className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--crit)" }} onClick={() => { setMenuOpen(false); setShowDelete(true); }}><Icon name="trash" size={14} />Delete</button>}
+            </div>
+          )}
+        </div>
       )}
-      {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}
-      {row.status === "submitted" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
-      {row.status === "submitted" && canApprove && <button className="icon-btn" title="Reject" aria-label="Reject" onClick={() => setShowReject(true)}><Icon name="x" size={15} /></button>}
-      {row.status === "approved" && canEdit && <button className="icon-btn" title="Unapprove" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>}
-      {["draft", "submitted"].includes(row.status) && canEdit && <button className="icon-btn" title="Cancel" aria-label="Cancel" onClick={() => setShowCancel(true)}><Icon name="trash" size={15} /></button>}
-      {["draft", "rejected", "cancelled"].includes(row.status) && canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setShowDelete(true)}><Icon name="trash" size={15} /></button>}
 
       {showReject && (
         <ReasonModal

@@ -33,7 +33,7 @@ export const REPORTS: ReportMeta[] = [
   { slug: "declaration", title: "Declaration report", subtitle: "Declarations, linked products & payment history", color: "var(--warn)" },
   { slug: "branch-settlement", title: "Branch Settlement Report", subtitle: "Goods dispatched, payments & outstanding balance, per branch", color: "var(--cdf)" },
   { slug: "distribution", title: "Distribution report", subtitle: "Stock sent from warehouse to branches", color: "var(--cdf)" },
-  { slug: "company-expense", title: "Expense management report", subtitle: "Head Office & company expenses", color: "var(--crit)" },
+  { slug: "company-expense", title: "Expenses report", subtitle: "Head Office & company expenses", color: "var(--crit)" },
   { slug: "profit-monthly", title: "Monthly Profit Report", subtitle: "Official month-end profit, per branch", color: "var(--good)" },
   { slug: "profit-branch", title: "Branch Profit Report", subtitle: "One branch's profit history over time", color: "var(--brand)" },
   { slug: "profit-annual", title: "Annual Profit Summary", subtitle: "Every branch, every month, one year", color: "var(--cdf)" },
@@ -815,7 +815,7 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
   const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
   const totals = ["Total (approved)", "", "", "", "", "", "", totalsLabel, "", "", ""];
   return {
-    slug: "company-expense", title: "Expense Management Report",
+    slug: "company-expense", title: "Expenses Report",
     subtitle: unboundedSubtitle("Head Office & company expenses", from, to, defaulted),
     generatedAt: new Date(), columns, rows, totals, numericCols: [7],
     resolvedFrom: from, resolvedTo: to,
