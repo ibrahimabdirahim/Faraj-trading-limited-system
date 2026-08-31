@@ -41,7 +41,16 @@ export default function TopBranchesTable({ rows, label, canViewBranchDetail }: {
 
   return (
     <>
-      <div className="card" style={{ padding: 12, height: "100%", display: "flex", flexDirection: "column" }}>
+      {/* Deliberately NOT height:"100%" on desktop — with more real branches than the old fixed
+          ~220px budget assumed, forcing this card to exactly fill that budget silently squeezed
+          it down to a couple of visible rows behind a scrollbar easy to miss (a nested scroll
+          trap). On desktop (app/globals.css's `.dash-fit-branches .dash-panel-scroll` override)
+          this card now renders at its own natural height — every row visible — and .content's
+          own single outer scroll handles the case where that makes the whole Dashboard taller
+          than the viewport. `.dash-panel-scroll` is kept in the className below (unchanged) since
+          the ≤1080px mobile/tablet layout still relies on it for its own, deliberately-preserved
+          fixed-height-with-internal-scroll behavior. */}
+      <div className="card" style={{ padding: 12, display: "flex", flexDirection: "column" }}>
         <div className="card-head" style={{ padding: 0, marginBottom: 6, flex: "none" }}>
           <div><h3 style={{ fontSize: 13 }}>Top Performing Branches</h3><div className="sub" style={{ fontSize: 10.5 }}>{label}</div></div>
         </div>

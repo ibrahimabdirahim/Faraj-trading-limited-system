@@ -44,7 +44,17 @@ export default function BranchCashChart({ rows, masked }: { rows: Row[]; masked:
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={rows} margin={{ top: 16, right: 6, left: -22, bottom: 0 }} barCategoryGap="22%">
             <CartesianGrid stroke={GRID} vertical={false} />
-            <XAxis dataKey="branchName" tickFormatter={shortName} tick={{ fontSize: 9.5, fill: AXIS }} axisLine={{ stroke: GRID }} tickLine={false} interval={0} height={16} />
+            {/* Angled, not horizontal — same technique ReportCharts.tsx already uses for the same
+                "many categories, not enough width" problem. shortName alone isn't enough once
+                branch count grows past what a compact chart's width can space horizontally
+                (labels start colliding); the angle buys real per-label width without shrinking
+                the font. Full name is still only ever in the tooltip below — this is a display
+                shortening, never a rename. height=56, not ReportCharts' 46: a steeper angle
+                needs MORE vertical room per character, not less (vertical extent scales with
+                sin(angle) — at -35° that's ~1.85x -18°'s), so copying ReportCharts' own height
+                verbatim would clip the longest real label ("TEST-DashDate", the leftover test
+                branch — see the Dashboard QA report) right at its bottom edge. */}
+            <XAxis dataKey="branchName" tickFormatter={shortName} tick={{ fontSize: 9.5, fill: AXIS }} axisLine={{ stroke: GRID }} tickLine={false} interval={0} angle={-35} textAnchor="end" height={56} />
             <YAxis tick={{ fontSize: 9.5, fill: AXIS }} axisLine={false} tickLine={false} tickFormatter={(v) => compact(v)} width={34} />
             <Tooltip content={<ChartTooltip />} cursor={{ fill: "var(--surface-2)" }} />
             {/* Every bar is the same metric (cash collected), not a distinct category, so one

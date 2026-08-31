@@ -805,9 +805,32 @@ tbody tr:hover td{background:var(--surface-2)}
 .dash-fit-charts > *{min-height:0}
 /* Top Performing Branches, full width — Tasks & Reminders used to share this row but now lives
    in its own dedicated right-side column (see .dash-2col below), not nested in the center
-   content's flow. */
-.dash-fit-branches{flex:0.85; min-height:220px; display:grid; grid-template-columns:1fr; gap:10px}
-.dash-fit-branches > *{min-height:0; height:100%}
+   content's flow. `flex:0.85 1 auto`, NOT the `flex:0.85` shorthand every sibling row uses —
+   that shorthand sets flex-basis:0%, which is exactly right for charts/bottom (their content
+   has no real intrinsic height; it just fills whatever box it's given) but wrong here: with
+   flex-basis:0, the flex algorithm never actually measures the branches table's real content
+   height, so this row's contribution to .dash-fit's total height stayed capped near its
+   min-height floor even once the table itself was allowed to render every row (see
+   align-items:start below) — the extra rows didn't get clipped, but they overflowed this row's
+   own box with nothing downstream aware of it, so they visually spilled into/behind whatever
+   comes next instead of genuinely growing .dash-fit (and .content's scrollable height) to fit
+   them. flex-basis:auto makes the flex algorithm start from the table's OWN real content size,
+   so with more real branches than the min-height floor budgets for, this row — and .dash-fit,
+   and .content's own outer scroll below — all genuinely grow to include every row, reachable by
+   scrolling instead of overlapping/spilling. align-items:start still stops the grid from
+   stretching the card to fill a row that's now correctly sized to its content in the first
+   place (a shorter table than the 220px floor centers/sits at the top rather than being
+   force-stretched taller than it needs to be). */
+.dash-fit-branches{flex:0.85 1 auto; min-height:220px; display:grid; grid-template-columns:1fr; gap:10px; align-items:start}
+.dash-fit-branches > *{min-height:0}
+/* Neutralizes .dash-panel-scroll's own flex:1/overflow-y:auto (below) specifically for the Top
+   Branches table's copy of it — that combination is what created the nested scroll trap above;
+   this table wants its full natural height instead, letting .content's own outer scroll handle
+   any overflow. Desktop/tablet only (matches the ≤1080px boundary the mobile-shell override
+   below already uses) — Low Stock Alerts/Recent Business Activity's OWN `.dash-panel-scroll`
+   usage in .dash-fit-bottom is a different ancestor, untouched by this descendant selector, and
+   ≤1080px keeps its existing fixed-height-with-internal-scroll behavior exactly as before. */
+@media (min-width:1081px){ .dash-fit-branches .dash-panel-scroll{flex:none; min-height:auto; overflow-y:visible} }
 .dash-fit-bottom{flex:0.85; min-height:220px; display:grid; grid-template-columns:1fr 1fr; gap:10px}
 .dash-fit-bottom > *{min-height:0; display:flex; flex-direction:column}
 .dash-panel-scroll{flex:1; min-height:0; overflow-y:auto}
@@ -822,9 +845,9 @@ tbody tr:hover td{background:var(--surface-2)}
    `.content{height:calc(...); overflow-y:auto}` under the ≤768px mobile shell further down: a
    capped box height with internal auto-scroll, never a hard clip), extended to desktop and
    scoped to the Dashboard alone via :has(.dash-fit). .dash-fit's own min-height budget above is
-   completely untouched — still just a floor inside this box — so if it (or, for admin tiers,
-   MonthlyProfitDashboardSection) genuinely needs more room than fits, THIS box scrolls
-   internally; the page/sidebar/topbar never do. This is deliberately not the hard
+   completely untouched — still just a floor inside this box — so if it genuinely needs more
+   room than fits (many branches, a tall chart legend, etc.), THIS box scrolls internally; the
+   page/sidebar/topbar never do. This is deliberately not the hard
    height+overflow:hidden .dash-fit's own comment describes trying once and reverting (it
    silently clipped the Top Branches table to zero height) — overflow-y:auto here can only ever
    add a scrollbar, never hide content. display:flex + margin-top:auto on .dash-footer is what
