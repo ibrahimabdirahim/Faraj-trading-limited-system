@@ -13,8 +13,8 @@ type SortKey = "cash" | "profit" | "expenses" | "score";
 
 // CDF and USD are never blended into one figure elsewhere in this app (no stored exchange
 // rate) — Monthly Profit ranks by CDF amount first, USD only as a tiebreak for branches with no
-// CDF entry, same convention as TopBranchesTable/getMonthlyProfitKpis. Branches with no entry
-// this period sink to the bottom, not to the top as "0".
+// CDF entry, same convention as TopBranchesTable. Branches with no entry this period sink to
+// the bottom, not to the top as "0".
 function profitSortValue(r: BranchMonthlyPerformanceRow): [number, number] {
   if (!r.monthlyProfit) return [-Infinity, -Infinity];
   return r.monthlyProfit.currency === "USD" ? [0, r.monthlyProfit.amount] : [r.monthlyProfit.amount, 0];
@@ -38,8 +38,8 @@ const COLUMN_HEADERS: { key: SortKey; label: string }[] = [
 // expenses, products received/distributed, official Monthly Profit, and performance score/trend
 // side by side. Deliberately its own table (not folded into the Dashboard's compact
 // TopBranchesTable, which is viewport-constrained) since this page already has room and its own
-// month/year context. Owns its own month/year picker (refetching via /api/monthly-performance-data
-// on change) — same self-contained pattern as the Dashboard's MonthlyProfitSection.
+// month/year context. Owns its own month/year picker, refetching via
+// /api/monthly-performance-data on change.
 export default function PerformanceComparisonTable({ initialMonth, initialYear, initialRows, canExport, settings }: {
   initialMonth: number; initialYear: number; initialRows: BranchMonthlyPerformanceRow[]; canExport?: boolean; settings: AppSettings;
 }) {

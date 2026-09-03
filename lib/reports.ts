@@ -616,8 +616,7 @@ async function profitBranchTable(filters: ReportFilters): Promise<ReportTableBas
 // One row per branch, one column per calendar month, for the resolved year — literally an
 // "Annual Profit Summary" grid. CDF amounts only: a 12-column grid has no honest way to show a
 // branch that reported in USD one month and CDF the next in the same cell, so USD entries are
-// omitted here (noted in the subtitle) — same reasoning as the dashboard's CDF-only bar/line
-// charts (BranchProfitChart/ProfitTrendChart).
+// omitted here (noted in the subtitle).
 async function profitAnnualTable(filters: ReportFilters): Promise<ReportTableBase> {
   const year = filters.from?.getFullYear() ?? new Date().getFullYear();
   const rows = await getMonthlyBranchProfitList({ branchId: filters.branchId, branchIds: filters.branchIds, year });

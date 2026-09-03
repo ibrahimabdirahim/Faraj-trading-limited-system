@@ -2,8 +2,8 @@
 // shown instead of <AccessDenied> when a user lacks "dashboard:view". Deliberately its own,
 // small, purpose-built queries — never imports/calls any of the real Dashboard's data
 // functions (getBranchComparison, getAvailableCash, getOverallCashCollected,
-// getWarehouseStockTotal, getSupplierPaymentSummary, getMonthlyProfitKpis,
-// getCompanyExpenseBreakdown, etc.), so there's no sensitive company-financial data on this
+// getWarehouseStockTotal, getSupplierPaymentSummary, getCompanyExpenseBreakdown, etc.), so
+// there's no sensitive company-financial data on this
 // code path to accidentally leak — it's structurally unreachable here, not just hidden in the UI.
 import { prisma } from "./db";
 import { getEffectivePermissions, type PermissionMap } from "./permissions";

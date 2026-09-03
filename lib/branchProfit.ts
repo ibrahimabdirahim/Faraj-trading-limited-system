@@ -77,45 +77,6 @@ export async function getMonthlyBranchProfitDetail(id: string): Promise<MonthlyB
   };
 }
 
-export type ProfitTrendSeries = { branchId: string; branchName: string; branchColor: string; points: { month: number; year: number; amount: number; currency: string }[] };
-export type ProfitTrendPeriod = { month: number; year: number };
-export type ProfitTrend = { periods: ProfitTrendPeriod[]; series: ProfitTrendSeries[] };
-
-// Trailing N months (inclusive of the given month/year), one series per active branch — the
-// Dashboard's Profit Trend line chart. A branch with no entry in a given month simply has no
-// point for it (recharts renders a gap, not a zero, which is the honest representation here —
-// unlike Cash Collected's trailing-week series, a missing month is "not yet reported", not "0").
-// `periods` is returned alongside so the chart's x-axis always covers every month in the
-// window, not just the ones some branch happened to report in.
-export async function getBranchProfitTrend(monthsBack = 12, branchIds?: string[]): Promise<ProfitTrend> {
-  const now = new Date();
-  const periods: ProfitTrendPeriod[] = [];
-  for (let i = monthsBack - 1; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    periods.push({ month: d.getMonth() + 1, year: d.getFullYear() });
-  }
-
-  const [branches, rows] = await Promise.all([
-    prisma.branch.findMany({ where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, color: true } }),
-    prisma.monthlyBranchProfit.findMany({
-      where: { OR: periods.map((p) => ({ month: p.month, year: p.year })), ...(branchIds ? { branchId: { in: branchIds } } : {}) },
-      select: { branchId: true, month: true, year: true, amount: true, currency: true },
-    }),
-  ]);
-
-  const byBranch = new Map<string, { month: number; year: number; amount: number; currency: string }[]>();
-  for (const r of rows) {
-    const list = byBranch.get(r.branchId) ?? [];
-    list.push({ month: r.month, year: r.year, amount: r.amount, currency: r.currency });
-    byBranch.set(r.branchId, list);
-  }
-  const series = branches.map((b) => ({
-    branchId: b.id, branchName: b.name, branchColor: b.color,
-    points: (byBranch.get(b.id) ?? []).sort((a, c) => a.year - c.year || a.month - c.month),
-  }));
-  return { periods, series };
-}
-
 export type BranchOpeningBalanceRow = {
   id: string | null; branchId: string; branchName: string; branchColor: string;
   amountCdf: number; amountUsd: number; effectiveDate: Date | null; notes: string;
@@ -148,46 +109,3 @@ export const getBranchOpeningBalances = cache(async (branchIds?: string[]): Prom
   });
 });
 
-export type MonthlyProfitKpis = {
-  totalCdf: number; totalUsd: number;
-  highestBranch: { branchName: string; amount: number; currency: string } | null;
-  lowestBranch: { branchName: string; amount: number; currency: string } | null;
-  averageCdf: number; averageUsd: number;
-  reportedCount: number; branchCount: number;
-};
-
-// The Dashboard's 4 Monthly Profit KPI cards, all derived from one query — CDF and USD are
-// never blended into one figure (no stored exchange rate, same rule as everywhere else in this
-// app). Highest/Lowest rank by CDF amount first, USD only as a tiebreak for branches with no CDF
-// entry that period — the exact convention already used by getCompanyExpenseBreakdown's
-// category ranking in lib/expenses.ts.
-export async function getMonthlyProfitKpis(month: number, year: number, branchIds?: string[]): Promise<MonthlyProfitKpis> {
-  const [branchCount, rows] = await Promise.all([
-    prisma.branch.count({ where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) } }),
-    prisma.monthlyBranchProfit.findMany({
-      where: { month, year, ...(branchIds ? { branchId: { in: branchIds } } : {}) },
-      include: { branch: true },
-    }),
-  ]);
-
-  let totalCdf = 0, totalUsd = 0, cdfCount = 0, usdCount = 0;
-  for (const r of rows) {
-    if (r.currency === "USD") { totalUsd += r.amount; usdCount++; } else { totalCdf += r.amount; cdfCount++; }
-  }
-
-  const ranked = [...rows].sort((a, b) => {
-    const aCdf = a.currency === "USD" ? 0 : a.amount, bCdf = b.currency === "USD" ? 0 : b.amount;
-    const aUsd = a.currency === "USD" ? a.amount : 0, bUsd = b.currency === "USD" ? b.amount : 0;
-    return (bCdf - aCdf) || (bUsd - aUsd);
-  });
-  const highest = ranked[0];
-  const lowest = ranked[ranked.length - 1];
-
-  return {
-    totalCdf, totalUsd,
-    highestBranch: highest ? { branchName: highest.branch.name, amount: highest.amount, currency: highest.currency } : null,
-    lowestBranch: rows.length > 1 && lowest ? { branchName: lowest.branch.name, amount: lowest.amount, currency: lowest.currency } : null,
-    averageCdf: cdfCount ? totalCdf / cdfCount : 0, averageUsd: usdCount ? totalUsd / usdCount : 0,
-    reportedCount: rows.length, branchCount,
-  };
-}
