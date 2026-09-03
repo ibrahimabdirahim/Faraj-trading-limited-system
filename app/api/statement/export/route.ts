@@ -34,7 +34,7 @@ type Body = {
   savedStatementId?: string;
 };
 
-const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Balance"];
+const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Rate", "Equivalent", "Balance"];
 
 // Real Excel number formats (not pre-formatted text) so Debit/Credit/Balance/Total/Closing/Qty
 // columns stay summable and pivot-table-friendly in the downloaded file. Line-item Debit/Credit
@@ -56,7 +56,7 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
     if (r.kind === "separator") {
       return [{
         content: `${entityLabel.toUpperCase()}: ${r.entityName.toUpperCase()}   ·   ${r.openingLabel}`,
-        colSpan: 8, styles: { fontStyle: "bold" as const, fillColor: DOC_THEME.bandFill, textColor: DOC_THEME.brandDark, halign: "left" as const },
+        colSpan: 10, styles: { fontStyle: "bold" as const, fillColor: DOC_THEME.bandFill, textColor: DOC_THEME.brandDark, halign: "left" as const },
       }];
     }
     if (r.kind === "totals") {
@@ -67,23 +67,25 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
         { content: r.totalDebit, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill } },
         { content: r.totalCredit, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill } },
         { content: "", styles: { fillColor: DOC_THEME.bandFill } },
+        { content: "", styles: { fillColor: DOC_THEME.bandFill } },
+        { content: "", styles: { fillColor: DOC_THEME.bandFill } },
       ];
     }
     if (r.kind === "closing") {
-      return [{ content: "CLOSING BALANCE", colSpan: 7, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, halign: "left" } },
+      return [{ content: "CLOSING BALANCE", colSpan: 9, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, halign: "left" } },
         { content: r.closing, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, textColor: r.closingNegative ? docColor("var(--crit)") : DOC_THEME.brandDark } }];
     }
     if (r.kind === "goodsSummaryHeader") {
-      return [{ content: "GOODS SUMMARY", colSpan: 8, styles: { fontStyle: "bold" as const, fillColor: DOC_THEME.border, halign: "left" as const, fontSize: 7 } }];
+      return [{ content: "GOODS SUMMARY", colSpan: 10, styles: { fontStyle: "bold" as const, fillColor: DOC_THEME.border, halign: "left" as const, fontSize: 7 } }];
     }
     if (r.kind === "goodsSummaryRow") {
       return [
         { content: r.productName, colSpan: 3, styles: { halign: "left" } },
         { content: r.qty, styles: {} },
-        { content: "", colSpan: 4, styles: {} },
+        { content: "", colSpan: 6, styles: {} },
       ];
     }
-    return [r.date, r.reference, r.description, r.qty, r.unitValue, r.debit, r.credit, r.balance];
+    return [r.date, r.reference, r.description, r.qty, r.unitValue, r.debit, r.credit, r.rate, r.equivalent, r.balance];
   });
 }
 
@@ -125,12 +127,12 @@ async function buildLedgerPdf(opts: {
       margin,
       styles: { fontSize: 8, cellPadding: { top: 4, right: 5, bottom: 4, left: 5 }, lineColor: DOC_THEME.border, lineWidth: 0.5, valign: "middle", font: "helvetica" },
       headStyles: { fillColor: DOC_THEME.brand, textColor: "#FFFFFF", fontSize: 7.5, fontStyle: "bold", cellPadding: { top: 5, right: 5, bottom: 5, left: 5 }, halign: "center", valign: "middle" },
-      columnStyles: { 0: { halign: "left" }, 1: { halign: "left" }, 2: { halign: "left" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" } },
+      columnStyles: { 0: { halign: "left" }, 1: { halign: "left" }, 2: { halign: "left" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" }, 8: { halign: "right" }, 9: { halign: "right" } },
       showHead: "everyPage",
       didDrawPage: () => drawHeaderOncePerPage(subtitle),
       didParseCell: (data) => {
         if (data.section !== "body") return;
-        if (data.column.index === 7 && looksNegative(String(data.cell.raw))) data.cell.styles.textColor = critColor;
+        if (data.column.index === 9 && looksNegative(String(data.cell.raw))) data.cell.styles.textColor = critColor;
       },
     });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -183,7 +185,7 @@ async function buildLedgerExcel(opts: {
   wb.created = new Date();
   const ws = wb.addWorksheet(safeSheetName(reportType), { views: [{ showGridLines: false }] });
 
-  const columns = ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Balance"];
+  const columns = ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Rate", "Equivalent", "Balance"];
   let r = 1;
   ws.getCell(r, 1).value = settings.companyName;
   ws.getCell(r, 1).font = { bold: true, size: 14, color: { argb: "FF131C1A" } };
@@ -224,7 +226,7 @@ async function buildLedgerExcel(opts: {
     const rows = buildLedgerRows(section.entries);
     for (const row of rows) {
       if (row.kind === "separator") {
-        ws.mergeCells(r, 1, r, 8);
+        ws.mergeCells(r, 1, r, 10);
         const cell = ws.getCell(r, 1);
         cell.value = `${entityLabel.toUpperCase()}: ${row.entityName.toUpperCase()}   ·   ${row.openingLabel}`;
         cell.font = { bold: true, color: { argb: "FF0A5D50" } };
@@ -243,7 +245,7 @@ async function buildLedgerExcel(opts: {
           const cell = ws.getCell(r, 6 + i);
           cell.value = v; cell.numFmt = XL_NUM_FMT; cell.font = { bold: true }; cell.alignment = { horizontal: "right" };
         });
-        [1, 2, 3, 4, 5, 6, 7, 8].forEach((ci) => {
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].forEach((ci) => {
           const cell = ws.getCell(r, ci);
           cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F8F6" } };
           cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
@@ -252,14 +254,14 @@ async function buildLedgerExcel(opts: {
         continue;
       }
       if (row.kind === "closing") {
-        ws.mergeCells(r, 1, r, 7);
+        ws.mergeCells(r, 1, r, 9);
         const labelCell = ws.getCell(r, 1);
         labelCell.value = "CLOSING BALANCE"; labelCell.font = { bold: true, color: { argb: "FF0A5D50" } };
-        const valueCell = ws.getCell(r, 8);
+        const valueCell = ws.getCell(r, 10);
         valueCell.value = row.closingValue; valueCell.numFmt = XL_NUM_FMT;
         valueCell.font = { bold: true, color: { argb: row.closingNegative ? "FFDC2626" : "FF0A5D50" } };
         valueCell.alignment = { horizontal: "right" };
-        [1, 2, 3, 4, 5, 6, 7, 8].forEach((ci) => {
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].forEach((ci) => {
           const cell = ws.getCell(r, ci);
           cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F8F6" } };
           cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
@@ -268,7 +270,7 @@ async function buildLedgerExcel(opts: {
         continue;
       }
       if (row.kind === "goodsSummaryHeader") {
-        ws.mergeCells(r, 1, r, 8);
+        ws.mergeCells(r, 1, r, 10);
         const cell = ws.getCell(r, 1);
         cell.value = "GOODS SUMMARY";
         cell.font = { bold: true, size: 9, color: { argb: "FF69766F" } };
@@ -284,22 +286,27 @@ async function buildLedgerExcel(opts: {
         nameCell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
         const qtyCell = ws.getCell(r, 4);
         qtyCell.value = row.qtyValue; qtyCell.numFmt = XL_QTY_FMT; qtyCell.alignment = { horizontal: "right" };
-        [4, 5, 6, 7, 8].forEach((ci) => {
+        [4, 5, 6, 7, 8, 9, 10].forEach((ci) => {
           ws.getCell(r, ci).border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
         });
         r++;
         continue;
       }
-      const values: (string | number)[] = [row.date, row.reference, row.description, row.qtyValue ?? 0, row.unitValueValue ?? 0, row.debitValue, row.creditValue, row.balanceValue];
+      const values: (string | number)[] = [
+        row.date, row.reference, row.description, row.qtyValue ?? 0, row.unitValueValue ?? 0, row.debitValue, row.creditValue,
+        row.rateValue ?? 0, row.equivalentValue ?? 0, row.balanceValue,
+      ];
       values.forEach((v, ci) => {
         const cell = ws.getCell(r, ci + 1);
         cell.value = v;
         cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
         if (ci === 3) cell.numFmt = XL_QTY_FMT;
-        if (ci === 4 || ci === 5 || ci === 6) cell.numFmt = XL_LINE_NUM_FMT;
-        if (ci === 7) cell.numFmt = XL_NUM_FMT;
+        // Rate/Equivalent (ci 7,8) reuse the same "—" for zero/missing formatting as Unit
+        // Value/Debit/Credit — a row with no exchangeRate recorded shows "—", never a misleading 0.
+        if (ci === 4 || ci === 5 || ci === 6 || ci === 7 || ci === 8) cell.numFmt = XL_LINE_NUM_FMT;
+        if (ci === 9) cell.numFmt = XL_NUM_FMT;
         if (ci >= 3) cell.alignment = { horizontal: "right" };
-        if (ci === 7 && row.balanceNegative) cell.font = { color: { argb: "FFDC2626" } };
+        if (ci === 9 && row.balanceNegative) cell.font = { color: { argb: "FFDC2626" } };
       });
       r++;
     }
@@ -335,12 +342,12 @@ async function buildLedgerExcel(opts: {
   }
 
   // Column widths sized to content, capped.
-  const widths = [12, 12, 30, 10, 14, 14, 14, 16];
+  const widths = [12, 12, 30, 10, 14, 14, 14, 12, 16, 16];
   widths.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
 
   if (headerRowIndex) {
     ws.views = [{ state: "frozen", ySplit: headerRowIndex, showGridLines: false }];
-    ws.autoFilter = { from: { row: headerRowIndex, column: 1 }, to: { row: headerRowIndex, column: 8 } };
+    ws.autoFilter = { from: { row: headerRowIndex, column: 1 }, to: { row: headerRowIndex, column: 10 } };
   }
 
   return wb.xlsx.writeBuffer() as Promise<ArrayBuffer>;

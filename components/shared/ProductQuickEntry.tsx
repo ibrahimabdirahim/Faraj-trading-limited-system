@@ -29,6 +29,7 @@ export type ProductQuickEntryValue = { productId: string | null; productName: st
 export default function ProductQuickEntry({
   products, value, onChange, onProductCreated, canCreateProduct, requireSelection = false,
   placeholder = requireSelection ? "Search product…" : "Search product or type product name…",
+  onDeclarationPurchase,
 }: {
   products: ProductOption[];
   value: ProductQuickEntryValue;
@@ -37,6 +38,12 @@ export default function ProductQuickEntry({
   canCreateProduct: boolean;
   requireSelection?: boolean;
   placeholder?: string;
+  // Opt-in only (Record Purchase) — renders a "+ Declaration Purchase" row at the bottom of the
+  // results dropdown, visually separated from real products, that calls this instead of
+  // selecting a product. Omitted everywhere else, so every other caller (Goods Received, Branch
+  // Goods Dispatch, Supplier Goods Settlement, Daily Reports, Stock Adjustment, Inventory) is
+  // byte-identical to before this prop existed.
+  onDeclarationPurchase?: () => void;
 }) {
   const [query, setQuery] = useState(value.productName);
   const [open, setOpen] = useState(false);
@@ -102,7 +109,8 @@ export default function ProductQuickEntry({
   const matches = q ? products.filter((p) => `${p.name} ${p.barcode ?? ""}`.toLowerCase().includes(q)) : products;
   const exactMatch = q.length > 0 && products.some((p) => p.name.toLowerCase() === q);
   const showAddRow = canCreateProduct && q.length > 0 && !exactMatch;
-  const rowCount = matches.length + (showAddRow ? 1 : 0);
+  const declarationRowIndex = matches.length + (showAddRow ? 1 : 0);
+  const rowCount = declarationRowIndex + (onDeclarationPurchase ? 1 : 0);
 
   function selectProduct(p: ProductOption) {
     setQuery(p.name);
@@ -158,7 +166,8 @@ export default function ProductQuickEntry({
     if (e.key === "Enter" && activeIndex >= 0) {
       e.preventDefault();
       if (activeIndex < matches.length) selectProduct(matches[activeIndex]);
-      else if (showAddRow) openAdd();
+      else if (showAddRow && activeIndex === matches.length) openAdd();
+      else if (onDeclarationPurchase && activeIndex === declarationRowIndex) { setOpen(false); onDeclarationPurchase(); }
     }
   }
 
@@ -218,6 +227,17 @@ export default function ProductQuickEntry({
               onClick={openAdd}
             >
               <Icon name="plus" size={13} stroke={2.2} /> Add &quot;{query.trim()}&quot; as new product
+            </button>
+          )}
+          {onDeclarationPurchase && (
+            <button
+              type="button"
+              className={`pqe-item pqe-declaration-row${declarationRowIndex === activeIndex ? " active" : ""}`}
+              onMouseEnter={() => setActiveIndex(declarationRowIndex)}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { setOpen(false); onDeclarationPurchase(); }}
+            >
+              <Icon name="file" size={13} stroke={2.2} /> + Declaration Purchase
             </button>
           )}
         </div>,

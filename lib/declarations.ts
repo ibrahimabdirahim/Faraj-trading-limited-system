@@ -34,7 +34,7 @@ export function foldDeclarationBalance(
 
 export type DeclarationRow = {
   id: string; version: number; seq: number; declarationNumber: string; supplierId: string; supplierName: string;
-  date: Date; reference: string; currency: string; totalAmount: number; paid: number; outstanding: number;
+  date: Date; reference: string; currency: string; totalAmount: number; exchangeRate: number | null; paid: number; outstanding: number;
   status: string; goodsReceiptCount: number; notes: string;
   // Aggregated across every StockReceipt line actually linked to this declaration (the per-line
   // source of truth — see StockReceipt.declarationId's own schema comment), one entry per
@@ -73,7 +73,7 @@ export async function getDeclarationsWithBalances(supplierId?: string): Promise<
       : null;
     return {
       id: d.id, version: d.version, seq: d.seq, declarationNumber: d.declarationNumber, supplierId: d.supplierId, supplierName: d.supplier.name,
-      date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, paid, outstanding,
+      date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, exchangeRate: d.exchangeRate, paid, outstanding,
       status: d.status, goodsReceiptCount: d.goodsReceipts.length, notes: d.notes,
       products: [...byProduct.entries()].map(([productName, quantity]) => ({ productName, quantity })),
       paymentCount: approvedPayments.length, lastPaymentDate,
@@ -96,7 +96,7 @@ export async function getDeclarationBalanceOnly(declarationId: string, client: P
 
 export type DeclarationDetail = {
   id: string; version: number; seq: number; declarationNumber: string; supplierId: string; supplierName: string;
-  date: Date; reference: string; currency: string; totalAmount: number; paid: number; outstanding: number;
+  date: Date; reference: string; currency: string; totalAmount: number; exchangeRate: number | null; paid: number; outstanding: number;
   status: string; notes: string; createdByName: string;
   // One row per distinct product, summed across every Goods Received line linked to this
   // declaration — Part 2's "one Declaration, multiple products" view.
@@ -153,7 +153,7 @@ export async function getDeclarationDetail(id: string): Promise<DeclarationDetai
 
   return {
     id: d.id, version: d.version, seq: d.seq, declarationNumber: d.declarationNumber, supplierId: d.supplierId, supplierName: d.supplier.name,
-    date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, paid, outstanding,
+    date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, exchangeRate: d.exchangeRate, paid, outstanding,
     status: d.status, notes: d.notes, createdByName: d.createdBy?.name ?? "—",
     products: [...byProduct.entries()].map(([productName, quantity]) => ({ productName, quantity })),
     goodsReceipts: [...byReceipt.values()].sort((a, b) => b.date.getTime() - a.date.getTime()),

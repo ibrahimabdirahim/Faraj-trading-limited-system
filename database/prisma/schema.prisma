@@ -425,6 +425,18 @@ model StockMovement {
   goodsReceiptId String?
   goodsReceipt   GoodsReceipt? @relation(fields: [goodsReceiptId], references: [id], onDelete: SetNull)
 
+  // Purely informational valuation for a manual Stock Adjustment (2026-09-03) — StockMovement
+  // itself has no monetary concept otherwise; `quantity`/the stock-on-hand math above is entirely
+  // unaffected by these three fields. Null on every row before this migration and on every
+  // non-adjustment movement type going forward (a receipt/transfer/sale's value lives on its own
+  // linked record — GoodsReceipt/SupplierPurchase/etc. — never duplicated here). `exchangeRate` is
+  // snapshotted at entry time, same convention as BranchPayment.exchangeRate — never recomputed
+  // from a later current rate; the converted-currency figure is always derived live from
+  // value/currency/exchangeRate (see convertOneWay in lib/currencySettlementMath.ts), never stored.
+  value        Float?
+  currency     String?
+  exchangeRate Float?
+
   @@index([branchId])
   @@index([productId])
   @@index([date])
@@ -629,6 +641,12 @@ model Declaration {
   currency          String // CDF | USD — the ONE currency this Declaration's total/outstanding is denominated in
   totalAmount       Float    @default(0)
   notes             String   @default("")
+  // Purely informational (2026-09-03) — never blended into totalAmount, never touches
+  // foldDeclarationBalance or Supplier Outstanding, which stay derived from totalAmount/currency
+  // exactly as before. Snapshotted at entry time (same convention as BranchPayment.exchangeRate)
+  // so it's never silently recomputed from a later current rate; the equivalent-currency figure
+  // is always derived live via convertOneWay (lib/currencySettlementMath.ts), never stored.
+  exchangeRate      Float?
 
   // Purely descriptive/tracking — never a financial gate (Outstanding is always live, per
   // foldDeclarationBalance in lib/declarations.ts, regardless of this field). The user toggles
@@ -997,6 +1015,12 @@ model BranchGoodsDispatch {
   currency   String   @default("CDF") // CDF | USD
   totalValue Float
   notes      String   @default("")
+  // Purely informational (2026-09-03) — never blended into totalValue, never touches
+  // foldBranchGoodsBalance/Branch Goods Outstanding, which stay derived from totalValue/currency
+  // exactly as before. Snapshotted at entry time (same convention as BranchPayment.exchangeRate);
+  // the equivalent-currency figure is always derived live via convertOneWay
+  // (lib/currencySettlementMath.ts), never stored.
+  exchangeRate Float?
 
   status             String    @default("draft") // draft | submitted | approved | rejected | cancelled
   createdById        String?
@@ -1131,6 +1155,11 @@ model SupplierPurchase {
   totalAmount    Float
   currency       String        @default("CDF")
   notes          String        @default("")
+  // Purely informational (2026-09-03) — never blended into totalAmount, never touches Supplier
+  // Outstanding, which stays derived from totalAmount/currency exactly as before. Snapshotted at
+  // entry time (same convention as BranchPayment.exchangeRate); the equivalent-currency figure is
+  // always derived live via convertOneWay (lib/currencySettlementMath.ts), never stored.
+  exchangeRate   Float?
   // Payments are never allocated to a specific invoice (outstanding balance stays one running
   // total per supplier — see lib/metrics.ts) — so "overdue" can only ever mean "this due date has
   // passed and the supplier still carries any balance," not "this exact invoice is unpaid". That

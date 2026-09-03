@@ -476,6 +476,7 @@ tbody tr:hover td{background:var(--surface-2)}
 .pqe-item-name{font-weight:600}
 .pqe-item-sub{margin-left:auto;font-size:11px;color:var(--faint)}
 .pqe-add-row{color:var(--brand-2);font-weight:600;border-top:1px solid var(--border);margin-top:2px;padding-top:9px}
+.pqe-declaration-row{color:var(--info);font-weight:600;border-top:1px solid var(--border);margin-top:2px;padding-top:9px}
 .pqe-add{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .pqe-add-actions{grid-column:1/-1;display:flex;gap:6px}
 @media (max-width:640px){

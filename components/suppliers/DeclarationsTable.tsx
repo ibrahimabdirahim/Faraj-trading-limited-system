@@ -13,12 +13,13 @@ import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteDeclaration } from "@/app/actions";
-import { fmtDate, money } from "@/lib/format";
+import { fmtDate, money, fmt } from "@/lib/format";
+import { convertOneWay } from "@/lib/currencySettlementMath";
 import DeclarationForm from "./DeclarationForm";
 
 export type DeclarationRow = {
   id: string; version: number; declarationNumber: string; supplierId: string; supplierName: string;
-  date: Date; reference: string; currency: string; totalAmount: number; paid: number; outstanding: number;
+  date: Date; reference: string; currency: string; totalAmount: number; exchangeRate: number | null; paid: number; outstanding: number;
   status: string; goodsReceiptCount: number; notes: string;
   products: { productName: string; quantity: number }[];
 };
@@ -40,7 +41,7 @@ function RowActions({ row, suppliers, canEdit, canDelete, onDeleted }: {
       {canEdit && (
         <DeclarationForm
           suppliers={suppliers}
-          declaration={{ id: row.id, version: row.version, declarationNumber: row.declarationNumber, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), reference: row.reference, currency: row.currency, totalAmount: row.totalAmount, notes: row.notes, status: row.status }}
+          declaration={{ id: row.id, version: row.version, declarationNumber: row.declarationNumber, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), reference: row.reference, currency: row.currency, totalAmount: row.totalAmount, exchangeRate: row.exchangeRate, notes: row.notes, status: row.status }}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}
@@ -87,8 +88,17 @@ export default function DeclarationsTable({ rows: initialRows, suppliers, canEdi
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<DeclarationRow, "date" | "total" | "outstanding">(filtered, SORTERS, { key: "date", dir: "desc" });
 
-  const exportColumns = ["Declaration #", "Supplier", "Date", "Products", "Currency", "Total", "Paid", "Outstanding", "Status"];
-  const exportRows = sorted.map((r) => [r.declarationNumber, r.supplierName, fmtDate(r.date), r.products.map((p) => `${p.productName} ×${p.quantity}`).join("; ") || "—", r.currency, r.totalAmount, r.paid, r.outstanding, r.status]);
+  // Exchange Rate/Equivalent are purely informational — the transaction's own snapshotted rate
+  // (never today's current rate), "—" when none was recorded.
+  const exportColumns = ["Declaration #", "Supplier", "Date", "Products", "Currency", "Total", "Exchange Rate", "Equivalent", "Paid", "Outstanding", "Status"];
+  const exportRows = sorted.map((r) => {
+    const equivalent = r.exchangeRate ? convertOneWay(r.totalAmount, r.currency as "CDF" | "USD", r.exchangeRate) : null;
+    const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
+    return [
+      r.declarationNumber, r.supplierName, fmtDate(r.date), r.products.map((p) => `${p.productName} ×${p.quantity}`).join("; ") || "—", r.currency, r.totalAmount,
+      r.exchangeRate ?? "—", equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—", r.paid, r.outstanding, r.status,
+    ];
+  });
 
   if (rows.length === 0) {
     return <EmptyState icon="file" title="No declarations yet" description="Create a Declaration to track a supplier's import/customs shipment as its own payable obligation." />;
@@ -119,24 +129,33 @@ export default function DeclarationsTable({ rows: initialRows, suppliers, canEdi
               <th>Declaration #</th><th>Supplier</th>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="Total" sortKey="total" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Rate</th><th>Equivalent</th>
               <th>Paid</th>
               <SortableHeader label="Outstanding" sortKey="outstanding" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Products</th><th>Status</th><th></th>
             </tr></thead>
             <tbody>
-              {sorted.map((r) => (
-                <tr key={r.id}>
-                  <td className="t-name">{r.declarationNumber}</td>
-                  <td className="t-sub">{r.supplierName}</td>
-                  <td className="num">{fmtDate(r.date)}</td>
-                  <td className="num">{money(r.totalAmount, r.currency as "CDF" | "USD")}</td>
-                  <td className="num">{money(r.paid, r.currency as "CDF" | "USD")}</td>
-                  <td className="num" style={{ fontWeight: 700, color: r.outstanding > 0 ? "var(--crit)" : undefined }}>{money(r.outstanding, r.currency as "CDF" | "USD")}</td>
-                  <td className="t-sub">{r.products.length === 0 ? "—" : r.products.map((p) => `${p.productName} ×${p.quantity}`).join(", ")}</td>
-                  <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={r.status === "open" ? "Open" : "Closed"} /></td>
-                  <td><RowActions row={r} suppliers={suppliers} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} /></td>
-                </tr>
-              ))}
+              {sorted.map((r) => {
+                // Purely informational — the transaction's own snapshotted rate (never today's
+                // current rate), "—" when none was recorded.
+                const equivalent = r.exchangeRate ? convertOneWay(r.totalAmount, r.currency as "CDF" | "USD", r.exchangeRate) : null;
+                const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
+                return (
+                  <tr key={r.id}>
+                    <td className="t-name">{r.declarationNumber}</td>
+                    <td className="t-sub">{r.supplierName}</td>
+                    <td className="num">{fmtDate(r.date)}</td>
+                    <td className="num">{money(r.totalAmount, r.currency as "CDF" | "USD")}</td>
+                    <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
+                    <td className="num">{equivalent !== null ? `${otherCurrency} ${fmt(equivalent)}` : "—"}</td>
+                    <td className="num">{money(r.paid, r.currency as "CDF" | "USD")}</td>
+                    <td className="num" style={{ fontWeight: 700, color: r.outstanding > 0 ? "var(--crit)" : undefined }}>{money(r.outstanding, r.currency as "CDF" | "USD")}</td>
+                    <td className="t-sub">{r.products.length === 0 ? "—" : r.products.map((p) => `${p.productName} ×${p.quantity}`).join(", ")}</td>
+                    <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={r.status === "open" ? "Open" : "Closed"} /></td>
+                    <td><RowActions row={r} suppliers={suppliers} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} /></td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

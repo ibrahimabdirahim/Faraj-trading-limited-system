@@ -1,6 +1,7 @@
 "use client";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, fmtQty, branchDispatchNumber } from "@/lib/format";
+import { convertOneWay } from "@/lib/currencySettlementMath";
 import type { BranchDispatchRow } from "./BranchDispatchRowActions";
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
@@ -10,6 +11,11 @@ const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submi
 // form (only available for draft/rejected) or Unapproving an approved dispatch just to look.
 // Always available regardless of status.
 export default function BranchDispatchDetailModal({ row, onClose }: { row: BranchDispatchRow; onClose: () => void }) {
+  // Purely informational — the snapshotted rate this dispatch was entered with (never today's
+  // current rate), and the equivalent-currency figure derived live from it. Never affects
+  // row.totalValue/currency or Branch Goods Outstanding.
+  const converted = row.exchangeRate ? convertOneWay(row.totalValue, row.currency as "CDF" | "USD", row.exchangeRate) : null;
+  const otherCurrency = row.currency === "USD" ? "CDF" : "USD";
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" style={{ maxWidth: 640 }}>
@@ -20,6 +26,12 @@ export default function BranchDispatchDetailModal({ row, onClose }: { row: Branc
             <div className="review-line"><span className="rl">Branch</span><span className="rv">{row.branchName}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(new Date(row.date))}</span></div>
             <div className="review-line"><span className="rl">Currency</span><span className="rv">{row.currency}</span></div>
+            {row.exchangeRate && (
+              <div className="review-line"><span className="rl">Exchange Rate</span><span className="rv num">1 USD = {fmt(row.exchangeRate)} CDF</span></div>
+            )}
+            {converted !== null && (
+              <div className="review-line"><span className="rl">Converted Total ({otherCurrency})</span><span className="rv num">{otherCurrency === "USD" ? "$" : ""}{fmt(converted, otherCurrency === "USD" ? 2 : 0)}{otherCurrency === "CDF" ? " FC" : ""}</span></div>
+            )}
             <div className="review-line"><span className="rl">Status</span><span className="rv">{STATUS_LABEL[row.status] ?? row.status}</span></div>
           </div>
 

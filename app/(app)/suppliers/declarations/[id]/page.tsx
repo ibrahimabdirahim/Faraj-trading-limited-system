@@ -2,7 +2,8 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getDeclarationDetail } from "@/lib/declarations";
-import { fmtDate, fmtTime, fmtQty, money } from "@/lib/format";
+import { fmtDate, fmtTime, fmtQty, money, fmt } from "@/lib/format";
+import { convertOneWay } from "@/lib/currencySettlementMath";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
 import StatusBadge from "@/components/shared/StatusBadge";
@@ -44,6 +45,11 @@ export default async function DeclarationDetailPage({ params }: { params: Promis
 
   const cur = d.currency as "CDF" | "USD";
   const declarationContext = { id: d.id, declarationNumber: d.declarationNumber, currency: d.currency, outstanding: d.outstanding };
+  // Purely informational — the snapshotted rate this declaration was entered with (never today's
+  // current rate), and the equivalent-currency figure derived live from it. Never affects
+  // d.totalAmount/currency or Declaration/Supplier Outstanding.
+  const otherCurrency: "CDF" | "USD" = cur === "USD" ? "CDF" : "USD";
+  const converted = d.exchangeRate ? convertOneWay(d.totalAmount, cur, d.exchangeRate) : null;
 
   return (
     <>
@@ -57,7 +63,7 @@ export default async function DeclarationDetailPage({ params }: { params: Promis
           {canEdit && (
             <DeclarationForm
               suppliers={allSuppliers}
-              declaration={{ id: d.id, version: d.version, declarationNumber: d.declarationNumber, supplierId: d.supplierId, date: d.date.toISOString().slice(0, 10), reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, notes: d.notes, status: d.status }}
+              declaration={{ id: d.id, version: d.version, declarationNumber: d.declarationNumber, supplierId: d.supplierId, date: d.date.toISOString().slice(0, 10), reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status }}
               trigger={<button className="btn"><Icon name="edit" className="ico" size={15} />Edit</button>}
             />
           )}
@@ -75,6 +81,12 @@ export default async function DeclarationDetailPage({ params }: { params: Promis
           <div><div className="field-label">Paid</div><div style={{ fontWeight: 650 }}>{money(d.paid, cur)}</div></div>
           <div><div className="field-label">Outstanding</div><div style={{ fontWeight: 700, color: d.outstanding > 0 ? "var(--crit)" : "var(--good)" }}>{money(d.outstanding, cur)}</div></div>
           <div><div className="field-label">Recorded By</div><div style={{ fontWeight: 650 }}>{d.createdByName}</div></div>
+          {d.exchangeRate && (
+            <div><div className="field-label">Exchange Rate</div><div style={{ fontWeight: 650 }}>1 USD = {fmt(d.exchangeRate)} CDF</div></div>
+          )}
+          {converted !== null && (
+            <div><div className="field-label">Converted ({otherCurrency})</div><div style={{ fontWeight: 650 }}>{money(converted, otherCurrency)}</div></div>
+          )}
         </div>
         {d.reference && <div style={{ marginTop: 14 }}><div className="field-label">Description / Reference</div><div style={{ fontSize: 13.5 }}>{d.reference}</div></div>}
         {d.notes && <div style={{ marginTop: 14 }}><div className="field-label">Notes</div><div style={{ fontSize: 13.5 }}>{d.notes}</div></div>}

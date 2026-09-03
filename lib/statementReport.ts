@@ -32,12 +32,18 @@ type Kind = "goods" | "payment" | "settlement";
 type Entry = {
   date: Date; reference: string; description: string; debit: number; credit: number; delta: number; kind: Kind;
   productName?: string; quantity?: number; unitValue?: number;
+  // Purely informational (2026-09-03) — the transaction's own snapshotted rate (Purchase/
+  // Dispatch), never fed into delta/debit/credit above, which stay derived from the real
+  // currency-separated amount exactly as before this field existed. Undefined when the
+  // transaction never recorded one — never invented or backfilled from today's current rate.
+  exchangeRate?: number | null;
 };
 
 export type StatementRow = {
   date: Date; reference: string; description: string;
   debit: number; credit: number; balance: number; kind: Kind;
   productName?: string; quantity?: number; unitValue?: number;
+  exchangeRate?: number | null;
 };
 
 export type CurrencyStatement = {
@@ -65,7 +71,7 @@ type LineLike = { productName: string; quantity: number | null; lineTotal: numbe
 function splitEntriesByLines(
   lines: LineLike[],
   parentTotal: number,
-  base: { date: Date; reference: string; description: string; kind: Kind; column: "debit" | "credit"; deltaSign: 1 | -1 },
+  base: { date: Date; reference: string; description: string; kind: Kind; column: "debit" | "credit"; deltaSign: 1 | -1; exchangeRate?: number | null },
 ): Entry[] {
   // A per-product split row's description carries BOTH the transaction type and the product
   // ("Goods Settlement — Bunga"), same "Type — Goods" convention the no-lines-reconcile fallback
@@ -77,6 +83,7 @@ function splitEntriesByLines(
     debit: base.column === "debit" ? amount : 0,
     credit: base.column === "credit" ? amount : 0,
     delta, productName: extra?.productName, quantity: extra?.quantity, unitValue: extra?.unitValue,
+    exchangeRate: base.exchangeRate,
   });
 
   if (lines.length === 0) return [mk(parentTotal, base.deltaSign * parentTotal)];
@@ -103,7 +110,7 @@ function buildCurrencyStatement(currency: "CDF" | "USD", openingBalance: number,
     running = running + e.delta;
     return {
       date: e.date, reference: e.reference, description: e.description, debit: e.debit, credit: e.credit, balance: running, kind: e.kind,
-      productName: e.productName, quantity: e.quantity, unitValue: e.unitValue,
+      productName: e.productName, quantity: e.quantity, unitValue: e.unitValue, exchangeRate: e.exchangeRate,
     };
   });
   return {
@@ -176,6 +183,7 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
     if (p.date < from || p.date >= to) continue;
     const entries = splitEntriesByLines(p.lines.map((l) => ({ ...l, unitValue: l.unitCost })), p.totalAmount, {
       date: p.date, reference: p.invoiceNumber || "—", description: "Goods Received", kind: "goods", column: "debit", deltaSign: 1,
+      exchangeRate: p.exchangeRate,
     });
     (p.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
   }
@@ -267,6 +275,7 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     // foldBranchGoodsBalance (negative = owed; a dispatch deepens the debt).
     const entries = splitEntriesByLines(d.lines.map((l) => ({ ...l, unitValue: l.unitPrice })), d.totalValue, {
       date: d.date, reference: branchDispatchNumber(d.seq), description: "Goods Dispatched", kind: "goods", column: "debit", deltaSign: -1,
+      exchangeRate: d.exchangeRate,
     });
     (d.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
   }

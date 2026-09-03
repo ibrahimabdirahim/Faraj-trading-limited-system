@@ -6,6 +6,18 @@ import { fmt, fmtDate, money, reportNumber, companyExpenseNumber, goodsSettlemen
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
+import { convertOneWay } from "./currencySettlementMath";
+
+// Shared "Exchange Rate" / "Equivalent" cell pair for a report row whose transaction has its own
+// snapshotted, optional exchangeRate (SupplierPurchase/Declaration/BranchGoodsDispatch — see each
+// model's own schema comment) — purely informational, never fed into any total. "—" when no rate
+// was recorded, matching every other N/A cell in this file (never invents or backfills a rate).
+function rateAndEquivalent(amount: number, currency: string, exchangeRate: number | null): [string | number, string | number] {
+  if (!exchangeRate) return ["—", "—"];
+  const converted = convertOneWay(amount, currency as "CDF" | "USD", exchangeRate);
+  const otherCurrency = currency === "USD" ? "CDF" : "USD";
+  return [exchangeRate, converted !== null ? `${otherCurrency} ${converted.toLocaleString()}` : "—"];
+}
 
 // Distinguishes "requested a branch you're not authorized for" from every other error inside
 // getReportTable, so every caller (the 4 export routes, the print page, generateReport) can
@@ -662,17 +674,22 @@ async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
     include: { supplier: true, createdBy: true },
     orderBy: { date: "desc" },
   });
-  const columns = ["Date", "Supplier", "Invoice #", "Due Date", "Amount", "Currency", "Linked Delivery", "Attachment", "Recorded By"];
-  const rows = purchases.map((p) => [
-    fmtDate(p.date), p.supplier.name, p.invoiceNumber || "—", p.dueDate ? fmtDate(p.dueDate) : "—",
-    p.totalAmount, p.currency, p.goodsReceiptId ? "Yes" : "—", p.attachment ? "Yes" : "—", p.createdBy?.name ?? "—",
-  ]);
+  const columns = ["Date", "Supplier", "Invoice #", "Due Date", "Amount", "Currency", "Exchange Rate", "Equivalent", "Linked Delivery", "Attachment", "Recorded By"];
+  const rows = purchases.map((p) => {
+    const [rate, equivalent] = rateAndEquivalent(p.totalAmount, p.currency, p.exchangeRate);
+    return [
+      fmtDate(p.date), p.supplier.name, p.invoiceNumber || "—", p.dueDate ? fmtDate(p.dueDate) : "—",
+      p.totalAmount, p.currency, rate, equivalent, p.goodsReceiptId ? "Yes" : "—", p.attachment ? "Yes" : "—", p.createdBy?.name ?? "—",
+    ];
+  });
+  // Per-currency only — never summed across CDF/USD (see this file's Equivalent column, which is
+  // purely informational per row and never rolled into a total for the same reason).
   const totalsByCurrency: Record<string, number> = {};
   for (const p of purchases) totalsByCurrency[p.currency] = (totalsByCurrency[p.currency] ?? 0) + p.totalAmount;
   const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
   return {
     slug: "purchase", title: "Purchase Report", subtitle: unboundedSubtitle("Supplier invoices", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, totals: ["Total", "", "", "", totalsLabel, "", "", "", ""], numericCols: [4],
+    generatedAt: new Date(), columns, rows, totals: ["Total", "", "", "", totalsLabel, "", "", "", "", "", ""], numericCols: [4],
     resolvedFrom: from, resolvedTo: to,
   };
 }
@@ -880,13 +897,17 @@ async function declarationTable(filters: ReportFilters): Promise<ReportTableBase
   if (filters.status === "approved") declarations = declarations.filter((d) => d.outstanding <= 0);
   else if (filters.status === "pending") declarations = declarations.filter((d) => d.outstanding > 0);
 
-  const columns = ["Declaration #", "Supplier", "Date", "Reference", "Currency", "Total", "Paid", "Outstanding", "Status", "Linked Products", "Payment History"];
-  const rows = declarations.map((d) => [
-    d.declarationNumber, d.supplierName, fmtDate(d.date), d.reference || "—", d.currency,
-    d.totalAmount, d.paid, d.outstanding, d.status,
-    d.products.length ? d.products.map((p) => `${p.productName} (${p.quantity})`).join(", ") : "—",
-    d.paymentCount === 0 ? "No payments" : `${d.paymentCount} payment${d.paymentCount === 1 ? "" : "s"} — last ${fmtDate(d.lastPaymentDate!)}`,
-  ]);
+  const columns = ["Declaration #", "Supplier", "Date", "Reference", "Currency", "Total", "Exchange Rate", "Equivalent", "Paid", "Outstanding", "Status", "Linked Products", "Payment History"];
+  const rows = declarations.map((d) => {
+    const [rate, equivalent] = rateAndEquivalent(d.totalAmount, d.currency, d.exchangeRate);
+    return [
+      d.declarationNumber, d.supplierName, fmtDate(d.date), d.reference || "—", d.currency,
+      d.totalAmount, rate, equivalent, d.paid, d.outstanding, d.status,
+      d.products.length ? d.products.map((p) => `${p.productName} (${p.quantity})`).join(", ") : "—",
+      d.paymentCount === 0 ? "No payments" : `${d.paymentCount} payment${d.paymentCount === 1 ? "" : "s"} — last ${fmtDate(d.lastPaymentDate!)}`,
+    ];
+  });
+  // Per-currency only — Equivalent is purely informational per row, never rolled into a total.
   const totalsByCurrency: Record<string, { total: number; paid: number; outstanding: number }> = {};
   for (const d of declarations) {
     const cur = (totalsByCurrency[d.currency] ??= { total: 0, paid: 0, outstanding: 0 });
@@ -894,10 +915,10 @@ async function declarationTable(filters: ReportFilters): Promise<ReportTableBase
   }
   const totalsLabel = (key: "total" | "paid" | "outstanding") =>
     Object.entries(totalsByCurrency).map(([cur, v]) => `${cur} ${v[key].toLocaleString()}`).join(" · ") || "—";
-  const totals: (string | number)[] = ["Total", "", "", "", "", totalsLabel("total"), totalsLabel("paid"), totalsLabel("outstanding"), "", "", ""];
+  const totals: (string | number)[] = ["Total", "", "", "", "", totalsLabel("total"), "", "", totalsLabel("paid"), totalsLabel("outstanding"), "", "", ""];
   return {
     slug: "declaration", title: "Declaration Report", subtitle: unboundedSubtitle("Supplier declarations", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, totals, numericCols: [5, 6, 7],
+    generatedAt: new Date(), columns, rows, totals, numericCols: [5, 8, 9],
     resolvedFrom: from, resolvedTo: to,
   };
 }

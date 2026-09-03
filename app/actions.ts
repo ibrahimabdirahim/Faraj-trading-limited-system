@@ -1106,6 +1106,9 @@ export async function unapproveGoodsReceipt(id: string) {
 export type DeclarationInput = {
   declarationNumber: string; supplierId: string; date: string; reference: string;
   currency: string; totalAmount: number; notes: string; status?: string;
+  // Purely informational (2026-09-03) — never affects totalAmount/currency or Declaration/
+  // Supplier Outstanding, which stay derived from those two exactly as before.
+  exchangeRate?: number;
 };
 
 function validateDeclarationInput(input: DeclarationInput): string | null {
@@ -1114,6 +1117,8 @@ function validateDeclarationInput(input: DeclarationInput): string | null {
   if (!input.date) return "Date is required.";
   if (input.currency !== "CDF" && input.currency !== "USD") return "Currency must be CDF or USD.";
   if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return "Total declaration amount must be greater than zero.";
+  const rateError = validateOptionalExchangeRate(input.exchangeRate);
+  if (rateError) return rateError;
   return null;
 }
 
@@ -1137,6 +1142,7 @@ export async function createDeclaration(input: DeclarationInput) {
         data: {
           declarationNumber, supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"),
           reference: input.reference || "", currency: input.currency, totalAmount: input.totalAmount,
+          exchangeRate: input.exchangeRate ?? null,
           notes: input.notes || "", status, createdById: user.id,
         },
       });
@@ -1171,6 +1177,7 @@ export async function updateDeclaration(input: DeclarationUpdateInput) {
       data: {
         declarationNumber, supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"),
         reference: input.reference || "", currency: input.currency, totalAmount: input.totalAmount,
+        exchangeRate: input.exchangeRate ?? null,
         notes: input.notes || "", status, updatedById: user.id, updatedAt: new Date(), version: { increment: 1 },
       },
     });
@@ -1401,6 +1408,9 @@ export type SupplierPurchaseLineInput = { productId?: string; productName: strin
 export type SupplierPurchaseInput = {
   supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
   dueDate?: string; attachment?: string; goodsReceiptId?: string; lines?: SupplierPurchaseLineInput[];
+  // Purely informational (2026-09-03) — never affects totalAmount/currency or Supplier
+  // Outstanding, which stay derived from those two exactly as before.
+  exchangeRate?: number;
 };
 
 // Summarizes the new-since-launch fields (due date, attachment, line items, linked delivery) so
@@ -1420,6 +1430,8 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
   if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return { ok: false, error: "Amount must be greater than zero." };
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
   if ((input.lines ?? []).some((l) => l.quantity > 0 && l.unitCost < 0)) return { ok: false, error: "Unit cost can't be negative." };
+  const rateError = validateOptionalExchangeRate(input.exchangeRate);
+  if (rateError) return { ok: false, error: rateError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
   if (input.goodsReceiptId) {
@@ -1439,6 +1451,7 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
         data: {
           supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "",
           totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "", createdById: user.id,
+          exchangeRate: input.exchangeRate ?? null,
           dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
           attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
           lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
@@ -1462,6 +1475,8 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
   if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return { ok: false, error: "Amount must be greater than zero." };
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
   if ((input.lines ?? []).some((l) => l.quantity > 0 && l.unitCost < 0)) return { ok: false, error: "Unit cost can't be negative." };
+  const rateError = validateOptionalExchangeRate(input.exchangeRate);
+  if (rateError) return { ok: false, error: rateError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
   const voidCheck = await prisma.supplierPurchase.findUnique({ where: { id: input.id }, select: { voidedAt: true } });
@@ -1479,6 +1494,7 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
         where: { id: input.id, version: input.version },
         data: {
           supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "", totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "",
+          exchangeRate: input.exchangeRate ?? null,
           dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
           attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
           version: { increment: 1 },
@@ -2040,7 +2056,7 @@ export async function getSupplierPurchasesPage(offset: number) {
   const hasMore = purchases.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = purchases.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((p) => ({
     id: p.id, version: p.version, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date, invoiceNumber: p.invoiceNumber,
-    totalAmount: p.totalAmount, currency: p.currency, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
+    totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     dueDate: p.dueDate, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
     lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
@@ -2741,13 +2757,33 @@ export async function deleteGeneratedReport(id: string, reason?: string) {
   return { ok: true as const };
 }
 
-export type StockAdjustmentInput = { branchId: string; productId: string; quantity: number; note: string };
+// Shared across every purely-informational exchange-rate field added alongside Stock Adjustment/
+// Branch Goods Dispatch/Supplier Purchase/Declaration (2026-09-03) — same validation Branch/
+// Supplier Payment already apply to their own `exchangeRate` (positive finite number, or omitted
+// entirely; never 0/negative/NaN/Infinity). Returns `null` (valid) or an error message.
+function validateOptionalExchangeRate(rate: number | undefined | null): string | null {
+  if (rate === undefined || rate === null) return null;
+  if (!Number.isFinite(rate) || rate <= 0) return "Exchange rate must be a positive number.";
+  return null;
+}
+
+export type StockAdjustmentInput = {
+  branchId: string; productId: string; quantity: number; note: string;
+  // Purely informational valuation (2026-09-03) — never affects the quantity/stock-on-hand math
+  // above. `value`/`currency` must both be present together or both omitted; `exchangeRate` is
+  // meaningless without them.
+  value?: number; currency?: "CDF" | "USD"; exchangeRate?: number;
+};
 
 // The documented manual mechanism for any stock correction — a single signed StockMovement of
 // type "adjustment". See getWarehouseStockMaps in lib/distribution.ts.
 export async function createStockAdjustment(input: StockAdjustmentInput) {
   const user = await requirePermission("inventory", "edit");
   if (!input.branchId || !input.productId || !input.quantity) return { ok: false, error: "Branch, product, and a non-zero quantity are required." };
+  if (input.value !== undefined && (!Number.isFinite(input.value) || input.value <= 0)) return { ok: false, error: "Value must be a positive number." };
+  if (input.value !== undefined && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
+  const rateError = validateOptionalExchangeRate(input.exchangeRate);
+  if (rateError) return { ok: false, error: rateError };
   const [branch, product] = await Promise.all([
     prisma.branch.findUnique({ where: { id: input.branchId } }),
     prisma.product.findUnique({ where: { id: input.productId } }),
@@ -2756,7 +2792,12 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
   const branchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, branch);
   if (branchError) return branchError;
   await prisma.stockMovement.create({
-    data: { branchId: input.branchId, productId: input.productId, type: "adjustment", quantity: input.quantity, fromName: "Manual Adjustment", toName: branch.name, note: input.note || "", date: new Date() },
+    data: {
+      branchId: input.branchId, productId: input.productId, type: "adjustment", quantity: input.quantity,
+      fromName: "Manual Adjustment", toName: branch.name, note: input.note || "", date: new Date(),
+      value: input.value ?? null, currency: input.value !== undefined ? input.currency : null,
+      exchangeRate: input.value !== undefined ? input.exchangeRate ?? null : null,
+    },
   });
   await audit(user.id, "create", "StockMovement", `Adjustment: ${input.quantity > 0 ? "+" : ""}${input.quantity} ${product.name} at ${branch.name}${input.note ? ` — ${input.note}` : ""}`, undefined, branch.name);
   // getWarehouseStockMaps folds "adjustment" movements into warehouse stock, which feeds the
@@ -3367,6 +3408,9 @@ export async function getBranchGoodsBalanceForForm(branchId: string) {
 export type BranchGoodsDispatchLineInput = { productId?: string; productName: string; quantity: number; unitPrice: number };
 export type BranchGoodsDispatchInput = {
   branchId: string; date: string; currency: string; notes: string;
+  // Purely informational (2026-09-03) — never affects totalValue/currency or Branch Goods
+  // Outstanding, which stay derived from those two exactly as before.
+  exchangeRate?: number;
   lines: BranchGoodsDispatchLineInput[];
 };
 
@@ -3382,6 +3426,8 @@ async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
   if (!input.branchId) return { error: "Branch is required." };
   if (!input.date) return { error: "Date is required." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
+  const rateError = validateOptionalExchangeRate(input.exchangeRate);
+  if (rateError) return { error: rateError };
   const lines = (input.lines ?? []).filter((l) => l.productName?.trim());
   if (lines.length === 0) return { error: "Add at least one product." };
   for (const l of lines) {
@@ -3412,6 +3458,7 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
       return tx.branchGoodsDispatch.create({
         data: {
           branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          exchangeRate: input.exchangeRate ?? null,
           createdById: user.id,
           lines: { create: v.lines.map(branchDispatchLineData) },
         },
@@ -3426,9 +3473,9 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
   return { ok: true, id: d.id };
 }
 
-function branchGoodsDispatchSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; notes: string; lines: { productId: string | null; productName: string; quantity: number; unitPrice: number; lineTotal: number }[] }) {
+function branchGoodsDispatchSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; exchangeRate: number | null; notes: string; lines: { productId: string | null; productName: string; quantity: number; unitPrice: number; lineTotal: number }[] }) {
   return {
-    branchId: row.branchId, date: row.date.toISOString().slice(0, 10), currency: row.currency, totalValue: row.totalValue, notes: row.notes,
+    branchId: row.branchId, date: row.date.toISOString().slice(0, 10), currency: row.currency, totalValue: row.totalValue, exchangeRate: row.exchangeRate, notes: row.notes,
     lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
   };
 }
@@ -3452,6 +3499,7 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
         where: { id: input.id, version: input.version },
         data: {
           branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          exchangeRate: input.exchangeRate ?? null,
           status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
           version: { increment: 1 },
         },
@@ -3905,6 +3953,19 @@ export async function getBranchGoodsDetailAction(branchId: string) {
 // Settlement tab that used to be the primary consumer here was removed (2026-08-28) — its
 // approve/reject/create actions and CurrencySettlementRow/CurrencySettlementInput types went
 // with it. Historical CurrencySettlement rows are untouched in the database.
+
+// Rate prefill for Stock Adjustment/Purchase/Declaration's own informational exchange-rate field
+// (2026-09-03) — Branch Goods Dispatch/Branch Payment already get this via
+// getBranchGoodsBalanceForForm's own currentRate; this is the same lookup for the forms that have
+// no branch-balance call of their own to piggyback on. Any authenticated user may read the
+// current rate (same exposure as the Finance Exchange Rate panel) — it's a prefill convenience,
+// never forced, and each caller's own create/update action independently re-checks its own real
+// permission before writing anything.
+export async function getCurrentExchangeRateForForm(): Promise<{ currentRate: number | null }> {
+  await requireUser();
+  const rate = await getCurrentExchangeRate();
+  return { currentRate: rate?.rate ?? null };
+}
 
 // Appends a new current rate — deliberately never edits/deletes an existing row (see
 // ExchangeRate's own schema comment: an approved settlement snapshots the rate it used, and that

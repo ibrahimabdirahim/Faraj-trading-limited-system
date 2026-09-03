@@ -18,3 +18,17 @@ export function applyCurrencySettlementDirection(
   if (direction === "cdf_to_usd") return { cdf: 0, usd: amountUsd + (rate && rate > 0 ? amountCdf / rate : 0) };
   return { cdf: amountCdf, usd: amountUsd };
 }
+
+// One-way "what is this single-currency amount worth in the other currency" — for record types
+// that hold ONE currency amount (Stock Adjustment, Branch Goods Dispatch, Supplier Purchase,
+// Declaration), unlike Branch/Supplier Payment's own cross-currency SETTLEMENT scenario above
+// (a payment reconciling an existing balance). This is purely informational/display — it never
+// feeds a balance fold — so it calls the exact same conversion arithmetic
+// (applyCurrencySettlementDirection) instead of a second formula, treating the single amount as
+// one side of a would-be settlement and reading back the other side.
+export function convertOneWay(amount: number, currency: "CDF" | "USD", rate: number | null): number | null {
+  if (!rate || rate <= 0 || !Number.isFinite(amount) || amount === 0) return null;
+  return currency === "CDF"
+    ? applyCurrencySettlementDirection(amount, 0, "cdf_to_usd", rate).usd
+    : applyCurrencySettlementDirection(0, amount, "usd_to_cdf", rate).cdf;
+}

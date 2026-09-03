@@ -5,6 +5,7 @@
 // Deliberately NOT in lib/statementReport.ts, which is `import "server-only"` and would break
 // the client bundle if a client component imported it.
 import { fmt, fmtDate, fmtQty } from "./format";
+import { convertOneWay } from "./currencySettlementMath";
 import type { CurrencyStatement } from "./statementReport";
 
 // Every amount carries both its display string (what the on-screen table and PDF cells render
@@ -20,6 +21,10 @@ export type LedgerRow =
       unitValue: string; unitValueValue: number | null;
       debit: string; debitValue: number; credit: string; creditValue: number;
       balance: string; balanceValue: number; balanceNegative: boolean;
+      // Purely informational (2026-09-03) — the transaction's own snapshotted rate, "—"/null
+      // when none was recorded. Never included in debit/credit/balance above.
+      rate: string; rateValue: number | null;
+      equivalent: string; equivalentValue: number | null;
     }
   | {
       kind: "totals"; entityName: string;
@@ -76,14 +81,23 @@ export function buildEntityLedgerRows(entityName: string, statement: CurrencySta
     debit: statement.openingBalance !== 0 ? fmt(openingDebitValue) : "—", debitValue: openingDebitValue,
     credit: "—", creditValue: 0,
     balance: summary.opening, balanceValue: statement.openingBalance, balanceNegative: summary.openingNegative,
+    rate: "—", rateValue: null, equivalent: "—", equivalentValue: null,
   });
   for (const r of statement.rows) {
+    // Equivalent is derived from whichever side (debit/credit) actually carries this row's real
+    // amount in its OWN currency (statement.currency) — never a second, independently-entered
+    // figure, so it can never disagree with debit/credit.
+    const originalAmount = r.debit || r.credit;
+    const equivalentValue = r.exchangeRate ? convertOneWay(originalAmount, statement.currency, r.exchangeRate) : null;
+    const otherCurrency = statement.currency === "USD" ? "CDF" : "USD";
     rows.push({
       kind: "data", entityName, date: fmtDate(r.date), reference: r.reference, description: r.description,
       qty: r.quantity != null ? fmtQty(r.quantity) : "—", qtyValue: r.quantity ?? null,
       unitValue: r.unitValue != null ? fmt(r.unitValue) : "—", unitValueValue: r.unitValue ?? null,
       debit: r.debit ? fmt(r.debit) : "—", debitValue: r.debit, credit: r.credit ? fmt(r.credit) : "—", creditValue: r.credit,
       balance: fmt(r.balance), balanceValue: r.balance, balanceNegative: r.balance < 0,
+      rate: r.exchangeRate ? fmt(r.exchangeRate) : "—", rateValue: r.exchangeRate ?? null,
+      equivalent: equivalentValue !== null ? `${otherCurrency} ${fmt(equivalentValue)}` : "—", equivalentValue,
     });
   }
   rows.push({

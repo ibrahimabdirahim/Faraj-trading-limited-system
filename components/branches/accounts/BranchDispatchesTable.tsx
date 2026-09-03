@@ -8,6 +8,7 @@ import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { fmtDate, fmt, branchDispatchNumber } from "@/lib/format";
+import { convertOneWay } from "@/lib/currencySettlementMath";
 import BranchDispatchRowActions, { type BranchDispatchRow } from "./BranchDispatchRowActions";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 
@@ -43,8 +44,19 @@ export default function BranchDispatchesTable({
   const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.totalValue, 0), [sorted]);
   const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.totalValue, 0), [sorted]);
 
-  const exportColumns = ["Reference", "Date", "Branch", "Value", "Currency", "Line Items", "Status", "Notes"];
-  const exportRows = sorted.map((r) => [branchDispatchNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.totalValue, r.currency, r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]);
+  // Exchange Rate/Equivalent are purely informational — the transaction's own snapshotted rate
+  // (never today's current rate), "—" when none was recorded. Never rolled into totalCdf/totalUsd
+  // above, which stay currency-separated exactly as before this column existed.
+  const exportColumns = ["Reference", "Date", "Branch", "Value", "Currency", "Exchange Rate", "Equivalent", "Line Items", "Status", "Notes"];
+  const exportRows = sorted.map((r) => {
+    const equivalent = r.exchangeRate ? convertOneWay(r.totalValue, r.currency as "CDF" | "USD", r.exchangeRate) : null;
+    const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
+    return [
+      branchDispatchNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.totalValue, r.currency,
+      r.exchangeRate ?? "—", equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—",
+      r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—",
+    ];
+  });
 
   if (rows.length === 0) {
     return <EmptyState icon="truck" title="No goods dispatched yet" description="Record a Goods Dispatch when the warehouse sends products to a branch." />;
@@ -74,24 +86,35 @@ export default function BranchDispatchesTable({
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Branch</th>
               <SortableHeader label="Value" sortKey="value" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Rate</th><th>Equivalent</th>
               <th>Line Items</th><th>Status</th><th></th>
             </tr></thead>
             <tbody>
-              {sorted.map((r) => (
-                <tr key={r.id}>
-                  <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{branchDispatchNumber(r.seq)}</td>
-                  <td className="num">{fmtDate(new Date(r.date))}</td>
-                  <td className="t-sub">{r.branchName}</td>
-                  <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
-                  <td className="t-sub">{r.lines.length}</td>
-                  <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                  <td><BranchDispatchRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
-                </tr>
-              ))}
+              {sorted.map((r) => {
+                // Purely informational — the transaction's own snapshotted rate (never today's
+                // current rate), "—" when none was recorded. Never rolled into totalCdf/totalUsd
+                // above, which stay currency-separated exactly as before this column existed.
+                const equivalent = r.exchangeRate ? convertOneWay(r.totalValue, r.currency as "CDF" | "USD", r.exchangeRate) : null;
+                const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
+                return (
+                  <tr key={r.id}>
+                    <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{branchDispatchNumber(r.seq)}</td>
+                    <td className="num">{fmtDate(new Date(r.date))}</td>
+                    <td className="t-sub">{r.branchName}</td>
+                    <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
+                    <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
+                    <td className="num">{equivalent !== null ? `${otherCurrency} ${fmt(equivalent)}` : "—"}</td>
+                    <td className="t-sub">{r.lines.length}</td>
+                    <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
+                    <td><BranchDispatchRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
+                  </tr>
+                );
+              })}
             </tbody>
             <tfoot><tr className="report-totals-row">
               <td colSpan={3}>TOTAL DISPATCH VALUE</td>
               <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
+              <td colSpan={2}></td>
               <td colSpan={3}></td>
             </tr></tfoot>
           </table>

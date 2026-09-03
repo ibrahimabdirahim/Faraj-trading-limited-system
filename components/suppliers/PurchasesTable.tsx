@@ -13,6 +13,7 @@ import { useSortableRows } from "@/lib/useSortableRows";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteSupplierPurchase, voidSupplierPurchase, getSupplierPurchasesPage } from "@/app/actions";
 import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
+import { convertOneWay } from "@/lib/currencySettlementMath";
 import RecordPurchaseForm from "./RecordPurchaseForm";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 
@@ -23,7 +24,7 @@ type GoodsReceiptOption = { id: string; supplierId: string; date: string; branch
 
 export type PurchaseRow = {
   id: string; version: number; supplierId: string; supplierName: string; date: Date; invoiceNumber: string;
-  totalAmount: number; currency: string; notes: string; createdByName: string;
+  totalAmount: number; currency: string; exchangeRate: number | null; notes: string; createdByName: string;
   dueDate: Date | null; attachment: string | null; goodsReceiptId: string | null;
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number }[];
   supplierHasBalance: boolean;
@@ -73,7 +74,7 @@ function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, product
           suppliers={suppliers} goodsReceipts={goodsReceipts} products={products} canCreateProduct={canCreateProduct}
           purchase={{
             id: row.id, version: row.version, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), invoiceNumber: row.invoiceNumber,
-            totalAmount: row.totalAmount, currency: row.currency, notes: row.notes,
+            totalAmount: row.totalAmount, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes,
             dueDate: row.dueDate ? fmtDateInput(row.dueDate) : null, attachment: row.attachment, goodsReceiptId: row.goodsReceiptId,
             lines: row.lines,
           }}
@@ -128,8 +129,18 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
   const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF" && !r.voided).reduce((a, r) => a + r.totalAmount, 0), [sorted]);
   const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD" && !r.voided).reduce((a, r) => a + r.totalAmount, 0), [sorted]);
 
-  const exportColumns = ["Date", "Supplier", "Invoice #", "Due Date", "Amount", "Currency", "Recorded By"];
-  const exportRows = sorted.map((r) => [fmtDate(r.date), r.supplierName, r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", r.totalAmount, r.currency, r.createdByName]);
+  // Exchange Rate/Equivalent are purely informational — the transaction's own snapshotted rate
+  // (never today's current rate), "—" when none was recorded. Never rolled into totalCdf/totalUsd
+  // above, which stay currency-separated exactly as before this column existed.
+  const exportColumns = ["Date", "Supplier", "Invoice #", "Due Date", "Amount", "Currency", "Exchange Rate", "Equivalent", "Recorded By"];
+  const exportRows = sorted.map((r) => {
+    const equivalent = r.exchangeRate ? convertOneWay(r.totalAmount, r.currency as "CDF" | "USD", r.exchangeRate) : null;
+    const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
+    return [
+      fmtDate(r.date), r.supplierName, r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", r.totalAmount, r.currency,
+      r.exchangeRate ?? "—", equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—", r.createdByName,
+    ];
+  });
 
   if (rows.length === 0) {
     return <EmptyState icon="finance" title="No purchases yet" description="Record an invoice to start tracking what's owed to each supplier." />;
@@ -164,38 +175,47 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Supplier</th><th>Invoice #</th><th>Due Date</th>
               <SortableHeader label="Amount" sortKey="amount" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Currency</th><th>Recorded By</th><th></th>
+              <th>Currency</th><th>Rate</th><th>Equivalent</th><th>Recorded By</th><th></th>
             </tr></thead>
             <tbody>
-              {sorted.map((r) => (
-                <tr key={r.id}>
-                  <td className="num">{fmtDate(r.date)}</td>
-                  <td className="t-name">
-                    {r.supplierName}
-                    {r.attachment && <Icon name="file" size={12} style={{ marginLeft: 5, color: "var(--muted)" }} />}
-                    {r.voided && (
-                      <span className="status blocked" style={{ marginLeft: 6 }} title={`Voided: ${r.voidReason}`}>
-                        <i />Voided
-                      </span>
-                    )}
-                    {isOverdue(r) && (
-                      <span className="status blocked" style={{ marginLeft: 6 }} title="This supplier has an outstanding balance past this invoice's due date — payments aren't tracked per invoice, so this is an approximation.">
-                        <i />Overdue
-                      </span>
-                    )}
-                  </td>
-                  <td className="t-sub">{r.invoiceNumber || "—"}</td>
-                  <td className="t-sub">{r.dueDate ? fmtDate(r.dueDate) : "—"}</td>
-                  <td className="num">{fmt(r.totalAmount)}</td>
-                  <td className="t-sub">{r.currency}</td>
-                  <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} suppliers={suppliers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
-                </tr>
-              ))}
+              {sorted.map((r) => {
+                // Purely informational — the transaction's own snapshotted rate (never today's
+                // current rate), "—" when none was recorded.
+                const equivalent = r.exchangeRate ? convertOneWay(r.totalAmount, r.currency as "CDF" | "USD", r.exchangeRate) : null;
+                const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
+                return (
+                  <tr key={r.id}>
+                    <td className="num">{fmtDate(r.date)}</td>
+                    <td className="t-name">
+                      {r.supplierName}
+                      {r.attachment && <Icon name="file" size={12} style={{ marginLeft: 5, color: "var(--muted)" }} />}
+                      {r.voided && (
+                        <span className="status blocked" style={{ marginLeft: 6 }} title={`Voided: ${r.voidReason}`}>
+                          <i />Voided
+                        </span>
+                      )}
+                      {isOverdue(r) && (
+                        <span className="status blocked" style={{ marginLeft: 6 }} title="This supplier has an outstanding balance past this invoice's due date — payments aren't tracked per invoice, so this is an approximation.">
+                          <i />Overdue
+                        </span>
+                      )}
+                    </td>
+                    <td className="t-sub">{r.invoiceNumber || "—"}</td>
+                    <td className="t-sub">{r.dueDate ? fmtDate(r.dueDate) : "—"}</td>
+                    <td className="num">{fmt(r.totalAmount)}</td>
+                    <td className="t-sub">{r.currency}</td>
+                    <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
+                    <td className="num">{equivalent !== null ? `${otherCurrency} ${fmt(equivalent)}` : "—"}</td>
+                    <td className="t-sub">{r.createdByName}</td>
+                    <td><RowActions row={r} suppliers={suppliers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
+                  </tr>
+                );
+              })}
             </tbody>
             <tfoot><tr className="report-totals-row">
               <td colSpan={4}>TOTAL PURCHASE VALUE</td>
               <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
+              <td colSpan={2}></td>
               <td colSpan={3}></td>
             </tr></tfoot>
           </table>

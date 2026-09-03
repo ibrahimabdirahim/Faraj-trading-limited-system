@@ -1,16 +1,18 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createDeclaration, updateDeclaration } from "@/app/actions";
+import { createDeclaration, updateDeclaration, getCurrentExchangeRateForForm } from "@/app/actions";
+import { fmt } from "@/lib/format";
+import { convertOneWay } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
 type EditingDeclaration = {
   id: string; version: number; declarationNumber: string; supplierId: string; date: string;
-  reference: string; currency: string; totalAmount: number; notes: string; status: string;
+  reference: string; currency: string; totalAmount: number; exchangeRate: number | null; notes: string; status: string;
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -37,11 +39,28 @@ export default function DeclarationForm({
   const [reference, setReference] = useState(declaration?.reference ?? "");
   const [currency, setCurrency] = useState(declaration?.currency ?? "USD");
   const [totalAmount, setTotalAmount] = useState(declaration ? String(declaration.totalAmount) : "");
+  // Purely informational (2026-09-03) — never affects totalAmount/currency or Declaration/
+  // Supplier Outstanding, which stay derived from those two exactly as before.
+  const [exchangeRate, setExchangeRate] = useState(declaration?.exchangeRate ? String(declaration.exchangeRate) : "");
   const [notes, setNotes] = useState(declaration?.notes ?? "");
   const [closed, setClosed] = useState(declaration?.status === "closed");
 
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    getCurrentExchangeRateForForm()
+      .then((r) => { if (!cancelled && !exchangeRate && r.currentRate) setExchangeRate(String(r.currentRate)); })
+      .catch((err) => { if (isNextRedirectError(err)) throw err; });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const amountNum = parseNum(totalAmount);
+  const rateNum = parseNum(exchangeRate);
+  const converted = amountNum > 0 ? convertOneWay(amountNum, currency as "CDF" | "USD", rateNum || null) : null;
+
   function reset() {
-    setDeclarationNumber(""); setSupplierId(""); setDate(today()); setReference(""); setCurrency("USD"); setTotalAmount(""); setNotes(""); setClosed(false);
+    setDeclarationNumber(""); setSupplierId(""); setDate(today()); setReference(""); setCurrency("USD"); setTotalAmount(""); setExchangeRate(""); setNotes(""); setClosed(false);
   }
 
   async function save() {
@@ -54,6 +73,7 @@ export default function DeclarationForm({
     try {
       const input = {
         declarationNumber: declarationNumber.trim(), supplierId, date, reference, currency, totalAmount: amount,
+        exchangeRate: rateNum > 0 ? rateNum : undefined,
         notes, status: closed ? "closed" : "open",
       };
       const res = editing
@@ -107,6 +127,18 @@ export default function DeclarationForm({
                     <input className="num" inputMode="numeric" value={totalAmount} onChange={(e) => setTotalAmount(e.target.value)} placeholder="0" /></div>
                 </div>
               </div>
+              {amountNum > 0 && (
+                <div className="field-row">
+                  <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
+                    <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 3000" /></div></div>
+                  <div className="fg"><label className="field-label">Converted Value ({currency === "USD" ? "CDF" : "USD"})</label>
+                    <div className="cur-input" style={{ opacity: 0.75 }}>
+                      <span className="pre">{currency === "USD" ? "FC" : "$"}</span>
+                      <input className="num" value={converted ? fmt(converted, currency === "USD" ? 0 : 2) : "0"} readOnly disabled />
+                    </div>
+                  </div>
+                </div>
+              )}
               <label className="field-label">Description / Reference</label>
               <input className="field" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Optional — shipment/customs reference" />
 

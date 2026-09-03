@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { createBranchGoodsDispatch, updateBranchGoodsDispatch, getBranchGoodsBalanceForForm } from "@/app/actions";
 import { fmt } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
+import { convertOneWay } from "@/lib/currencySettlementMath";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -26,6 +27,7 @@ type Branch = { id: string; name: string };
 type DispatchLine = { productId: string | null; productName: string; quantity: string; unitPrice: string; autoFilled: boolean };
 type Dispatch = {
   id: string; version: number; branchId: string; date: string; currency: string; notes: string;
+  exchangeRate: number | null;
   lines: { productId: string | null; productName: string; quantity: number; unitPrice: number }[];
 };
 
@@ -56,6 +58,10 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
   const [branchId, setBranchId] = useState(dispatch?.branchId ?? branches[0]?.id ?? "");
   const [date, setDate] = useState(dispatch?.date ?? today());
   const [currency, setCurrency] = useState(dispatch?.currency ?? "CDF");
+  // Purely informational (2026-09-03) — never affects totalValue/currency or Branch Goods
+  // Outstanding, which stay derived from those two exactly as before (see
+  // validateBranchDispatchInput in app/actions.ts).
+  const [exchangeRate, setExchangeRate] = useState(dispatch?.exchangeRate ? String(dispatch.exchangeRate) : "");
   const [notes, setNotes] = useState(dispatch?.notes ?? "");
   const [lines, setLines] = useState<DispatchLine[]>(
     // Editing an existing dispatch seeds its own already-saved historical prices — never shown
@@ -72,9 +78,18 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
     if (!open || !branchId) return;
     let cancelled = false;
     getBranchGoodsBalanceForForm(branchId)
-      .then((b) => { if (!cancelled) setBalanceData({ branchId, ...b }); })
+      .then((b) => {
+        if (cancelled) return;
+        setBalanceData({ branchId, balanceCdf: b.balanceCdf, balanceUsd: b.balanceUsd });
+        // Prefill only — a convenience default from the company-wide exchange rate timeline,
+        // never forced. Only applies once, when no rate has been typed/loaded yet (editing an
+        // existing dispatch keeps ITS OWN snapshotted rate, never silently replaced) — same rule
+        // RecordBranchPaymentForm's own rate prefill follows.
+        if (!editing && !exchangeRate && b.currentRate) setExchangeRate(String(b.currentRate));
+      })
       .catch((err) => { if (isNextRedirectError(err)) throw err; });
     return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, branchId]);
 
   const balance = balanceData?.branchId === branchId ? balanceData : null;
@@ -88,9 +103,12 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
   // Dispatch increases what the branch owes — negative = owed, so this SUBTRACTS (pushes the
   // balance further negative). See foldBranchGoodsBalance in lib/metrics.ts.
   const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency - totalValue : null;
+  // Purely informational — never feeds balanceAfter/totalValue above.
+  const rateNum = parseNum(exchangeRate);
+  const convertedTotal = totalValue > 0 ? convertOneWay(totalValue, currency as "CDF" | "USD", rateNum || null) : null;
 
   function reset() {
-    setBranchId(branches[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setNotes(""); setLines([{ ...EMPTY_LINE }]);
+    setBranchId(branches[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setExchangeRate(""); setNotes(""); setLines([{ ...EMPTY_LINE }]);
     setError(null);
   }
 
@@ -120,6 +138,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
     try {
       const input = {
         branchId, date, currency, notes,
+        exchangeRate: rateNum > 0 ? rateNum : undefined,
         lines: validLines.map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseQty(l.quantity), unitPrice: parseNum(l.unitPrice) })),
       };
       const res = editing ? await updateBranchGoodsDispatch({ id: dispatch.id, version: dispatch.version, ...input }) : await createBranchGoodsDispatch(input);
@@ -235,6 +254,19 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
                 </div>
                 <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
               </div>
+
+              {totalValue > 0 && (
+                <div className="field-row" style={{ marginTop: 4 }}>
+                  <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
+                    <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 3000" /></div></div>
+                  <div className="fg"><label className="field-label">Converted Total ({currency === "USD" ? "CDF" : "USD"})</label>
+                    <div className="cur-input" style={{ opacity: 0.75 }}>
+                      <span className="pre">{currency === "USD" ? "FC" : "$"}</span>
+                      <input className="num" value={convertedTotal ? fmt(convertedTotal, currency === "USD" ? 0 : 2) : "0"} readOnly disabled />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="review-block" style={{ marginTop: 14 }}>
                 <div className="review-line"><span className="rl">Total Goods Dispatched</span><span className="rv num">{fmt(totalValue)} {currency}</span></div>
