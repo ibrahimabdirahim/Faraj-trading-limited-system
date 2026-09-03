@@ -266,15 +266,6 @@ export function buildChartSpecs(table: ReportTable): ChartSeries[] {
       if (d1) specs.push(d1);
       break;
     }
-    case "distribution": {
-      const d1 = donutGroupSum(table.rows, col("Branch"), col("Sent"), "Quantity Distributed by Branch");
-      if (d1) specs.push(d1);
-      const g1 = groupedSumTop(table.rows, col("Branch"), col("Sent"), col("Confirmed"), "Sent vs Confirmed by Branch", ["Sent", "Confirmed"], ["var(--chart-1)", "var(--chart-6)"]);
-      if (g1) specs.push(g1);
-      const b1 = groupSumTop(table.rows, col("Product"), col("Sent"), "Quantity Distributed by Product");
-      if (b1) specs.push(b1);
-      break;
-    }
     case "company-expense": {
       const b1 = groupSumTop(table.rows, col("Category"), col("Amount"), "Expenses by Category");
       if (b1) specs.push(b1);

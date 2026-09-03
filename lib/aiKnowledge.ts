@@ -44,7 +44,7 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     commonQuestions: ["Which branch is performing best?", "Compare today's branch collections", "What's Branch X's balance?"],
     actions: ["New Valuation", "New Report", "View Branch Accounts (dispatched/paid/balance per branch)", "Set Opening Balance (on Branch Accounts)"],
     businessRules: ["Only branches the current user is authorized to access are ever shown", "Keep CDF and USD separate", "Creating/editing the branch RECORD itself (name, manager, color, type) happens on Settings, not here"],
-    relatedModules: ["daily-reports", "product-distribution", "monthly-branch-profit", "finance"],
+    relatedModules: ["daily-reports", "monthly-branch-profit", "finance"],
   },
   {
     key: "branch-cash-collection", name: "Branch Cash Collection", route: "/branches/accounts", permissionModule: "branches",
@@ -89,7 +89,7 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     commonQuestions: ["Which products are low in stock?", "What's our warehouse stock total?"],
     actions: ["Adjust Stock", "Receive Products", "View Warehouse Stock table", "View Branch Stock table"],
     businessRules: ["Stock counts are canonical — never estimated", "Branch selling prices are a separate permission (branch-pricing), not implied by inventory access"],
-    relatedModules: ["products", "product-distribution", "branch-pricing"],
+    relatedModules: ["products", "branch-pricing"],
   },
   {
     key: "warehouse-stock", name: "Warehouse Stock", route: "/inventory", permissionModule: "inventory",
@@ -98,16 +98,7 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     commonQuestions: ["How much stock do we have in the warehouse?"],
     actions: ["View Warehouse Stock table", "Adjust Stock"],
     businessRules: ["Same canonical stock figures as Inventory — never a separately computed total"],
-    relatedModules: ["inventory", "product-distribution"],
-  },
-  {
-    key: "product-distribution", name: "Product Distribution", route: "/product-distribution", permissionModule: "product-distribution",
-    aliases: ["distribution", "dispatch products", "product distribution"],
-    purpose: "Dispatch products from the warehouse to branches and confirm receipt.",
-    commonQuestions: ["What distributions are pending?", "Has Branch X confirmed receipt?"],
-    actions: ["New Distribution", "Edit/Approve/Delete/Export", "Confirm receipt (branch side)"],
-    businessRules: ["A distribution isn't complete until the receiving branch confirms it", "Distribution quantities are checked against real warehouse stock limits"],
-    relatedModules: ["inventory", "branches", "products"],
+    relatedModules: ["inventory"],
   },
   {
     key: "daily-reports", name: "Daily Reports", route: "/reports-daily", permissionModule: "daily-reports",
@@ -213,10 +204,10 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     key: "products", name: "Products", route: "/products", permissionModule: "products",
     aliases: ["product", "products", "catalog", "catalogue", "barcode"],
     purpose: "The product catalog — name, category, base cost, currency, unit, and barcode. Base cost is set by Head Office; branch-level selling price is a separate feature (Branch Pricing).",
-    commonQuestions: ["Which products do we have?", "Which product is moving fastest?", "Do we have enough stock of this product?"],
+    commonQuestions: ["Which products do we have?", "Do we have enough stock of this product?"],
     actions: ["Add Product", "Edit Product (inline)", "Export"],
     businessRules: ["Products owns the catalog/base cost/currency only — branch selling price is a separate permission and feature (Branch Pricing)", "Stock levels themselves live on Inventory, not here"],
-    relatedModules: ["inventory", "branch-pricing", "product-distribution"],
+    relatedModules: ["inventory", "branch-pricing"],
   },
   {
     key: "settings", name: "Settings", route: "/settings", permissionModule: "settings",

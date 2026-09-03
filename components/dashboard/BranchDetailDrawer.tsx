@@ -3,17 +3,14 @@ import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { getBranchDetail, updateBranchNotes } from "@/app/actions";
-import { fmt, fmtDate, fmtTime, compact, distributionNumber } from "@/lib/format";
+import { fmt, fmtDate, fmtTime, compact } from "@/lib/format";
 import type { BranchDetail } from "@/lib/metrics";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const STATUS_LABEL: Record<BranchDetail["status"], string> = { approved: "Approved · Locked", pending: "Pending review", missing: "Not reported today" };
-const DIST_STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", completed: "Completed", cancelled: "Cancelled" };
-
-type BranchDetailWithDistribution = Awaited<ReturnType<typeof getBranchDetail>>;
 
 export default function BranchDetailDrawer({ branchId, branchName, onClose }: { branchId: string | null; branchName: string; onClose: () => void }) {
-  const [detail, setDetail] = useState<BranchDetailWithDistribution>(null);
+  const [detail, setDetail] = useState<BranchDetail | null>(null);
   const [notes, setNotes] = useState("");
   const [savingNotes, setSavingNotes] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -120,23 +117,6 @@ export default function BranchDetailDrawer({ branchId, branchName, onClose }: { 
                     <div className="review-line" key={a.id}>
                       <span className="rl">{a.action} {a.entity}{a.detail ? ` · ${a.detail}` : ""}</span>
                       <span className="rv" style={{ fontWeight: 500, color: "var(--muted)" }}>{a.userName} · {fmtTime(a.createdAt)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <label className="field-label">Distribution</label>
-              <div className="review-block">
-                <div className="review-line"><span className="rl">Pending confirmations</span><span className="rv num">{detail.pendingDistributions.length}</span></div>
-              </div>
-              {detail.distributionHistory.length === 0 ? (
-                <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No distributions to this branch yet.</div>
-              ) : (
-                <div className="review-block">
-                  {detail.distributionHistory.map((d) => (
-                    <div className="review-line" key={d.id}>
-                      <span className="rl">{distributionNumber(d.seq)} · {fmtDate(d.date)} <span className={`status ${d.status === "completed" ? "approved" : d.status === "cancelled" ? "blocked" : "pending"}`} style={{ marginLeft: 4 }}><i />{DIST_STATUS_LABEL[d.status] ?? d.status}</span></span>
-                      <span className="rv num">{fmt(d.totalQtySent)}</span>
                     </div>
                   ))}
                 </div>

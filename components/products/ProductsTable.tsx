@@ -100,7 +100,7 @@ export default function ProductsTable({
                   <td className="dot-unit num">{p.barcode || "—"}</td>
                   <td><StatusBadge status={p.status} tone={p.status === "Active" ? "approved" : p.status === "Low" ? "pending" : "missing"} /></td>
                   <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
-                    <button className="icon-btn" title="View distribution details" aria-label="View distribution details" onClick={() => setViewing(p)}><Icon name="eye" size={15} /></button>
+                    <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewing(p)}><Icon name="eye" size={15} /></button>
                     {canEdit && <EditProductForm product={p} categories={categories} />}
                   </td>
                 </tr>

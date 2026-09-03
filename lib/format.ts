@@ -70,26 +70,20 @@ export function paymentNumber(seq: number): string {
   return `#${1000 + seq}`;
 }
 
-// Human-facing Product Distribution reference ("DIST-1004") — built from the real, stable
-// `seq` autoincrement column (see Distribution.seq), same offset convention as paymentNumber.
-export function distributionNumber(seq: number): string {
-  return `DIST-${1000 + seq}`;
-}
-
 // Human-facing Expense Management reference ("EXP-1004") — same convention as
-// distributionNumber/paymentNumber, built from CompanyExpense.seq.
+// paymentNumber, built from CompanyExpense.seq.
 export function companyExpenseNumber(seq: number): string {
   return `EXP-${1000 + seq}`;
 }
 
 // Human-facing Supplier Goods Settlement reference ("GS-1004") — same convention as
-// distributionNumber/companyExpenseNumber, built from SupplierGoodsSettlement.seq.
+// paymentNumber/companyExpenseNumber, built from SupplierGoodsSettlement.seq.
 export function goodsSettlementNumber(seq: number): string {
   return `GS-${1000 + seq}`;
 }
 
 // Human-facing Branch Goods Dispatch reference ("BD-1004") — same convention as
-// distributionNumber/goodsSettlementNumber, built from BranchGoodsDispatch.seq.
+// paymentNumber/goodsSettlementNumber, built from BranchGoodsDispatch.seq.
 export function branchDispatchNumber(seq: number): string {
   return `BD-${1000 + seq}`;
 }

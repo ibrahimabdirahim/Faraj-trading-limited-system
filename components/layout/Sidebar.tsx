@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  LayoutDashboard, ClipboardList, Package, Boxes, Building2, Handshake, Truck,
+  LayoutDashboard, ClipboardList, Package, Boxes, Building2, Handshake,
   Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon, Target,
   type LucideIcon,
 } from "lucide-react";
@@ -57,7 +57,6 @@ const NAV: { group: string; items: { href: string; label: string; icon?: LucideI
     { href: "/inventory", label: "Inventory", icon: Boxes, color: "var(--warn)", module: "inventory" },
     { href: "/branches", label: "Branches", icon: Building2, color: "var(--info)", module: "branches" },
     { href: "/suppliers", label: "Suppliers", icon: Handshake, color: "var(--good)", module: "suppliers" },
-    { href: "/product-distribution", label: "Product Distribution", icon: Truck, color: "var(--brand)", module: "product-distribution" },
   ] },
   { group: "Finance & Insight", items: [
     { href: "/finance", label: "Finance", icon: Wallet, color: "var(--good)", module: "finance" },

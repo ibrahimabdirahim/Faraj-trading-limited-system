@@ -3,7 +3,7 @@ import { prisma } from "./db";
 import { getEffectivePermissions } from "./permissions";
 import type { PermissionMap } from "./permissionTypes";
 import { REPORTS } from "./reports";
-import { distributionNumber, companyExpenseNumber, fmtDate } from "./format";
+import { companyExpenseNumber, fmtDate } from "./format";
 import { getBranchAccess, branchWhere } from "./branchAccess";
 
 // Global search — every query below reads straight from the database on each call (no
@@ -215,37 +215,6 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
         createdAt: m.date, status: m.type, href: "/inventory",
         rank: rankOf(m.product?.name ?? m.branch.name, keywords, m.date),
       })))
-    );
-  }
-
-  if (can("product-distribution")) {
-    // Distributions have no single branchId — a distribution touches a caller's authorized
-    // branches if it's FROM their warehouse or has a line TO one of their branches, the exact
-    // same OR shape getDistributions (lib/distribution.ts) already uses for its own branchIds
-    // filter.
-    const distributionBranchFilter = access.allBranches ? {} : {
-      OR: [{ warehouseBranchId: { in: access.branchIds } }, { lines: { some: { destinationBranchId: { in: access.branchIds } } } }],
-    };
-    tasks.push(
-      prisma.distribution.findMany({
-        where: { ...distributionBranchFilter, ...keywordWhere(keywords, (k) => [
-          { warehouseBranch: { name: ci(k) } }, { lines: { some: { destinationBranch: { name: ci(k) } } } },
-          { status: ci(k) }, { note: ci(k) },
-          { lines: { some: { product: { name: ci(k) } } } },
-        ]) },
-        include: { warehouseBranch: true, lines: { include: { destinationBranch: true } } },
-        take: TAKE,
-      }).then((rows) => rows.map((d) => {
-        const branchNames = [...new Set(d.lines.map((l) => l.destinationBranch.name))].sort((a, b) => a.localeCompare(b));
-        const branchLabel = branchNames.length <= 2 ? branchNames.join(", ") : `${branchNames.length} branches`;
-        return {
-          module: "Product Distribution", id: d.id,
-          title: `${distributionNumber(d.seq)} — ${d.warehouseBranch.name} → ${branchLabel}`,
-          subtitle: d.note || d.status,
-          createdAt: d.createdAt, status: d.status, href: `/product-distribution/${d.id}`,
-          rank: rankOf(`${d.warehouseBranch.name} ${branchNames.join(" ")}`, keywords, d.createdAt),
-        };
-      }))
     );
   }
 

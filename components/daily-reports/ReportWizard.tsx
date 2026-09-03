@@ -3,9 +3,8 @@ import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createDailyReport, getPendingConfirmationsForBranchAction, getProductOptionsForDailyReport, confirmDistributionReceipt } from "@/app/actions";
-import { fmt, distributionNumber } from "@/lib/format";
-import type { PendingConfirmation } from "@/lib/distribution";
+import { createDailyReport, getProductOptionsForDailyReport } from "@/app/actions";
+import { fmt } from "@/lib/format";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -21,75 +20,6 @@ const STEP_LABELS = ["Setup", "Stock In", "Cash", "Expenses", "Review"];
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const today = () => new Date().toISOString().slice(0, 10);
 
-// The branch-side confirm step for Product Distribution — deliberately independent of the
-// wizard's own "Submit report" button below, so confirming receipt is never blocked on also
-// filling out cash/expenses for the day. Only distribution-sourced lines go through here;
-// everything else in this step (below) is untouched, unrestricted manual entry.
-function PendingDistributionCard({ dist, branchId, onConfirmed }: { dist: PendingConfirmation; branchId: string; onConfirmed: (id: string) => void }) {
-  const [quantities, setQuantities] = useState<Record<string, string>>(
-    Object.fromEntries(dist.lines.map((l) => [l.lineId, String(l.quantitySent)]))
-  );
-  const [reasons, setReasons] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function confirm() {
-    setBusy(true);
-    setError(null);
-    try {
-      const linesInput = dist.lines.map((l) => {
-        const confirmedQuantity = Math.max(0, Math.min(parseNum(quantities[l.lineId] ?? "0"), l.quantitySent));
-        return { lineId: l.lineId, confirmedQuantity, reason: reasons[l.lineId]?.trim() || undefined };
-      });
-      if (linesInput.some((l) => { const sent = dist.lines.find((x) => x.lineId === l.lineId)!.quantitySent; return l.confirmedQuantity !== sent && !l.reason; })) {
-        setError("A reason is required for any product where the received quantity differs from what was sent.");
-        return;
-      }
-      const res = await confirmDistributionReceipt(dist.distributionId, branchId, linesInput);
-      if (res.ok) { toast("Distribution confirmed", `${distributionNumber(dist.seq)} · ${dist.warehouseName}`); onConfirmed(dist.distributionId); }
-      else setError(res.error ?? "Could not confirm receipt.");
-    } catch (err) {
-      if (isNextRedirectError(err)) throw err;
-      if (isStaleActionError(err)) return reloadForStaleAction();
-      setError("Something went wrong. Please try again.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div style={{ background: "var(--surface-2)", border: "1px solid var(--border)", borderRadius: 10, padding: 12, marginBottom: 10 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, fontWeight: 650, marginBottom: 8 }}>
-        <span>{distributionNumber(dist.seq)} — from {dist.warehouseName}</span>
-        <span style={{ color: "var(--muted)", fontWeight: 500 }}>Sent {new Date(dist.date).toLocaleDateString()}</span>
-      </div>
-      {dist.lines.map((l) => {
-        const differs = parseNum(quantities[l.lineId] ?? "0") !== l.quantitySent;
-        return (
-          <div key={l.lineId} style={{ marginBottom: 6 }}>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 100px", gap: 8, alignItems: "center" }}>
-              <span style={{ fontSize: 13 }}>{l.productName} <span style={{ color: "var(--muted)" }}>· sent {fmt(l.quantitySent)} {l.unit}</span></span>
-              <input
-                className="field num" value={quantities[l.lineId] ?? ""}
-                onChange={(e) => setQuantities((p) => ({ ...p, [l.lineId]: e.target.value }))}
-              />
-            </div>
-            {differs && (
-              <input
-                className="field" style={{ marginTop: 4, fontSize: 12.5 }} placeholder="Reason for the difference (required)"
-                value={reasons[l.lineId] ?? ""} onChange={(e) => setReasons((p) => ({ ...p, [l.lineId]: e.target.value }))}
-              />
-            )}
-          </div>
-        );
-      })}
-      <div style={{ fontSize: 11, color: "var(--muted)", margin: "4px 0 8px" }}>Confirm the quantity actually received per product — enter 0 to reject a line.</div>
-      {error && <p style={{ color: "var(--crit)", fontSize: 12.5, margin: "0 0 8px" }}>{error}</p>}
-      <button className="btn btn-primary" disabled={busy} onClick={confirm}>{busy ? "Confirming…" : "Confirm Receipt"}</button>
-    </div>
-  );
-}
-
 export default function ReportWizard({ branches, canCreateProduct = false }: { branches: Branch[]; canCreateProduct?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -103,10 +33,6 @@ export default function ReportWizard({ branches, canCreateProduct = false }: { b
   const [cashUsd, setCashUsd] = useState("");
   const [expenses, setExpenses] = useState<Expense[]>([{ description: "", amount: "", currency: "CDF" }]);
 
-  const [pendingDistributions, setPendingDistributions] = useState<PendingConfirmation[]>([]);
-
-  // Manual "did stock arrive?" entry — a fallback alongside Product Distribution confirmation
-  // above, for stock that reached the branch some other way (not sent as a tracked Distribution).
   // Free-text rows only — no product picker, no lookup, no product creation; see Receipt's own
   // comment above and DailyReportReceiptLine's schema comment.
   const [hasStock, setHasStock] = useState(false);
@@ -120,7 +46,6 @@ export default function ReportWizard({ branches, canCreateProduct = false }: { b
   const reset = useCallback(() => {
     setStep(0); setBranchId(branches[0]?.id ?? ""); setDate(today());
     setNote(""); setCashCdf(""); setCashUsd(""); setExpenses([{ description: "", amount: "", currency: "CDF" }]);
-    setPendingDistributions([]);
     setHasStock(false); setReceipts([{ productId: null, productName: "", quantity: "", supplier: "" }]);
     setStockError(null);
   }, [branches]);
@@ -135,20 +60,6 @@ export default function ReportWizard({ branches, canCreateProduct = false }: { b
     window.addEventListener("faraj:new-report", handler);
     return () => window.removeEventListener("faraj:new-report", handler);
   }, [reset]);
-
-  useEffect(() => {
-    if (!open || !branchId) return;
-    let cancelled = false;
-    getPendingConfirmationsForBranchAction(branchId).then((rows) => { if (!cancelled) setPendingDistributions(rows); }).catch((err) => {
-      if (cancelled || isNextRedirectError(err)) return;
-      // A stale browser tab (open from before the server last restarted/redeployed) can never
-      // resolve this call no matter how many times it retries — same remedy as every other
-      // Server Action call site in this app: reload once to fetch the current build.
-      if (isStaleActionError(err)) { reloadForStaleAction(); return; }
-      setPendingDistributions([]);
-    });
-    return () => { cancelled = true; };
-  }, [open, branchId]);
 
   useEffect(() => {
     if (!open) return;
@@ -194,8 +105,6 @@ export default function ReportWizard({ branches, canCreateProduct = false }: { b
     try {
       const res = await createDailyReport({
         branchId, date, cashCdf: parseNum(cashCdf), cashUsd: parseNum(cashUsd), note,
-        // Distribution-confirmed stock (see the panel above) is its own independent action —
-        // this is only for stock that reached the branch some other way.
         receipts: hasStock ? validReceiptRows.map((r) => ({ productId: r.productId || undefined, productName: r.productName.trim(), quantity: parseQty(r.quantity), supplier: r.supplier })) : [],
         expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: parseNum(e.amount), currency: e.currency })),
       });
@@ -261,17 +170,7 @@ export default function ReportWizard({ branches, canCreateProduct = false }: { b
 
           {step === 1 && (
             <>
-              <label className="field-label">Distributed to you — confirm quantities</label>
-              {pendingDistributions.length > 0 ? (
-                pendingDistributions.map((d) => (
-                  <PendingDistributionCard key={d.distributionId} dist={d} branchId={branchId} onConfirmed={(id) => setPendingDistributions((p) => p.filter((x) => x.distributionId !== id))} />
-                ))
-              ) : (
-                <div className="notice" style={{ margin: "0 0 16px" }}><Icon name="info" className="ico" size={18} />
-                  <div>Nothing pending for this branch from Product Distribution right now.</div></div>
-              )}
-
-              <label className="field-label" style={{ marginTop: 16 }}>Did this branch receive products today?</label>
+              <label className="field-label">Did this branch receive products today?</label>
               <div className="choice-row">
                 <div className={`choice ${hasStock ? "sel" : ""}`} onClick={() => { setHasStock(true); setStockError(null); }}><div className="big">Yes, stock came in</div><div className="sm">Record what arrived</div></div>
                 <div className={`choice ${!hasStock ? "sel" : ""}`} onClick={() => { setHasStock(false); setStockError(null); }}><div className="big">No products</div><div className="sm">Skip to cash</div></div>

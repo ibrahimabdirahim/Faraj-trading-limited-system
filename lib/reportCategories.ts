@@ -42,7 +42,6 @@ export const REPORT_CATEGORY_ENTRIES: ReportCategoryEntry[] = [
   { slug: "payment", categories: ["financial", "supplier"], icon: "transfer", accent: "expense" },
   // Operations
   { slug: "inventory", categories: ["operations"], icon: "inventory", accent: "revenue" },
-  { slug: "distribution", categories: ["operations"], icon: "truck", accent: "ops" },
   { slug: "goods-received", categories: ["operations"], icon: "box", accent: "revenue" },
   { slug: "daily", categories: ["operations"], icon: "report", accent: "cash" },
   { slug: "branch-settlement", categories: ["operations"], icon: "truck", accent: "ops" },

@@ -1,8 +1,8 @@
 import Icon from "@/components/shared/Icon";
 
 // Generalizes the `.card > .empty` pattern already used consistently (if hand-duplicated) across
-// every table's empty branch (PurchasesTable, ProductsTable, ExpensesTable, DistributionsTable,
-// etc.) and by AccessDenied.tsx for its own blocked-access state.
+// every table's empty branch (PurchasesTable, ProductsTable, ExpensesTable, etc.) and by
+// AccessDenied.tsx for its own blocked-access state.
 export default function EmptyState({ icon = "box", title, description, action }: {
   icon?: string;
   title: string;

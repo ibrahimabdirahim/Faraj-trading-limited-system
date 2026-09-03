@@ -184,12 +184,9 @@ function checkOpeningBalances(branches: NonNullable<BusinessContext["branches"]>
   return out;
 }
 
-// ---- CHECK 7 — goods dispatched / distribution data ----
-// distributedQty/receivedQty are transaction SUMS (see lib/aiContext.ts's own comment: a branch
-// with no distribution rows genuinely has zero, never "unknown" — the underlying function omits
-// only branches with no rows, which is the same fact as zero, not a missing-record ambiguity like
-// check 6's). So this check's only real job is the SECTION-level question: was inventory/
-// distribution data fetched at all for this turn (module-scoped — see check 10).
+// ---- CHECK 7 — inventory section ----
+// This check's only real job is the SECTION-level question: was the product-catalog figure
+// (totalProducts, gated on products:view) authorized for this turn (module-scoped — see check 10).
 function checkInventorySection(inventory: NonNullable<BusinessContext["inventory"]>): DataQualityIssue[] {
   const out: DataQualityIssue[] = [];
   if (inventory.totalProducts === undefined) {

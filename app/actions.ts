@@ -21,11 +21,11 @@ import {
   GOAL_CATEGORY_LABELS, GOAL_STATUS_LABELS, isGoalOverdue,
 } from "@/lib/goals";
 import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
-import { getWarehouseStockMap, getProductDistributionStats, getPendingConfirmationsForBranch, getDistributions } from "@/lib/distribution";
+import { getProductStockStats } from "@/lib/distribution";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
-import { fmt, fmtDate, money, distributionNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, declarationPaymentNumber } from "@/lib/format";
+import { fmt, fmtDate, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, declarationPaymentNumber } from "@/lib/format";
 import { getDeclarationsWithBalances, getDeclarationDetail, getOpenDeclarationsForSupplier, getDeclarationBalanceOnly } from "@/lib/declarations";
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
@@ -395,11 +395,10 @@ export async function createProduct(input: ProductInput) {
   }
   const p = await prisma.product.create({ data: { name: input.name, categoryId, baseCost: input.baseCost || 0, currency: input.currency || "CDF", unit: input.unit || "Unit", barcode: input.barcode || null, status: input.status || "Active" } });
   await audit(user.id, "create", "Product", input.name);
-  // /inventory's Stock Adjustment form and /product-distribution's New Distribution form both
-  // query prisma.product.findMany directly for their product dropdowns.
+  // /inventory's Stock Adjustment form queries prisma.product.findMany directly for its own
+  // product dropdown.
   revalidatePath("/products");
   revalidatePath("/inventory");
-  revalidatePath("/product-distribution");
   return { ok: true, id: p.id };
 }
 
@@ -429,7 +428,6 @@ export async function updateProduct(input: ProductUpdateInput) {
   await audit(user.id, "update", "Product", input.name);
   revalidatePath("/products");
   revalidatePath("/inventory");
-  revalidatePath("/product-distribution");
   return { ok: true };
 }
 
@@ -445,16 +443,14 @@ export async function updateSettings(input: Record<string, string>) {
 export type BranchInput = { name: string; manager: string; color: string; type: string };
 
 // A branch's name/existence feeds every page with its own live branch dropdown/filter, not just
-// /branches itself — Daily Reports (filing form), Product Distribution (destination list),
-// Monthly Branch Profit (entry picker), Reports (branch filter), and User Management
-// (branch-assignment picker) all run their own prisma.branch.findMany() rather than reading
-// through this layout's own list.
+// /branches itself — Daily Reports (filing form), Monthly Branch Profit (entry picker), Reports
+// (branch filter), and User Management (branch-assignment picker) all run their own
+// prisma.branch.findMany() rather than reading through this layout's own list.
 function revalidateBranches() {
   revalidatePath("/");
   revalidatePath("/branches");
   revalidatePath("/settings");
   revalidatePath("/reports-daily");
-  revalidatePath("/product-distribution");
   revalidatePath("/monthly-branch-profit");
   revalidatePath("/reports");
   revalidatePath("/users");
@@ -741,13 +737,7 @@ export async function getBranchDetail(branchId: string) {
   // Same signal as "branch not found" — doesn't confirm/deny existence of a branch the caller
   // isn't authorized for.
   if (!canAccessBranch(access, branchId)) return null;
-  const [detail, pendingDistributions, distributionHistory] = await Promise.all([
-    fetchBranchDetail(branchId),
-    getPendingConfirmationsForBranch(branchId),
-    getDistributions({ branchId }),
-  ]);
-  if (!detail) return null;
-  return { ...detail, pendingDistributions, distributionHistory: distributionHistory.slice(0, 5) };
+  return fetchBranchDetail(branchId);
 }
 
 export async function updateBranchNotes(branchId: string, notes: string) {
@@ -1059,9 +1049,8 @@ export async function deleteGoodsReceipt(id: string, password: string) {
 }
 
 // Pending -> approved lifecycle for GoodsReceipt (see schema.prisma) — only StockReceipt rows
-// tied to an APPROVED goods receipt count toward warehouse stock available for Product
-// Distribution (see getWarehouseStockMap in lib/distribution.ts). Nothing else about this
-// record's existing behavior changes.
+// tied to an APPROVED goods receipt count toward warehouse stock (see getWarehouseStockMaps in
+// lib/distribution.ts). Nothing else about this record's existing behavior changes.
 export async function approveGoodsReceipt(id: string) {
   const user = await requirePermission("suppliers", "approve");
   const existing = await prisma.goodsReceipt.findUnique({ where: { id }, include: { supplier: true, branch: true } });
@@ -1075,7 +1064,6 @@ export async function approveGoodsReceipt(id: string) {
   if (claim.count === 0) return { ok: false, error: "This goods receipt was already approved by someone else." };
   await audit(user.id, "approve", "GoodsReceipt", `${existing.supplier.name} → ${existing.branch.name} approved — now counts toward available warehouse stock`, undefined, existing.branch.name);
   revalidateSuppliers();
-  revalidatePath("/product-distribution");
   revalidatePath("/inventory");
 
   const recipients = await prisma.user.findMany({
@@ -1104,7 +1092,6 @@ export async function unapproveGoodsReceipt(id: string) {
   await prisma.goodsReceipt.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null } });
   await audit(user.id, "unapprove", "GoodsReceipt", `${existing.supplier.name} → ${existing.branch.name} unapproved`, undefined, existing.branch.name);
   revalidateSuppliers();
-  revalidatePath("/product-distribution");
   revalidatePath("/inventory");
   return { ok: true };
 }
@@ -2095,24 +2082,15 @@ export async function getGoodsReceiptsPage(offset: number) {
   return { items, hasMore };
 }
 
-export async function getProductDistributionStatsAction(productId: string) {
+export async function getProductStockStatsAction(productId: string) {
   await requirePermission("products", "view");
-  return getProductDistributionStats(productId);
-}
-
-// Feeds the Daily Report wizard's "Distributed to you — confirm quantities" panel.
-export async function getPendingConfirmationsForBranchAction(branchId: string) {
-  const user = await requirePermission("product-distribution", "view");
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
-  if (!canAccessBranch(access, branchId)) return [];
-  return getPendingConfirmationsForBranch(branchId);
+  return getProductStockStats(productId);
 }
 
 // Feeds ProductQuickEntry inside the Daily Report wizard, which — unlike the other three
 // ProductQuickEntry locations — mounts once in the root app layout rather than a per-page
 // server component, so it has no page-loaded `products` prop to start from. Fetched lazily only
-// when the wizard is actually opened (mirrors the pendingDistributions fetch above), not on
-// every navigation.
+// when the wizard is actually opened, not on every navigation.
 export async function getProductOptionsForDailyReport() {
   await requirePermission("daily-reports", "view");
   return prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } });
@@ -2641,7 +2619,7 @@ export async function resetSystemData(input: {
   for (const path of [
     "/", "/reports-daily", "/reports-daily/trash", "/finance", "/finance/expenses", "/finance/expenses/categories",
     "/reports", "/reports/history", "/suppliers", "/suppliers/payments", "/suppliers/purchases", "/suppliers/reports",
-    "/suppliers/goods-received", "/inventory", "/product-distribution", "/products", "/branches",
+    "/suppliers/goods-received", "/inventory", "/products", "/branches",
     "/monthly-branch-profit", "/settings", "/audit-log", "/users",
   ]) revalidatePath(path);
 
@@ -2717,409 +2695,10 @@ export async function deleteGeneratedReport(id: string, reason?: string) {
   return { ok: true as const };
 }
 
-// ---- Product Distribution (Main Warehouse -> Branches) ----
-
-function revalidateDistribution() {
-  revalidatePath("/");
-  revalidatePath("/product-distribution");
-  revalidatePath("/inventory");
-  revalidatePath("/products");
-  revalidatePath("/reports-daily");
-  // getBranchMonthlyPerformance's productsDistributedQty (lib/metrics.ts) is rendered on
-  // /monthly-branch-profit, so any change to distributed quantities must reach it too.
-  revalidatePath("/monthly-branch-profit");
-}
-
-function distributionSnapshot(row: { warehouseBranchId: string; date: Date; note: string; lines: { productId: string; destinationBranchId: string; quantitySent: number; unitCost: number; unitCostCurrency: string }[] }) {
-  return {
-    warehouseBranchId: row.warehouseBranchId,
-    date: row.date.toISOString().slice(0, 10), note: row.note,
-    lines: row.lines.map((l) => ({ productId: l.productId, destinationBranchId: l.destinationBranchId, quantitySent: l.quantitySent, unitCost: l.unitCost, unitCostCurrency: l.unitCostCurrency })),
-  };
-}
-
-export type DistributionLineInput = { branchId: string; productId: string; quantity: number };
-export type DistributionInput = { warehouseBranchId: string; date: string; note: string; lines: DistributionLineInput[] };
-
-async function validateDistributionInput(input: DistributionInput) {
-  // Merge rows sharing the same (branch, product) pair — the flat multi-branch table can
-  // otherwise produce duplicate rows for the same destination if a user edits carelessly.
-  const merged = new Map<string, DistributionLineInput>();
-  for (const l of input.lines) {
-    if (!l.branchId || !l.productId || l.quantity <= 0) continue;
-    const key = `${l.branchId}:${l.productId}`;
-    const existing = merged.get(key);
-    merged.set(key, existing ? { ...existing, quantity: existing.quantity + l.quantity } : { ...l });
-  }
-  const lines = [...merged.values()];
-  if (!input.warehouseBranchId || lines.length === 0) {
-    return { error: "Warehouse and at least one branch/product/quantity line are required." };
-  }
-  if (lines.some((l) => l.branchId === input.warehouseBranchId)) {
-    return { error: "The warehouse and destination branch must be different." };
-  }
-  const warehouse = await prisma.branch.findUnique({ where: { id: input.warehouseBranchId } });
-  if (!warehouse || warehouse.type !== "warehouse") return { error: "Select a valid warehouse." };
-  const branchIds = [...new Set(lines.map((l) => l.branchId))];
-  const branches = await prisma.branch.findMany({ where: { id: { in: branchIds } } });
-  if (branches.length !== branchIds.length) return { error: "One or more destination branches were not found." };
-  const productIds = [...new Set(lines.map((l) => l.productId))];
-  const products = await prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, name: true, baseCost: true, currency: true } });
-  if (products.length !== productIds.length) return { error: "One or more products were not found." };
-  const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
-  // Every line's unitCost/unitCostCurrency is snapshotted from the product's CURRENT baseCost
-  // right here, at draft-save time — see the schema comment on DistributionLine.unitCost for why
-  // this isn't a live lookup at read time.
-  const productById = new Map(products.map((p) => [p.id, p]));
-  return { lines, warehouse, branchNameById, productById, date: new Date(input.date + "T00:00:00") };
-}
-
-// Blocks saving a draft/edit that already requests more of a product than the warehouse
-// currently holds — the same check approveDistribution makes at commit time, run earlier too so
-// a warehouse manager gets told immediately instead of building a whole multi-branch
-// distribution that's only rejected later at approval. Never partial: if ANY line is short, the
-// whole save is rejected — nothing is created/updated. Reports every short product at once
-// (not just the first), matching the multi-product test scenario in the production-readiness
-// audit. Must be called with a `tx` already inside withAdvisoryLock(LOCK.WAREHOUSE_STOCK, ...)
-// so two concurrent saves against the same warehouse can't both pass the check before either
-// commits (proven necessary — the same race class as the double-submit/concurrent-edit bugs
-// found elsewhere in this audit).
-async function checkWarehouseStockForLines(
-  tx: Prisma.TransactionClient, warehouseBranchId: string,
-  lines: { productId: string; quantity: number }[], productById: Map<string, { name: string }>,
-): Promise<string | null> {
-  const neededByProduct = new Map<string, number>();
-  for (const l of lines) neededByProduct.set(l.productId, (neededByProduct.get(l.productId) ?? 0) + l.quantity);
-  const stockMap = await getWarehouseStockMap(warehouseBranchId, tx);
-  const shortfalls: string[] = [];
-  for (const [productId, needed] of neededByProduct) {
-    const available = stockMap.get(productId) ?? 0;
-    if (needed > available) {
-      shortfalls.push(`${productById.get(productId)?.name ?? "a product"} — only ${available} available, ${needed} requested`);
-    }
-  }
-  if (shortfalls.length === 0) return null;
-  return shortfalls.length === 1
-    ? `Cannot distribute: ${shortfalls[0]}.`
-    : `Cannot distribute — ${shortfalls.length} products exceed available warehouse stock: ${shortfalls.join("; ")}.`;
-}
-
-// Distinct destination-branch names referenced by a set of lines, alphabetical, capped for
-// display ("Luilu 1, Luilu 2" or "Luilu 1, Luilu 2 +2 more" past 2 branches).
-function branchNameList(names: string[]): string {
-  const distinct = [...new Set(names)].sort((a, b) => a.localeCompare(b));
-  if (distinct.length <= 2) return distinct.join(", ");
-  return `${distinct.slice(0, 2).join(", ")} +${distinct.length - 2} more`;
-}
-
-export async function createDistribution(input: DistributionInput) {
-  const user = await requirePermission("product-distribution", "create");
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.warehouseBranchId);
-  if (branchError) return branchError;
-  const v = await validateDistributionInput(input);
-  if ("error" in v) return { ok: false, error: v.error };
-
-  let d;
-  try {
-    d = await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, input.warehouseBranchId, async (tx) => {
-      const stockError = await checkWarehouseStockForLines(tx, input.warehouseBranchId, v.lines.map((l) => ({ productId: l.productId, quantity: l.quantity })), v.productById);
-      if (stockError) throw new RejectedError(stockError);
-      return tx.distribution.create({
-        data: {
-          warehouseBranchId: input.warehouseBranchId, date: v.date, note: input.note || "", createdById: user.id,
-          lines: {
-            create: v.lines.map((l) => ({
-              productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity,
-              unitCost: v.productById.get(l.productId)?.baseCost ?? 0, unitCostCurrency: v.productById.get(l.productId)?.currency ?? "CDF",
-            })),
-          },
-        },
-        include: { lines: true },
-      });
-    });
-  } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
-    throw err;
-  }
-  const branchNames = branchNameList(v.lines.map((l) => v.branchNameById.get(l.branchId) ?? ""));
-  await auditChange(user.id, "create", "Distribution", `${distributionNumber(d.seq)}: ${v.warehouse.name} → ${branchNames} (draft)`, null, distributionSnapshot(d));
-  revalidateDistribution();
-  return { ok: true, id: d.id };
-}
-
-export async function updateDistribution(input: DistributionInput & { id: string; version: number }) {
-  const user = await requirePermission("product-distribution", "edit");
-  const existing = await prisma.distribution.findUnique({ where: { id: input.id }, include: { lines: true } });
-  if (!existing) return { ok: false, error: "Distribution not found." };
-  if (existing.status !== "draft") return { ok: false, error: "Only draft distributions can be edited." };
-  const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.warehouseBranchId);
-  if (existingBranchError) return existingBranchError;
-  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.warehouseBranchId);
-  if (newBranchError) return newBranchError;
-
-  const v = await validateDistributionInput(input);
-  if ("error" in v) return { ok: false, error: v.error };
-
-  let d;
-  try {
-    d = await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, input.warehouseBranchId, async (tx) => {
-      const stockError = await checkWarehouseStockForLines(tx, input.warehouseBranchId, v.lines.map((l) => ({ productId: l.productId, quantity: l.quantity })), v.productById);
-      if (stockError) throw new RejectedError(stockError);
-      const claim = await tx.distribution.updateMany({
-        where: { id: input.id, version: input.version },
-        data: { warehouseBranchId: input.warehouseBranchId, date: v.date, note: input.note || "", version: { increment: 1 } },
-      });
-      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
-      await tx.distributionLine.deleteMany({ where: { distributionId: input.id } });
-      await tx.distributionLine.createMany({
-        data: v.lines.map((l) => ({
-          distributionId: input.id, productId: l.productId, destinationBranchId: l.branchId, quantitySent: l.quantity,
-          unitCost: v.productById.get(l.productId)?.baseCost ?? 0, unitCostCurrency: v.productById.get(l.productId)?.currency ?? "CDF",
-        })),
-      });
-      return tx.distribution.findUniqueOrThrow({ where: { id: input.id }, include: { lines: true } });
-    });
-  } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
-    throw err;
-  }
-  const branchNames = branchNameList(v.lines.map((l) => v.branchNameById.get(l.branchId) ?? ""));
-  await auditChange(user.id, "update", "Distribution", `${distributionNumber(d.seq)}: ${v.warehouse.name} → ${branchNames}`, distributionSnapshot(existing), distributionSnapshot(d));
-  revalidateDistribution();
-  return { ok: true };
-}
-
-export async function submitDistribution(id: string) {
-  const user = await requirePermission("product-distribution", "edit");
-  const existing = await prisma.distribution.findUnique({ where: { id } });
-  if (!existing) return { ok: false, error: "Distribution not found." };
-  if (existing.status !== "draft") return { ok: false, error: "Only draft distributions can be submitted." };
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.warehouseBranchId);
-  if (branchError) return branchError;
-  await prisma.distribution.update({ where: { id }, data: { status: "submitted", submittedAt: new Date() } });
-  await audit(user.id, "submit", "Distribution", `${distributionNumber(existing.seq)} submitted for approval`);
-  revalidateDistribution();
-  return { ok: true };
-}
-
-// The real warehouse-stock commitment point — re-validates against CURRENT stock right before
-// approving (stock may have shifted since this distribution was drafted/submitted). This
-// distribution's own lines are correctly excluded from "available" here since they aren't yet
-// approved/completed. On success, notifies whoever is assigned to the destination branch.
-export async function approveDistribution(id: string) {
-  const user = await requirePermission("product-distribution", "approve");
-  const existing = await prisma.distribution.findUnique({ where: { id }, include: { lines: { include: { destinationBranch: true } }, warehouseBranch: true } });
-  if (!existing) return { ok: false, error: "Distribution not found." };
-  if (existing.status !== "submitted") return { ok: false, error: "Only submitted distributions can be approved." };
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.warehouseBranchId);
-  if (branchError) return branchError;
-
-  // Aggregate needed quantity per product ACROSS every line/branch in this distribution —
-  // two lines requesting the same product for different branches must not each individually
-  // pass against the same un-decremented available figure (getWarehouseStockMap is already
-  // warehouse-scoped, not destination-scoped, so it needs no changes for this to work).
-  const neededByProduct = new Map<string, number>();
-  for (const l of existing.lines) neededByProduct.set(l.productId, (neededByProduct.get(l.productId) ?? 0) + l.quantitySent);
-
-  // The stock check + status commit run inside one advisory-locked transaction (keyed per
-  // warehouse — see lib/txRetry.ts) so two admins approving different distributions against the
-  // SAME warehouse can't both pass the "needed <= available" check before either commits and
-  // jointly oversell. Re-checks status too, for the plain double-submit case.
-  try {
-    await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, existing.warehouseBranchId, async (tx) => {
-      const stockMap = await getWarehouseStockMap(existing.warehouseBranchId, tx);
-      for (const [productId, needed] of neededByProduct) {
-        const available = stockMap.get(productId) ?? 0;
-        if (needed > available) {
-          const product = await tx.product.findUnique({ where: { id: productId } });
-          throw new RejectedError(`Not enough warehouse stock for ${product?.name ?? "a product"} — available: ${available}, needed: ${needed} (combined across all branches in this distribution).`);
-        }
-      }
-      const claim = await tx.distribution.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedAt: new Date(), approvedById: user.id } });
-      if (claim.count === 0) throw new RejectedError("This distribution is no longer pending approval — it may have just been approved or cancelled.");
-    });
-  } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
-    console.error(err);
-    return { ok: false, error: "Something went wrong. Please try again." };
-  }
-
-  const branchNames = branchNameList(existing.lines.map((l) => l.destinationBranch.name));
-  await audit(user.id, "approve", "Distribution", `${distributionNumber(existing.seq)}: ${existing.warehouseBranch.name} → ${branchNames} approved — stock committed`, undefined, branchNames);
-  revalidateDistribution();
-
-  // One recipients query covering every destination branch, then one batched notification
-  // insert — instead of a resolveBranchRecipients + notifyUsers round trip per branch.
-  const branchIds = [...new Set(existing.lines.map((l) => l.destinationBranchId))];
-  const recipientUsers = await prisma.user.findMany({
-    where: { active: true, OR: [{ allBranches: true }, { branches: { some: { branchId: { in: branchIds } } } }] },
-    select: { id: true, allBranches: true, branches: { select: { branchId: true } } },
-  });
-  const notificationRows = branchIds.flatMap((branchId) => {
-    const branchLines = existing.lines.filter((l) => l.destinationBranchId === branchId);
-    const branchName = branchLines[0].destinationBranch.name;
-    const recipients = recipientUsers.filter((u) => u.allBranches || u.branches.some((b) => b.branchId === branchId));
-    return recipients.map((r) => ({
-      userId: r.id, type: "distribution-sent",
-      title: `${distributionNumber(existing.seq)} sent to ${branchName}`,
-      body: `${existing.warehouseBranch.name} has dispatched ${branchLines.length} product${branchLines.length === 1 ? "" : "s"} to your branch — confirm receipt in today's Daily Report.`,
-      href: `/product-distribution/${id}`,
-    }));
-  });
-  if (notificationRows.length > 0) await prisma.notification.createMany({ data: notificationRows });
-  return { ok: true };
-}
-
-export async function cancelDistribution(id: string, reason?: string) {
-  const user = await requirePermission("product-distribution", "edit");
-  const existing = await prisma.distribution.findUnique({ where: { id }, include: { lines: true } });
-  if (!existing) return { ok: false, error: "Distribution not found." };
-  if (!["draft", "submitted", "approved"].includes(existing.status)) return { ok: false, error: "This distribution can no longer be cancelled." };
-  if (existing.lines.some((l) => l.quantityConfirmed !== null)) return { ok: false, error: "This distribution has already been confirmed and can no longer be cancelled." };
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.warehouseBranchId);
-  if (branchError) return branchError;
-  await prisma.distribution.update({ where: { id }, data: { status: "cancelled", cancelledAt: new Date(), cancelledById: user.id, cancellationReason: reason || "" } });
-  await audit(user.id, "cancel", "Distribution", `${distributionNumber(existing.seq)} cancelled${reason ? ` — ${reason}` : ""}`);
-  revalidateDistribution();
-  return { ok: true };
-}
-
-// Hard delete, mirroring deleteGoodsReceipt's precedent — draft/cancelled distributions never
-// had a live stock effect to preserve for audit reversal.
-export async function deleteDistribution(id: string, password: string) {
-  const user = await requirePermission("product-distribution", "delete");
-  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
-  const existing = await prisma.distribution.findUnique({ where: { id } });
-  if (!existing) return { ok: false, error: "Distribution not found." };
-  if (!["draft", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft or cancelled distributions can be deleted." };
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.warehouseBranchId);
-  if (branchError) return branchError;
-  await prisma.distribution.delete({ where: { id } });
-  await audit(user.id, "delete", "Distribution", `${distributionNumber(existing.seq)} deleted`);
-  revalidateDistribution();
-  return { ok: true };
-}
-
-export type ConfirmReceiptLineInput = { lineId: string; confirmedQuantity: number; reason?: string };
-
-// The branch-side action — the FIRST time stock actually lands at the branch. Branches confirm
-// independently: this call only ever touches lines belonging to the passed branchId, so one
-// multi-branch Distribution can have some branches confirmed and others still pending at the
-// same time. Writes one StockReceipt per confirmed line (distributionLineId set, never edited
-// again outside this action — see schema.prisma) plus a pair of "transfer" StockMovement rows
-// (one leg at each branch), sets quantityConfirmed/confirmedAt/confirmedById per line, and flips
-// the distribution to "completed" only once EVERY line, across every branch, is confirmed.
-// Callable either by the branch's own Daily Report wizard (the original flow) or, on behalf of
-// any branch, by Super Administrator / General Administrator / IT Admin from the distribution
-// detail page — the admin-tier bypass below is an explicit hard rule (like
-// canManageOpeningBalance elsewhere), not just a side effect of the allBranches flag, so it
-// keeps working even if a specific admin account's allBranches were ever hand-edited off.
-// Always notifies admin-tier users, whether confirmed exactly as sent, partial, or fully rejected.
-export async function confirmDistributionReceipt(distributionId: string, branchId: string, lines: ConfirmReceiptLineInput[]) {
-  const user = await requirePermission("product-distribution", "confirm");
-  const existing = await prisma.distribution.findUnique({
-    where: { id: distributionId },
-    include: { lines: { include: { destinationBranch: true, product: true } }, warehouseBranch: true },
-  });
-  if (!existing) return { ok: false, error: "Distribution not found." };
-  if (existing.status !== "approved") return { ok: false, error: "This distribution is not awaiting confirmation." };
-
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, branchId);
-  if (branchError) return branchError;
-
-  const branchLines = existing.lines.filter((l) => l.destinationBranchId === branchId);
-  if (branchLines.length === 0) return { ok: false, error: "This distribution has no lines for that branch." };
-  const pendingBranchLines = branchLines.filter((l) => l.quantityConfirmed === null);
-  if (pendingBranchLines.length === 0) return { ok: false, error: "That branch has already confirmed this distribution." };
-
-  const byId = new Map(pendingBranchLines.map((l) => [l.id, l]));
-  if (lines.length !== pendingBranchLines.length) return { ok: false, error: "Every line for that branch must be confirmed (enter 0 to reject a line)." };
-  for (const l of lines) {
-    const line = byId.get(l.lineId);
-    if (!line) return { ok: false, error: "One of these lines doesn't belong to that branch on this distribution." };
-    if (l.confirmedQuantity < 0 || l.confirmedQuantity > line.quantitySent) {
-      return { ok: false, error: `Confirmed quantity must be between 0 and ${line.quantitySent}.` };
-    }
-    if (l.confirmedQuantity !== line.quantitySent && !l.reason?.trim()) {
-      return { ok: false, error: `A reason is required for ${line.product.name} — the confirmed quantity differs from what was sent.` };
-    }
-  }
-
-  const branchName = branchLines[0].destinationBranch.name;
-  const roleLabel = user.roleRef?.name ?? "Unknown role";
-  let hasDiscrepancy = existing.hasDiscrepancy; // preserve a flag a sibling branch may have already raised
-  const now = new Date();
-  let completed = false;
-
-  try {
-    await prisma.$transaction(async (tx) => {
-      for (const input of lines) {
-        const line = byId.get(input.lineId)!;
-        if (input.confirmedQuantity < line.quantitySent) hasDiscrepancy = true;
-
-        // Compare-and-swap on quantityConfirmed — protects against the same line being confirmed
-        // twice concurrently (double-click, or two people submitting the same branch's
-        // confirmation at once).
-        const claim = await tx.distributionLine.updateMany({ where: { id: line.id, quantityConfirmed: null }, data: { quantityConfirmed: input.confirmedQuantity, confirmedAt: now, confirmedById: user.id, note: input.reason?.trim() || "" } });
-        if (claim.count === 0) throw new RejectedError("This distribution was already confirmed — please refresh and try again.");
-
-        if (input.confirmedQuantity > 0) {
-          await tx.stockReceipt.create({
-            data: {
-              branchId, productId: line.productId, quantity: input.confirmedQuantity,
-              supplier: existing.warehouseBranch.name, note: "Confirmed from Product Distribution", date: now,
-              distributionLineId: line.id,
-            },
-          });
-          // A pair of "transfer" movements — one leg per branch — so the Inventory page's
-          // recent-movements feed shows "+" at the destination and "−" at the warehouse.
-          await tx.stockMovement.create({ data: { branchId, productId: line.productId, type: "transfer", quantity: input.confirmedQuantity, fromName: existing.warehouseBranch.name, toName: branchName, note: "Product Distribution confirmed", date: now } });
-          await tx.stockMovement.create({ data: { branchId: existing.warehouseBranchId, productId: line.productId, type: "transfer", quantity: input.confirmedQuantity, fromName: existing.warehouseBranch.name, toName: branchName, note: "Product Distribution confirmed", date: now } });
-        }
-      }
-      // Derived completion — checks ALL lines of the whole distribution (every branch), not just
-      // this branch's, since other branches may confirm independently at other times.
-      const stillPending = await tx.distributionLine.count({ where: { distributionId, quantityConfirmed: null } });
-      completed = stillPending === 0;
-      await tx.distribution.update({ where: { id: distributionId }, data: { hasDiscrepancy, ...(completed ? { status: "completed" } : {}) } });
-    });
-  } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
-    console.error(err);
-    return { ok: false, error: "Something went wrong. Please try again." };
-  }
-
-  // One audit entry per confirmed product line — Confirmed By/Role/Date/Branch/Distribution
-  // Reference/Product/Quantity Confirmed/Quantity Difference/Reason all in one readable row,
-  // rather than a single whole-distribution summary that can't be filtered per product.
-  for (const input of lines) {
-    const line = byId.get(input.lineId)!;
-    const diff = line.quantitySent - input.confirmedQuantity;
-    await audit(
-      user.id, "confirm", "DistributionLine",
-      `${distributionNumber(existing.seq)}: ${branchName} — ${line.product.name} confirmed ${input.confirmedQuantity}/${line.quantitySent}` +
-      `${diff !== 0 ? ` (short ${diff})` : ""} by ${user.name} (${roleLabel})${input.reason?.trim() ? ` — ${input.reason.trim()}` : ""}`,
-      undefined, branchName,
-    );
-  }
-
-  revalidateDistribution();
-
-  const admins = await resolveAdminTierUserIds();
-  await notifyUsers(admins, {
-    type: hasDiscrepancy ? "distribution-discrepancy" : "distribution-confirmed",
-    title: `${distributionNumber(existing.seq)} ${hasDiscrepancy ? "confirmed with a discrepancy" : "confirmed"} by ${branchName}`,
-    body: `${branchName} has confirmed receipt (by ${user.name}, ${roleLabel})${hasDiscrepancy ? ", but some quantities differ from what was sent." : "."}`,
-    href: `/product-distribution/${distributionId}`,
-  });
-  return { ok: true };
-}
-
 export type StockAdjustmentInput = { branchId: string; productId: string; quantity: number; note: string };
 
-// The documented manual mechanism for reconciling a partial/rejected distribution's un-returned
-// remainder at the warehouse (or any other manual stock correction) — a single signed
-// StockMovement of type "adjustment". See getWarehouseStockMap in lib/distribution.ts.
+// The documented manual mechanism for any stock correction — a single signed StockMovement of
+// type "adjustment". See getWarehouseStockMaps in lib/distribution.ts.
 export async function createStockAdjustment(input: StockAdjustmentInput) {
   const user = await requirePermission("inventory", "edit");
   if (!input.branchId || !input.productId || !input.quantity) return { ok: false, error: "Branch, product, and a non-zero quantity are required." };
@@ -3138,19 +2717,18 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
   // Dashboard's Warehouse Stock KPI.
   revalidatePath("/");
   revalidatePath("/inventory");
-  revalidatePath("/product-distribution");
   return { ok: true };
 }
 
 // ---- Branch Selling Prices ----
-// Strictly separate from Product Distribution's Unit Cost/Stock Value: the warehouse-to-branch
-// transfer is an inventory movement valued at cost, never at what a branch chooses to sell for.
+// Each branch sets its own selling price per product — separate from Inventory's Unit Cost/Stock
+// Value, which is always valued at cost, never at what a branch chooses to sell for.
 // Each branch sets its own selling price per product (BranchPrice, unique on
 // [branchId, productId], upserted here) — the Warehouse Manager (inventory_officer) has no grant
 // on the "branch-pricing" module at all (see ROLE_DEFAULTS in lib/permissionTypes.ts), and a
-// Branch Manager can only ever touch their OWN branch's prices, enforced the same way
-// confirmDistributionReceipt already scopes branch access: allBranches or admin-tier bypasses,
-// otherwise a UserBranch membership row is required.
+// Branch Manager can only ever touch their OWN branch's prices, enforced the same way every
+// other branch-scoped action does: allBranches or admin-tier bypasses, otherwise a UserBranch
+// membership row is required.
 export type BranchPriceInput = { branchId: string; productId: string; sellingPrice: number; currency: string };
 
 export async function setBranchPrice(input: BranchPriceInput) {
@@ -3471,8 +3049,8 @@ export async function cancelCompanyExpense(id: string, reason?: string) {
   return { ok: true };
 }
 
-// Hard delete, mirroring deleteDistribution's precedent — draft/rejected/cancelled expenses
-// never had a live Available Cash effect to preserve for audit reversal.
+// Hard delete — draft/rejected/cancelled expenses never had a live Available Cash effect to
+// preserve for audit reversal.
 export async function deleteCompanyExpense(id: string, password: string) {
   const user = await requirePermission("expense-management", "delete");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };

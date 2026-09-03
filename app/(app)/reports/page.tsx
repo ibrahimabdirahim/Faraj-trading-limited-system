@@ -13,10 +13,10 @@ export const dynamic = "force-dynamic";
 // (/reports/history) are all untouched and still fully functional — ReportWorkspaceClient still
 // renders live at /suppliers/reports and /branches/accounts/report (pre-scoped to their own
 // report subsets), and still reads/writes the same GeneratedReport rows Report History lists.
-// Only this page's own rendering of it was removed, per explicit product decision: the other ~16
-// report types (Expense, Cash, Distribution, Finance, Inventory, Daily/Weekly/Monthly/Annual/
-// Custom, Monthly Profit, ...) have no other in-app entry point to GENERATE a new one right now —
-// intentional, not an oversight.
+// Only this page's own rendering of it was removed, per explicit product decision: the other
+// report types (Expense, Cash, Finance, Inventory, Daily/Weekly/Monthly/Annual/Custom, Monthly
+// Profit, ...) have no other in-app entry point to GENERATE a new one right now — intentional,
+// not an oversight.
 export default async function ReportsPage() {
   const { user, allowed } = await checkPageAccess("reports", "view");
   if (!allowed) return <AccessDenied module="Reports" />;

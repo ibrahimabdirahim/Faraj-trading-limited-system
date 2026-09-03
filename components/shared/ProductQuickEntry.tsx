@@ -8,8 +8,8 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 // baseCost/currency are optional — only the callers that need a saved-price auto-fill (Branch
 // Goods Dispatch) select them; every other consumer of this shared type (Supplier Purchases,
-// Goods Received, Supplier Goods Settlement, Product Distribution, Stock Adjustment, Inventory)
-// omits them and simply never reads them, so this stays a pure additive change for those forms.
+// Goods Received, Supplier Goods Settlement, Stock Adjustment, Inventory) omits them and simply
+// never reads them, so this stays a pure additive change for those forms.
 export type ProductOption = { id: string; name: string; unit: string; barcode: string | null; baseCost?: number; currency?: string };
 export type ProductQuickEntryValue = { productId: string | null; productName: string };
 
@@ -20,9 +20,9 @@ export type ProductQuickEntryValue = { productId: string | null; productName: st
 // typing or searching; the only call this makes is the one-time createProduct on "Save Product".
 // Manual entry (typing a name that's never selected or saved) is always possible regardless of
 // `canCreateProduct` — that flag only gates the quick-create affordance, never search/select/type
-// — UNLESS `requireSelection` is set (Goods Received, Product Distribution, Stock Adjustment:
-// these drive real StockReceipt/StockMovement rows, so they need a real productId, never free
-// text). This component still never blocks typing/searching in that mode — it can't, since the
+// — UNLESS `requireSelection` is set (Goods Received, Stock Adjustment: these drive real
+// StockReceipt/StockMovement rows, so they need a real productId, never free text). This
+// component still never blocks typing/searching in that mode — it can't, since the
 // caller owns submission — it only changes the placeholder and shows a hint when typed text
 // hasn't resolved to a real product, so a row that would otherwise silently vanish from the
 // caller's own "must have a productId" validation is explained instead.

@@ -1,6 +1,6 @@
 // Generalizes the `.page-head/.page-title/.page-sub/.head-actions` markup every page currently
-// hand-writes identically (Finance, Product Distribution, Suppliers, etc. — see app/globals.css
-// for the shared CSS this already relies on).
+// hand-writes identically (Finance, Suppliers, etc. — see app/globals.css for the shared CSS
+// this already relies on).
 export default function PageHeader({
   title, subtitle, actions,
 }: {

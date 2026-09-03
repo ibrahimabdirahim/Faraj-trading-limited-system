@@ -32,7 +32,6 @@ export const REPORTS: ReportMeta[] = [
   { slug: "outstanding-balance", title: "Outstanding balance report", subtitle: "What's owed, per supplier", color: "var(--brand)" },
   { slug: "declaration", title: "Declaration report", subtitle: "Declarations, linked products & payment history", color: "var(--warn)" },
   { slug: "branch-settlement", title: "Branch Settlement Report", subtitle: "Goods dispatched, payments & outstanding balance, per branch", color: "var(--cdf)" },
-  { slug: "distribution", title: "Distribution report", subtitle: "Stock sent from warehouse to branches", color: "var(--cdf)" },
   { slug: "company-expense", title: "Expenses report", subtitle: "Head Office & company expenses", color: "var(--crit)" },
   { slug: "profit-monthly", title: "Monthly Profit Report", subtitle: "Official month-end profit, per branch", color: "var(--good)" },
   { slug: "profit-branch", title: "Branch Profit Report", subtitle: "One branch's profit history over time", color: "var(--brand)" },
@@ -320,7 +319,7 @@ function rangeLabel(from: Date, to: Date): string {
   return lastDay.getTime() === from.getTime() ? fmtDate(from) : `${fmtDate(from)} → ${fmtDate(lastDay)}`;
 }
 
-// A handful of report types (purchase/payment/goods-received/distribution/company-expense/cash,
+// A handful of report types (purchase/payment/goods-received/company-expense/cash,
 // plus getReportSummaryMetrics itself) previously ran genuinely unbounded — no date filter meant
 // "every matching row ever," fetched with no limit. That's fine on a young dataset; on a mature,
 // multi-year one it's a real out-of-memory/timeout risk, and for cashTable specifically a raw
@@ -749,33 +748,6 @@ async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBa
   return {
     slug: "goods-received", title: "Goods Received Report", subtitle: unboundedSubtitle("Stock received from suppliers", from, to, defaulted),
     generatedAt: new Date(), columns, rows, totals, numericCols: [4],
-    resolvedFrom: from, resolvedTo: to,
-  };
-}
-
-// One row per DistributionLine (mirrors goodsReceivedTable's one-row-per-StockReceipt-line
-// shape) — filters.branchId matches either the source warehouse or the destination branch,
-// since a Distribution Report can reasonably be viewed from either side.
-async function distributionTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
-  const lines = await prisma.distributionLine.findMany({
-    where: {
-      ...(filters.branchId ? { OR: [{ distribution: { warehouseBranchId: filters.branchId } }, { destinationBranchId: filters.branchId }] } : {}),
-      distribution: { date: { gte: from, lt: to } },
-    },
-    include: { product: true, destinationBranch: true, distribution: { include: { warehouseBranch: true, createdBy: true } } },
-    orderBy: { distribution: { date: "desc" } },
-  });
-  const columns = ["Date", "Warehouse", "Branch", "Product", "Sent", "Confirmed", "Status", "Recorded By"];
-  const rows = lines.map((l) => [
-    fmtDate(l.distribution.date), l.distribution.warehouseBranch.name, l.destinationBranch.name, l.product.name,
-    l.quantitySent, l.quantityConfirmed ?? 0, l.distribution.status, l.distribution.createdBy?.name ?? "—",
-  ]);
-  const totals = ["Total", "", "", "", rows.reduce((a, r) => a + (Number(r[4]) || 0), 0), rows.reduce((a, r) => a + (Number(r[5]) || 0), 0), "", ""];
-  return {
-    slug: "distribution", title: "Distribution Report",
-    subtitle: unboundedSubtitle("Stock sent to branches", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, totals, numericCols: [4, 5],
     resolvedFrom: from, resolvedTo: to,
   };
 }
@@ -1294,7 +1266,6 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     case "outstanding-balance": table = await outstandingBalanceTable(filters); break;
     case "declaration": table = await declarationTable(filters); break;
     case "branch-settlement": table = await branchSettlementTable(filters); break;
-    case "distribution": table = await distributionTable(filters); break;
     case "company-expense": table = await companyExpenseTable(filters); break;
     case "profit-monthly": table = await profitMonthlyTable(filters); break;
     case "profit-branch": table = await profitBranchTable(filters); break;

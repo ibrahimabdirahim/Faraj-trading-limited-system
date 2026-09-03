@@ -21,7 +21,7 @@ import {
   getBranchOpeningPositionForMonthlyProfit, getBranchTotalPosition, getBranchesWithGoodsBalances,
 } from "./metrics";
 import { getCompanyExpenseBreakdown } from "./expenses";
-import { getDistributions, getWarehouseStockTotal, getDistributionVsReceivedByBranch, getTopDistributedProducts } from "./distribution";
+import { getWarehouseStockTotal } from "./distribution";
 import { getMyTaskSummary, getTaskList } from "./tasks";
 import { getGoalList } from "./goals";
 import { isGoalOverdue } from "./goalTypes";
@@ -52,16 +52,14 @@ export type BusinessContext = {
   branches: null | {
     rows: {
       name: string; branchId: string; revenueCdf: number; revenueUsd: number; performanceScore: number; trendPct: number; reportsSubmitted: number; lastReportStatus: string;
-      // Cash position (Monthly Branch Profit ledger — BranchOpeningBalance), goods ledger
-      // (Branch Accounts — BranchGoodsOpeningBalance/BranchGoodsDispatch/BranchPayment), and
-      // distribution quantities (Product Distribution — a DIFFERENT feature/ledger from goods
-      // dispatch, quantity- not value-based) — added so a follow-up like "their opening balance
-      // and goods dispatched" always has real data to answer from once "branches" is fetched at
-      // all. See `figuresNote` below for which of these are period-scoped vs. a live snapshot.
+      // Cash position (Monthly Branch Profit ledger — BranchOpeningBalance) and goods ledger
+      // (Branch Accounts — BranchGoodsOpeningBalance/BranchGoodsDispatch/BranchPayment) — added
+      // so a follow-up like "their opening balance and goods dispatched" always has real data to
+      // answer from once "branches" is fetched at all. See `figuresNote` below for which of
+      // these are period-scoped vs. a live snapshot.
       cashOpeningCdf: number; cashOpeningUsd: number; cashCurrentCdf: number; cashCurrentUsd: number;
       goodsOpeningCdf: number; goodsOpeningUsd: number; goodsDispatchedCdf: number; goodsDispatchedUsd: number;
       goodsPaidCdf: number; goodsPaidUsd: number; goodsOutstandingCdf: number; goodsOutstandingUsd: number;
-      distributedQty: number; receivedQty: number;
       // Phase 2 (Data Quality) — was a real BranchGoodsOpeningBalance row ever recorded for this
       // branch, or is goodsOpeningCdf/Usd above just the ?? 0 fallback with nothing behind it?
       // Already available on the same already-fetched getBranchesWithGoodsBalances row (its own
@@ -93,12 +91,11 @@ export type BusinessContext = {
   };
   goodsSettlements: null | { count: number; totalCdf: number; totalUsd: number; supplierNames: string[] };
   inventory: null | {
-    warehouseStockTotal: number; lowStockCount: number; lowStockItems: { productName: string; branchName: string; severity: string }[]; pendingDistributionsCount: number;
+    warehouseStockTotal: number; lowStockCount: number; lowStockItems: { productName: string; branchName: string; severity: string }[];
     // Only populated when the caller ALSO has products:view (a deliberately stricter dual-gate
-    // than inventory:view alone) — a product-catalog count and a cross-product movement ranking,
-    // both absent otherwise (undefined, not just empty, so the model can tell "not authorized"
-    // apart from "authorized but genuinely zero movement").
-    totalProducts?: number; topMovers?: { productName: string; distributedQty: number }[];
+    // than inventory:view alone) — a product-catalog count, absent otherwise (undefined, not just
+    // 0, so the model can tell "not authorized" apart from "authorized but genuinely zero").
+    totalProducts?: number;
   };
   expenses: null | { totalCdf: number; totalUsd: number; deltaPctCdf: number; byCategory: { categoryName: string; cdf: number; usd: number }[] };
   tasks: null | {
@@ -164,7 +161,7 @@ export async function getBusinessContext(userId: string, roleKey: string | null 
   const branches = canViewFinance && wants("branches") ? await buildBranches(from, to, access) : null;
   const suppliers = canViewSuppliers && wants("suppliers") ? await buildSuppliers(from, to) : null;
   const goodsSettlements = canViewSuppliers && wants("goodsSettlements") ? await getGoodsSettlementsSummary(from, to) : null;
-  const inventory = canViewInventory && wants("inventory") ? await buildInventory(from, to, access, canViewProducts) : null;
+  const inventory = canViewInventory && wants("inventory") ? await buildInventory(canViewProducts) : null;
   const expenses = canViewExpenses && wants("expenses") ? await buildExpenses(from, to, prev) : null;
   const tasks = canViewTasks && wants("tasks") ? await buildTasks(userId, isAdminTier, access) : null;
   const goals = canViewGoals && wants("goals") ? await buildGoals(access) : null;
@@ -200,12 +197,11 @@ async function buildCash(from: Date, to: Date, prev: { from: Date; to: Date }): 
 
 async function buildBranches(from: Date, to: Date, access: BranchAccess): Promise<NonNullable<BusinessContext["branches"]>> {
   const branchIds = access.allBranches ? undefined : access.branchIds;
-  const [rows, missing, totalBranches, goodsBalances, distByBranch] = await Promise.all([
+  const [rows, missing, totalBranches, goodsBalances] = await Promise.all([
     getBranchComparison(from, to, branchIds),
     getMissingReportsSummary(from, to),
     getActiveBranchCount(),
     getBranchesWithGoodsBalances(branchIds), // already access-scoped via its own branchIds param
-    getDistributionVsReceivedByBranch(from, to), // NOT access-scoped — see the comment below
   ]);
 
   // getBranchTotalPosition/getBranchOpeningPositionForMonthlyProfit want a calendar month, not a
@@ -224,13 +220,6 @@ async function buildBranches(from: Date, to: Date, access: BranchAccess): Promis
   );
 
   const goodsByBranch = new Map(goodsBalances.map((g) => [g.id, g]));
-  // getDistributionVsReceivedByBranch (lib/distribution.ts) has no branchIds/active filter of
-  // its own and drops zero-activity branches from its result entirely — unlike every other
-  // function in this file. NEVER spread its result directly; only ever looked up per
-  // already-access-scoped branch below (via `rows`, which IS properly scoped), defaulting to 0
-  // for a branch it omitted — so a restricted caller can never see another branch's figures
-  // through this one weaker-filtered function.
-  const distMap = new Map(distByBranch.map((d) => [d.branchId, d]));
 
   const reporting = rows.filter((r) => r.lastReportStatus === "approved");
   const best = reporting.length ? [...reporting].sort((a, b) => b.performanceScore - a.performanceScore)[0] : null;
@@ -238,7 +227,6 @@ async function buildBranches(from: Date, to: Date, access: BranchAccess): Promis
   return {
     rows: rows.map((r, i) => {
       const goods = goodsByBranch.get(r.id);
-      const dist = distMap.get(r.id);
       const [cashOpening, cashCurrent] = cashPositions[i];
       return {
         name: r.name, branchId: r.id, revenueCdf: r.revenueCdf, revenueUsd: r.revenueUsd,
@@ -250,14 +238,13 @@ async function buildBranches(from: Date, to: Date, access: BranchAccess): Promis
         goodsPaidCdf: goods?.paidCdf ?? 0, goodsPaidUsd: goods?.paidUsd ?? 0,
         goodsOutstandingCdf: goods?.balanceCdf ?? 0, goodsOutstandingUsd: goods?.balanceUsd ?? 0,
         goodsOpeningRecordExists: goods?.openingEffectiveDate != null,
-        distributedQty: dist?.distributedQty ?? 0, receivedQty: dist?.receivedQty ?? 0,
         badges: r.badges,
       };
     }),
     bestName: best?.name ?? null, worstName: worst?.name ?? null,
     zeroActivityBranchNames: rows.filter((r) => r.revenueCdf === 0 && r.revenueUsd === 0).map((r) => r.name),
     missingReportsCount: missing.missingCount, totalBranches,
-    figuresNote: "cashOpening/cashCurrent are the branch's cash position for the calendar month containing the period's last day; goods figures (opening/dispatched/paid/outstanding) are a live running balance, not filtered to the requested period; distributedQty/receivedQty ARE scoped to the requested period.",
+    figuresNote: "cashOpening/cashCurrent are the branch's cash position for the calendar month containing the period's last day; goods figures (opening/dispatched/paid/outstanding) are a live running balance, not filtered to the requested period.",
   };
 }
 
@@ -277,26 +264,21 @@ async function buildSuppliers(from: Date, to: Date): Promise<NonNullable<Busines
   };
 }
 
-async function buildInventory(from: Date, to: Date, access: BranchAccess, canViewProducts: boolean): Promise<NonNullable<BusinessContext["inventory"]>> {
-  const [warehouseStockTotal, lowStock, pending] = await Promise.all([
+async function buildInventory(canViewProducts: boolean): Promise<NonNullable<BusinessContext["inventory"]>> {
+  const [warehouseStockTotal, lowStock] = await Promise.all([
     getWarehouseStockTotal(),
     getLowStockProducts(),
-    getDistributions({ status: "pending", from, to, branchIds: access.allBranches ? undefined : access.branchIds }),
   ]);
   const base = {
     warehouseStockTotal, lowStockCount: lowStock.length,
     lowStockItems: lowStock.slice(0, 8).map((l) => ({ productName: l.productName, branchName: l.branchName, severity: l.severity })),
-    pendingDistributionsCount: pending.length,
   };
   // Deliberately stricter than inventory:view alone — a user without products:view never sees
-  // the catalog count or movement ranking through Faraj AI, even though they can see stock/
-  // low-stock figures (the real Products page is a separate permission from Inventory).
+  // the catalog count through Faraj AI, even though they can see stock/low-stock figures (the
+  // real Products page is a separate permission from Inventory).
   if (!canViewProducts) return base;
-  const [totalProducts, topMovers] = await Promise.all([
-    getActiveProductCount(),
-    getTopDistributedProducts(from, to),
-  ]);
-  return { ...base, totalProducts, topMovers };
+  const totalProducts = await getActiveProductCount();
+  return { ...base, totalProducts };
 }
 
 async function buildExpenses(from: Date, to: Date, prev: { from: Date; to: Date }): Promise<NonNullable<BusinessContext["expenses"]>> {

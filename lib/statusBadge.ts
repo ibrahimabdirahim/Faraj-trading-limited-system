@@ -5,8 +5,9 @@ export type StatusTone = "approved" | "pending" | "locked" | "missing" | "blocke
 // generic draft/pending/approved/rejected/cancelled/active/inactive vocabulary reused across
 // most models (DailyReport, GoodsReceipt, SupplierPayment, CurrencyConversion, CompanyExpense,
 // Product, Supplier, ExpenseCategory, etc.). A table with genuinely different status semantics
-// (e.g. Distribution's "submitted"/"approved" both reading as tone "pending" until the batch is
-// fully "completed") should pass its own `Record<string, StatusTone>` instead of relying on this.
+// (e.g. CompanyExpense's own richer 5-state workflow, where "submitted" reads as tone "pending"
+// until it's fully "approved") should pass its own `Record<string, StatusTone>` instead of
+// relying on this.
 export function statusTone(status: string): StatusTone {
   switch (status.toLowerCase()) {
     case "approved":

@@ -36,8 +36,8 @@ export default async function ExpensesPage() {
     // Real branches only, scoped to the caller's own branch access — the same "select a branch to
     // attribute this record to" pattern every other branch-owned-record page uses (Branch
     // Payments, Goods Dispatch, Supplier Payments, etc.). Warehouses are stock-holding locations
-    // for Inventory/Distribution, not a valid Expense Scope target, so they're deliberately never
-    // included here (unlike Inventory's page, which genuinely needs both).
+    // for Inventory, not a valid Expense Scope target, so they're deliberately never included
+    // here (unlike Inventory's own page, which genuinely needs both).
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     getExpenseManagementDashboardSummary(),
     getCompanyExpenseBreakdown(monthStart, monthEnd),

@@ -36,18 +36,18 @@ declare global {
 // the right screen to find it. "tasks"/"goals" are the exception — real /tasks-goals/tasks/[id]
 // and /tasks-goals/goals/[id] routes exist AND BusinessContext now carries each row's own id, so
 // LinkChip below builds a per-record URL for those two when a linkId is actually given.
-// "expenses"/"product-distribution" also have real [id] routes, but BusinessContext has no
-// per-record listing to source a linkId from — they deliberately stay list-page-only.
+// "expenses" also has a real [id] route, but BusinessContext has no per-record listing to
+// source a linkId from — it deliberately stays list-page-only.
 const LINK_HREF: Record<Exclude<LinkType, null>, string> = {
   branch: "/branches", supplier: "/suppliers", tasks: "/tasks-goals/tasks", reports: "/reports",
   finance: "/finance", expenses: "/finance/expenses", inventory: "/inventory", products: "/products",
-  goals: "/tasks-goals/goals", "product-distribution": "/product-distribution",
+  goals: "/tasks-goals/goals",
   "daily-reports": "/reports-daily", "monthly-branch-profit": "/monthly-branch-profit",
 };
 const LINK_LABEL: Record<Exclude<LinkType, null>, string> = {
   branch: "View Branches", supplier: "View Suppliers", tasks: "View Tasks", reports: "View Reports",
   finance: "View Finance", expenses: "View Expenses", inventory: "View Inventory", products: "View Products",
-  goals: "View Goals", "product-distribution": "View Product Distribution",
+  goals: "View Goals",
   "daily-reports": "View Daily Reports", "monthly-branch-profit": "View Branch Performance",
 };
 // Only these two types have both a real [id] route and a real id field in the data — every other

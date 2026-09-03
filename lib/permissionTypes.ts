@@ -5,7 +5,7 @@
 export const MODULES = [
   "dashboard", "daily-reports", "products", "inventory",
   "branches", "finance", "reports", "suppliers", "settings", "user-management",
-  "product-distribution", "expense-management", "monthly-branch-profit", "audit-log",
+  "expense-management", "monthly-branch-profit", "audit-log",
   // Deliberately its OWN module, not folded into "products" or "inventory" — both of those
   // already grant inventory_officer (the warehouse-side role) create/edit access, and the
   // business rule for this feature is that the Warehouse Manager must never see or touch branch
@@ -23,12 +23,7 @@ export const MODULES = [
 ] as const;
 export type Module = (typeof MODULES)[number];
 
-// "confirm" is specific to Product Distribution (a branch confirming what it received) but
-// lives in this shared array like every other action — it ripples into every module's
-// permission-matrix row automatically (same as "print" already does on modules that don't use
-// it, e.g. Settings), which is accepted/expected rather than building a module-scoped actions
-// system just for this one case.
-export const ACTIONS = ["view", "create", "edit", "delete", "approve", "export", "print", "confirm"] as const;
+export const ACTIONS = ["view", "create", "edit", "delete", "approve", "export", "print"] as const;
 export type Action = (typeof ACTIONS)[number];
 
 export type RoleKey = "super_admin" | "general_admin" | "it_admin" | "branch_manager" | "accountant" | "inventory_officer" | "auditor" | "viewer";
@@ -87,11 +82,10 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "branches": ["view"],
     "finance": ["view"],
     "reports": ["view"],
-    "product-distribution": ["view", "confirm"],
     "expense-management": ["view"],
     // "create" covers setting a price for a product that doesn't have one yet at this branch
     // (BranchPrice is upserted) — branch-scoping itself (own branch only) is enforced at the
-    // action level via the same UserBranch/allBranches check confirmDistributionReceipt already
+    // action level via the same UserBranch/allBranches check every other branch-scoped action
     // uses, not by this permission matrix, which only knows "can edit prices," not "which branch."
     "branch-pricing": ["view", "create", "edit"],
     "tasks": ["view", "create", "edit", "approve"],
@@ -105,7 +99,6 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "products": ["view"],
     "inventory": ["view"],
     "suppliers": ["view", "create", "edit", "approve"],
-    "product-distribution": ["view"],
     // No "approve"/"export" by default — deliberately permission-driven rather than
     // role-hardcoded: specific users are granted those via the per-user Permission Matrix
     // (User Management) as needed, rather than every accountant getting them automatically.
@@ -122,7 +115,6 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "daily-reports": ["view"],
     "reports": ["view"],
     "suppliers": ["view", "create"],
-    "product-distribution": ["view", "create", "edit"],
     // Deliberately NO "branch-pricing" grant at all — the Warehouse Manager (this role) must
     // never see or touch branch selling prices. Omitted, not set to [] or ["view"], so there's
     // no ambiguity: this role simply has no entry for this module.
@@ -139,7 +131,6 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "finance": ["view"],
     "reports": ["view"],
     "suppliers": ["view"],
-    "product-distribution": ["view"],
     "expense-management": ["view"],
     "branch-pricing": ["view"],
     "tasks": ["view"],

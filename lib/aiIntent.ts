@@ -164,7 +164,7 @@ const SECTION_KEYWORDS: Record<SectionKey, RegExp> = {
   branches: /\b(branch(es)?|locations?|perform\w*|compare|missing reports?|report status|opening balances?|closing balances?|dispatch\w*)\b/i,
   suppliers: /\b(suppliers?|purchases?|payments?|owe|overpaid?|overpayments?|credit balances?)\b/i,
   goodsSettlements: /\b(goods settlements?|settlements?)\b/i,
-  inventory: /\b(stocks?|inventory|warehouses?|products?|distributions?)\b/i,
+  inventory: /\b(stocks?|inventory|warehouses?|products?)\b/i,
   expenses: /\b(expenses?|spending|costs?)\b/i,
   tasks: /\b(tasks?|reminders?|overdue|assigned|due (today|dates?))\b/i,
   // "goal" alone (no "s?") never matched the plural "goals" — a question like "Which goals are

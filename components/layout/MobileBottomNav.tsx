@@ -7,8 +7,8 @@ import { matchesRoute } from "./Sidebar";
 
 // Deliberately only 4 primary destinations + "More" — NOT a mirror of the full desktop Sidebar
 // (that would just be a cramped, unreadable version of it). These 4 are the highest-frequency
-// destinations for a day-to-day user; everything else (Branches, Suppliers, Inventory, Product
-// Distribution, Expenses, Users, Settings, ...) lives one tap away behind "More", which opens the
+// destinations for a day-to-day user; everything else (Branches, Suppliers, Inventory,
+// Expenses, Users, Settings, ...) lives one tap away behind "More", which opens the
 // EXACT SAME mobile drawer as Topbar's hamburger (see the shared #mobile-nav checkbox in
 // app/(app)/layout.tsx) — not a second nav list to keep in sync.
 const ITEMS: { href: string; label: string; icon: typeof LayoutDashboard; module: Module; badgeKey?: "pending" }[] = [

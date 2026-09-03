@@ -10,8 +10,8 @@ import { prisma } from "./db";
 export class RejectedError extends Error {}
 
 // Concurrency guard for approval flows that read-check-write an aggregate (Available Cash,
-// warehouse stock) before committing — Distribution/SupplierPayment/CurrencyConversion/
-// CompanyExpense approval. Two of these approved in the same instant can each read a "safe"
+// warehouse stock) before committing — SupplierPayment/CurrencyConversion/CompanyExpense
+// approval. Two of these approved in the same instant can each read a "safe"
 // snapshot under Postgres's default READ COMMITTED and still jointly overdraw/oversell, because
 // a plain row-level status check only protects against a double-submit of the SAME row, not a
 // DIFFERENT row's concurrent write changing the aggregate out from under it.
@@ -30,13 +30,9 @@ export const LOCK = {
   AVAILABLE_CASH: 1, // one global mutex — CurrencyConversion touches both CDF and USD legs at
   // once, so per-currency locks would need a fixed acquisition order to avoid deadlock; a single
   // lock sidesteps that entirely and the critical sections here are short.
-  WAREHOUSE_STOCK: 2, // objId = hashtext(warehouseBranchId) — per-warehouse, not global, so
-  // approvals against different warehouses never block each other. Also guards
-  // createDistribution/updateDistribution's own available-stock check (not just
-  // approveDistribution's) — early feedback at draft-save time, re-verified at approval since
-  // stock can shift between the two; both check the same live figure through this same lock, so
-  // two concurrent draft saves (or a save racing an approval) against the same warehouse can
-  // never both pass a stale "enough stock" read.
+  // 2 is WAREHOUSE_STOCK, previously used by Product Distribution's create/approve flow —
+  // removed along with that feature, not reused here to avoid any confusion with old code/logs
+  // referencing it.
   SUPPLIER_BALANCE: 3, // objId = hashtext(supplierId) — per-supplier, not global. Guards
   // approveSupplierPayment's/approveSupplierGoodsSettlement's read-check-write against that ONE
   // supplier's outstanding balance; unlike Available Cash (one shared company-wide pool), two

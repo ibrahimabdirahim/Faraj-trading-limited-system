@@ -67,8 +67,8 @@ export async function checkBranchAccess(userId: string, roleKey: string | null |
 // are the shared central resource every branch draws from, never "another branch's data" (see
 // this file's own header comment), so they stay unrestricted for anyone with the relevant
 // module permission. This exact "only a regular branch target is checked" rule was previously
-// hand-copied at every goods-receipt/distribution/valuation/branch-notes call site that accepts
-// either kind of Branch row — centralized here so a future call site can't forget it. Takes the
+// hand-copied at every goods-receipt/valuation/branch-notes call site that accepts either kind
+// of Branch row — centralized here so a future call site can't forget it. Takes the
 // already-fetched branch (id + type) rather than a bare id, since every call site already has
 // it in hand and re-fetching would be a wasted query.
 export async function checkRegularBranchAccess(userId: string, roleKey: string | null | undefined, branch: { id: string; type: string } | null | undefined): Promise<{ ok: false; error: string } | null> {

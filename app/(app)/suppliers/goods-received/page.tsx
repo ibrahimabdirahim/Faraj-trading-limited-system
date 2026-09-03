@@ -31,8 +31,8 @@ export default async function GoodsReceivedPage() {
     // Fetched unfiltered — see the note by the head-actions form below.
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
     // Includes warehouse-type branches too — goods can be received directly into the Main
-    // Warehouse here, then distributed onward via Product Distribution. Warehouses stay
-    // unrestricted (shared central resource); regular branches are scoped to this user's own.
+    // Warehouse here. Warehouses stay unrestricted (shared central resource); regular branches
+    // are scoped to this user's own.
     prisma.branch.findMany({ where: { active: true, OR: [{ type: "warehouse" }, branchIdWhere(access)] }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
   ]);
