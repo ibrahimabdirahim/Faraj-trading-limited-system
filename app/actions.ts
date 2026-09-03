@@ -2523,41 +2523,65 @@ export async function resetFinancialData(input: {
 // ============================================================================
 
 export type SystemResetPreview = {
-  dailyReports: number; expenses: number; stockReceipts: number; stockMovements: number;
+  dailyReports: number; expenses: number; stockReceipts: number; stockMovements: number; inventoryValuations: number;
   distributions: number; distributionLines: number;
-  goodsReceipts: number; supplierPurchases: number; supplierPayments: number;
-  companyExpenses: number; monthlyBranchProfits: number; currencyConversions: number;
-  generatedReports: number; notifications: number; auditLogs: number;
-  branchOpeningBalancesSet: number; openingCashBalanceSet: number;
+  goodsReceipts: number; supplierPurchases: number; supplierPayments: number; supplierGoodsSettlements: number;
+  declarations: number; declarationPayments: number;
+  companyExpenses: number; monthlyBranchProfits: number; currencyConversions: number; currencySettlements: number;
+  branchGoodsDispatches: number; branchPayments: number;
+  tasks: number; goals: number; dismissedAttentionItems: number; aiFeedback: number;
+  generatedReports: number; savedStatements: number; notifications: number; auditLogs: number;
+  branchOpeningBalancesSet: number; branchGoodsOpeningBalancesSet: number; openingCashBalanceSet: number; supplierOpeningBalancesSet: number;
   total: number; // excludes auditLogs — shown/added separately since it's opt-in
 };
 
 export async function getSystemResetPreview(): Promise<SystemResetPreview> {
   await requireSuperAdmin();
   const [
-    dailyReports, expenses, stockReceipts, stockMovements, distributions, distributionLines,
-    goodsReceipts, supplierPurchases, supplierPayments, companyExpenses, monthlyBranchProfits,
-    currencyConversions, generatedReports, notifications, auditLogs,
-    branchOpeningBalances, openingCashBalance,
+    dailyReports, expenses, stockReceipts, stockMovements, inventoryValuations,
+    distributions, distributionLines,
+    goodsReceipts, supplierPurchases, supplierPayments, supplierGoodsSettlements,
+    declarations, declarationPayments,
+    companyExpenses, monthlyBranchProfits, currencyConversions, currencySettlements,
+    branchGoodsDispatches, branchPayments,
+    tasks, goals, dismissedAttentionItems, aiFeedback,
+    generatedReports, savedStatements, notifications, auditLogs,
+    branchOpeningBalances, branchGoodsOpeningBalances, openingCashBalance, supplierOpeningBalances,
   ] = await Promise.all([
-    prisma.dailyReport.count(), prisma.expense.count(), prisma.stockReceipt.count(), prisma.stockMovement.count(),
+    prisma.dailyReport.count(), prisma.expense.count(), prisma.stockReceipt.count(), prisma.stockMovement.count(), prisma.inventoryValuation.count(),
     prisma.distribution.count(), prisma.distributionLine.count(),
-    prisma.goodsReceipt.count(), prisma.supplierPurchase.count(), prisma.supplierPayment.count(),
-    prisma.companyExpense.count(), prisma.monthlyBranchProfit.count(),
-    prisma.currencyConversion.count(), prisma.generatedReport.count(), prisma.notification.count(), prisma.auditLog.count(),
+    prisma.goodsReceipt.count(), prisma.supplierPurchase.count(), prisma.supplierPayment.count(), prisma.supplierGoodsSettlement.count(),
+    prisma.declaration.count(), prisma.declarationPayment.count(),
+    prisma.companyExpense.count(), prisma.monthlyBranchProfit.count(), prisma.currencyConversion.count(), prisma.currencySettlement.count(),
+    prisma.branchGoodsDispatch.count(), prisma.branchPayment.count(),
+    prisma.task.count(), prisma.goal.count(), prisma.dismissedAttentionItem.count(), prisma.aiFeedback.count(),
+    prisma.generatedReport.count(), prisma.savedStatement.count(), prisma.notification.count(), prisma.auditLog.count(),
     prisma.branchOpeningBalance.findMany({ select: { amountCdf: true, amountUsd: true } }),
+    prisma.branchGoodsOpeningBalance.findMany({ select: { amountCdf: true, amountUsd: true } }),
     prisma.openingCashBalance.findFirst(),
+    prisma.supplierOpeningBalance.findMany({ select: { amountCdf: true, amountUsd: true } }),
   ]);
   const branchOpeningBalancesSet = branchOpeningBalances.filter((b) => b.amountCdf !== 0 || b.amountUsd !== 0).length;
+  const branchGoodsOpeningBalancesSet = branchGoodsOpeningBalances.filter((b) => b.amountCdf !== 0 || b.amountUsd !== 0).length;
   const openingCashBalanceSet = openingCashBalance && (openingCashBalance.amountCdf !== 0 || openingCashBalance.amountUsd !== 0) ? 1 : 0;
-  const total = dailyReports + expenses + stockReceipts + stockMovements + distributions + goodsReceipts
-    + supplierPurchases + supplierPayments + companyExpenses + monthlyBranchProfits + currencyConversions
-    + generatedReports + notifications + branchOpeningBalancesSet + openingCashBalanceSet;
+  const supplierOpeningBalancesSet = supplierOpeningBalances.filter((b) => b.amountCdf !== 0 || b.amountUsd !== 0).length;
+  const total = dailyReports + expenses + stockReceipts + stockMovements + inventoryValuations + distributions + goodsReceipts
+    + supplierPurchases + supplierPayments + supplierGoodsSettlements + declarations
+    + companyExpenses + monthlyBranchProfits + currencyConversions + currencySettlements
+    + branchGoodsDispatches + branchPayments + tasks + goals + dismissedAttentionItems + aiFeedback
+    + generatedReports + savedStatements + notifications
+    + branchOpeningBalancesSet + branchGoodsOpeningBalancesSet + openingCashBalanceSet + supplierOpeningBalancesSet;
   return {
-    dailyReports, expenses, stockReceipts, stockMovements, distributions, distributionLines,
-    goodsReceipts, supplierPurchases, supplierPayments, companyExpenses, monthlyBranchProfits,
-    currencyConversions, generatedReports, notifications, auditLogs,
-    branchOpeningBalancesSet, openingCashBalanceSet, total,
+    dailyReports, expenses, stockReceipts, stockMovements, inventoryValuations,
+    distributions, distributionLines,
+    goodsReceipts, supplierPurchases, supplierPayments, supplierGoodsSettlements,
+    declarations, declarationPayments,
+    companyExpenses, monthlyBranchProfits, currencyConversions, currencySettlements,
+    branchGoodsDispatches, branchPayments,
+    tasks, goals, dismissedAttentionItems, aiFeedback,
+    generatedReports, savedStatements, notifications, auditLogs,
+    branchOpeningBalancesSet, branchGoodsOpeningBalancesSet, openingCashBalanceSet, supplierOpeningBalancesSet,
+    total,
   };
 }
 
@@ -2583,6 +2607,9 @@ export async function resetSystemData(input: {
     if (input.includeAuditLog) await tx.auditLog.deleteMany({});
     await tx.notification.deleteMany({});
     await tx.generatedReport.deleteMany({});
+    await tx.savedStatement.deleteMany({});
+    await tx.aiFeedback.deleteMany({});
+    await tx.dismissedAttentionItem.deleteMany({});
     // StockReceipt/StockMovement first — both are pure leaf tables (nothing has a required FK
     // into them) but deleting them ahead of the rows that optionally reference them (DailyReport
     // via reportId, GoodsReceipt via goodsReceiptId, DistributionLine via distributionLineId —
@@ -2590,36 +2617,55 @@ export async function resetSystemData(input: {
     // reference mid-transaction.
     await tx.stockReceipt.deleteMany({});
     await tx.stockMovement.deleteMany({});
+    await tx.inventoryValuation.deleteMany({});
     await tx.distribution.deleteMany({}); // cascades DistributionLine
+    // Before BranchPayment/DailyReport below — CurrencySettlement references both (SetNull).
+    await tx.currencySettlement.deleteMany({});
+    await tx.branchGoodsDispatch.deleteMany({}); // cascades BranchGoodsDispatchLine
+    await tx.branchPayment.deleteMany({});
+    await tx.supplierGoodsSettlement.deleteMany({}); // cascades SupplierGoodsSettlementLine
     await tx.supplierPurchase.deleteMany({}); // cascades SupplierPurchaseLine
     await tx.supplierPayment.deleteMany({});
+    await tx.declaration.deleteMany({}); // cascades DeclarationPayment
     await tx.goodsReceipt.deleteMany({});
     await tx.companyExpense.deleteMany({});
     await tx.monthlyBranchProfit.deleteMany({});
     await tx.currencyConversion.deleteMany({});
+    await tx.task.deleteMany({}); // cascades TaskActivityLog
+    await tx.goal.deleteMany({}); // cascades GoalActivityLog
     await tx.dailyReport.deleteMany({}); // cascades Expense
     // Zeroed, not deleted — same "record kept, amount cleared" convention resetFinancialData
-    // already uses for the company-wide OpeningCashBalance, applied consistently here to its
-    // per-branch counterpart too. The row (effective date, notes, who set it) stays intact and
-    // auditable; it simply no longer contributes anything to any Opening Balance figure.
+    // already uses for the company-wide OpeningCashBalance, applied consistently here to every
+    // other opening-position record. The row (effective date, notes, who set it) stays intact
+    // and auditable; it simply no longer contributes anything to any Opening Balance figure.
     await tx.branchOpeningBalance.updateMany({ data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
+    await tx.branchGoodsOpeningBalance.updateMany({ data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
     await tx.openingCashBalance.updateMany({ data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
+    await tx.supplierOpeningBalance.updateMany({ data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
   });
 
   const detail = `Complete system reset — ${preview.total} record(s): ${preview.dailyReports} daily report(s), ${preview.expenses} expense(s), `
-    + `${preview.stockReceipts} stock receipt(s), ${preview.stockMovements} stock movement(s), ${preview.distributions} distribution(s), `
+    + `${preview.stockReceipts} stock receipt(s), ${preview.stockMovements} stock movement(s), ${preview.inventoryValuations} inventory valuation(s), `
+    + `${preview.distributions} distribution(s), `
     + `${preview.goodsReceipts} goods receipt(s), ${preview.supplierPurchases} supplier purchase(s), ${preview.supplierPayments} supplier payment(s), `
-    + `${preview.companyExpenses} company expense(s), ${preview.monthlyBranchProfits} monthly profit record(s), ${preview.currencyConversions} currency conversion(s), `
-    + `${preview.generatedReports} generated report(s), ${preview.notifications} notification(s), `
-    + `${preview.branchOpeningBalancesSet} branch opening balance(s) zeroed, ${preview.openingCashBalanceSet} opening cash balance zeroed`
+    + `${preview.supplierGoodsSettlements} supplier goods settlement(s), ${preview.declarations} declaration(s), `
+    + `${preview.companyExpenses} company expense(s), ${preview.monthlyBranchProfits} monthly profit record(s), `
+    + `${preview.currencyConversions} currency conversion(s), ${preview.currencySettlements} currency settlement(s), `
+    + `${preview.branchGoodsDispatches} branch goods dispatch(es), ${preview.branchPayments} branch payment(s), `
+    + `${preview.tasks} task(s), ${preview.goals} goal(s), ${preview.dismissedAttentionItems} dismissed attention item(s), ${preview.aiFeedback} AI feedback entrie(s), `
+    + `${preview.generatedReports} generated report(s), ${preview.savedStatements} saved statement(s), ${preview.notifications} notification(s), `
+    + `${preview.branchOpeningBalancesSet} branch opening balance(s) zeroed, ${preview.branchGoodsOpeningBalancesSet} branch goods opening balance(s) zeroed, `
+    + `${preview.openingCashBalanceSet} opening cash balance zeroed, ${preview.supplierOpeningBalancesSet} supplier opening balance(s) zeroed`
     + (input.includeAuditLog ? `, ${preview.auditLogs} audit log entrie(s)` : "")
     + `.${input.reason ? ` Reason: ${input.reason}` : ""}`;
   await audit(user.id, "system-reset", "SystemData", detail);
 
   for (const path of [
     "/", "/reports-daily", "/reports-daily/trash", "/finance", "/finance/expenses", "/finance/expenses/categories",
-    "/reports", "/reports/history", "/suppliers", "/suppliers/payments", "/suppliers/purchases", "/suppliers/reports",
-    "/suppliers/goods-received", "/inventory", "/products", "/branches",
+    "/reports", "/reports/history", "/reports/statement-history", "/suppliers", "/suppliers/payments", "/suppliers/purchases",
+    "/suppliers/reports", "/suppliers/goods-received", "/suppliers/goods-settlement", "/suppliers/declarations",
+    "/inventory", "/products", "/branches", "/branches/accounts",
+    "/tasks-goals", "/tasks-goals/tasks", "/tasks-goals/goals",
     "/monthly-branch-profit", "/settings", "/audit-log", "/users",
   ]) revalidatePath(path);
 

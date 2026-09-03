@@ -17,6 +17,7 @@ const CONFIRM_PHRASE = "DELETE ALL DATA";
 export default function SystemResetPanel({ preview }: { preview: SystemResetPreview }) {
   const router = useRouter();
   const [includeAuditLog, setIncludeAuditLog] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
   const [phrase, setPhrase] = useState("");
   const [password, setPassword] = useState("");
   const [reason, setReason] = useState("");
@@ -26,10 +27,10 @@ export default function SystemResetPanel({ preview }: { preview: SystemResetPrev
   const [result, setResult] = useState<string | null>(null);
 
   const totalAffected = preview.total + (includeAuditLog ? preview.auditLogs : 0);
-  const canContinue = phrase === CONFIRM_PHRASE && password.length > 0;
+  const canContinue = phrase === CONFIRM_PHRASE && password.length > 0 && acknowledged;
 
   function reset() {
-    setIncludeAuditLog(false); setPhrase(""); setPassword(""); setReason(""); setConfirming(false); setError(null);
+    setIncludeAuditLog(false); setAcknowledged(false); setPhrase(""); setPassword(""); setReason(""); setConfirming(false); setError(null);
   }
 
   async function execute() {
@@ -58,12 +59,14 @@ export default function SystemResetPanel({ preview }: { preview: SystemResetPrev
         <h4 style={{ margin: 0, color: "var(--crit)" }}>Danger Zone — Complete System Reset</h4>
       </div>
       <p style={{ fontSize: 12.5, color: "var(--muted)", margin: "4px 0 14px" }}>
-        Permanently deletes every Daily Report, Stock Receipt, Stock Movement, Distribution, Goods Received,
-        Supplier Purchase, Supplier Payment, Company Expense, Monthly Branch Profit record, Currency Conversion,
-        Generated Report and Notification, and zeroes both Opening Cash Balance and every Branch Opening Balance
-        (the records themselves are kept, only the amounts clear). Branches, Products, Categories, Suppliers,
-        Expense Categories, Users, Roles and Permissions are <b>not</b> touched — Faraj OS stays fully configured
-        and immediately usable afterward, just with no operational history. <b>This cannot be undone.</b>
+        Permanently deletes every Daily Report, Stock Receipt, Stock Movement, Inventory Valuation, Distribution,
+        Goods Received, Supplier Purchase, Supplier Payment, Supplier Goods Settlement, Declaration, Company Expense,
+        Monthly Branch Profit record, Currency Conversion, Currency Settlement, Branch Goods Dispatch, Branch Payment,
+        Task, Goal, Generated Report, Saved Statement, Notification and AI feedback entry, and zeroes every Opening
+        Cash Balance, Branch Opening Balance, Branch Goods Opening Balance and Supplier Opening Balance (the records
+        themselves are kept, only the amounts clear). Branches, Products, Categories, Suppliers, Expense Categories,
+        Users, Roles and Permissions are <b>not</b> touched — Faraj OS stays fully configured and immediately usable
+        afterward, just with no operational history. <b>This cannot be undone.</b>
       </p>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: "4px 16px", fontSize: 12.5, color: "var(--text-2)", marginBottom: 14, padding: "10px 12px", background: "var(--surface)", borderRadius: 10 }}>
@@ -71,22 +74,39 @@ export default function SystemResetPanel({ preview }: { preview: SystemResetPrev
         <div>Expenses: <b>{preview.expenses}</b></div>
         <div>Stock Receipts: <b>{preview.stockReceipts}</b></div>
         <div>Stock Movements: <b>{preview.stockMovements}</b></div>
+        <div>Inventory Valuations: <b>{preview.inventoryValuations}</b></div>
         <div>Distributions: <b>{preview.distributions}</b></div>
         <div>Goods Received: <b>{preview.goodsReceipts}</b></div>
         <div>Supplier Purchases: <b>{preview.supplierPurchases}</b></div>
         <div>Supplier Payments: <b>{preview.supplierPayments}</b></div>
+        <div>Supplier Goods Settlements: <b>{preview.supplierGoodsSettlements}</b></div>
+        <div>Declarations: <b>{preview.declarations}</b></div>
         <div>Company Expenses: <b>{preview.companyExpenses}</b></div>
         <div>Monthly Profit records: <b>{preview.monthlyBranchProfits}</b></div>
         <div>Currency Conversions: <b>{preview.currencyConversions}</b></div>
+        <div>Currency Settlements: <b>{preview.currencySettlements}</b></div>
+        <div>Branch Goods Dispatches: <b>{preview.branchGoodsDispatches}</b></div>
+        <div>Branch Payments: <b>{preview.branchPayments}</b></div>
+        <div>Tasks: <b>{preview.tasks}</b></div>
+        <div>Goals: <b>{preview.goals}</b></div>
+        <div>AI Feedback entries: <b>{preview.aiFeedback}</b></div>
         <div>Generated Reports: <b>{preview.generatedReports}</b></div>
+        <div>Saved Statements: <b>{preview.savedStatements}</b></div>
         <div>Notifications: <b>{preview.notifications}</b></div>
         <div>Branch Opening Balances set: <b>{preview.branchOpeningBalancesSet}</b></div>
+        <div>Branch Goods Opening Balances set: <b>{preview.branchGoodsOpeningBalancesSet}</b></div>
         <div>Opening Cash Balance set: <b>{preview.openingCashBalanceSet}</b></div>
+        <div>Supplier Opening Balances set: <b>{preview.supplierOpeningBalancesSet}</b></div>
       </div>
 
-      <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, marginBottom: 14 }}>
+      <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, marginBottom: 8 }}>
         <input type="checkbox" checked={includeAuditLog} onChange={(e) => setIncludeAuditLog(e.target.checked)} style={{ marginTop: 2 }} />
         <span>Also clear the Audit Log ({preview.auditLogs} entrie{preview.auditLogs === 1 ? "" : "s"}) — <b>not recommended</b>, this removes the accountability trail of everything that happened before this reset, including who performed it.</span>
+      </label>
+
+      <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, marginBottom: 14 }}>
+        <input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} style={{ marginTop: 2 }} />
+        <span>I understand that this action permanently deletes business data and cannot be undone.</span>
       </label>
 
       <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14 }}>
