@@ -8,6 +8,7 @@ import Icon from "@/components/shared/Icon";
 import SettingsForm from "@/components/settings/SettingsForm";
 import AddBranchForm from "@/components/branches/AddBranchForm";
 import EditBranchForm from "@/components/branches/EditBranchForm";
+import DeleteBranchButton from "@/components/branches/DeleteBranchButton";
 import LogoUpload from "@/components/settings/LogoUpload";
 import ChangePasswordForm from "@/components/settings/ChangePasswordForm";
 import CashResetPanel from "@/components/settings/CashResetPanel";
@@ -71,7 +72,10 @@ export default async function SettingsPage() {
                     <tr key={b.id}><td><span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: b.color }} />{b.name}</span></td>
                       <td>{b.manager}</td><td className="dot-unit" style={{ textTransform: "capitalize" }}>{b.type}</td>
                       <td><span className={`status ${b.active ? "approved" : "missing"}`}><i />{b.active ? "Active" : "Inactive"}</span></td>
-                      <td style={{ textAlign: "right" }}><EditBranchForm branch={{ id: b.id, name: b.name, manager: b.manager, color: b.color, type: b.type }} /></td></tr>
+                      <td style={{ textAlign: "right", display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                        <EditBranchForm branch={{ id: b.id, name: b.name, manager: b.manager, color: b.color, type: b.type }} />
+                        <DeleteBranchButton branch={{ id: b.id, name: b.name }} visible={isAdminTier} />
+                      </td></tr>
                   ))}</tbody>
                 </table></div>
               </section>

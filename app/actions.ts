@@ -524,6 +524,138 @@ export async function updateBranch(input: BranchUpdateInput) {
   return { ok: true, id: b.id };
 }
 
+// ---- Delete Branch (Danger Zone-adjacent — permanent, admin-tier only) ----
+//
+// A branch is never actually deleted while ANY operational record still references it — every
+// relation on the Branch model below is checked, not just the "obvious" ones (Daily Reports,
+// Branch Payments, Goods Dispatches), because several of them are configured `onDelete: Cascade`
+// at the database level (BranchGoodsDispatch, BranchPayment, GoodsReceipt, SupplierPayment,
+// Distribution/DistributionLine, CurrencySettlement, BranchGoodsOpeningBalance, UserBranch,
+// BranchPrice) — a raw prisma.branch.delete() would silently cascade-wipe real financial/
+// operational history through those relations without this check. Deliberately conservative:
+// ANY related row of ANY kind blocks permanent deletion, even ones that might seem "safe" to
+// cascade (e.g. a branch-specific price) — matching the spec's own "do not silently delete...
+// ANY other branch-linked operational record."
+const BRANCH_DEPENDENCY_LABELS: { key: keyof BranchDependencyCounts; label: string }[] = [
+  { key: "userBranches", label: "Users assigned to this branch" },
+  { key: "reports", label: "Daily Reports" },
+  { key: "payments", label: "Branch Payments" },
+  { key: "goodsDispatches", label: "Branch Goods Dispatches" },
+  { key: "receipts", label: "Stock Receipts" },
+  { key: "movements", label: "Stock Movements/Adjustments" },
+  { key: "valuations", label: "Inventory Valuations" },
+  { key: "goodsReceipts", label: "Goods Received records" },
+  { key: "supplierPayments", label: "Supplier Payments made from this branch" },
+  { key: "goodsSettlements", label: "Supplier Goods Settlements" },
+  { key: "distributionsFrom", label: "Warehouse Distributions (as source)" },
+  { key: "distributionLines", label: "Distribution deliveries (as destination)" },
+  { key: "companyExpenses", label: "Expenses" },
+  { key: "monthlyProfits", label: "Monthly Branch Profit records" },
+  { key: "currencySettlements", label: "Currency Settlements" },
+  { key: "prices", label: "Branch-specific product prices" },
+  { key: "tasks", label: "Tasks" },
+  { key: "goals", label: "Goals" },
+  { key: "openingBalance", label: "Branch Opening Balance (cash)" },
+  { key: "goodsOpeningBalance", label: "Branch Goods Opening Balance" },
+];
+
+type BranchDependencyCounts = {
+  userBranches: number; prices: number; reports: number; receipts: number; valuations: number; movements: number;
+  goodsReceipts: number; supplierPayments: number; distributionsFrom: number; distributionLines: number;
+  companyExpenses: number; monthlyProfits: number; goodsSettlements: number; goodsDispatches: number;
+  payments: number; tasks: number; goals: number; currencySettlements: number;
+  openingBalance: number; goodsOpeningBalance: number;
+};
+
+async function getBranchDependencyCounts(branchId: string, client: typeof prisma | Prisma.TransactionClient = prisma): Promise<{ name: string; active: boolean; counts: BranchDependencyCounts } | null> {
+  const branch = await client.branch.findUnique({
+    where: { id: branchId },
+    select: {
+      name: true, active: true,
+      _count: {
+        select: {
+          userBranches: true, prices: true, reports: true, receipts: true, valuations: true, movements: true,
+          goodsReceipts: true, supplierPayments: true, distributionsFrom: true, distributionLines: true,
+          companyExpenses: true, monthlyProfits: true, goodsSettlements: true, goodsDispatches: true,
+          payments: true, tasks: true, goals: true, currencySettlements: true,
+        },
+      },
+      openingBalance: { select: { id: true } },
+      goodsOpeningBalance: { select: { id: true } },
+    },
+  });
+  if (!branch) return null;
+  return {
+    name: branch.name, active: branch.active,
+    counts: { ...branch._count, openingBalance: branch.openingBalance ? 1 : 0, goodsOpeningBalance: branch.goodsOpeningBalance ? 1 : 0 },
+  };
+}
+
+export type BranchDependencyPreview = {
+  branchName: string; branchActive: boolean; hasDependents: boolean;
+  dependents: { label: string; count: number }[];
+};
+
+export async function getBranchDeletionPreview(branchId: string): Promise<{ ok: true; preview: BranchDependencyPreview } | { ok: false; error: string }> {
+  const user = await requirePermission("branches", "delete");
+  if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) return { ok: false, error: "Only Administrators can delete a branch." };
+  const branch = await getBranchDependencyCounts(branchId);
+  if (!branch) return { ok: false, error: "Branch not found." };
+  const dependents = BRANCH_DEPENDENCY_LABELS
+    .map(({ key, label }) => ({ label, count: branch.counts[key] }))
+    .filter((d) => d.count > 0);
+  return { ok: true, preview: { branchName: branch.name, branchActive: branch.active, hasDependents: dependents.length > 0, dependents } };
+}
+
+const DELETE_BRANCH_CONFIRM_PHRASE = "DELETE BRANCH";
+
+export async function deleteBranch(branchId: string, confirmPhrase: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const user = await requirePermission("branches", "delete");
+  if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) return { ok: false, error: "Only Administrators can delete a branch." };
+  if (confirmPhrase !== DELETE_BRANCH_CONFIRM_PHRASE) return { ok: false, error: `Type "${DELETE_BRANCH_CONFIRM_PHRASE}" exactly to confirm.` };
+
+  try {
+    const branchName = await prisma.$transaction(async (tx) => {
+      // Re-read and re-check INSIDE the transaction, immediately before deleting — never trust a
+      // dependency check made before this call started (a report/payment/dispatch could have been
+      // created in between); this is what makes the check-then-delete pair atomic and race-safe.
+      const branch = await getBranchDependencyCounts(branchId, tx);
+      if (!branch) throw new Error("NOT_FOUND");
+      const hasDependents = Object.values(branch.counts).some((n) => n > 0);
+      if (hasDependents) throw new Error("HAS_DEPENDENTS");
+      await tx.branch.delete({ where: { id: branchId } });
+      return branch.name;
+    });
+    await audit(user.id, "delete", "Branch", `${branchName} permanently deleted`, undefined, branchName);
+    revalidateBranches();
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof Error && err.message === "NOT_FOUND") return { ok: false, error: "Branch not found." };
+    if (err instanceof Error && err.message === "HAS_DEPENDENTS") {
+      return { ok: false, error: "This branch cannot be deleted because it has historical records. Deactivate/archive it instead." };
+    }
+    console.error("deleteBranch failed:", err);
+    return { ok: false, error: "Unable to delete branch. Please try again." };
+  }
+}
+
+// The offered alternative when permanent deletion is blocked — Branch.active already exists and
+// is already read everywhere branch lists are built (getBranchAccess, getActiveBranchCount,
+// dashboard/report queries all filter or display on it), so archiving a branch this way requires
+// no schema change and is already consistently honored by the rest of the app. Deliberately gated
+// behind the SAME admin-tier check as deleteBranch (not the more permissive "branches:edit", which
+// no non-admin role is granted by default either, but which a per-user override could grant
+// without intending to hand over branch-lifecycle control) — this is part of the same dangerous-
+// action surface, not an ordinary edit.
+export async function setBranchActive(branchId: string, active: boolean): Promise<{ ok: true } | { ok: false; error: string }> {
+  const user = await requirePermission("branches", "delete");
+  if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) return { ok: false, error: "Only Administrators can deactivate a branch." };
+  const b = await prisma.branch.update({ where: { id: branchId }, data: { active } });
+  await audit(user.id, "update", "Branch", `${b.name} ${active ? "reactivated" : "deactivated"}`, undefined, b.name);
+  revalidateBranches();
+  return { ok: true };
+}
+
 // 3M characters of base64 is a ~2.2MB decoded image — generous for a sidebar/report logo (the
 // client already downsizes to max 320px before encoding) while keeping an arbitrarily large
 // string from being written to Settings, which every page reads on every request.
