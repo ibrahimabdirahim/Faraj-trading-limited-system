@@ -23,6 +23,16 @@ export default async function ProductsPage() {
   const categories = await prisma.category.findMany({ orderBy: { name: "asc" } });
   const lowCount = products.filter((p) => p.status === "Low").length;
 
+  // Which products already have real inventory history — gates whether Opening Quantity can
+  // still be edited (see Product.openingQuantity's own schema comment and updateProduct in
+  // app/actions.ts, which re-checks this same thing server-side). One pair of grouped queries
+  // across every product, not N+1.
+  const [receiptProductIds, movementProductIds] = await Promise.all([
+    prisma.stockReceipt.groupBy({ by: ["productId"] }),
+    prisma.stockMovement.groupBy({ by: ["productId"], where: { productId: { not: null } } }),
+  ]);
+  const productsWithActivity = new Set([...receiptProductIds.map((r) => r.productId), ...movementProductIds.map((m) => m.productId)]);
+
   return (
     <>
       <PageHeader
@@ -54,6 +64,7 @@ export default async function ProductsPage() {
           id: p.id, name: p.name, categoryId: p.categoryId, categoryName: p.category?.name ?? null,
           baseCost: p.baseCost, currency: p.currency as "CDF" | "USD", unit: p.unit, barcode: p.barcode, status: p.status,
           updatedAt: p.updatedAt, updatedByName: p.updatedBy?.name ?? null,
+          openingQuantity: p.openingQuantity, hasInventoryActivity: productsWithActivity.has(p.id),
         }))}
         categories={categories.map((c) => ({ id: c.id, name: c.name }))}
         canEdit={canEditProduct}

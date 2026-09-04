@@ -18,6 +18,10 @@ export type ProductRow = {
   id: string; name: string; categoryId: string | null; categoryName: string | null;
   baseCost: number; currency: "CDF" | "USD"; unit: string; barcode: string | null; status: string;
   updatedAt: Date | null; updatedByName: string | null;
+  // See Product.openingQuantity's own schema comment. hasInventoryActivity gates whether
+  // openingQuantity can still be edited (see EditProductForm.tsx) — true the moment any real
+  // StockReceipt/StockMovement exists for this product, never reset back to false afterward.
+  openingQuantity: number; hasInventoryActivity: boolean;
 };
 
 const FILTER_DEFAULTS = { q: "", category: "all", status: "all" };

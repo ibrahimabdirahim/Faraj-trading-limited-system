@@ -25,6 +25,7 @@ export default function ProductDetailModal({ productId, productName, onClose }: 
           ) : (
             <>
               <div className="review-block">
+                <div className="review-line"><span className="rl">Opening Quantity</span><span className="rv num">{fmt(detail.openingQuantity)}</span></div>
                 <div className="review-line"><span className="rl">Total Warehouse Quantity</span><span className="rv num">{fmt(detail.totalWarehouseQty)}</span></div>
                 <div className="review-line"><span className="rl">Total Movements</span><span className="rv num">{fmt(detail.totalMovements)}</span></div>
               </div>

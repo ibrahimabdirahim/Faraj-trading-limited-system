@@ -26,6 +26,7 @@ export default function EditProductForm({ product, categories }: { product: Prod
     customUnit: knownUnit ? "" : product.unit,
     barcode: product.barcode ?? "",
     status: product.status,
+    openingQuantity: String(product.openingQuantity),
   });
   const set = (k: keyof typeof f, v: string) => setF((p) => ({ ...p, [k]: v }));
 
@@ -36,7 +37,10 @@ export default function EditProductForm({ product, categories }: { product: Prod
     if (!unit) { toast("Unit required", "Enter a unit of measure", "err"); return; }
     setSaving(true);
     try {
-      const res = await updateProduct({ id: product.id, name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status });
+      const res = await updateProduct({
+        id: product.id, name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status,
+        openingQuantity: product.hasInventoryActivity ? product.openingQuantity : parseNum(f.openingQuantity),
+      });
       if (res.ok) { setOpen(false); toast("Product updated", f.name); router.refresh(); }
       else setError(res.error ?? "Could not save changes.");
     } catch (err) {
@@ -75,6 +79,20 @@ export default function EditProductForm({ product, categories }: { product: Prod
                   </select>
                 </div>
               </div>
+              <div className="field-row">
+                <div className="fg" style={{ maxWidth: 180 }}><label className="field-label">Opening quantity</label>
+                  <input
+                    className="field num" inputMode="decimal" value={f.openingQuantity} disabled={product.hasInventoryActivity}
+                    onChange={(e) => set("openingQuantity", e.target.value)} placeholder="0"
+                  />
+                </div>
+              </div>
+              {product.hasInventoryActivity && (
+                <div className="notice" style={{ background: "var(--surface-2)", borderColor: "var(--border)" }}>
+                  <Icon name="info" className="ico" size={18} />
+                  <div>Opening quantity cannot be changed after inventory transactions exist. Use Stock Adjustment to correct current stock.</div>
+                </div>
+              )}
               {f.unit === OTHER_UNIT && (
                 <div className="field-row">
                   <div className="fg"><label className="field-label">Custom unit</label><input className="field" value={f.customUnit} onChange={(e) => set("customUnit", e.target.value)} placeholder="e.g. Barrel" /></div>

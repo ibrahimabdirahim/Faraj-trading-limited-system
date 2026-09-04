@@ -8,7 +8,7 @@ import { PRODUCT_UNITS, OTHER_UNIT } from "@/lib/units";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const EMPTY = { name: "", categoryId: "", baseCost: "", currency: "CDF", unit: "Piece" as string, customUnit: "", barcode: "", status: "Active" };
+const EMPTY = { name: "", categoryId: "", baseCost: "", currency: "CDF", unit: "Piece" as string, customUnit: "", barcode: "", status: "Active", openingQuantity: "" };
 
 export default function AddProductForm({ categories }: { categories: { id: string; name: string }[] }) {
   const router = useRouter();
@@ -23,7 +23,7 @@ export default function AddProductForm({ categories }: { categories: { id: strin
     if (!unit) { toast("Unit required", "Enter a unit of measure", "err"); return; }
     setSaving(true);
     try {
-      const res = await createProduct({ name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status });
+      const res = await createProduct({ name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status, openingQuantity: parseNum(f.openingQuantity) });
       if (res.ok) { setOpen(false); setF({ ...EMPTY, categoryId: categories[0]?.id ?? "" }); toast("Product added", f.name); router.refresh(); }
       else toast("Could not add product", res.error, "err");
     } catch (err) {
@@ -55,6 +55,10 @@ export default function AddProductForm({ categories }: { categories: { id: strin
                     <option value={OTHER_UNIT}>Other…</option>
                   </select>
                 </div>
+              </div>
+              <div className="field-row">
+                <div className="fg" style={{ maxWidth: 180 }}><label className="field-label">Opening quantity</label>
+                  <input className="field num" inputMode="decimal" value={f.openingQuantity} onChange={(e) => set("openingQuantity", e.target.value)} placeholder="0" /></div>
               </div>
               {f.unit === OTHER_UNIT && (
                 <div className="field-row">

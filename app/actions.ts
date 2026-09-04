@@ -381,19 +381,34 @@ export async function permanentlyDeleteReport(id: string, password: string) {
   return { ok: true };
 }
 
-export type ProductInput = { name: string; categoryId?: string; categoryName?: string; baseCost: number; currency: string; unit: string; barcode?: string; status: string };
+export type ProductInput = {
+  name: string; categoryId?: string; categoryName?: string; baseCost: number; currency: string; unit: string; barcode?: string; status: string;
+  // The product's starting quantity before any real inventory transaction exists for it — see
+  // Product.openingQuantity's own schema comment. Optional/omitted defaults to 0 (every existing
+  // caller — e.g. ProductQuickEntry's quick-create — that doesn't pass this keeps working exactly
+  // as before).
+  openingQuantity?: number;
+};
 
 export async function createProduct(input: ProductInput) {
   const user = await requirePermission("products", "create");
   if (!input.name.trim()) return { ok: false, error: "Product name is required." };
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
   if (input.baseCost < 0) return { ok: false, error: "Base cost can't be negative." };
+  if (input.openingQuantity !== undefined && (!Number.isFinite(input.openingQuantity) || input.openingQuantity < 0)) {
+    return { ok: false, error: "Opening quantity can't be negative." };
+  }
   let categoryId = input.categoryId || null;
   if (!categoryId && input.categoryName) {
     const cat = await prisma.category.upsert({ where: { name: input.categoryName }, update: {}, create: { name: input.categoryName } });
     categoryId = cat.id;
   }
-  const p = await prisma.product.create({ data: { name: input.name, categoryId, baseCost: input.baseCost || 0, currency: input.currency || "CDF", unit: input.unit || "Unit", barcode: input.barcode || null, status: input.status || "Active" } });
+  const p = await prisma.product.create({
+    data: {
+      name: input.name, categoryId, baseCost: input.baseCost || 0, currency: input.currency || "CDF", unit: input.unit || "Unit",
+      barcode: input.barcode || null, status: input.status || "Active", openingQuantity: input.openingQuantity || 0,
+    },
+  });
   await audit(user.id, "create", "Product", input.name);
   // /inventory's Stock Adjustment form queries prisma.product.findMany directly for its own
   // product dropdown.
@@ -412,6 +427,25 @@ export async function updateProduct(input: ProductUpdateInput) {
   if (!input.name.trim()) return { ok: false, error: "Product name is required." };
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
   if (input.baseCost < 0) return { ok: false, error: "Base cost can't be negative." };
+  if (input.openingQuantity !== undefined && (!Number.isFinite(input.openingQuantity) || input.openingQuantity < 0)) {
+    return { ok: false, error: "Opening quantity can't be negative." };
+  }
+  const existing = await prisma.product.findUnique({ where: { id: input.id }, select: { openingQuantity: true } });
+  if (!existing) return { ok: false, error: "Product not found." };
+  // Opening Quantity may only be changed while the product still has zero real inventory
+  // history — once a real StockReceipt/StockMovement exists, silently changing it would
+  // misstate what actually happened. The client-side form already disables this field once
+  // activity exists (see EditProductForm.tsx); this is the authoritative, never-trust-the-client
+  // re-check, matching this app's convention everywhere else.
+  if (input.openingQuantity !== undefined && input.openingQuantity !== existing.openingQuantity) {
+    const [receiptCount, movementCount] = await Promise.all([
+      prisma.stockReceipt.count({ where: { productId: input.id } }),
+      prisma.stockMovement.count({ where: { productId: input.id } }),
+    ]);
+    if (receiptCount > 0 || movementCount > 0) {
+      return { ok: false, error: "Opening quantity cannot be changed after inventory transactions exist. Use Stock Adjustment to correct current stock." };
+    }
+  }
   let categoryId = input.categoryId || null;
   if (!categoryId && input.categoryName) {
     const cat = await prisma.category.upsert({ where: { name: input.categoryName }, update: {}, create: { name: input.categoryName } });
@@ -422,6 +456,7 @@ export async function updateProduct(input: ProductUpdateInput) {
     data: {
       name: input.name, categoryId, baseCost: input.baseCost || 0, currency: input.currency || "CDF",
       unit: input.unit || "Unit", barcode: input.barcode || null, status: input.status || "Active",
+      ...(input.openingQuantity !== undefined ? { openingQuantity: input.openingQuantity } : {}),
       updatedAt: new Date(), updatedById: user.id,
     },
   });

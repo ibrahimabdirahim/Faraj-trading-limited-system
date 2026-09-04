@@ -176,6 +176,11 @@ export async function getBranchStockRows(branchId: string): Promise<BranchStockR
 export type ProductStockStats = {
   warehouseBreakdown: { branchId: string; branchName: string; available: number }[];
   totalWarehouseQty: number;
+  // The product's own starting quantity (Product.openingQuantity), set once at creation —
+  // deliberately not attributed to any specific warehouse's own breakdown row above (this app's
+  // stock is otherwise always location-scoped), only ever added once into totalWarehouseQty
+  // below. See the schema's own comment on Product.openingQuantity.
+  openingQuantity: number;
   // Lifetime cumulative sum of every StockReceipt ever recorded for this product at each branch
   // (from any source — daily report or goods receipt). There is no sell-through/depletion
   // mechanism anywhere in this app (StockMovement's "sale" type is declared in the schema comment
@@ -189,18 +194,22 @@ export async function getProductStockStats(productId: string): Promise<ProductSt
   const warehouses = await getWarehouseBranches();
   const warehouseMaps = await getWarehouseStockMaps(warehouses.map((w) => w.id));
   const warehouseBreakdown = warehouses.map((w) => ({ branchId: w.id, branchName: w.name, available: warehouseMaps.get(w.id)?.get(productId) ?? 0 }));
-  const totalWarehouseQty = warehouseBreakdown.reduce((a, w) => a + w.available, 0);
 
-  const [branchStockRows, movementCount, branches] = await Promise.all([
+  const [product, branchStockRows, movementCount, branches] = await Promise.all([
+    prisma.product.findUnique({ where: { id: productId }, select: { openingQuantity: true } }),
     prisma.stockReceipt.groupBy({ by: ["branchId"], where: { productId }, _sum: { quantity: true } }),
     prisma.stockMovement.count({ where: { productId } }),
     prisma.branch.findMany({ select: { id: true, name: true } }),
   ]);
+  const openingQuantity = product?.openingQuantity ?? 0;
+  // Opening Quantity is a product-level addition, never per-warehouse — see this type's own
+  // comment on openingQuantity above.
+  const totalWarehouseQty = warehouseBreakdown.reduce((a, w) => a + w.available, 0) + openingQuantity;
 
   const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
   const currentBranchStock = branchStockRows.map((r) => ({ branchId: r.branchId, branchName: branchNameById.get(r.branchId) ?? "—", stockQty: r._sum.quantity ?? 0 }));
 
-  return { warehouseBreakdown, totalWarehouseQty, currentBranchStock, totalMovements: movementCount };
+  return { warehouseBreakdown, totalWarehouseQty, openingQuantity, currentBranchStock, totalMovements: movementCount };
 }
 
 // Point-in-time total stock across every warehouse branch — the Dashboard's Warehouse Stock KPI,
