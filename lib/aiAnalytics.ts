@@ -16,8 +16,8 @@ export async function logAiUsage(input: {
   inputMethod: "text" | "voice";
   usedLocalOnly: boolean;
   responseMs: number;
-  inputTokens?: number;
-  outputTokens?: number;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
   ok: boolean;
 }): Promise<void> {
   try {

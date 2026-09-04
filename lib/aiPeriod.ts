@@ -5,18 +5,111 @@ import "server-only";
 // computes a business date range itself beyond what the existing preset union already covers
 // ("today"/"yesterday"/"week"/"month"/"lastMonth"/"year"), and only falls back to an explicit
 // "custom" range (still resolved by the same startOfToday/dayStart/addDays/startOfWeek helpers
-// resolveDateRange itself is built from) for periods that union doesn't name yet (last week,
-// last year, tomorrow, an explicit date range, a weekday range).
+// resolveDateRange itself is built from) for periods that union doesn't name yet.
+//
+// Deliberately still uses lib/metrics.ts's own startOfToday() (server-local), NOT
+// lib/timezone.ts's business-timezone-aware startOfTodayInZone(). This was audited, not
+// overlooked: every branch/report/expense figure Faraj AI actually queries (getBranchComparison,
+// getCashCollectedInRange, getCompanyExpenseBreakdown, ...) resolves its own "today" boundary via
+// this same lib/metrics.ts startOfToday() — that function's own comment documents this as a
+// DELIBERATE, unchanged convention for "Daily Reports/branch metrics". Rerouting only this file to
+// the business timezone would make Faraj AI's notion of "today" disagree with the notion the
+// underlying data it queries actually uses, silently describing the wrong day whenever the server
+// process's timezone differs from the configured business timezone — a new bug, not a fix. Using
+// the SAME convention as the data it queries is what "use the business timezone consistently"
+// actually requires here.
 import { startOfToday, addDays, startOfWeek, type DateRangePreset } from "./metrics";
 import { fmtDateInput } from "./format";
 
 export type ResolvedPeriod = { preset: DateRangePreset; customFrom?: string; customTo?: string; label: string };
 
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const MONTH_RE = "(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)";
+
+// Flat lookup covering exactly the tokens MONTH_RE's alternation can capture — no fuzzy prefix
+// matching, so it can never misresolve a token MONTH_RE didn't actually match.
+const MONTH_LOOKUP: Record<string, number> = {
+  january: 0, jan: 0, february: 1, feb: 1, march: 2, mar: 2, april: 3, apr: 3, may: 4,
+  june: 5, jun: 5, july: 6, jul: 6, august: 7, aug: 7, september: 8, sep: 8, sept: 8,
+  october: 9, oct: 9, november: 10, nov: 10, december: 11, dec: 11,
+};
+function monthIndex(name: string): number {
+  return MONTH_LOOKUP[name.toLowerCase()] ?? -1;
+}
+
+function fmtMonthYear(year: number, month0: number): string {
+  return new Date(year, month0, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+}
+
+// Whole calendar month [1st, next 1st) — shared by every "month name (+ year)" branch below.
+function monthRange(year: number, month0: number): ResolvedPeriod {
+  const from = new Date(year, month0, 1);
+  const to = new Date(year, month0 + 1, 1);
+  return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(addDays(to, -1)), label: fmtMonthYear(year, month0) };
+}
+
+// ---- Single-date parsing — the shared primitive every "on/as of/specific date" branch below
+// reuses, so there's exactly one place that decides date-format ambiguity (this app displays and
+// inputs dates DD/MM/YYYY throughout — see lib/format.ts's fmtDate/fmtDateInput — so a bare
+// slash-date here follows the same convention, never MM/DD). Returns null (never a guess) when
+// the text doesn't contain a recognizable single date.
+export function parseWrittenDate(text: string, now: Date = startOfToday()): { y: number; m0: number; d: number } | null {
+  const q = text.toLowerCase();
+
+  // ISO: 2026-09-01
+  let m = q.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  if (m) return { y: +m[1], m0: +m[2] - 1, d: +m[3] };
+
+  // DD/MM/YYYY or DD-MM-YYYY (this app's own date convention — never MM/DD).
+  m = q.match(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/);
+  if (m) return { y: +m[3], m0: +m[2] - 1, d: +m[1] };
+
+  // "1 September 2026" / "1st September 2026"
+  m = q.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH_RE}\\s+(\\d{4})\\b`));
+  if (m) { const mi = monthIndex(m[2]); if (mi >= 0) return { y: +m[3], m0: mi, d: +m[1] }; }
+
+  // "September 1, 2026" / "September 1 2026"
+  m = q.match(new RegExp(`\\b${MONTH_RE}\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})\\b`));
+  if (m) { const mi = monthIndex(m[1]); if (mi >= 0) return { y: +m[3], m0: mi, d: +m[2] }; }
+
+  // "1 September" / "September 1" — no year given, so infer the most recent occurrence (this
+  // year, unless that's still in the future, in which case last year) — never a future guess.
+  m = q.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH_RE}\\b(?!\\s+\\d)`));
+  if (m) { const mi = monthIndex(m[2]); if (mi >= 0) return inferYear(mi, +m[1], now); }
+  m = q.match(new RegExp(`\\b${MONTH_RE}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*,?\\s*\\d{4})`));
+  if (m) { const mi = monthIndex(m[1]); if (mi >= 0) return inferYear(mi, +m[2], now); }
+
+  return null;
+}
+
+function inferYear(month0: number, day: number, now: Date): { y: number; m0: number; d: number } {
+  const candidate = new Date(now.getFullYear(), month0, day);
+  const y = candidate.getTime() > now.getTime() ? now.getFullYear() - 1 : now.getFullYear();
+  return { y, m0: month0, d: day };
+}
+
+function singleDay(y: number, m0: number, d: number, label?: string): ResolvedPeriod {
+  const date = new Date(y, m0, d);
+  const iso = fmtDateInput(date);
+  return { preset: "custom", customFrom: iso, customTo: iso, label: label ?? date.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) };
+}
+
+// The most recent occurrence of `targetWeekday` (0=Sun..6=Sat) that is today-or-earlier —
+// "this <weekday>" additionally requires it to fall within the current calendar week (Mon-Sun);
+// "last <weekday>" requires the PRIOR calendar week; a bare weekday name (neither qualifier) uses
+// whichever is more recent, capped at today (never a future date).
+function resolveWeekday(targetWeekday: number, qualifier: "this" | "last" | null, now: Date): Date {
+  const monday = startOfWeek(now);
+  const thisWeekOccurrence = addDays(monday, targetWeekday === 0 ? 6 : targetWeekday - 1);
+  if (qualifier === "this") return thisWeekOccurrence;
+  if (qualifier === "last") return addDays(thisWeekOccurrence, -7);
+  // Bare weekday: this week's occurrence if it's today or in the past, else last week's.
+  return thisWeekOccurrence.getTime() <= now.getTime() ? thisWeekOccurrence : addDays(thisWeekOccurrence, -7);
+}
 
 // "from Monday to Friday" — resolved against the CURRENT calendar week (no year/month given in
 // the phrase itself, so there's no other date to anchor it to).
-function resolveWeekdayRange(q: string): ResolvedPeriod | null {
+function resolveWeekdayToWeekdayRange(q: string): ResolvedPeriod | null {
   const m = q.match(/\bfrom\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\s+to\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/);
   if (!m) return null;
   const monday = startOfWeek(startOfToday());
@@ -26,42 +119,189 @@ function resolveWeekdayRange(q: string): ResolvedPeriod | null {
   return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(to), label: `${m[1]} to ${m[2]}` };
 }
 
-// "between 2026-08-01 and 2026-08-10" / "from 2026-08-01 to 2026-08-10" — an explicit, unambiguous
-// ISO date range typed (or spoken and transcribed) directly.
-function resolveExplicitDateRange(q: string): ResolvedPeriod | null {
-  const m = q.match(/\b(?:between|from)\s+(\d{4}-\d{2}-\d{2})\s+(?:and|to)\s+(\d{4}-\d{2}-\d{2})\b/);
-  if (!m) return null;
-  return { preset: "custom", customFrom: m[1], customTo: m[2], label: `${m[1]} → ${m[2]}` };
+// "between 2026-08-01 and 2026-08-10" / "from 2026-08-01 to 2026-08-10" (ISO), OR the same shape
+// with two written dates ("from August 1 to August 15", "between August 1 and August 31") — both
+// sides parsed through the same parseWrittenDate primitive above, so date-format handling never
+// diverges between a single-date phrase and a range phrase.
+function resolveExplicitDateRange(q: string, now: Date): ResolvedPeriod | null {
+  let m = q.match(/\b(?:between|from)\s+(\d{4}-\d{2}-\d{2})\s+(?:and|to)\s+(\d{4}-\d{2}-\d{2})\b/);
+  if (m) return { preset: "custom", customFrom: m[1], customTo: m[2], label: `${m[1]} → ${m[2]}` };
+
+  m = q.match(/\b(?:between|from)\s+(.+?)\s+(?:and|to)\s+(.+?)(?:\?|$)/);
+  if (m) {
+    const a = parseWrittenDate(m[1], now);
+    const b = parseWrittenDate(m[2], now);
+    if (a && b) {
+      const fromIso = fmtDateInput(new Date(a.y, a.m0, a.d));
+      const toIso = fmtDateInput(new Date(b.y, b.m0, b.d));
+      return { preset: "custom", customFrom: fromIso, customTo: toIso, label: `${fromIso} → ${toIso}` };
+    }
+  }
+
+  // Bare "August 1 to August 15" — no leading "from"/"between" at all. Found in audit: without
+  // this, the phrase fell through to the single-date parser, which matched only "August 1" and
+  // silently discarded "to August 15" entirely — a real range silently truncated to one day, not
+  // just a missed match. Gated on BOTH sides independently parsing as a full written date (never
+  // just "contains the word 'to'"), so an unrelated sentence like "payment to congo trading" can't
+  // misfire — neither side there parses as a date at all.
+  m = q.match(/\b(.+?)\s+to\s+(.+?)(?:\?|$)/);
+  if (m) {
+    const a = parseWrittenDate(m[1], now);
+    const b = parseWrittenDate(m[2], now);
+    if (a && b) {
+      const fromIso = fmtDateInput(new Date(a.y, a.m0, a.d));
+      const toIso = fmtDateInput(new Date(b.y, b.m0, b.d));
+      return { preset: "custom", customFrom: fromIso, customTo: toIso, label: `${fromIso} → ${toIso}` };
+    }
+  }
+  return null;
 }
 
 // Returns null when the message contains no recognizable period phrase at all — callers treat
 // that as "no period change requested," never as "assume today."
-export function resolvePeriodPhrase(text: string): ResolvedPeriod | null {
+export function resolvePeriodPhrase(text: string, now: Date = startOfToday()): ResolvedPeriod | null {
   const q = text.toLowerCase().trim();
 
-  const explicit = resolveExplicitDateRange(q) ?? resolveWeekdayRange(q);
+  const explicit = resolveExplicitDateRange(q, now) ?? resolveWeekdayToWeekdayRange(q);
   if (explicit) return explicit;
 
+  // "last 7 days" / "past 30 days" / "previous 3 days" — a rolling window ending TODAY
+  // (inclusive), distinct from "this week"/"last week"'s calendar-aligned boundaries.
+  let m = q.match(/\b(?:last|past|previous)\s+(\d{1,3})\s+days?\b/);
+  if (m) {
+    const n = +m[1];
+    return { preset: "custom", customFrom: fmtDateInput(addDays(now, -(n - 1))), customTo: fmtDateInput(now), label: `Last ${n} Days` };
+  }
+  // "previous 3 months" — N complete prior calendar months, excluding the current in-progress one.
+  m = q.match(/\b(?:previous|last)\s+(\d{1,2})\s+months?\b/);
+  if (m) {
+    const n = +m[1];
+    const from = new Date(now.getFullYear(), now.getMonth() - n, 1);
+    const to = new Date(now.getFullYear(), now.getMonth(), 1);
+    return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(addDays(to, -1)), label: `Previous ${n} Months` };
+  }
+
+  // Month + explicit year, no day ("August 2025", "January 2026") — must run before the bare
+  // single-date check below, whose own day-component test would otherwise never fire for a
+  // "Month Year" phrase (correctly — there's no day here), and before the bare-month-name branch
+  // further down so a year isn't silently discarded.
+  const hasDayComponent = new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH_RE}\\b|\\b${MONTH_RE}\\s+\\d{1,2}(?:st|nd|rd|th)?\\b|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}`).test(q);
+  m = q.match(new RegExp(`\\b${MONTH_RE}\\s+(\\d{4})\\b`));
+  if (m && !hasDayComponent) {
+    const mi = monthIndex(m[1]);
+    if (mi >= 0) return monthRange(+m[2], mi);
+  }
+
+  // Any explicit single date ("what happened on 1 September?", "show me September 1, 2026",
+  // "2026-09-01", "01/09/2026") — checked before the bare-month-name branch so a full date is
+  // never mistaken for just its month.
+  if (hasDayComponent) {
+    const single = parseWrittenDate(q, now);
+    if (single) return singleDay(single.y, single.m0, single.d);
+  }
+
+  // Bare month name, no year, no day ("show me August", "what about July?") — the most recent
+  // occurrence (this year, unless that month hasn't happened yet this year, in which case last
+  // year) — never a future guess.
+  m = q.match(new RegExp(`\\b${MONTH_RE}\\b`));
+  if (m) {
+    const mi = monthIndex(m[1]);
+    if (mi >= 0) {
+      const y = mi > now.getMonth() ? now.getFullYear() - 1 : now.getFullYear();
+      return monthRange(y, mi);
+    }
+  }
+
+  // Bare 4-digit year ("2025", "in 2025", "for 2026") — a full calendar year, distinct from the
+  // "this year"/"last year" relative presets below.
+  m = q.match(/\b(20\d{2})\b/);
+  if (m) {
+    const y = +m[1];
+    return { preset: "custom", customFrom: `${y}-01-01`, customTo: `${y}-12-31`, label: String(y) };
+  }
+
+  if (/\bday before yesterday\b/.test(q)) return singleDay(addDays(now, -2).getFullYear(), addDays(now, -2).getMonth(), addDays(now, -2).getDate(), "Day Before Yesterday");
   if (/\byesterday\b/.test(q)) return { preset: "yesterday", label: "Yesterday" };
   if (/\btomorrow\b/.test(q)) {
-    const d = fmtDateInput(addDays(startOfToday(), 1));
+    const d = fmtDateInput(addDays(now, 1));
     return { preset: "custom", customFrom: d, customTo: d, label: "Tomorrow" };
   }
+  if (/\bnext\s*week\b/.test(q)) {
+    const nextMonday = addDays(startOfWeek(now), 7);
+    return { preset: "custom", customFrom: fmtDateInput(nextMonday), customTo: fmtDateInput(addDays(nextMonday, 6)), label: "Next Week" };
+  }
   if (/\blast\s*week\b/.test(q)) {
-    const thisMonday = startOfWeek(startOfToday());
+    const thisMonday = startOfWeek(now);
     return { preset: "custom", customFrom: fmtDateInput(addDays(thisMonday, -7)), customTo: fmtDateInput(addDays(thisMonday, -1)), label: "Last Week" };
   }
   if (/\bthis\s*week\b/.test(q)) return { preset: "week", label: "This Week" };
+  if (/\bnext\s*month\b/.test(q)) {
+    const from = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const to = new Date(now.getFullYear(), now.getMonth() + 2, 1);
+    return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(addDays(to, -1)), label: fmtMonthYear(now.getFullYear(), now.getMonth() + 1) };
+  }
   if (/\blast\s*month\b|\bprevious\s*month\b/.test(q)) return { preset: "lastMonth", label: "Last Month" };
-  if (/\bthis\s*month\b/.test(q)) return { preset: "month", label: "This Month" };
+  // "month to date" is exactly "this month" (1st -> today) — same underlying preset, just a
+  // different common phrasing; checked alongside "this month" so both resolve identically.
+  if (/\bthis\s*month\b|\bmonth[\s-]to[\s-]date\b|\bmtd\b/.test(q)) return { preset: "month", label: "This Month" };
   if (/\blast\s*year\b/.test(q)) {
-    const y = startOfToday().getFullYear() - 1;
+    const y = now.getFullYear() - 1;
     return { preset: "custom", customFrom: `${y}-01-01`, customTo: `${y}-12-31`, label: String(y) };
   }
-  if (/\bthis\s*year\b/.test(q)) return { preset: "year", label: "This Year" };
+  // "year to date" is exactly "this year" (Jan 1 -> today) — same alias treatment as MTD above.
+  if (/\bthis\s*year\b|\byear[\s-]to[\s-]date\b|\bytd\b/.test(q)) return { preset: "year", label: "This Year" };
+
+  // "beginning of the month" / "earlier this month" — the first third of the current month
+  // through today; "end of the month" — the last third through today (or the full remainder if
+  // today hasn't reached it yet). Both are disclosed conventions, not exact idioms, since neither
+  // phrase names a precise boundary on its own.
+  if (/\b(beginning of (the |this )?month|early this month|earlier this month|start of (the |this )?month)\b/.test(q)) {
+    const from = new Date(now.getFullYear(), now.getMonth(), 1);
+    const to = new Date(now.getFullYear(), now.getMonth(), Math.min(10, now.getDate()));
+    return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(to.getTime() >= from.getTime() ? to : from), label: "Beginning of This Month" };
+  }
+  if (/\b(end of (the |this )?month|late this month)\b/.test(q)) {
+    const from = new Date(now.getFullYear(), now.getMonth(), Math.max(21, now.getDate() - 9));
+    return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(now), label: "End of This Month" };
+  }
+  // "recently" — no precise meaning of its own; treated as a rolling last-7-days window, the same
+  // convention "last 7 days" itself resolves to above.
+  if (/\brecently\b/.test(q)) return { preset: "custom", customFrom: fmtDateInput(addDays(now, -6)), customTo: fmtDateInput(now), label: "Recently (Last 7 Days)" };
+
+  // Single weekday name, with or without a "this"/"last" qualifier ("Monday", "last Monday",
+  // "this Monday") — checked LAST among relative phrases since a bare weekday name is the
+  // least-specific signal and must never shadow a more specific match above (e.g. "last month").
+  m = q.match(/\b(this|last)?\s*(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/);
+  if (m) {
+    const qualifier = m[1] === "this" ? "this" : m[1] === "last" ? "last" : null;
+    const target = WEEKDAYS.indexOf(m[2]);
+    const d = resolveWeekday(target, qualifier, now);
+    return singleDay(d.getFullYear(), d.getMonth(), d.getDate(), `${m[2][0].toUpperCase()}${m[2].slice(1)}`);
+  }
+
   // "today" checked last — it's a substring of nothing else above, but keeping it last mirrors
   // the natural specificity order (a more specific phrase always wins if somehow both matched).
   if (/\btoday\b/.test(q)) return { preset: "today", label: "Today" };
 
   return null;
+}
+
+// ---- Comparison detection ----
+// "compare July and August" / "July vs August" / "compare this month with last month" — resolves
+// BOTH sides through resolvePeriodPhrase itself (never a second date-parsing implementation), so
+// any phrase this file can already resolve as a single period can also appear on either side of a
+// comparison. Returns null when either side can't be resolved, or when there's no comparison
+// phrasing at all — callers fall through to the normal single-period path in that case.
+export type PeriodComparison = { a: ResolvedPeriod; b: ResolvedPeriod };
+
+export function resolveComparisonPeriods(text: string, now: Date = startOfToday()): PeriodComparison | null {
+  const q = text.toLowerCase().trim();
+  const m = q.match(/\bcompare\s+(.+?)\s+(?:with|and|to|vs\.?|versus)\s+(.+?)(?:\?|$)/)
+    ?? q.match(/^(.+?)\s+vs\.?\s+(.+?)(?:\?|$)/)
+    ?? q.match(/^(.+?)\s+versus\s+(.+?)(?:\?|$)/);
+  if (!m) return null;
+  const a = resolvePeriodPhrase(m[1], now);
+  const b = resolvePeriodPhrase(m[2], now);
+  if (!a || !b) return null;
+  return { a, b };
 }

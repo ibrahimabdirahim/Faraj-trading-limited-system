@@ -196,6 +196,20 @@ export function detectModules(question: string): Set<SectionKey> {
   return hits;
 }
 
+// --- Historical balance detection — "What was KWM's balance on August 15?", "What did Congo
+// Trading owe last month?". A BALANCE question (branch goods outstanding or supplier balance) is
+// fundamentally different from every other business question once it names a PAST period: revenue/
+// expenses/etc. are already correctly period-scoped by the normal fetch, but a "balance" is a running
+// total, and the normal fetch always returns TODAY's live balance regardless of which period was
+// requested (see lib/aiContext.ts's own branches.figuresNote). This only flags the QUESTION shape;
+// app/aiActions.ts still decides, from the already-resolved period, whether that period is actually
+// wholly in the past before fetching a historical figure — a bare "balance" with no past period
+// named at all is just the normal (current) balance question, not a historical one.
+const BALANCE_QUESTION_RE = /\b(balance|owe[sd]?|outstanding|debt)\b/i;
+export function isBalanceQuestion(question: string): boolean {
+  return BALANCE_QUESTION_RE.test(question);
+}
+
 // A short, pronoun-heavy message with no module keywords of its own — the signal that this is a
 // follow-up ("Why?", "And Luilu?") that should inherit the PREVIOUS question's module scope
 // rather than falling back to "fetch everything authorized."

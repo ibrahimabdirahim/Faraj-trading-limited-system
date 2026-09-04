@@ -933,6 +933,35 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
   });
 }
 
+// Historical point-in-time supplier balance — "what was Congo Trading's balance on August 15?"
+// (Faraj AI). Reuses the exact same canonical foldOpeningBalance formula as getSuppliersWithBalances
+// above (never a second formula); the only difference is that purchases/payments/settlements dated
+// on-or-after `asOf` are excluded before folding, so the result is the balance as it stood at the
+// end of `asOf`, not today's live balance. Mirrors getBranchesWithGoodsBalances' own `range`
+// parameter (below) — same "fetch once, filter by date, fold locally" shape, just supplier-side.
+export async function getSupplierBalancesAsOf(asOf: Date, supplierIds?: string[]): Promise<SupplierBalance[]> {
+  const suppliers = await prisma.supplier.findMany({
+    where: supplierIds ? { id: { in: supplierIds } } : undefined,
+    orderBy: { name: "asc" },
+    include: { purchases: { where: { voidedAt: null } }, payments: true, goodsSettlements: true, openingBalance: true },
+  });
+  return suppliers.map((s) => {
+    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd } = foldOpeningBalance(
+      s.purchases.filter((p) => p.date < asOf),
+      s.payments.filter((p) => p.status === "approved" && p.date < asOf),
+      s.goodsSettlements.filter((g) => g.status === "approved" && g.date < asOf),
+      s.openingBalance,
+    );
+    return {
+      id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
+      balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd,
+      lastPurchaseAt: s.purchases.filter((p) => p.date < asOf).reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null),
+      openingCdf: s.openingBalance?.amountCdf ?? 0, openingUsd: s.openingBalance?.amountUsd ?? 0,
+      openingEffectiveDate: s.openingBalance?.effectiveDate ?? null, openingNote: s.openingBalance?.notes ?? "",
+    };
+  });
+}
+
 // Lean, single-supplier version of getSuppliersWithBalances — fetches only the
 // currency/status/amount columns needed for the balance math, not the full purchase-line/goods-
 // receipt detail getSupplierDetail loads. Used by the Pay Supplier form's live "current balance"

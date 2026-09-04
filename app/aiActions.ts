@@ -12,25 +12,32 @@ import { requirePermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/per
 import { getCurrentUser } from "@/lib/session";
 import { getBusinessContext, type SectionKey } from "@/lib/aiContext";
 import {
-  generateBusinessSummary, answerBusinessQuestion, answerGeneralConversation, answerSystemHelp,
+  generateBusinessSummary, answerBusinessQuestion, answerComparisonQuestion, answerGeneralConversation, answerSystemHelp,
   type BusinessSummaryResult, type QuestionAnswerResult, type ConversationTurn,
 } from "@/lib/ai";
 import {
   detectLocalGreeting, localGreetingReply, firstNameOf, isExplicitSummaryRequest,
   summaryResultToAnswerText, isGeneralConversationFiller, isSystemHelpQuestion, detectModules,
   isLikelyFollowUp, hasReferentialContinuation, hasTrailingReferentialPronoun, classifyIntentForAnalytics, detectIncompleteMessage, incompleteMessageReply,
+  isBalanceQuestion,
   type AnalyticsIntent,
 } from "@/lib/aiIntent";
-import { resolvePeriodPhrase } from "@/lib/aiPeriod";
+import { resolvePeriodPhrase, resolveComparisonPeriods } from "@/lib/aiPeriod";
+import { checkRateLimit } from "@/lib/rateLimit";
 import { MODULE_KNOWLEDGE, searchModuleKnowledge, renderKnowledgeForPrompt, findModuleKnowledge, SECTION_TO_KNOWLEDGE_KEYS, type ModuleKnowledge } from "@/lib/aiKnowledge";
 import { logAiUsage, getFarajAIAnalytics, resolveFarajAIAnalyticsRange, type FarajAIAnalyticsPreset, type FarajAIAnalytics } from "@/lib/aiAnalytics";
 import {
   resolveSectionsAndPeriod, resolveEntityScope, entityScopeHint, isSectionKey,
   type EntityScope,
 } from "@/lib/aiConversationContext";
-import type { DateRangePreset } from "@/lib/metrics";
+import { resolveDateRange, startOfToday, type DateRangePreset } from "@/lib/metrics";
 
 const SECTION_KEYS: SectionKey[] = ["cash", "branches", "suppliers", "goodsSettlements", "inventory", "expenses", "tasks", "goals"];
+
+// Faraj OS's own configured limit — initial deployment is 5 users, 50 requests/user/day, i.e. a
+// theoretical maximum of 250 requests/day (~7,500/month). Independent of, and not a substitute
+// for, whatever request/quota limits the active AI provider's own tier imposes.
+const FARAJ_AI_DAILY_REQUEST_LIMIT = 50;
 
 // Gated the same way the Dashboard itself is — Faraj AI surfaces the SAME data a user could
 // already see across the modules it summarizes; each individual section inside
@@ -164,6 +171,19 @@ export async function askFarajAI(
     return finish(result, { intent: "INCOMPLETE_QUESTION", module: null, usedLocalOnly: true });
   }
 
+  // Faraj OS's own per-user request cap — 50 AI requests/user/day, separate from and in addition
+  // to whatever quota the active AI provider's own free/paid tier imposes (see lib/aiProvider.ts).
+  // Reuses the same fixed-window limiter already used elsewhere in the app (lib/rateLimit.ts) —
+  // no new mechanism needed. Placed AFTER the local-only branches above (greeting, incomplete
+  // message: zero-cost, never reach the AI provider, so they never consume quota) and before every
+  // remaining branch below, all of which do call the AI provider. A rejection here is never
+  // written to AiUsageLog — it never reached real handling, so it's neither a successful nor a
+  // failed AI interaction, just a refusal to attempt one; it must never be counted as successful.
+  const limitCheck = checkRateLimit(`faraj-ai-daily:${user.id}`, FARAJ_AI_DAILY_REQUEST_LIMIT, 24 * 60 * 60 * 1000);
+  if (!limitCheck.ok) {
+    return { ok: false, error: "Daily Faraj AI request limit reached. Please try again tomorrow." };
+  }
+
   // Casual conversation ("thanks", "how are you") still gets a real, varied reply from the model,
   // but skips the business-data fetch entirely — there's nothing in the message that calls for it.
   if (isGeneralConversationFiller(question)) {
@@ -232,6 +252,28 @@ export async function askFarajAI(
     return finish(result, { intent: "BUSINESS_SUMMARY", module: null, usedLocalOnly: false, carry: { modules: null, preset, customFrom, customTo } });
   }
 
+  // "Compare July and August" / "this month vs last month" — the one question SHAPE the normal
+  // single-period flow below can't answer at all (it only ever fetches one BusinessContext).
+  // resolveComparisonPeriods only returns non-null when BOTH sides parse as a real period, so an
+  // ordinary sentence that happens to contain "and" never misfires into this branch. Uses whatever
+  // modules THIS message itself names (never inherited from a prior turn — a comparison is always
+  // a fresh, self-contained request); no module keyword at all falls back to every authorized
+  // section, same default the rest of this pipeline uses.
+  const comparison = resolveComparisonPeriods(question);
+  if (comparison) {
+    const compareSections = matchedModules.size > 0 ? [...matchedModules] : undefined;
+    const [contextA, contextB] = await Promise.all([
+      getBusinessContext(user.id, user.roleRef?.key, comparison.a.preset, comparison.a.customFrom, comparison.a.customTo, compareSections),
+      getBusinessContext(user.id, user.roleRef?.key, comparison.b.preset, comparison.b.customFrom, comparison.b.customTo, compareSections),
+    ]);
+    const result = await answerComparisonQuestion(contextA, contextB, question, compareSections);
+    const usedModules: SectionKey[] = compareSections ?? [...SECTION_KEYS];
+    return finish(result, {
+      intent: "BUSINESS_QUESTION", module: usedModules[0] ?? null, usedLocalOnly: false,
+      carry: { modules: usedModules, preset: comparison.b.preset, customFrom: comparison.b.customFrom, customTo: comparison.b.customTo },
+    });
+  }
+
   // Section + period scope — KEEP/CHANGE/ADD/RESET, formalized in lib/aiConversationContext.ts
   // (extracted from what used to be inline here; identical decision logic, now named and unit-
   // tested in isolation). `usedModules` always ends up an EXPLICIT list (never a silent
@@ -242,7 +284,22 @@ export async function askFarajAI(
   });
   const usedModules: SectionKey[] = sections ? sections : [...SECTION_KEYS];
 
-  const context = await getBusinessContext(user.id, user.roleRef?.key, preset, customFrom, customTo, sections);
+  // Historical point-in-time balance — "What was KWM's balance on August 15?", "What did Congo
+  // Trading owe last month?". A balance is a RUNNING TOTAL, unlike revenue/expenses/etc. (which
+  // are already correctly period-scoped by the fetch below): branches[].goodsOutstanding and
+  // suppliers.topBalances are always TODAY's live balance regardless of which period was resolved
+  // above (see lib/aiContext.ts's branches.figuresNote) — asking about a balance during a period
+  // that has ALREADY FULLY ENDED (resolveDateRange's own exclusive `to` is at-or-before today) is
+  // the one case where "today's live balance" would silently answer the wrong question. A period
+  // still in progress (e.g. plain "today", or "this month" while it's still running) intentionally
+  // does NOT trigger this — the live balance IS the current answer for an ongoing period.
+  let asOfDate: { exclusiveTo: Date; label: string } | undefined;
+  if (isBalanceQuestion(question)) {
+    const resolved = resolveDateRange(preset, customFrom, customTo);
+    if (resolved.to.getTime() <= startOfToday().getTime()) asOfDate = { exclusiveTo: resolved.to, label: resolved.label };
+  }
+
+  const context = await getBusinessContext(user.id, user.roleRef?.key, preset, customFrom, customTo, sections, asOfDate);
 
   // Entity scope — which specific branch(es)/supplier(s), if any, this turn is actually about.
   // Runs AFTER the fetch above and only ever matches names already present in ITS result, so a

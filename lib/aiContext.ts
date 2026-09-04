@@ -19,6 +19,7 @@ import {
   getSupplierPaymentSummary, getPaymentsMadeInRange, getGoodsSettlementsSummary,
   getLowStockProducts, getMissingReportsSummary, getActiveBranchCount, getActiveProductCount,
   getBranchOpeningPositionForMonthlyProfit, getBranchTotalPosition, getBranchesWithGoodsBalances,
+  getSupplierBalancesAsOf,
 } from "./metrics";
 import { getCompanyExpenseBreakdown } from "./expenses";
 import { getWarehouseStockTotal } from "./distribution";
@@ -121,6 +122,18 @@ export type BusinessContext = {
     rows: { id: string; name: string; category: string; status: string; progressPct: number; targetDate: string; currentValue: number; targetValue: number; currency: string | null; autoTracked: boolean; overdue: boolean }[];
   };
   managementSuggestions: ManagementSuggestion[]; // reused verbatim from the Tasks & Goals module, never re-derived
+  // Populated ONLY when app/aiActions.ts detected a balance question naming a wholly-past period
+  // (see lib/aiIntent.ts's isBalanceQuestion) — a HISTORICAL point-in-time snapshot, distinct from
+  // branches.rows[].goodsOutstanding/suppliers.topBalances above, which are always TODAY's live
+  // running balance regardless of which period was requested (see branches.figuresNote). Reuses
+  // the exact same canonical fold formulas (foldBranchGoodsBalance/foldOpeningBalance) via
+  // getBranchesWithGoodsBalances' own `range` parameter and getSupplierBalancesAsOf — never a new
+  // calculation, just the same formula bounded to transactions dated before `asOfExclusiveTo`.
+  historicalBalance: null | {
+    asOfLabel: string;
+    branches: { name: string; branchId: string; balanceCdf: number; balanceUsd: number }[];
+    suppliers: { name: string; balanceCdf: number; balanceUsd: number }[];
+  };
 };
 
 // One call, built entirely from what `userId` is actually authorized to see right now — never
@@ -130,7 +143,12 @@ export type BusinessContext = {
 // AND in this set — permission gating stays the single source of truth, this is purely an
 // additional filter, never a bypass. Omitted (the default — every caller before this feature
 // existed), every authorized section builds, exactly as before this parameter was added.
-export async function getBusinessContext(userId: string, roleKey: string | null | undefined, preset: DateRangePreset, customFrom?: string, customTo?: string, sections?: SectionKey[]): Promise<BusinessContext> {
+// `asOfDate`, when given, is an EXCLUSIVE upper bound (matching resolveDateRange's own `to`
+// convention) for a HISTORICAL balance snapshot — see BusinessContext.historicalBalance above.
+// Callers pass it only when app/aiActions.ts has already decided this turn is asking for a
+// balance as of a wholly-past period; every other caller (the overwhelming majority) omits it and
+// gets exactly today's pre-existing behavior, historicalBalance always null.
+export async function getBusinessContext(userId: string, roleKey: string | null | undefined, preset: DateRangePreset, customFrom?: string, customTo?: string, sections?: SectionKey[], asOfDate?: { exclusiveTo: Date; label: string }): Promise<BusinessContext> {
   const { from, to, label } = resolveDateRange(preset, customFrom, customTo);
   const prev = previousPeriod(from, to);
   const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
@@ -174,10 +192,26 @@ export async function getBusinessContext(userId: string, roleKey: string | null 
   // has no business reason to also carry cross-module attention signals.
   const managementSuggestions = canViewTasks && !sections ? await getManagementSuggestions(access) : [];
 
+  const historicalBalance = asOfDate ? await buildHistoricalBalance(asOfDate, canViewFinance, canViewSuppliers, access) : null;
+
   return {
     periodLabel: label, from: from.toISOString(), to: to.toISOString(),
     scope: { allBranches: access.allBranches, branchCount: access.allBranches ? await getActiveBranchCount() : access.branchIds.length },
     cash, branches, suppliers, goodsSettlements, inventory, expenses, tasks, goals, managementSuggestions,
+    historicalBalance,
+  };
+}
+
+async function buildHistoricalBalance(asOfDate: { exclusiveTo: Date; label: string }, canViewFinance: boolean, canViewSuppliers: boolean, access: BranchAccess): Promise<NonNullable<BusinessContext["historicalBalance"]>> {
+  const branchIds = access.allBranches ? undefined : access.branchIds;
+  const [branchRows, supplierRows] = await Promise.all([
+    canViewFinance ? getBranchesWithGoodsBalances(branchIds, { from: asOfDate.exclusiveTo, to: asOfDate.exclusiveTo }) : Promise.resolve([]),
+    canViewSuppliers ? getSupplierBalancesAsOf(asOfDate.exclusiveTo) : Promise.resolve([]),
+  ]);
+  return {
+    asOfLabel: asOfDate.label,
+    branches: branchRows.map((b) => ({ name: b.name, branchId: b.id, balanceCdf: b.balanceCdf, balanceUsd: b.balanceUsd })),
+    suppliers: supplierRows.map((s) => ({ name: s.name, balanceCdf: s.balanceCdf, balanceUsd: s.balanceUsd })),
   };
 }
 

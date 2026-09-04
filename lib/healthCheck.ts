@@ -174,16 +174,21 @@ function checkApplicationStatus(): HealthCheckResult {
   return { name: "Application", status: "pass", detail: `Faraj OS running (Node ${process.version}, ${process.env.NODE_ENV ?? "unknown"} mode)`, issues: [] };
 }
 
-// Presence-only, deliberately: this never makes a real call to Anthropic (that costs real money
-// per request — see lib/ai.ts's own cost-safety comments), so it can be run as often as an admin
-// wants without any spend. "pass" means Faraj AI CAN function, not that a live call has just been
-// verified — the wording says exactly that, never more.
+// Presence-only, deliberately: this never makes a real call to the AI provider (that costs real
+// money per request — see lib/ai.ts's own cost-safety comments), so it can be run as often as an
+// admin wants without any spend. "pass" means Faraj AI CAN function, not that a live call has just
+// been verified — the wording says exactly that, never more. Checks whichever provider AI_PROVIDER
+// actually selects (default "anthropic"), so this stays accurate under either provider.
 function checkAiServiceStatus(): HealthCheckResult {
-  const configured = !!process.env.ANTHROPIC_API_KEY;
+  const activeProvider = (process.env.AI_PROVIDER || "anthropic").trim().toLowerCase() === "gemini" ? "gemini" : "anthropic";
+  const keyName = activeProvider === "gemini" ? "GEMINI_API_KEY" : "ANTHROPIC_API_KEY";
+  const configured = !!process.env[keyName];
   return {
     name: "Faraj AI Service",
     status: configured ? "pass" : "warning",
-    detail: configured ? "ANTHROPIC_API_KEY is configured — Business Summary and Ask About Your Business can run" : "ANTHROPIC_API_KEY is not set — Faraj AI's summary/Q&A features are unavailable until one is added",
+    detail: configured
+      ? `${keyName} is configured (provider: ${activeProvider}) — Business Summary and Ask About Your Business can run`
+      : `${keyName} is not set (provider: ${activeProvider}) — Faraj AI's summary/Q&A features are unavailable until one is added`,
     issues: [],
   };
 }
@@ -192,7 +197,8 @@ function checkAiServiceStatus(): HealthCheckResult {
 // evidence of a broken deployment, not a secret.
 function checkEnvironmentStatus(): HealthCheckResult {
   const required = ["DATABASE_URL", "SESSION_SECRET"];
-  const optional = ["ANTHROPIC_API_KEY"];
+  const activeProvider = (process.env.AI_PROVIDER || "anthropic").trim().toLowerCase() === "gemini" ? "gemini" : "anthropic";
+  const optional = [activeProvider === "gemini" ? "GEMINI_API_KEY" : "ANTHROPIC_API_KEY"];
   const missingRequired = required.filter((k) => !process.env[k]);
   const missingOptional = optional.filter((k) => !process.env[k]);
   const issues = [

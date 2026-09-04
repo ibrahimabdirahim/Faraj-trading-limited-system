@@ -1,23 +1,41 @@
 import "server-only";
-import Anthropic from "@anthropic-ai/sdk";
 import type { BusinessContext, SectionKey } from "./aiContext";
 import { assessDataQuality, dataQualityPromptSection } from "./aiDataQuality";
+import { getActiveProvider, type AiProvider, type ProviderMessage } from "./aiProvider";
 
 // Faraj AI — Layer 4 (AI summarization / question answering). This file is the ONLY place that
 // talks to the model provider. It receives an already permission-filtered BusinessContext (see
 // lib/aiContext.ts) and never touches Prisma/the database itself — if a number is wrong, the fix
 // belongs in aiContext.ts or the canonical function it reused, never here.
-const MODEL = "claude-sonnet-5";
+//
+// Which vendor actually answers (Anthropic or Gemini) is decided entirely by lib/aiProvider.ts
+// (via AI_PROVIDER) — this file only calls provider.chat() and never imports a vendor SDK or a
+// vendor-specific model name directly, so every prompt/business rule/JSON contract below is
+// identical regardless of which provider is active.
 // Found via live testing: a real (non-empty) summary with all 4 sections + management attention
 // + recommended actions routinely needs more than 1200 tokens — a lower cap silently truncated
 // the JSON mid-object, which surfaced as a confusing "unexpected response" parse failure rather
 // than a token-limit issue. 2400 leaves comfortable headroom for a verbose real summary.
 const MAX_TOKENS = 2400;
 
-function client(): Anthropic | null {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) return null;
-  return new Anthropic({ apiKey });
+// Server-side-only diagnostic for the one catch block every exported function below falls into on
+// ANY provider failure (missing config aside, which returns its own explicit message earlier) —
+// found live: the user-facing "Faraj AI is temporarily unavailable" message is deliberately generic
+// (never a raw provider error, stack trace, or credential), but that same genericness was also
+// swallowing the REAL cause from server logs, making a quota/rate-limit/malformed-response failure
+// indistinguishable from an actual bug without adding throwaway debug scripts each time. Logs only
+// a short, safe summary — error type, HTTP status if the provider SDK attached one, and a truncated
+// message — never the API key (neither SDK ever puts it on the error object) and never a full
+// response body/stack. The user-facing message itself is completely unchanged.
+function logProviderFailure(fn: string, err: unknown): void {
+  const status = err && typeof err === "object" && "status" in err ? (err as { status?: unknown }).status : undefined;
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(`[Faraj AI] ${fn} — provider call failed (status=${status ?? "n/a"}):`, message.slice(0, 500));
+}
+
+function client(): AiProvider | null {
+  const provider = getActiveProvider();
+  return provider.isConfigured() ? provider : null;
 }
 
 export type LinkType =
@@ -46,12 +64,12 @@ export type QuestionAnswerResult =
 // answer is never a substitute for re-checking the current authorized context.
 export type ConversationTurn = { role: "user" | "assistant"; text: string };
 const MAX_HISTORY_TURNS = 10;
-export type Usage = { inputTokens: number; outputTokens: number };
+// Either field can be null — not every provider reports both counts for every call (see
+// lib/aiProvider.ts). Never fabricated as 0: a missing count stays null all the way through to
+// AiUsageLog (lib/aiAnalytics.ts already stores inputTokens/outputTokens as nullable columns).
+export type Usage = { inputTokens: number | null; outputTokens: number | null };
 
-// Anthropic's own token-usage shape has more fields than this — typed loosely (structural typing
-// accepts the richer real object) so this file doesn't need to import/track an SDK-internal type
-// name just to read two numbers off of it.
-function toUsage(u: { input_tokens: number; output_tokens: number } | undefined): Usage | undefined {
+function toUsage(u: { input_tokens: number | null; output_tokens: number | null } | undefined): Usage | undefined {
   return u ? { inputTokens: u.input_tokens, outputTokens: u.output_tokens } : undefined;
 }
 
@@ -81,6 +99,12 @@ function contextToPromptJson(ctx: BusinessContext): string {
   if (ctx.expenses) visible.expenses = ctx.expenses;
   if (ctx.tasks) visible.tasks = ctx.tasks;
   if (ctx.goals) visible.goals = ctx.goals;
+  if (ctx.historicalBalance) {
+    visible.historicalBalance = {
+      ...ctx.historicalBalance,
+      scopeNote: `A HISTORICAL balance snapshot as of ${ctx.historicalBalance.asOfLabel} — use this, not branches[].goodsOutstanding or suppliers.topBalances above, whenever the question asks what a balance WAS on a past date/period. branches[].goodsOutstanding and suppliers.topBalances are always TODAY's current balance regardless of periodLabel.`,
+    };
+  }
   if (ctx.managementSuggestions.length) visible.managementSuggestionsFromSystem = ctx.managementSuggestions.map((s) => ({ area: s.area, title: s.title, detail: s.detail }));
   return JSON.stringify(visible, null, 2);
 }
@@ -105,6 +129,7 @@ Hard rules, no exceptions:
 - "tasks.scopeNote" tells you whether "tasks.rows" is one specific user's own assigned tasks or a company-wide, branch-scoped list — never imply a regular user can see another employee's private tasks, and never describe "tasks.rows" as company-wide when the scope note says otherwise.
 - Only set "suggestedTask" (see its own field description) when the user's message is CLEARLY and EXPLICITLY asking you to create a task or set a reminder — never for an ordinary data question, and never when you're unsure. When you do set it, phrase "answer" as a proposal awaiting the user's own confirmation (e.g. "I've drafted a task for this — review and create it below"), never as a claim that the task already exists or was already created — you have no ability to create one yourself.
 - Each row in "branches.rows" may include cash position (cashOpening/cashCurrent) and goods ledger figures (goodsOpening/goodsDispatched/goodsPaid/goodsOutstanding) in addition to performance figures — these are populated automatically for ANY branch-related question, including a follow-up that uses "their"/"those"/"them"/"what about" to refer to branches already discussed, without the user having to name "opening balance" or "goods dispatched" explicitly. Re-read every field you were actually given before ever telling the user information isn't available — "branches.figuresNote" tells you which of these figures are period-scoped vs. a live running balance; never blend the two without saying which is which. "Opening balance" is genuinely two distinct things here: cashOpening (the cash ledger) and goodsOpening (the goods ledger) — if the user asks generically for "opening balance" without saying which, briefly give BOTH rather than silently picking one; if they specify "cash" or "goods", give only that one.
+- If "historicalBalance" is present in the data, it is a snapshot of what a branch's goods balance or a supplier's balance WAS as of a specific past date — use it (never "branches.rows" goodsOutstanding or "suppliers.topBalances") whenever the user asks what a balance WAS on/as of/during a past date or period. "branches.rows" goodsOutstanding and "suppliers.topBalances" are always TODAY's current balance, never a historical one, regardless of what period the rest of the answer covers — never present today's live balance as if it were the balance on a different, earlier date.
 - Each row in "branches.rows" may also include "badges" ("best"/"attention"/"improved") — a revenue-based classification, distinct from "branches.bestName"/"branches.worstName" (which are performanceScore-based). These two lenses can legitimately disagree for the same branch (e.g. a branch can be "best" by badge yet not be "bestName") — never treat that disagreement as an error or contradiction; if relevant, mention both figures rather than silently picking one.
 - If a "DATA QUALITY STATUS" section is present in the message, it was computed deterministically from the exact same data above — never a guess, never something to second-guess. Follow it exactly:
   1. Never hide a data-quality warning that's directly relevant to what the user asked.
@@ -244,8 +269,8 @@ function parseFailureMessage(stopReason: string | null | undefined): string {
 }
 
 export async function generateBusinessSummary(context: BusinessContext): Promise<BusinessSummaryResult> {
-  const anthropic = client();
-  if (!anthropic) return { ok: false, error: "Faraj AI isn't configured yet — no API key is set. Ask an administrator to add one." };
+  const provider = client();
+  if (!provider) return { ok: false, error: "Faraj AI isn't configured yet — no API key is set. Ask an administrator to add one." };
 
   const hasAnyData = context.cash || context.branches || context.suppliers || context.expenses || context.inventory || context.tasks || context.goals;
   if (!hasAnyData) return { ok: false, error: "There's no business data available to summarize for this period, or you don't have permission to view it." };
@@ -256,8 +281,8 @@ export async function generateBusinessSummary(context: BusinessContext): Promise
   const qualitySection = dataQualityPromptSection(assessDataQuality(context));
 
   try {
-    const res = await anthropic.messages.create({
-      model: MODEL, max_tokens: MAX_TOKENS,
+    const res = await provider.chat({
+      maxTokens: MAX_TOKENS,
       system: SYSTEM_PROMPT,
       messages: [{ role: "user", content: `Business data for the period "${context.periodLabel}":\n\n${contextToPromptJson(context)}\n\n${qualitySection ? `${qualitySection}\n\n` : ""}${summarySchemaInstruction()}` }],
     });
@@ -265,14 +290,15 @@ export async function generateBusinessSummary(context: BusinessContext): Promise
     const parsed = safeParse<{ healthLine: string; sections: BusinessSummarySection[]; managementAttention: ManagementAttentionItem[]; recommendedActions: RecommendedAction[] }>(text);
     if (!parsed) return { ok: false, error: parseFailureMessage(res.stop_reason) };
     return { ok: true, ...parsed, usage: toUsage(res.usage) };
-  } catch {
+  } catch (err) {
+    logProviderFailure("generateBusinessSummary", err);
     return { ok: false, error: "Faraj AI is temporarily unavailable. Please try again in a moment." };
   }
 }
 
 export async function answerBusinessQuestion(context: BusinessContext, question: string, history: ConversationTurn[] = [], entityHint?: string, sections?: SectionKey[]): Promise<QuestionAnswerResult> {
-  const anthropic = client();
-  if (!anthropic) return { ok: false, error: "Faraj AI isn't configured yet — no API key is set. Ask an administrator to add one." };
+  const provider = client();
+  if (!provider) return { ok: false, error: "Faraj AI isn't configured yet — no API key is set. Ask an administrator to add one." };
   if (!question.trim()) return { ok: false, error: "Ask a question first." };
 
   // Recent turns only, replayed as plain conversational messages — the CURRENT question still
@@ -280,7 +306,7 @@ export async function answerBusinessQuestion(context: BusinessContext, question:
   // in data the caller isn't authorized for right now; it only supplies conversational grounding
   // (e.g. what "it" or "why?" refers to).
   const recentHistory = history.slice(-MAX_HISTORY_TURNS);
-  const historyMessages: Anthropic.MessageParam[] = recentHistory.map((h) => ({ role: h.role, content: h.text }));
+  const historyMessages: ProviderMessage[] = recentHistory.map((h) => ({ role: h.role, content: h.text }));
 
   // Phase 2 (Data Quality) — pure, deterministic, reads only the context already assembled
   // above; `sections` (the same allow-list already used to decide what to FETCH) scopes what to
@@ -289,7 +315,7 @@ export async function answerBusinessQuestion(context: BusinessContext, question:
   const qualitySection = dataQualityPromptSection(assessDataQuality(context, sections));
 
   try {
-    const res = await anthropic.messages.create({
+    const res = await provider.chat({
       // Found via live testing: an ambiguous question with no matched module falls back to
       // fetching EVERY authorized section (see app/aiActions.ts's fallback), and letting the
       // model describe all of it in full — one bullet per branch, repeated per section — kept
@@ -300,7 +326,7 @@ export async function answerBusinessQuestion(context: BusinessContext, question:
       // 2000 stays as a generous safety margin on top of that real fix, matching
       // generateBusinessSummary's own precedent for the same broad, multi-section case — a
       // narrowly-scoped question (the common case) finishes in a fraction of this budget.
-      model: MODEL, max_tokens: 2000,
+      maxTokens: 2000,
       system: SYSTEM_PROMPT + "\n" + CONVERSATION_RULES,
       messages: [
         ...historyMessages,
@@ -325,7 +351,49 @@ export async function answerBusinessQuestion(context: BusinessContext, question:
       return { ok: false, error: parseFailureMessage(res.stop_reason) };
     }
     return { ok: true, ...parsed, usage: toUsage(res.usage) };
-  } catch {
+  } catch (err) {
+    logProviderFailure("answerBusinessQuestion", err);
+    return { ok: false, error: "Faraj AI is temporarily unavailable. Please try again in a moment." };
+  }
+}
+
+// "Compare July and August" / "this month vs last month" — the one genuinely new question SHAPE
+// this app couldn't answer before: every other path fetches ONE BusinessContext for ONE period,
+// but a comparison needs two, side by side. Deliberately its own function rather than bolted onto
+// answerBusinessQuestion (which only ever takes one context) — but reuses that function's exact
+// SYSTEM_PROMPT + CONVERSATION_RULES + questionSchemaInstruction()/safeParse/error-handling
+// pattern verbatim, so a comparison answer follows the exact same formatting/security/JSON-schema
+// rules as every other business answer; only the user-message content (two labeled datasets
+// instead of one) differs. `contextA`/`contextB` are two ordinary, already permission-filtered
+// BusinessContext objects — nothing here fetches or authorizes anything itself.
+export async function answerComparisonQuestion(contextA: BusinessContext, contextB: BusinessContext, question: string, sections?: SectionKey[]): Promise<QuestionAnswerResult> {
+  const provider = client();
+  if (!provider) return { ok: false, error: "Faraj AI isn't configured yet — no API key is set. Ask an administrator to add one." };
+  if (!question.trim()) return { ok: false, error: "Ask a question first." };
+
+  const qualityA = dataQualityPromptSection(assessDataQuality(contextA, sections));
+  const qualityB = dataQualityPromptSection(assessDataQuality(contextB, sections));
+
+  try {
+    const res = await provider.chat({
+      maxTokens: 2000,
+      system: SYSTEM_PROMPT + "\n" + CONVERSATION_RULES + "\n\nThe user is asking for a COMPARISON between two periods. You are given two labeled datasets, PERIOD A and PERIOD B — compare them directly and state the difference (and percentage change, only when the earlier value is non-zero) rather than describing each in isolation.",
+      messages: [
+        { role: "user", content: `PERIOD A — "${contextA.periodLabel}":\n\n${contextToPromptJson(contextA)}\n\n${qualityA ? `${qualityA}\n\n` : ""}PERIOD B — "${contextB.periodLabel}":\n\n${contextToPromptJson(contextB)}\n\n${qualityB ? `${qualityB}\n\n` : ""}Question: ${question.trim()}\n\n${questionSchemaInstruction()}` },
+      ],
+    });
+    const text = res.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+    const parsed = safeParse<{ answer: string; linkType: LinkType; linkId: string | null; suggestedTask?: SuggestedTask | null }>(text);
+    if (!parsed) {
+      const trimmed = text.trim();
+      if (trimmed && !trimmed.startsWith("{") && !trimmed.startsWith("```")) {
+        return { ok: true, answer: trimmed, linkType: null, linkId: null, usage: toUsage(res.usage) };
+      }
+      return { ok: false, error: parseFailureMessage(res.stop_reason) };
+    }
+    return { ok: true, ...parsed, usage: toUsage(res.usage) };
+  } catch (err) {
+    logProviderFailure("answerComparisonQuestion", err);
     return { ok: false, error: "Faraj AI is temporarily unavailable. Please try again in a moment." };
   }
 }
@@ -334,16 +402,16 @@ export async function answerBusinessQuestion(context: BusinessContext, question:
 // entirely for filler like "thanks"/"how are you"). Still calls the model (for a natural, varied
 // reply) but with a slim, business-data-free prompt.
 export async function answerGeneralConversation(question: string, history: ConversationTurn[] = []): Promise<QuestionAnswerResult> {
-  const anthropic = client();
-  if (!anthropic) return { ok: false, error: "Faraj AI isn't configured yet — no API key is set. Ask an administrator to add one." };
+  const provider = client();
+  if (!provider) return { ok: false, error: "Faraj AI isn't configured yet — no API key is set. Ask an administrator to add one." };
   if (!question.trim()) return { ok: false, error: "Ask a question first." };
 
   const recentHistory = history.slice(-MAX_HISTORY_TURNS);
-  const historyMessages: Anthropic.MessageParam[] = recentHistory.map((h) => ({ role: h.role, content: h.text }));
+  const historyMessages: ProviderMessage[] = recentHistory.map((h) => ({ role: h.role, content: h.text }));
 
   try {
-    const res = await anthropic.messages.create({
-      model: MODEL, max_tokens: 200,
+    const res = await provider.chat({
+      maxTokens: 200,
       system: GENERAL_CONVERSATION_PROMPT,
       messages: [...historyMessages, { role: "user", content: question.trim() }],
     });
@@ -351,7 +419,8 @@ export async function answerGeneralConversation(question: string, history: Conve
     const parsed = safeParse<{ answer: string }>(text);
     if (!parsed) return { ok: false, error: parseFailureMessage(res.stop_reason) };
     return { ok: true, answer: parsed.answer, linkType: null, linkId: null, usage: toUsage(res.usage) };
-  } catch {
+  } catch (err) {
+    logProviderFailure("answerGeneralConversation", err);
     return { ok: false, error: "Faraj AI is temporarily unavailable. Please try again in a moment." };
   }
 }
@@ -360,13 +429,13 @@ export async function answerGeneralConversation(question: string, history: Conve
 // (Phase 4). `knowledgeText` is pre-rendered by lib/aiKnowledge.ts from real module data; the
 // model is hard-instructed never to describe a button/page/route that isn't in that text.
 export async function answerSystemHelp(question: string, knowledgeText: string): Promise<QuestionAnswerResult> {
-  const anthropic = client();
-  if (!anthropic) return { ok: false, error: "Faraj AI isn't configured yet — no API key is set. Ask an administrator to add one." };
+  const provider = client();
+  if (!provider) return { ok: false, error: "Faraj AI isn't configured yet — no API key is set. Ask an administrator to add one." };
   if (!question.trim()) return { ok: false, error: "Ask a question first." };
 
   try {
-    const res = await anthropic.messages.create({
-      model: MODEL, max_tokens: 500,
+    const res = await provider.chat({
+      maxTokens: 500,
       system: SYSTEM_HELP_PROMPT,
       messages: [{ role: "user", content: `Faraj OS knowledge base:\n\n${knowledgeText}\n\nQuestion: ${question.trim()}` }],
     });
@@ -374,7 +443,8 @@ export async function answerSystemHelp(question: string, knowledgeText: string):
     const parsed = safeParse<{ answer: string }>(text);
     if (!parsed) return { ok: false, error: parseFailureMessage(res.stop_reason) };
     return { ok: true, answer: parsed.answer, linkType: null, linkId: null, usage: toUsage(res.usage) };
-  } catch {
+  } catch (err) {
+    logProviderFailure("answerSystemHelp", err);
     return { ok: false, error: "Faraj AI is temporarily unavailable. Please try again in a moment." };
   }
 }
