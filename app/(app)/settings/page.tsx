@@ -41,7 +41,7 @@ export default async function SettingsPage() {
     ...(canViewSettings ? [["#company", "Company & Currencies", "building"], ["#branches", "Branches", "branch"]] : []),
     ["#account", "My Account", "key"],
     ...(canViewSettings ? [["#backup", "Backup", "download"], ["#audit", "Audit Logs", "report"]] : []),
-    ...(isAdminTier ? [["#health-check", "System Health Check", "shield"]] : []),
+    ...(isAdminTier ? [["#health-check", "System Health Check", "shield"], ["#faraj-ai-analytics", "Faraj AI Analytics", "spark"]] : []),
     ...(isSuperAdmin ? [["#danger-zone", "Danger Zone", "alert"]] : []),
   ];
 
@@ -118,6 +118,13 @@ export default async function SettingsPage() {
               <h3 style={{ fontSize: 16, marginBottom: 4 }}>System Health Check</h3>
               <p style={{ fontSize: 13, color: "var(--muted)", marginBottom: 12 }}>Database, server, application, Faraj AI, and configuration status, plus a live financial-integrity sweep.</p>
               <HealthCheckPanel />
+            </section>
+          )}
+
+          {isAdminTier && (
+            <section id="faraj-ai-analytics" style={{ marginTop: 32 }}>
+              <div className="set-row"><div className="info"><h4>Faraj AI Analytics</h4><p>Request volume, success rate, response time, local-handling rate, token usage, and intent breakdown for Faraj AI.</p></div>
+                <Link className="btn btn-primary" href="/faraj-ai-analytics"><Icon name="spark" className="ico" size={16} />Open Faraj AI Analytics</Link></div>
             </section>
           )}
 

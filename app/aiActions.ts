@@ -8,7 +8,8 @@
 // questions call this exact same action (with their transcribed text as `question`) — there is
 // no separate, less-checked data route for voice.
 import { prisma } from "@/lib/db";
-import { requirePermission } from "@/lib/permissions";
+import { requirePermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
+import { getCurrentUser } from "@/lib/session";
 import { getBusinessContext, type SectionKey } from "@/lib/aiContext";
 import {
   generateBusinessSummary, answerBusinessQuestion, answerGeneralConversation, answerSystemHelp,
@@ -22,7 +23,7 @@ import {
 } from "@/lib/aiIntent";
 import { resolvePeriodPhrase } from "@/lib/aiPeriod";
 import { MODULE_KNOWLEDGE, searchModuleKnowledge, renderKnowledgeForPrompt, findModuleKnowledge, SECTION_TO_KNOWLEDGE_KEYS, type ModuleKnowledge } from "@/lib/aiKnowledge";
-import { logAiUsage } from "@/lib/aiAnalytics";
+import { logAiUsage, getFarajAIAnalytics, resolveFarajAIAnalyticsRange, type FarajAIAnalyticsPreset, type FarajAIAnalytics } from "@/lib/aiAnalytics";
 import {
   resolveSectionsAndPeriod, resolveEntityScope, entityScopeHint, isSectionKey,
   type EntityScope,
@@ -38,6 +39,31 @@ export async function getFarajBusinessSummary(preset: DateRangePreset, customFro
   const user = await requirePermission("dashboard", "view");
   const context = await getBusinessContext(user.id, user.roleRef?.key, preset, customFrom, customTo);
   return generateBusinessSummary(context);
+}
+
+// Faraj AI Analytics/Efficiency — read-only telemetry over AiUsageLog (lib/aiAnalytics.ts), for
+// the "future administrator-facing insights view" that table's own schema comment already
+// anticipated. Hard-gated to admin-tier the same way getSystemHealthCheck is (app/actions.ts) —
+// not a per-user permission-matrix module: this reads AI usage across every user in the system,
+// not a per-branch or per-module capability any role should be grantable piecemeal. Never
+// touches AiUsageLog itself (no write, no delete) and never changes askFarajAI's own behavior.
+export async function getFarajAIAnalyticsAction(input: { preset: FarajAIAnalyticsPreset; customFrom?: string; customTo?: string }): Promise<{ ok: true; data: FarajAIAnalytics; label: string } | { ok: false; error: string }> {
+  const user = await getCurrentUser();
+  if (!user) return { ok: false, error: "Not authenticated." };
+  if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) {
+    return { ok: false, error: "Only Administrators can view Faraj AI Analytics." };
+  }
+  try {
+    const { range, label } = resolveFarajAIAnalyticsRange(input.preset, input.customFrom, input.customTo);
+    const data = await getFarajAIAnalytics(range);
+    return { ok: true, data, label };
+  } catch (err) {
+    // Never expose a raw database/internal error to the client — log server-side (console.error,
+    // the same convention app/actions.ts already uses in every one of its own catch blocks) and
+    // return a clean, generic message instead.
+    console.error("getFarajAIAnalyticsAction failed:", err);
+    return { ok: false, error: "Could not load Faraj AI analytics. Please try again." };
+  }
 }
 
 export type AskFarajAIResult = QuestionAnswerResult & {

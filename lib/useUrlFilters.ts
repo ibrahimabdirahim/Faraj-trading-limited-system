@@ -60,25 +60,28 @@ export function useUrlFilters<T extends Record<string, string>>(defaults: T): [T
 }
 
 // URL-backed state for a date-range filter (`?preset=&from=&to=`) — deliberately does NOT resolve
-// the preset into actual from/to Date objects here (that needs lib/metrics.ts's
-// resolveDateRange, a server-only function that imports Prisma and must never reach client JS).
-// A page adopting this reads the same 3 params server-side in its page.tsx/route.ts and calls
-// resolveDateRange there — exactly how app/api/dashboard-data/route.ts already resolves the
-// Dashboard's own filter. This hook only keeps the 3 raw values in sync with the URL.
-export function useDateRangeFilter(defaultPreset: DateRangePreset = "today"): {
-  preset: DateRangePreset; customFrom: string; customTo: string;
-  onChange: (preset: DateRangePreset, customFrom: string, customTo: string) => void;
+// the preset into actual from/to Date objects here (that needs a server-only resolver that
+// imports Prisma and must never reach client JS). A page adopting this reads the same 3 params
+// server-side in its page.tsx/route.ts and resolves them there — exactly how
+// app/api/dashboard-data/route.ts already resolves the Dashboard's own filter (using
+// lib/metrics.ts's resolveDateRange/DateRangePreset). This hook only keeps the 3 raw values in
+// sync with the URL, and is generic over the preset type so a page with its own distinct preset
+// set (e.g. Faraj AI Analytics' Today/Last 7 Days/Last 30 Days/This Month/All Time/Custom, which
+// doesn't map onto DateRangePreset) can reuse this exact mechanism instead of a second one.
+export function useDateRangeFilter<P extends string = DateRangePreset>(defaultPreset: P): {
+  preset: P; customFrom: string; customTo: string;
+  onChange: (preset: P, customFrom: string, customTo: string) => void;
 } {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
-  const preset = (searchParams.get("preset") as DateRangePreset | null) ?? defaultPreset;
+  const preset = (searchParams.get("preset") as P | null) ?? defaultPreset;
   const today = new Date().toISOString().slice(0, 10);
   const customFrom = searchParams.get("from") ?? today;
   const customTo = searchParams.get("to") ?? today;
 
-  const onChange = useCallback((nextPreset: DateRangePreset, nextFrom: string, nextTo: string) => {
+  const onChange = useCallback((nextPreset: P, nextFrom: string, nextTo: string) => {
     const params = new URLSearchParams(searchParams.toString());
     if (nextPreset && nextPreset !== defaultPreset) params.set("preset", nextPreset); else params.delete("preset");
     if (nextPreset === "custom") { params.set("from", nextFrom); params.set("to", nextTo); }
