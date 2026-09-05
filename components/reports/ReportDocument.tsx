@@ -2,8 +2,6 @@ import { DOC_THEME, docColor } from "@/lib/docTheme";
 import type { AppSettings } from "@/lib/settings";
 import type { ReportMeta, ReportTable, StatementSection } from "@/lib/reports";
 import { fmt, fmtDate, fmtTime, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
-import { buildChartSpecs } from "@/lib/reportCharts";
-import ReportCharts from "./ReportCharts";
 
 // Renders the print view (app/print/[type]/page.tsx) — the printed-on-paper document, using a
 // fixed light-theme palette (lib/docTheme.ts) since exports never follow dark mode. The in-app
@@ -14,17 +12,6 @@ import ReportCharts from "./ReportCharts";
 export type ReportDocumentTable = Omit<ReportTable, "generatedAt"> & { generatedAt: string | Date };
 
 const STATUS_COLOR: Record<string, string> = { approved: DOC_THEME.brand, pending: "#C77300", missing: "#DC2626" };
-
-// Fixed light-theme tone palette for the statement's highlight cards — matches the app's own
-// --good-soft/--warn-soft/--crit-soft/--brand-soft hex values (see app/globals.css) so a
-// printed document and the live UI read as the same color language.
-const TONE: Record<string, { bg: string; fg: string }> = {
-  neutral: { bg: "#F1F5F9", fg: "#475569" },
-  good: { bg: "#E6F5EC", fg: "#16A34A" },
-  warn: { bg: "#FBF0DE", fg: "#C77300" },
-  crit: { bg: "#FBE7E7", fg: "#DC2626" },
-  brand: { bg: "#E2F1ED", fg: "#0A5D50" },
-};
 
 // Renders one cell's value: a negative number gets red text; a composite "CDF x · USD y"
 // totals-label string (only ever built by lib/reports.ts's totals rows — see
@@ -42,44 +29,6 @@ function CellValue({ val, isNumeric, allowComposite }: { val: string | number; i
     }
   }
   return <>{String(val)}</>;
-}
-
-// CDF and USD rendered as one line, each colored by its own sign — used by the Final Totals
-// recap where the underlying figures (not a pre-built string) are available directly.
-function DualAmount({ cdf, usd }: { cdf: number; usd: number }) {
-  return (
-    <>
-      <span style={{ color: negColor(cdf) }}>{fmt(Math.round(cdf))} CDF</span>
-      {usd !== 0 && <> · <span style={{ color: negColor(usd) }}>${fmt(usd, 2)} USD</span></>}
-    </>
-  );
-}
-
-
-// One CDF/USD highlight card — Opening Balance, Cash Collected, Closing Balance, etc. CDF and
-// USD each color by their OWN sign (falling back to the card's tone color when non-negative),
-// matching ReportPreview.tsx's StatCard — a negative figure in one currency never tints the
-// other, and never flips the whole card's tone/background.
-function StatCard({ label, cdf, usd, tone }: { label: string; cdf: number; usd: number; tone: keyof typeof TONE }) {
-  const t = TONE[tone];
-  return (
-    <div style={{ flex: 1, minWidth: 150, background: t.bg, borderRadius: 10, padding: "12px 16px" }}>
-      <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: t.fg, opacity: 0.85 }}>{label}</div>
-      <div style={{ fontSize: 17, fontWeight: 800, color: negColor(cdf) ?? t.fg, marginTop: 5 }}>{fmt(Math.round(cdf))} <span style={{ fontSize: 11, fontWeight: 600 }}>CDF</span></div>
-      <div style={{ fontSize: 12.5, fontWeight: 600, color: negColor(usd) ?? t.fg, opacity: negColor(usd) ? 1 : 0.85 }}>${fmt(usd, 2)} <span style={{ fontSize: 10, fontWeight: 500 }}>USD</span></div>
-    </div>
-  );
-}
-
-// A single plain-number stat (Products Received, Total Products, Total Transactions) — same
-// card shell as StatCard but one figure, no CDF/USD split.
-function MiniStat({ label, value }: { label: string; value: number }) {
-  return (
-    <div style={{ flex: 1, minWidth: 150, background: "#F1F5F9", borderRadius: 10, padding: "12px 16px" }}>
-      <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "#475569", opacity: 0.85 }}>{label}</div>
-      <div style={{ fontSize: 20, fontWeight: 800, color: "#475569", marginTop: 5 }}>{fmt(value)}</div>
-    </div>
-  );
 }
 
 // A titled, bordered table with an optional totals row — the same visual language for every
@@ -140,7 +89,6 @@ export default function ReportDocument({ table, settings, meta, userName, filter
   const colCount = table.columns.length;
   const bs = table.branchStatement;
   const now = new Date();
-  const chartSpecs = bs ? [] : buildChartSpecs(table as unknown as ReportTable);
 
   return (
     <div style={{ fontFamily: "var(--sans, system-ui, sans-serif)", color: DOC_THEME.text }}>
@@ -230,20 +178,6 @@ export default function ReportDocument({ table, settings, meta, userName, filter
 
       {bs ? (
         <>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
-            <StatCard label="Opening Cash" cdf={bs.openingCdf} usd={bs.openingUsd} tone="neutral" />
-            <StatCard label="Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
-            <StatCard label="Expenses" cdf={bs.expensesCdf} usd={bs.expensesUsd} tone="crit" />
-            <StatCard label="Supplier Payments" cdf={bs.paymentsCdf} usd={bs.paymentsUsd} tone="warn" />
-            <StatCard label="Currency Conversions" cdf={bs.conversionsCdf} usd={bs.conversionsUsd} tone="neutral" />
-            <StatCard label="Closing Cash" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
-          </div>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <MiniStat label="Products Received" value={bs.productsReceivedQty} />
-            <MiniStat label="Total Products" value={bs.distinctProductsReceived} />
-            <MiniStat label="Total Transactions" value={bs.transactionCount} />
-          </div>
-
           {/* 3. Cash Summary */}
           <SectionTable section={bs.cashSummary} brand={brand} />
 
@@ -259,16 +193,6 @@ export default function ReportDocument({ table, settings, meta, userName, filter
           {/* 7. Currency Conversion Summary */}
           <SectionTable section={bs.conversions} brand={brand} />
 
-          {/* 8. Final Totals */}
-          <div style={{ fontSize: 13, fontWeight: 700, margin: "22px 0 8px", color: DOC_THEME.brandDark }}>Final Totals</div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 24px", border: `1px solid ${DOC_THEME.border}`, borderRadius: 6, padding: "12px 14px" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Cash Collected</span><span style={{ fontWeight: 700 }}><DualAmount cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} /></span></div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Expenses</span><span style={{ fontWeight: 700 }}><DualAmount cdf={bs.expensesCdf} usd={bs.expensesUsd} /></span></div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Total Supplier Payments</span><span style={{ fontWeight: 700 }}><DualAmount cdf={bs.paymentsCdf} usd={bs.paymentsUsd} /></span></div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Closing Cash Balance (CDF)</span><span style={{ fontWeight: 700, color: negColor(bs.closingCdf) }}>{fmt(Math.round(bs.closingCdf))} CDF</span></div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span style={{ color: DOC_THEME.muted }}>Closing Cash Balance (USD)</span><span style={{ fontWeight: 700, color: negColor(bs.closingUsd) }}>${fmt(bs.closingUsd, 2)}</span></div>
-          </div>
-
           <div style={{ display: "flex", gap: 40, marginTop: 16, flexWrap: "wrap" }}>
             <SignatureBlock label="Manager Signature" />
             <SignatureBlock label="Approval Signature" />
@@ -279,7 +203,6 @@ export default function ReportDocument({ table, settings, meta, userName, filter
           {table.supplierSection && <SectionTable section={table.supplierSection} brand={brand} />}
           {table.branchPerformance && <SectionTable section={table.branchPerformance} brand={brand} />}
           {table.missingReportsPanel && <SectionTable section={table.missingReportsPanel} brand={brand} />}
-          {chartSpecs.length > 0 && <div style={{ marginTop: 22 }}><ReportCharts specs={chartSpecs} /></div>}
         </>
       )}
 

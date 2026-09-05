@@ -712,10 +712,22 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
     orderBy: { date: "desc" },
   });
   // A payment can carry both currencies at once, so "only USD"/"only CDF" narrows to payments
-  // that have a nonzero amount in that currency rather than filtering on a single column —
-  // the row still shows both amounts, never just the one that matched.
-  if (filters.currency === "USD") payments = payments.filter((p) => p.amountUsd > 0);
-  if (filters.currency === "CDF") payments = payments.filter((p) => p.amountCdf > 0);
+  // that actually affect that currency's balance — the same rule buildSupplierStatement
+  // (lib/statementReport.ts) uses to bucket a payment into cdfEntries/usdEntries, reused here
+  // rather than re-derived. A cross-currency settlement (usdSettlesCdf/cdfSettlesUsd) converts
+  // the WHOLE payment into settling only ONE side's balance, so it must be judged by which flag
+  // is set, never by amountCdf/amountUsd alone — filtering on the raw amount field previously
+  // silently dropped a cdfSettlesUsd payment (paid entirely in CDF, amountUsd === 0) from the
+  // USD report even though it genuinely reduces the supplier's USD balance, and likewise for a
+  // usdSettlesCdf payment in the CDF report. A plain (non-settlement) payment still filters on
+  // its own per-currency amount, which can be nonzero in both at once — the row still shows both
+  // amounts either way, never just the one that matched.
+  const paymentAffectsCurrency = (p: (typeof payments)[number], currency: "CDF" | "USD"): boolean => {
+    if (p.usdSettlesCdf) return currency === "CDF";
+    if (p.cdfSettlesUsd) return currency === "USD";
+    return currency === "USD" ? p.amountUsd > 0 : p.amountCdf > 0;
+  };
+  if (filters.currency) payments = payments.filter((p) => paymentAffectsCurrency(p, filters.currency!));
 
   // USD Converted / Total Settled CDF are only meaningful for usdSettlesCdf payments, and CDF
   // Converted / Total Settled USD only for cdfSettlesUsd payments — the mixed-currency

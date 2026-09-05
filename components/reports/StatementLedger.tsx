@@ -2,7 +2,7 @@
 import Icon from "@/components/shared/Icon";
 import StatementHeader from "./StatementHeader";
 import StatementExportButtons from "./StatementExportButtons";
-import { buildLedgerRows, buildSummaryRow } from "@/lib/statementExportRows";
+import { buildLedgerRows } from "@/lib/statementExportRows";
 import type { CurrencyStatement } from "@/lib/statementReport";
 import type { UsedFilters } from "./StatementWorkspace";
 
@@ -46,7 +46,6 @@ export default function StatementLedger({
     .filter((s) => s.entries.length > 0);
 
   const hasAnyData = sections.length > 0;
-  const summaryRows = sections.flatMap(({ entries }) => entries.map((e) => buildSummaryRow(e.name, e.statement)));
 
   return (
     <div className="card statement-doc">
@@ -130,31 +129,6 @@ export default function StatementLedger({
             </div>
           );
         })
-      )}
-
-      {hasAnyData && summaryRows.length > 1 && (
-        <div className="statement-summary">
-          <div className="statement-section-title">{entityLabel} Summary</div>
-          <div className="table-wrap">
-            <table className="statement-ledger-table">
-              <thead>
-                <tr><th>{entityLabel}</th><th>Currency</th><th>Opening Balance</th><th>Total Debit</th><th>Total Credit</th><th>Closing Balance</th></tr>
-              </thead>
-              <tbody>
-                {summaryRows.map((s, i) => (
-                  <tr key={i}>
-                    <td className="t-name">{s.entityName}</td>
-                    <td>{s.currency}</td>
-                    <td className="num" style={{ color: s.openingNegative ? "var(--crit)" : undefined }}>{s.opening}</td>
-                    <td className="num">{s.debit}</td>
-                    <td className="num">{s.credit}</td>
-                    <td className="num" style={{ fontWeight: 700, color: s.closingNegative ? "var(--crit)" : undefined }}>{s.closing}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
       )}
 
       <StatementExportButtons kind={kind} usedFilters={usedFilters} savedStatementId={savedStatementId} />

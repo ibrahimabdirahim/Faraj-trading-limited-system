@@ -23,13 +23,35 @@ export default async function BranchGoodsDispatchPage() {
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [dispatches, branches, products] = await Promise.all([
+  const [dispatches, branches, products, latestPurchaseLines] = await Promise.all([
     prisma.branchGoodsDispatch.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, lines: true }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     // baseCost/currency feed RecordBranchDispatchForm's saved-price auto-fill (see that form's
     // own comment) — the only one of this page's consumers that needs them.
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true, baseCost: true, currency: true } }),
+    // The REAL saved-price source for dispatch auto-fill (see RecordBranchDispatchForm's own
+    // comment on lastPurchasePrice/lastPurchaseCurrency) — every product's own most recent,
+    // non-voided Supplier Purchase line, one query, reduced in-memory to "latest per product"
+    // below (ordered by the purchase's own date, newest first — a product bought multiple times,
+    // possibly in different currencies, always resolves to its single most recent price, never an
+    // average or an arbitrary pick). A purchase line with no recorded unitCost (>0) is never a
+    // usable saved price, so those are excluded at the query level rather than surfacing a $0
+    // default.
+    prisma.supplierPurchaseLine.findMany({
+      where: { productId: { not: null }, unitCost: { gt: 0 }, purchase: { voidedAt: null } },
+      select: { productId: true, unitCost: true, purchase: { select: { currency: true, date: true } } },
+      orderBy: { purchase: { date: "desc" } },
+    }),
   ]);
+  const latestPurchasePriceByProduct = new Map<string, { unitCost: number; currency: string }>();
+  for (const l of latestPurchaseLines) {
+    if (!l.productId || latestPurchasePriceByProduct.has(l.productId)) continue;
+    latestPurchasePriceByProduct.set(l.productId, { unitCost: l.unitCost, currency: l.purchase.currency });
+  }
+  const productsWithPurchasePrice = products.map((p) => {
+    const lp = latestPurchasePriceByProduct.get(p.id);
+    return { ...p, lastPurchasePrice: lp?.unitCost, lastPurchaseCurrency: lp?.currency };
+  });
 
   const rows: BranchDispatchRow[] = dispatches.map((d) => ({
     id: d.id, version: d.version, seq: d.seq, branchId: d.branchId, branchName: d.branch.name,
@@ -41,13 +63,13 @@ export default async function BranchGoodsDispatchPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Goods Dispatched</div><div className="page-sub">Goods sent from the warehouse to a branch</div></div>
-        <div className="head-actions">{canCreate && <RecordBranchDispatchForm branches={branches} products={products} canCreateProduct={canCreateProduct} />}</div>
+        <div className="head-actions">{canCreate && <RecordBranchDispatchForm branches={branches} products={productsWithPurchasePrice} canCreateProduct={canCreateProduct} />}</div>
       </div>
       <BranchAccountsTabs />
       {branches.length === 0 && (
         <div className="notice" style={{ marginBottom: 16 }}>No branch assigned to your account — goods dispatches can&apos;t be recorded here.</div>
       )}
-      <BranchDispatchesTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} />
+      <BranchDispatchesTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} products={productsWithPurchasePrice} canCreateProduct={canCreateProduct} />
     </>
   );
 }

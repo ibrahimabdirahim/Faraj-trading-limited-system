@@ -2,13 +2,13 @@ import ExcelJS from "exceljs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError, type StatementSection, type ReportTable } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError, type StatementSection } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
-import { dualAmountParts, fmt, fmtDate, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
+import { fmtDate, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
 
 const CRIT_ARGB = "FFDC2626";
 
@@ -40,32 +40,6 @@ function richComposite(raw: string, normalArgb: string, bold: boolean): { richTe
 
 function argb(hex: string): string {
   return "FF" + hex.replace("#", "").toUpperCase();
-}
-
-// Fixed light-theme tone palette for the statement's highlight rows — mirrors
-// components/reports/ReportDocument.tsx and the PDF route exactly.
-const TONE: Record<string, { bg: string; fg: string }> = {
-  neutral: { bg: "#F1F5F9", fg: "#475569" },
-  good: { bg: "#E6F5EC", fg: "#16A34A" },
-  warn: { bg: "#FBF0DE", fg: "#C77300" },
-  crit: { bg: "#FBE7E7", fg: "#DC2626" },
-  brand: { bg: "#E2F1ED", fg: "#0A5D50" },
-};
-
-// CDF and USD each color by their OWN sign (falling back to the row's tone color when
-// non-negative), matching StatCard/drawStatCard — a negative figure in one currency never tints
-// the other, and never flips the whole row's tone/fill.
-function writeStatRow(ws: ExcelJS.Worksheet, cursor: number, label: string, cdf: number, usd: number, tone: keyof typeof TONE, colCount: number): number {
-  const t = TONE[tone];
-  ws.getCell(cursor, 1).value = label;
-  ws.getCell(cursor, 1).font = { bold: true, color: { argb: argb(t.fg) } };
-  ws.getCell(cursor, 2).value = `${fmt(Math.round(cdf))} CDF`;
-  ws.getCell(cursor, 2).font = { bold: true, color: { argb: cdf < 0 ? CRIT_ARGB : argb(t.fg) } };
-  ws.getCell(cursor, 3).value = `$${fmt(usd, 2)} USD`;
-  ws.getCell(cursor, 3).font = { bold: true, color: { argb: usd < 0 ? CRIT_ARGB : argb(t.fg) } };
-  for (let c = 1; c <= colCount; c++) ws.getCell(cursor, c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(t.bg) } };
-  ws.getRow(cursor).height = 20;
-  return cursor + 1;
 }
 
 function writeSection(ws: ExcelJS.Worksheet, cursor: number, section: StatementSection, brand: string, colCount: number): number {
@@ -122,41 +96,6 @@ function writeSection(ws: ExcelJS.Worksheet, cursor: number, section: StatementS
     cell.border = { top: { style: "thin", color: { argb: argb(brand) } } };
   });
   return cursor + 2;
-}
-
-// A single plain-number row (Products Received, Total Products, Total Transactions) — same
-// shell as writeStatRow but one figure, no CDF/USD split.
-function writeMiniStatRow(ws: ExcelJS.Worksheet, cursor: number, label: string, value: number): number {
-  ws.getCell(cursor, 1).value = label;
-  ws.getCell(cursor, 1).font = { bold: true, color: { argb: "FF475569" } };
-  ws.getCell(cursor, 2).value = value;
-  ws.getCell(cursor, 2).font = { bold: true, color: { argb: "FF475569" } };
-  for (const c of [1, 2]) ws.getCell(cursor, c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F5F9" } };
-  ws.getRow(cursor).height = 20;
-  return cursor + 1;
-}
-
-// Final Totals — the closing recap for the single-branch Daily Operations Report, distinct
-// from writeKeyStatistics' generic 9-row block (which reads table.summary, the same for every
-// report type) since this reads the statement's own bs fields directly.
-function writeFinalTotals(ws: ExcelJS.Worksheet, cursor: number, bs: NonNullable<ReportTable["branchStatement"]>): number {
-  ws.getCell(cursor, 1).value = "Final Totals";
-  ws.getCell(cursor, 1).font = { bold: true, size: 12, color: { argb: argb(DOC_THEME.brandDark) } };
-  cursor += 1;
-  const rows: [string, { text: string; negative: boolean }[]][] = [
-    ["Total Cash Collected", dualAmountParts(bs.cashCollectedCdf, bs.cashCollectedUsd)],
-    ["Total Expenses", dualAmountParts(bs.expensesCdf, bs.expensesUsd)],
-    ["Total Supplier Payments", dualAmountParts(bs.paymentsCdf, bs.paymentsUsd)],
-    ["Closing Cash Balance (CDF)", [{ text: `${fmt(Math.round(bs.closingCdf))} CDF`, negative: bs.closingCdf < 0 }]],
-    ["Closing Cash Balance (USD)", [{ text: `$${fmt(bs.closingUsd, 2)}`, negative: bs.closingUsd < 0 }]],
-  ];
-  for (const [label, parts] of rows) {
-    ws.getCell(cursor, 1).value = label;
-    ws.getCell(cursor, 1).font = { color: { argb: "FF69766F" } };
-    ws.getCell(cursor, 2).value = partsToRichText(parts, "FF000000", true);
-    cursor += 1;
-  }
-  return cursor;
 }
 
 export async function GET(req: Request, { params }: { params: Promise<{ type: string }> }) {
@@ -287,28 +226,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     }
     metaCursor += 1;
 
-    metaCursor = writeStatRow(ws, metaCursor, "Opening Cash", bs.openingCdf, bs.openingUsd, "neutral", colCount);
-    metaCursor = writeStatRow(ws, metaCursor, "Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good", colCount);
-    metaCursor = writeStatRow(ws, metaCursor, "Expenses", bs.expensesCdf, bs.expensesUsd, "crit", colCount);
-    metaCursor = writeStatRow(ws, metaCursor, "Supplier Payments", bs.paymentsCdf, bs.paymentsUsd, "warn", colCount);
-    metaCursor = writeStatRow(ws, metaCursor, "Currency Conversions", bs.conversionsCdf, bs.conversionsUsd, "neutral", colCount);
-    metaCursor = writeStatRow(ws, metaCursor, "Closing Cash", bs.closingCdf, bs.closingUsd, "brand", colCount);
-    metaCursor += 1;
-    metaCursor = writeMiniStatRow(ws, metaCursor, "Products Received", bs.productsReceivedQty);
-    metaCursor = writeMiniStatRow(ws, metaCursor, "Total Products", bs.distinctProductsReceived);
-    metaCursor = writeMiniStatRow(ws, metaCursor, "Total Transactions", bs.transactionCount);
-    metaCursor += 1;
-
     // 3-7. Cash Summary, Products Received, Supplier Report, Expenses, Currency Conversion Summary
     metaCursor = writeSection(ws, metaCursor, bs.cashSummary, brand, colCount);
     metaCursor = writeSection(ws, metaCursor, bs.goodsReceived, brand, colCount);
     metaCursor = writeSection(ws, metaCursor, bs.supplierReport, brand, colCount);
     metaCursor = writeSection(ws, metaCursor, bs.expenses, brand, colCount);
     metaCursor = writeSection(ws, metaCursor, bs.conversions, brand, colCount);
-
-    // 8. Final Totals
-    metaCursor = writeFinalTotals(ws, metaCursor, bs);
-    metaCursor += 2;
+    metaCursor += 1;
 
     // 9. Signature lines (Prepared By/Approved By already shown in the meta block above;
     // company name/timestamp are in the sheet's headerFooter already set above).

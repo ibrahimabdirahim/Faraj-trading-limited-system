@@ -2,11 +2,9 @@
 import { useRef, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, fmtTime, money, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
-import { buildChartSpecs } from "@/lib/reportCharts";
 import { profitMarginPct } from "@/lib/reportDerived";
 import type { ReportTable, StatementSection } from "@/lib/reports";
 import type { AppSettings } from "@/lib/settings";
-import ReportCharts from "./ReportCharts";
 
 export type ReportPreviewData = { table: ReportTable; settings: AppSettings; meta: { title: string; color: string }; userName: string; viewerName: string };
 
@@ -15,28 +13,6 @@ function StatusPill({ value }: { value: string }) {
   const cls = STATUS_PILL_CLASS[value.toLowerCase()];
   if (!cls) return <>{value}</>;
   return <span className={`status ${cls}`}><i />{value.charAt(0).toUpperCase() + value.slice(1)}</span>;
-}
-
-const TONE: Record<string, { bg: string; fg: string }> = {
-  neutral: { bg: "var(--surface-2)", fg: "var(--text-2)" },
-  good: { bg: "var(--good-soft)", fg: "var(--good)" },
-  warn: { bg: "var(--warn-soft)", fg: "var(--warn)" },
-  crit: { bg: "var(--crit-soft)", fg: "var(--crit)" },
-  brand: { bg: "var(--brand-soft)", fg: "var(--brand-2)" },
-};
-
-// CDF and USD each color by their OWN sign (falling back to the card's tone color when
-// non-negative) — a negative USD in an otherwise-positive card (or vice versa) never tints the
-// other currency's figure, and never flips the whole card's tone/background.
-function StatCard({ label, cdf, usd, tone }: { label: string; cdf: number; usd: number; tone: keyof typeof TONE }) {
-  const t = TONE[tone];
-  return (
-    <div style={{ flex: 1, minWidth: 150, background: t.bg, borderRadius: 10, padding: "12px 16px" }}>
-      <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: t.fg, opacity: 0.9 }}>{label}</div>
-      <div style={{ fontSize: 17, fontWeight: 800, color: negColor(cdf) ?? t.fg, marginTop: 5 }}>{money(Math.round(cdf), "CDF")}</div>
-      <div style={{ fontSize: 12.5, fontWeight: 600, color: negColor(usd) ?? t.fg, opacity: negColor(usd) ? 1 : 0.85 }}>{money(usd, "USD")}</div>
-    </div>
-  );
 }
 
 function DataTable({ columns, rows, totals, numericCols }: { columns: string[]; rows: (string | number)[][]; totals?: (string | number)[]; numericCols: number[] }) {
@@ -87,15 +63,6 @@ function SectionBlock({ section }: { section: StatementSection }) {
   );
 }
 
-function MiniStat({ label, value }: { label: string; value: number }) {
-  return (
-    <div style={{ flex: 1, minWidth: 150, background: "var(--surface-2)", borderRadius: 10, padding: "12px 16px" }}>
-      <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--text-2)", opacity: 0.9 }}>{label}</div>
-      <div style={{ fontSize: 20, fontWeight: 800, color: "var(--text-2)", marginTop: 5 }}>{fmt(value)}</div>
-    </div>
-  );
-}
-
 // Branch/Date/Status/Prepared By/Approved By — the statement's own identity, shown as a plain
 // label/value grid (no heading of its own; it sits directly under the header). Mirrors the
 // meta band ReportDocument.tsx/the PDF route already draw for this same document.
@@ -126,19 +93,6 @@ function scoreColor(score: number): string {
   if (score >= 65) return "var(--info)";
   if (score >= 40) return "var(--warn)";
   return "var(--crit)";
-}
-
-function KpiCard({ icon, label, value, sub, accent }: { icon: string; label: string; value: string; sub?: string; accent: string }) {
-  return (
-    <div className="report-kpi-card">
-      <div className="report-kpi-ico" style={{ background: `color-mix(in srgb, ${accent} 16%, transparent)`, color: accent }}><Icon name={icon} size={16} /></div>
-      <div className="report-kpi-body">
-        <div className="report-kpi-label">{label}</div>
-        <div className="report-kpi-value">{value}</div>
-        {sub && <div className="report-kpi-sub">{sub}</div>}
-      </div>
-    </div>
-  );
 }
 
 // branchTable()'s columns: Rank, Branch, Manager, Revenue CDF, Revenue USD, Expenses CDF,
@@ -276,20 +230,8 @@ export default function ReportPreview({ data, filterLabel }: { data: ReportPrevi
     setFullscreen((f) => !f);
   }
 
-  const s = table.summary;
-  const chartSpecs = bs ? [] : buildChartSpecs(table);
   const isBranchComparison = table.slug === "branch";
   const isSupplierReport = table.slug === "outstanding-balance";
-  const totals = table.totals;
-  const flagshipCashCdf = Number(totals?.[3] ?? 0);
-  const flagshipCashUsd = Number(totals?.[4] ?? 0);
-  const flagshipExpCdf = Number(totals?.[5] ?? 0);
-  const flagshipProfitCdf = Number(totals?.[6] ?? 0);
-  const flagshipMargin = profitMarginPct(flagshipCashCdf, flagshipProfitCdf);
-  const supplierOpeningCdf = Number(totals?.[2] ?? 0);
-  const supplierPurchasesCdf = Number(totals?.[3] ?? 0);
-  const supplierPaidCdf = Number(totals?.[4] ?? 0);
-  const supplierOutstandingCdf = Number(totals?.[5] ?? 0);
   const now = new Date();
   const contactLine = [settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join(" · ");
 
@@ -330,33 +272,11 @@ export default function ReportPreview({ data, filterLabel }: { data: ReportPrevi
 
         {bs ? (
           <>
-            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 10 }}>
-              <StatCard label="Opening Cash" cdf={bs.openingCdf} usd={bs.openingUsd} tone="neutral" />
-              <StatCard label="Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
-              <StatCard label="Expenses" cdf={bs.expensesCdf} usd={bs.expensesUsd} tone="crit" />
-              <StatCard label="Supplier Payments" cdf={bs.paymentsCdf} usd={bs.paymentsUsd} tone="warn" />
-              <StatCard label="Currency Conversions" cdf={bs.conversionsCdf} usd={bs.conversionsUsd} tone="neutral" />
-              <StatCard label="Closing Cash" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
-            </div>
-            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 22 }}>
-              <MiniStat label="Products Received" value={bs.productsReceivedQty} />
-              <MiniStat label="Total Products" value={bs.distinctProductsReceived} />
-              <MiniStat label="Total Transactions" value={bs.transactionCount} />
-            </div>
-
             <SectionBlock section={bs.cashSummary} />
             <SectionBlock section={bs.goodsReceived} />
             <SectionBlock section={bs.supplierReport} />
             <SectionBlock section={bs.expenses} />
             <SectionBlock section={bs.conversions} />
-
-            <div className="report-section-title" style={{ marginTop: 22 }}><Icon name="bars" size={15} />Final Totals</div>
-            <div className="kpi-grid-v2" style={{ marginBottom: 22 }}>
-              <StatCard label="Total Cash Collected" cdf={bs.cashCollectedCdf} usd={bs.cashCollectedUsd} tone="good" />
-              <StatCard label="Total Expenses" cdf={bs.expensesCdf} usd={bs.expensesUsd} tone="crit" />
-              <StatCard label="Total Supplier Payments" cdf={bs.paymentsCdf} usd={bs.paymentsUsd} tone="warn" />
-              <StatCard label="Closing Cash Balance" cdf={bs.closingCdf} usd={bs.closingUsd} tone="brand" />
-            </div>
 
             <div style={{ display: "flex", gap: 40, marginTop: 16, flexWrap: "wrap" }}>
               <SignatureBlock label="Manager Signature" />
@@ -365,46 +285,13 @@ export default function ReportPreview({ data, filterLabel }: { data: ReportPrevi
           </>
         ) : (
           <>
-            {isBranchComparison && (
-              <>
-                <div className="report-kpi-grid" style={{ marginBottom: 16 }}>
-                  <KpiCard icon="coins" label="Cash Collected" value={money(Math.round(flagshipCashCdf), "CDF")} sub={flagshipCashUsd ? money(flagshipCashUsd, "USD") : undefined} accent="var(--chart-6)" />
-                  <KpiCard icon="trendDown" label="Expenses" value={money(Math.round(flagshipExpCdf), "CDF")} accent="var(--chart-8)" />
-                  <KpiCard icon="trendUp" label="Profit" value={money(Math.round(flagshipProfitCdf), "CDF")} accent="var(--chart-7)" />
-                  <KpiCard icon="trophy" label="Profit Margin" value={`${flagshipMargin.toFixed(1)}%`} sub="of cash collected" accent="var(--chart-3)" />
-                </div>
-                <BranchRankedTable table={table} />
-                {chartSpecs.length > 0 && <div style={{ marginTop: 18 }}><ReportCharts specs={chartSpecs} /></div>}
-              </>
-            )}
-
-            {isSupplierReport && (
-              <>
-                <div className="report-kpi-grid" style={{ marginBottom: 16 }}>
-                  <KpiCard icon="building" label="Opening Balance" value={money(Math.round(supplierOpeningCdf), "CDF")} accent="var(--chart-3)" />
-                  <KpiCard icon="file" label="Total Purchases" value={money(Math.round(supplierPurchasesCdf), "CDF")} accent="var(--chart-6)" />
-                  <KpiCard icon="transfer" label="Total Paid" value={money(Math.round(supplierPaidCdf), "CDF")} accent="var(--chart-1)" />
-                  <KpiCard icon="alert" label="Total Outstanding" value={money(Math.round(supplierOutstandingCdf), "CDF")} accent="var(--chart-8)" />
-                </div>
-                <SupplierBalanceTable table={table} />
-                {chartSpecs.length > 0 && <div style={{ marginTop: 18 }}><ReportCharts specs={chartSpecs} /></div>}
-              </>
-            )}
+            {isBranchComparison && <BranchRankedTable table={table} />}
+            {isSupplierReport && <SupplierBalanceTable table={table} />}
 
             {!isBranchComparison && !isSupplierReport && <DataTable columns={table.columns} rows={table.rows} totals={table.totals} numericCols={table.numericCols} />}
             {table.supplierSection && <SectionBlock section={table.supplierSection} />}
             {table.branchPerformance && <SectionBlock section={table.branchPerformance} />}
             {table.missingReportsPanel && <SectionBlock section={table.missingReportsPanel} />}
-
-            {!isBranchComparison && !isSupplierReport && chartSpecs.length > 0 && <div style={{ marginTop: 18 }}><ReportCharts specs={chartSpecs} /></div>}
-
-            {s.missingReportsCount !== undefined && (
-              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 18 }}>
-                <MiniStat label="Approved Reports" value={s.approvedReportsCount ?? 0} />
-                <MiniStat label="Pending Reports" value={s.pendingReportsCount ?? 0} />
-                <MiniStat label="Missing Reports" value={s.missingReportsCount ?? 0} />
-              </div>
-            )}
           </>
         )}
 

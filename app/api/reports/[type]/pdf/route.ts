@@ -9,7 +9,7 @@ import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
 import { docColor, DOC_THEME, drawColoredCompositeLines, hexToRgb } from "@/lib/docTheme";
-import { dualAmountParts, fmt, fmtDate, fmtTime, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
+import { fmtDate, fmtTime, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
 
 function uppercaseTotalsRow(totals: (string | number)[]): string[] {
   return totals.map((v, i) => String(uppercaseTotalsCell(v, i)));
@@ -43,16 +43,6 @@ export function negativeAndCompositeCellHooks(doc: jsPDF, numericCols: number[])
     },
   };
 }
-
-// Fixed light-theme tone palette for the statement's highlight cards — mirrors
-// components/reports/ReportDocument.tsx exactly, so PDF/Excel/print/preview all agree.
-export const TONE: Record<string, { bg: [number, number, number]; fg: [number, number, number] }> = {
-  neutral: { bg: [241, 245, 249], fg: [71, 85, 105] },
-  good: { bg: [230, 245, 236], fg: [22, 163, 74] },
-  warn: { bg: [251, 240, 222], fg: [199, 115, 0] },
-  crit: { bg: [251, 231, 231], fg: [220, 38, 38] },
-  brand: { bg: [226, 241, 237], fg: [10, 93, 80] },
-};
 
 const HEADER_H = 34;
 const META_H = 26;
@@ -140,99 +130,6 @@ function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; setting
       doc.text(value, x, y + 4.5);
     });
   }
-}
-
-// Draws " · "-joined parts ending flush at rightX, each in its own color — right-to-left so
-// every segment's width is measured (via the currently-active font/size) before it's placed,
-// keeping the whole line's right edge exactly at rightX regardless of how many parts it has.
-export function drawColoredInline(doc: jsPDF, rightX: number, y: number, parts: { text: string; negative: boolean }[], critColor: [number, number, number], normalColor: [number, number, number]) {
-  let cursorX = rightX;
-  for (let i = parts.length - 1; i >= 0; i--) {
-    doc.setTextColor(...(parts[i].negative ? critColor : normalColor));
-    doc.text(parts[i].text, cursorX, y, { align: "right" });
-    cursorX -= doc.getTextWidth(parts[i].text);
-    if (i > 0) {
-      doc.setTextColor(...normalColor);
-      doc.text(" · ", cursorX, y, { align: "right" });
-      cursorX -= doc.getTextWidth(" · ");
-    }
-  }
-}
-
-// One CDF/USD highlight card — Opening Balance, Cash Collected, Closing Balance, etc. CDF and
-// USD each color by their OWN sign (falling back to the card's tone color when non-negative),
-// matching StatCard in ReportPreview.tsx/ReportDocument.tsx — a negative figure in one currency
-// never tints the other, and never flips the whole card's tone/background.
-export function drawStatCard(doc: jsPDF, x: number, y: number, w: number, label: string, cdf: number, usd: number, tone: keyof typeof TONE): number {
-  const h = 22;
-  const t = TONE[tone];
-  doc.setFillColor(...t.bg);
-  doc.roundedRect(x, y, w, h, 2, 2, "F");
-  doc.setFontSize(6.5);
-  doc.setFont("helvetica", "bold");
-  doc.setTextColor(...t.fg);
-  doc.text(label.toUpperCase(), x + 4, y + 6);
-  doc.setFontSize(11);
-  doc.setTextColor(...(cdf < 0 ? TONE.crit.fg : t.fg));
-  doc.text(`${fmt(Math.round(cdf))} CDF`, x + 4, y + 13);
-  doc.setFontSize(8);
-  doc.setFont("helvetica", "normal");
-  doc.setTextColor(...(usd < 0 ? TONE.crit.fg : t.fg));
-  doc.text(`$${fmt(usd, 2)} USD`, x + 4, y + 19);
-  return h;
-}
-
-// A single plain-number stat (Products Received, Total Products, Total Transactions) — same
-// card shell as drawStatCard but one figure, no CDF/USD split.
-function drawMiniStat(doc: jsPDF, x: number, y: number, w: number, label: string, value: number): number {
-  const h = 22;
-  doc.setFillColor(241, 245, 249);
-  doc.roundedRect(x, y, w, h, 2, 2, "F");
-  doc.setFontSize(6.5);
-  doc.setFont("helvetica", "bold");
-  doc.setTextColor(71, 85, 105);
-  doc.text(label.toUpperCase(), x + 4, y + 6);
-  doc.setFontSize(13);
-  doc.text(fmt(value), x + 4, y + 15);
-  return h;
-}
-
-// Final Totals — the closing recap (Total Cash Collected/Expenses/Supplier Payments/Closing
-// Balance) for the single-branch Daily Operations Report. Distinct from drawSummary's generic
-// 9-row "Key Statistics" (which reads table.summary, the same for every report type) since
-// this reads the statement's own bs fields directly.
-function drawFinalTotals(doc: jsPDF, y: number, brandDark: [number, number, number], bs: NonNullable<ReportTable["branchStatement"]>): number {
-  const pageWidth = doc.internal.pageSize.getWidth();
-  doc.setFontSize(9);
-  doc.setTextColor(...brandDark);
-  doc.setFont("helvetica", "bold");
-  doc.text("Final Totals", 10, y);
-  doc.setFont("helvetica", "normal");
-
-  const rows: [string, { text: string; negative: boolean }[]][] = [
-    ["Total Cash Collected", dualAmountParts(bs.cashCollectedCdf, bs.cashCollectedUsd)],
-    ["Total Expenses", dualAmountParts(bs.expensesCdf, bs.expensesUsd)],
-    ["Total Supplier Payments", dualAmountParts(bs.paymentsCdf, bs.paymentsUsd)],
-    ["Closing Cash Balance (CDF)", [{ text: `${fmt(Math.round(bs.closingCdf))} CDF`, negative: bs.closingCdf < 0 }]],
-    ["Closing Cash Balance (USD)", [{ text: `$${fmt(bs.closingUsd, 2)}`, negative: bs.closingUsd < 0 }]],
-  ];
-
-  const textColor = hexToRgb(DOC_THEME.text);
-  const critColor = hexToRgb("#DC2626");
-  const colW = (pageWidth - 20) / 2;
-  doc.setFontSize(8.5);
-  rows.forEach(([label, parts], i) => {
-    const col = i % 2;
-    const row = Math.floor(i / 2);
-    const x = 10 + col * colW;
-    const rowY = y + 7 + row * 6;
-    doc.setTextColor(...hexToRgb(DOC_THEME.muted));
-    doc.setFont("helvetica", "normal");
-    doc.text(label, x, rowY);
-    doc.setFont("helvetica", "bold");
-    drawColoredInline(doc, x + colW - 4, rowY, parts, critColor, textColor);
-  });
-  return y + 7 + Math.ceil(rows.length / 2) * 6 + 6;
 }
 
 function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: number; brand: [number, number, number]; brandDark: [number, number, number]; band: [number, number, number]; table: ReportTable; settings: AppSettings; userName: string; filterLabel: string }): number {
@@ -334,30 +231,6 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
 
   if (bs) {
     let y = topMargin + 4;
-    const cardW = (pageWidth - 20 - 2 * 6) / 3;
-
-    const execCards: [string, number, number, keyof typeof TONE][] = [
-      ["Opening Cash", bs.openingCdf, bs.openingUsd, "neutral"],
-      ["Cash Collected", bs.cashCollectedCdf, bs.cashCollectedUsd, "good"],
-      ["Expenses", bs.expensesCdf, bs.expensesUsd, "crit"],
-      ["Supplier Payments", bs.paymentsCdf, bs.paymentsUsd, "warn"],
-      ["Currency Conversions", bs.conversionsCdf, bs.conversionsUsd, "neutral"],
-      ["Closing Cash", bs.closingCdf, bs.closingUsd, "brand"],
-    ];
-    execCards.forEach(([label, cdf, usd, tone], i) => {
-      const col = i % 3, row = Math.floor(i / 3);
-      drawStatCard(doc, 10 + col * (cardW + 6), y + row * (22 + 6), cardW, label, cdf, usd, tone);
-    });
-    y += 2 * (22 + 6) + 6;
-    const miniCards: [string, number][] = [
-      ["Products Received", bs.productsReceivedQty],
-      ["Total Products", bs.distinctProductsReceived],
-      ["Total Transactions", bs.transactionCount],
-    ];
-    miniCards.forEach(([label, value], i) => {
-      drawMiniStat(doc, 10 + i * (cardW + 6), y, cardW, label, value);
-    });
-    y += 22 + 12;
 
     // 3. Cash Summary, 4. Products Received, 5. Supplier Report, 6. Expenses,
     // 7. Currency Conversion Summary — each section checks for a page break the same way the
@@ -368,13 +241,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     y = drawSectionTable(doc, { section: bs.expenses, y, brandDark, band, ...headerOpts });
     y = drawSectionTable(doc, { section: bs.conversions, y, brandDark, band, ...headerOpts });
 
-    // 8. Final Totals
-    if (y + 40 > pageHeight - FOOTER_RESERVE) {
-      doc.addPage();
-      drawHeader(doc, headerOpts);
-      y = topMargin + 4;
-    }
-    y = drawFinalTotals(doc, y, brandDark, bs) + 6;
+    y += 6;
 
     // 9. Signature lines (Prepared By/Approved By already shown in the header's meta band;
     // company name/page/timestamp are in the page-footer loop below, outside this bs/else

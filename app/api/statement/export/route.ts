@@ -10,9 +10,9 @@ import {
   getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement,
   resolveDateRange, type DateRangePreset, type CurrencyStatement, type AllSuppliersStatement, type AllBranchesStatement,
 } from "@/lib/statementReport";
-import { buildLedgerRows, buildSummaryRow, type LedgerRow } from "@/lib/statementExportRows";
+import { buildLedgerRows, type LedgerRow } from "@/lib/statementExportRows";
 import { THIN_BORDER, safeSheetName, drawPdfPageHeader, drawPdfFooters, looksNegative } from "@/lib/exportDoc";
-import { DOC_THEME, docColor, hexToRgb } from "@/lib/docTheme";
+import { DOC_THEME, docColor } from "@/lib/docTheme";
 import { fmtDate } from "@/lib/format";
 import { audit } from "@/lib/audit";
 import { getSavedStatement } from "@/lib/statementHistory";
@@ -139,32 +139,7 @@ async function buildLedgerPdf(opts: {
     cursorY = (doc as any).lastAutoTable.finalY + 22;
   }
 
-  // Summary table — same page, directly below the last ledger table (new page only if it
-  // genuinely doesn't fit, which autoTable + startY already handles automatically). Skipped
-  // when there's only one entity/currency-row total — redundant with the inline totals above.
-  const summaryRows = sections.flatMap((s) => s.entries.map((e) => buildSummaryRow(e.name, e.statement)));
-  if (summaryRows.length > 1) {
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(...hexToRgb(DOC_THEME.text));
-    doc.text(`${entityLabel} Summary`, margin.left, cursorY);
-    cursorY += 8;
-    autoTable(doc, {
-      head: [[entityLabel, "Currency", "Opening Balance", "Total Debit", "Total Credit", "Closing Balance"]],
-      body: summaryRows.map((s) => [s.entityName, s.currency, s.opening, s.debit, s.credit, s.closing]),
-      startY: cursorY,
-      margin,
-      styles: { fontSize: 8, cellPadding: { top: 4, right: 5, bottom: 4, left: 5 }, lineColor: DOC_THEME.border, lineWidth: 0.5, valign: "middle", font: "helvetica" },
-      headStyles: { fillColor: DOC_THEME.brand, textColor: "#FFFFFF", fontSize: 7.5, fontStyle: "bold", cellPadding: { top: 5, right: 5, bottom: 5, left: 5 }, halign: "center", valign: "middle" },
-      columnStyles: { 0: { halign: "left" }, 1: { halign: "left" }, 2: { halign: "right" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" } },
-      showHead: "everyPage",
-      didDrawPage: () => drawHeaderOncePerPage(baseSubtitle),
-      didParseCell: (data) => {
-        if (data.section !== "body") return;
-        if ((data.column.index === 2 || data.column.index === 5) && looksNegative(String(data.cell.raw))) data.cell.styles.textColor = critColor;
-      },
-    });
-  } else if (summaryRows.length === 0) {
+  if (sections.length === 0) {
     drawHeaderOncePerPage(baseSubtitle);
     doc.setFont("helvetica", "normal");
     doc.setFontSize(10);
@@ -307,35 +282,6 @@ async function buildLedgerExcel(opts: {
         if (ci === 9) cell.numFmt = XL_NUM_FMT;
         if (ci >= 3) cell.alignment = { horizontal: "right" };
         if (ci === 9 && row.balanceNegative) cell.font = { color: { argb: "FFDC2626" } };
-      });
-      r++;
-    }
-  }
-
-  // Summary table — same sheet, directly below. Skipped when there's only one entity/currency-
-  // row total — redundant with the inline totals already written above.
-  const summaryRows = sections.flatMap((s) => s.entries.map((e) => buildSummaryRow(e.name, e.statement)));
-  if (summaryRows.length > 1) {
-    ws.getCell(r, 1).value = `${entityLabel} Summary`;
-    ws.getCell(r, 1).font = { bold: true, size: 10.5 };
-    r += 1;
-    const summaryHeader = ws.getRow(r);
-    summaryHeader.values = [entityLabel, "Currency", "Opening Balance", "Total Debit", "Total Credit", "Closing Balance"];
-    summaryHeader.eachCell((cell) => {
-      cell.font = { bold: true, color: { argb: "FFFFFFFF" }, size: 10 };
-      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0E7C6B" } };
-      cell.alignment = { vertical: "middle", horizontal: "center" };
-      cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
-    });
-    r++;
-    for (const s of summaryRows) {
-      const row: (string | number)[] = [s.entityName, s.currency, s.openingValue, s.debitValue, s.creditValue, s.closingValue];
-      row.forEach((v, ci) => {
-        const cell = ws.getCell(r, ci + 1);
-        cell.value = v;
-        cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
-        if (ci >= 2) { cell.alignment = { horizontal: "right" }; cell.numFmt = XL_NUM_FMT; }
-        if ((ci === 2 && s.openingNegative) || (ci === 5 && s.closingNegative)) cell.font = { color: { argb: "FFDC2626" } };
       });
       r++;
     }

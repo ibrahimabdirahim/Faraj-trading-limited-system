@@ -18,12 +18,16 @@ type Branch = { id: string; name: string };
 // is an optional link to a registered product, set only via ProductQuickEntry (search/select/
 // quick-create); it never causes a Product/inventory record to be created beyond that link.
 // autoFilled is purely a UI hint ("Auto-filled from product saved price") — it never changes what
-// gets saved. Set the moment a product with a saved price (Product.baseCost, in the SAME
-// currency as this dispatch — never silently converted) is selected; cleared the instant the user
-// types into the price field themselves, so overriding it is always possible and never fights the
-// hint. The saved product price itself is never written back to — this dispatch line stores its
-// own independent unitPrice/lineTotal snapshot (see branchDispatchLineData in app/actions.ts),
-// exactly like every other line-item price in this app.
+// gets saved. Set the moment a product with a saved price (its own most recent, non-voided
+// Supplier Purchase price — ProductOption.lastPurchasePrice/lastPurchaseCurrency — falling back
+// to Product.baseCost only if it's never been purchased; see that type's own comment) is
+// selected, in the SAME currency as this dispatch line — never silently converted; cleared the
+// instant the user types into the price field themselves, so overriding it is always possible and
+// never fights the hint. The saved price itself is never written back to — this dispatch line
+// stores its own independent unitPrice/lineTotal snapshot (see branchDispatchLineData in
+// app/actions.ts), exactly like every other line-item price in this app, and historical dispatch
+// lines already saved keep their own original value forever regardless of what a product's
+// saved price later becomes.
 type DispatchLine = { productId: string | null; productName: string; quantity: string; unitPrice: string; autoFilled: boolean };
 type Dispatch = {
   id: string; version: number; branchId: string; date: string; currency: string; notes: string;
@@ -211,17 +215,30 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
                           products={productList}
                           value={{ productId: l.productId, productName: l.productName }}
                           onChange={(v) => {
-                            // Saved-price auto-fill — only when the selected product actually has
-                            // one (baseCost > 0) AND it's saved in the SAME currency this dispatch
-                            // line is in (never silently converted across currencies). No saved
-                            // price (or a currency mismatch) clears the price for manual entry —
-                            // never leaves a stale price from whatever was typed for the last
-                            // product in this row.
+                            // Saved-price auto-fill — prefers the product's own most recent,
+                            // non-voided Supplier Purchase price (lastPurchasePrice/
+                            // lastPurchaseCurrency, see the dispatch page's own query and
+                            // ProductOption's comment), the actual saved transaction data this
+                            // ticket requires — falling back to Product.baseCost only for a
+                            // product that has genuinely never been purchased from a supplier.
                             const product = v.productId ? productList.find((p) => p.id === v.productId) : undefined;
-                            const hasSavedPrice = !!product && (product.baseCost ?? 0) > 0 && product.currency === currency;
+                            const savedPrice = product?.lastPurchasePrice ?? product?.baseCost;
+                            const savedCurrency = product?.lastPurchasePrice != null ? product.lastPurchaseCurrency : product?.currency;
+                            // Currency is auto-populated too (per this ticket's own dispatch UI
+                            // requirement) — but ONLY the first time a product is picked in a
+                            // brand-new, otherwise still-blank dispatch. Once any other line has
+                            // real content, the dispatch's currency is already established and
+                            // must never be silently changed out from under it (a dispatch has
+                            // ONE currency for every line — see the schema's own comment) — a
+                            // later product saved in the other currency still falls back to
+                            // manual entry, exactly as before.
+                            const otherRowsBlank = lines.every((x, j) => j === i || (!x.productName.trim() && !x.quantity.trim() && !x.unitPrice.trim()));
+                            const effectiveCurrency = !editing && otherRowsBlank && savedCurrency ? savedCurrency : currency;
+                            if (effectiveCurrency !== currency) setCurrency(effectiveCurrency);
+                            const hasSavedPrice = !!savedPrice && savedPrice > 0 && savedCurrency === effectiveCurrency;
                             setLines(lines.map((x, j) => j === i ? {
                               ...x, productId: v.productId, productName: v.productName,
-                              unitPrice: hasSavedPrice ? formatTyped(String(product!.baseCost)) : "",
+                              unitPrice: hasSavedPrice ? formatTyped(String(savedPrice)) : "",
                               autoFilled: hasSavedPrice,
                             } : x));
                             setError(null);

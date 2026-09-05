@@ -10,7 +10,15 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 // Goods Dispatch) select them; every other consumer of this shared type (Supplier Purchases,
 // Goods Received, Supplier Goods Settlement, Stock Adjustment, Inventory) omits them and simply
 // never reads them, so this stays a pure additive change for those forms.
-export type ProductOption = { id: string; name: string; unit: string; barcode: string | null; baseCost?: number; currency?: string };
+//
+// lastPurchasePrice/lastPurchaseCurrency (2026-09-05) — the REAL saved-price source for Branch
+// Goods Dispatch's auto-fill: this product's own most recent, non-voided Supplier Purchase
+// line (see the dispatch page's own query), never Product.baseCost (a manually-set, arbitrary
+// Head Office figure with no connection to what was actually paid). baseCost/currency stay
+// exactly as they were — still read by the Products module itself — but RecordBranchDispatchForm
+// now prefers these two fields when present, falling back to baseCost only for a product that
+// has genuinely never been purchased from a supplier yet.
+export type ProductOption = { id: string; name: string; unit: string; barcode: string | null; baseCost?: number; currency?: string; lastPurchasePrice?: number; lastPurchaseCurrency?: string };
 export type ProductQuickEntryValue = { productId: string | null; productName: string };
 
 // One shared search/select/manual-entry/quick-create product field, used identically across
