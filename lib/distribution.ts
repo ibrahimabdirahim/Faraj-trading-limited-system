@@ -123,8 +123,25 @@ export async function getBranchStockRowsForBranches(branchIds: string[]): Promis
   for (const id of branchIds) result.set(id, []);
   if (branchIds.length === 0) return result;
 
-  const [receipts, adjustments, products, prices] = await Promise.all([
-    prisma.stockReceipt.groupBy({ by: ["branchId", "productId"], where: { branchId: { in: branchIds } }, _sum: { quantity: true } }),
+  // Split the same way getWarehouseStockMaps already does: a GoodsReceipt-linked StockReceipt
+  // only counts once its parent GoodsReceipt is approved (goods "received" here isn't real until
+  // someone confirms it); a StockReceipt with no GoodsReceipt link at all (from a Daily Report's
+  // own receipt lines, or a Distribution confirmation) counts unconditionally, exactly like the
+  // warehouse side's own "direct" bucket — this was previously ungated for branches (any pending,
+  // not-yet-approved goods receipt to a branch inflated its displayed stock immediately, unlike
+  // the identical scenario at a warehouse), a real mismatch fixed here without changing what
+  // "direct" receipts have always meant.
+  const [approvedReceipts, directReceipts, adjustments, products, prices] = await Promise.all([
+    prisma.stockReceipt.groupBy({
+      by: ["branchId", "productId"],
+      where: { branchId: { in: branchIds }, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } },
+      _sum: { quantity: true },
+    }),
+    prisma.stockReceipt.groupBy({
+      by: ["branchId", "productId"],
+      where: { branchId: { in: branchIds }, goodsReceiptId: null },
+      _sum: { quantity: true },
+    }),
     prisma.stockMovement.groupBy({ by: ["branchId", "productId"], where: { branchId: { in: branchIds }, type: "adjustment" }, _sum: { quantity: true } }),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true } }),
     prisma.branchPrice.findMany({ where: { branchId: { in: branchIds } } }),
@@ -137,7 +154,8 @@ export async function getBranchStockRowsForBranches(branchIds: string[]): Promis
     map.set(productId, (map.get(productId) ?? 0) + qty);
     qtyByBranch.set(branchId, map);
   };
-  for (const r of receipts) add(r.branchId, r.productId, r._sum.quantity);
+  for (const r of approvedReceipts) add(r.branchId, r.productId, r._sum.quantity);
+  for (const r of directReceipts) add(r.branchId, r.productId, r._sum.quantity);
   for (const a of adjustments) add(a.branchId, a.productId, a._sum.quantity);
 
   const priceByBranch = new Map<string, Map<string, { sellingPrice: number; currency: string }>>();
@@ -261,9 +279,12 @@ export async function getProductStockStats(productId: string): Promise<ProductSt
   const warehouseMaps = await getWarehouseStockMaps(warehouses.map((w) => w.id));
   const warehouseBreakdown = warehouses.map((w) => ({ branchId: w.id, branchName: w.name, available: warehouseMaps.get(w.id)?.get(productId) ?? 0 }));
 
-  const [product, branchStockRows, movementCount, branches] = await Promise.all([
+  const [product, approvedBranchReceipts, directBranchReceipts, movementCount, branches] = await Promise.all([
     prisma.product.findUnique({ where: { id: productId }, select: { openingQuantity: true } }),
-    prisma.stockReceipt.groupBy({ by: ["branchId"], where: { productId }, _sum: { quantity: true } }),
+    // Same approved-only rule as getBranchStockRowsForBranches/getWarehouseStockMaps — a
+    // GoodsReceipt-linked StockReceipt only counts once its parent GoodsReceipt is approved.
+    prisma.stockReceipt.groupBy({ by: ["branchId"], where: { productId, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } }, _sum: { quantity: true } }),
+    prisma.stockReceipt.groupBy({ by: ["branchId"], where: { productId, goodsReceiptId: null }, _sum: { quantity: true } }),
     prisma.stockMovement.count({ where: { productId } }),
     prisma.branch.findMany({ select: { id: true, name: true } }),
   ]);
@@ -273,7 +294,10 @@ export async function getProductStockStats(productId: string): Promise<ProductSt
   const totalWarehouseQty = warehouseBreakdown.reduce((a, w) => a + w.available, 0) + openingQuantity;
 
   const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
-  const currentBranchStock = branchStockRows.map((r) => ({ branchId: r.branchId, branchName: branchNameById.get(r.branchId) ?? "—", stockQty: r._sum.quantity ?? 0 }));
+  const branchStockQty = new Map<string, number>();
+  for (const r of approvedBranchReceipts) branchStockQty.set(r.branchId, (branchStockQty.get(r.branchId) ?? 0) + (r._sum.quantity ?? 0));
+  for (const r of directBranchReceipts) branchStockQty.set(r.branchId, (branchStockQty.get(r.branchId) ?? 0) + (r._sum.quantity ?? 0));
+  const currentBranchStock = [...branchStockQty.entries()].map(([branchId, stockQty]) => ({ branchId, branchName: branchNameById.get(branchId) ?? "—", stockQty }));
 
   return { warehouseBreakdown, totalWarehouseQty, openingQuantity, currentBranchStock, totalMovements: movementCount };
 }

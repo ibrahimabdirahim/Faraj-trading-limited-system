@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
@@ -10,15 +10,18 @@ import EntityFilter from "@/components/shared/EntityFilter";
 import SortableHeader from "@/components/shared/SortableHeader";
 import StatusBadge from "@/components/shared/StatusBadge";
 import ExportToolbar from "@/components/shared/ExportToolbar";
+import Pagination from "@/components/shared/Pagination";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useUrlFilters } from "@/lib/useUrlFilters";
-import { deleteBranchPayment, approveBranchPayment, unapproveBranchPayment } from "@/app/actions";
+import { useLoadMore } from "@/lib/useLoadMore";
+import { deleteBranchPayment, approveBranchPayment, unapproveBranchPayment, getBranchPaymentsPage, getBranchPaymentsExportData } from "@/app/actions";
 import { fmt, fmtDate, branchPaymentNumber } from "@/lib/format";
 import type { SettlementDirection } from "@/lib/currencySettlementMath";
 import RecordBranchPaymentForm from "./RecordBranchPaymentForm";
 import BranchPaymentDetailModal from "./BranchPaymentDetailModal";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
+const PAGE_SIZE = 300;
 const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all" };
 
 type Branch = { id: string; name: string };
@@ -112,9 +115,22 @@ function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentR
 
 const SORTERS = { date: (r: BranchPaymentRow) => new Date(r.date).getTime(), cdf: (r: BranchPaymentRow) => r.amountCdf, usd: (r: BranchPaymentRow) => r.amountUsd };
 
-export default function BranchPaymentsTable({ rows, branches, canEdit, canDelete, canExport }: {
+// getBranchPaymentsPage returns settlementDirection as a plain string (the raw Prisma column) —
+// this table's own BranchPaymentRow type narrows it to the SettlementDirection union, same cast
+// the page.tsx server component already applies when building the first page.
+async function fetchBranchPaymentsPage(offset: number): Promise<{ items: BranchPaymentRow[]; hasMore: boolean }> {
+  const page = await getBranchPaymentsPage(offset);
+  return { items: page.items as BranchPaymentRow[], hasMore: page.hasMore };
+}
+
+export default function BranchPaymentsTable({ rows: initialRows, branches, canEdit, canDelete, canExport }: {
   rows: BranchPaymentRow[]; branches: Branch[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
 }) {
+  // useLoadMore gives "Load more" pagination past the page's own capped initial query (both
+  // merged sources were previously hard-capped at 300 with no way to see the rest).
+  const { items: rows, hasMore, loading, loadMore } = useLoadMore<BranchPaymentRow>({
+    initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: fetchBranchPaymentsPage,
+  });
   const [{ q, from, to, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !`${r.branchName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(q.toLowerCase())) return false;
@@ -125,14 +141,34 @@ export default function BranchPaymentsTable({ rows, branches, canEdit, canDelete
   }), [rows, q, status, from, to]);
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<BranchPaymentRow, "date" | "cdf" | "usd">(filtered, SORTERS, { key: "date", dir: "desc" });
 
-  // Totals over the currently visible (filtered/sorted) rows, CDF/USD summed independently.
-  // Reference (Daily Report) rows excluded from the total — this footer represents actual
-  // payments toward the goods-ledger balance, not the branch's separate daily cash collection.
-  const totalCdf = useMemo(() => sorted.filter((r) => !r.isReference).reduce((a, r) => a + r.amountCdf, 0), [sorted]);
-  const totalUsd = useMemo(() => sorted.filter((r) => !r.isReference).reduce((a, r) => a + r.amountUsd, 0), [sorted]);
+  // Totals over the currently visible (filtered/sorted) rows — an instant fallback while the
+  // accurate server-verified total (below) is in flight. Now that this table paginates
+  // (useLoadMore), "sum of what's loaded so far" is no longer necessarily the true full-dataset
+  // total. Reference (Daily Report) rows excluded from both, matching the existing rule (they
+  // represent the branch's separate daily cash collection, not a real payment toward the
+  // goods-ledger balance).
+  const clientTotalCdf = useMemo(() => sorted.filter((r) => !r.isReference).reduce((a, r) => a + r.amountCdf, 0), [sorted]);
+  const clientTotalUsd = useMemo(() => sorted.filter((r) => !r.isReference).reduce((a, r) => a + r.amountUsd, 0), [sorted]);
+
+  const [serverTotals, setServerTotals] = useState<{ totalCdf: number; totalUsd: number } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      const data = await getBranchPaymentsExportData({ q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined });
+      if (!cancelled) setServerTotals({ totalCdf: data.totalCdf, totalUsd: data.totalUsd });
+    }, 250);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [q, status, from, to]);
+  const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
+  const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
   const exportColumns = ["Payment #", "Date", "Branch", "CDF Paid", "USD Paid", "Method", "Reference", "Status", "User"];
   const exportRows = sorted.map((r) => [branchPaymentNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.amountCdf, r.amountUsd, r.method, r.referenceNumber || "—", r.status, r.createdByName]);
+  // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
+  // fresh on every export click, matching the Supplier tables' own established pattern.
+  const fetchAllExportRows = () => getBranchPaymentsExportData({ q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined }).then((data) =>
+    data.rows.map((r) => [r.isReference ? "—" : branchPaymentNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.amountCdf, r.amountUsd, r.method || "—", r.referenceNumber || "—", r.status, r.createdByName])
+  );
 
   if (rows.length === 0) {
     return <EmptyState icon="coins" title="No branch payments yet" description="Record a payment from a branch to reduce its outstanding balance." />;
@@ -160,7 +196,7 @@ export default function BranchPaymentsTable({ rows, branches, canEdit, canDelete
             <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "approved", label: "Approved" }, { value: "pending", label: "Pending" }]} />
           </div>
           {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
-          {canExport && <ExportToolbar filename="branch-payments" title="Branch Payments" columns={exportColumns} rows={exportRows} />}
+          {canExport && <ExportToolbar filename="branch-payments" title="Branch Payments" columns={exportColumns} rows={exportRows} fetchRows={fetchAllExportRows} />}
         </div>
       </div>
       {sorted.length === 0 ? (
@@ -210,6 +246,7 @@ export default function BranchPaymentsTable({ rows, branches, canEdit, canDelete
           </table>
         </div>
       )}
+      <Pagination hasMore={hasMore} loading={loading} onLoadMore={loadMore} />
     </>
   );
 }

@@ -1129,16 +1129,26 @@ export async function updateSupplier(input: SupplierUpdateInput) {
   return { ok: true, id: s.id };
 }
 
+// hasHistory must cover EVERY Supplier relation that onDelete:Cascade would silently destroy —
+// previously only purchases/payments/goodsReceipts were checked, so a supplier with ONLY a
+// Goods Settlement, a Declaration, or an Opening Balance (all three also Cascade on Supplier)
+// passed as "no history" and its real financial/historical data was destroyed by the delete
+// below. Mirrors deleteBranch's own "every dependent relation, not just the obvious ones"
+// philosophy (see getBranchDependencyCounts) — re-checked here, not just in a stale preview.
 export async function deleteSupplier(id: string, password: string) {
   const user = await requirePermission("suppliers", "delete");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
   const s = await prisma.supplier.findUnique({
     where: { id },
-    include: { _count: { select: { purchases: true, payments: true, goodsReceipts: true } } },
+    include: {
+      _count: { select: { purchases: true, payments: true, goodsReceipts: true, goodsSettlements: true, declarations: true } },
+      openingBalance: { select: { id: true } },
+    },
   });
   if (!s) return { ok: false, error: "Supplier not found." };
-  const hasHistory = s._count.purchases > 0 || s._count.payments > 0 || s._count.goodsReceipts > 0;
-  if (hasHistory) return { ok: false, error: `${s.name} has purchase/payment/goods-received history — mark it Inactive instead of deleting.` };
+  const hasHistory = s._count.purchases > 0 || s._count.payments > 0 || s._count.goodsReceipts > 0
+    || s._count.goodsSettlements > 0 || s._count.declarations > 0 || !!s.openingBalance;
+  if (hasHistory) return { ok: false, error: `${s.name} has purchase/payment/goods-received/settlement/declaration/opening-balance history — mark it Inactive instead of deleting.` };
   await prisma.supplier.delete({ where: { id } });
   await audit(user.id, "delete", "Supplier", s.name);
   revalidateSuppliers();
@@ -2461,6 +2471,141 @@ export async function getGoodsSettlementsExportData(filters: GoodsSettlementsExp
   return { totalCdf, totalUsd, rows };
 }
 
+// The "Load more" counterpart to the Branch Goods Dispatch page's own hard-capped (take: 300)
+// initial query — without this, a branch with more than 300 dispatches ever had no way to see
+// the rest (matching the exact bug class already fixed for Supplier Purchases/Payments/Goods
+// Received/Goods Settlements).
+export async function getBranchGoodsDispatchesPage(offset: number) {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const dispatches = await prisma.branchGoodsDispatch.findMany({
+    where: branchWhere(access),
+    orderBy: { date: "desc" }, include: { branch: true, lines: true },
+    skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
+  });
+  const hasMore = dispatches.length > SUPPLIER_LIST_PAGE_SIZE;
+  const items = dispatches.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((d) => ({
+    id: d.id, version: d.version, seq: d.seq, branchId: d.branchId, branchName: d.branch.name,
+    date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status,
+    lines: d.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
+  }));
+  return { items, hasMore };
+}
+
+export type BranchGoodsDispatchExportFilters = { q?: string; status?: string; from?: string; to?: string };
+
+// The full-filtered-dataset counterpart to getBranchGoodsDispatchesPage above — used by
+// BranchDispatchesTable for BOTH its totals row and its Export toolbar, never for the on-screen
+// paginated list itself. Filter semantics mirror the table's own client-side filter exactly.
+export async function getBranchGoodsDispatchesExportData(filters: BranchGoodsDispatchExportFilters = {}): Promise<{
+  totalCdf: number; totalUsd: number;
+  rows: { seq: number; date: Date; branchName: string; totalValue: number; currency: string; exchangeRate: number | null; lineCount: number; status: string; notes: string }[];
+}> {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const where: Prisma.BranchGoodsDispatchWhereInput = {
+    ...branchWhere(access),
+    ...(filters.status ? { status: filters.status } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
+  };
+  const dispatches = await prisma.branchGoodsDispatch.findMany({ where, orderBy: { date: "desc" }, include: { branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  let totalCdf = 0, totalUsd = 0;
+  const rows = dispatches.map((d) => {
+    if (d.currency === "CDF") totalCdf += d.totalValue; else totalUsd += d.totalValue;
+    return { seq: d.seq, date: d.date, branchName: d.branch.name, totalValue: d.totalValue, currency: d.currency, exchangeRate: d.exchangeRate, lineCount: d.lines.length, status: d.status, notes: d.notes };
+  });
+  return { totalCdf, totalUsd, rows };
+}
+
+// Branch Payments merges TWO sources into one chronological list — real BranchPayment rows and
+// read-only "reference" DailyReport rows (Flow A two-way visibility, see the payments page's own
+// comment) — so pagination can't use a single-model cursor the way every other "Load more" table
+// in this app does. Shared here so the page's own initial query and every paginated/exported
+// page agree on exactly the same row shape and merge/sort rule.
+type BranchPaymentMergedRow = {
+  id: string; version: number; seq: number; branchId: string; branchName: string; date: string;
+  amountCdf: number; amountUsd: number;
+  settlementDirection: string; exchangeRate: number | null;
+  method: string; referenceNumber: string; notes: string;
+  status: string; locked: boolean; createdByName: string;
+  reportingStatus: "approved" | "pending" | null; isReference: boolean;
+};
+
+async function fetchMergedBranchPayments(access: BranchAccess, take: number): Promise<BranchPaymentMergedRow[]> {
+  const [payments, referenceReports] = await Promise.all([
+    prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, createdBy: true, dailyReport: { select: { status: true } } }, take }),
+    prisma.dailyReport.findMany({
+      where: { deletedAt: null, source: { not: BRANCH_PAYMENT_SOURCE }, ...branchWhere(access) },
+      orderBy: { date: "desc" }, include: { branch: true, createdBy: true }, take,
+    }),
+  ]);
+  const rows: BranchPaymentMergedRow[] = payments.map((p) => ({
+    id: p.id, version: p.version, seq: p.seq, branchId: p.branchId, branchName: p.branch.name, date: fmtDateInput(p.date),
+    amountCdf: p.amountCdf, amountUsd: p.amountUsd,
+    settlementDirection: p.settlementDirection, exchangeRate: p.exchangeRate,
+    method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
+    status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
+    reportingStatus: p.dailyReport ? (p.dailyReport.status === "approved" ? "approved" : "pending") : null,
+    isReference: false,
+  }));
+  for (const r of referenceReports) {
+    rows.push({
+      id: r.id, version: r.version, seq: 0, branchId: r.branchId, branchName: r.branch.name, date: fmtDateInput(r.date),
+      amountCdf: r.cashCdf, amountUsd: r.cashUsd, settlementDirection: "none", exchangeRate: null,
+      method: "", referenceNumber: "", notes: r.note,
+      status: r.status, locked: r.locked, createdByName: r.createdBy?.name ?? "—",
+      reportingStatus: null, isReference: true,
+    });
+  }
+  rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  return rows;
+}
+
+// The "Load more" counterpart to the Branch Payments page's own hard-capped (take: 300, on EACH
+// of the two merged sources) initial query. Re-fetches BOTH sources up to `offset + PAGE_SIZE`
+// each time (rather than a per-source cursor) so the two independently-sorted streams always
+// merge into a correct, deterministic combined order — cheap at this app's real data volumes,
+// and self-correcting on every call rather than accumulating drift.
+const BRANCH_PAYMENT_PAGE_SIZE = 300;
+
+export async function getBranchPaymentsPage(offset: number) {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const merged = await fetchMergedBranchPayments(access, offset + BRANCH_PAYMENT_PAGE_SIZE + 1);
+  const hasMore = merged.length > offset + BRANCH_PAYMENT_PAGE_SIZE;
+  const items = merged.slice(offset, offset + BRANCH_PAYMENT_PAGE_SIZE);
+  return { items, hasMore };
+}
+
+export type BranchPaymentsExportFilters = { q?: string; status?: string; from?: string; to?: string };
+
+// The full-filtered-dataset counterpart to getBranchPaymentsPage above — used by
+// BranchPaymentsTable for both its totals row and its Export toolbar. Reference (Daily Report)
+// rows are excluded from the total, matching the table's own existing rule (they represent the
+// branch's separate daily cash collection, not a real payment toward the goods-ledger balance).
+export async function getBranchPaymentsExportData(filters: BranchPaymentsExportFilters = {}): Promise<{
+  totalCdf: number; totalUsd: number;
+  rows: { seq: number; date: string; branchName: string; amountCdf: number; amountUsd: number; method: string; referenceNumber: string; status: string; createdByName: string; isReference: boolean }[];
+}> {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const merged = await fetchMergedBranchPayments(access, SUPPLIER_LIST_EXPORT_CAP);
+  const filtered = merged.filter((r) => {
+    if (filters.status && filters.status !== "all" && r.status !== filters.status) return false;
+    if (filters.q && !`${r.branchName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(filters.q.toLowerCase())) return false;
+    if (filters.from && new Date(r.date) < new Date(filters.from + "T00:00:00")) return false;
+    if (filters.to && new Date(r.date) > new Date(filters.to + "T23:59:59")) return false;
+    return true;
+  });
+  let totalCdf = 0, totalUsd = 0;
+  for (const r of filtered) { if (!r.isReference) { totalCdf += r.amountCdf; totalUsd += r.amountUsd; } }
+  return {
+    totalCdf, totalUsd,
+    rows: filtered.map((r) => ({ seq: r.seq, date: r.date, branchName: r.branchName, amountCdf: r.amountCdf, amountUsd: r.amountUsd, method: r.method, referenceNumber: r.referenceNumber, status: r.status, createdByName: r.createdByName, isReference: r.isReference })),
+  };
+}
+
 // Safety ceiling for full-dataset export/total queries only — a single deliberate export click,
 // never a background job, so this stays generous but bounded rather than literally unlimited.
 const SUPPLIER_LIST_EXPORT_CAP = 50_000;
@@ -2591,8 +2736,6 @@ function openingBalanceSnapshot(row: { amountUsd: number; amountCdf: number; eff
 export async function createOpeningCashBalance(input: OpeningCashBalanceInput) {
   const user = await requirePermission("finance", "edit");
   if (!canManageOpeningBalance(user.roleRef?.key)) return { ok: false, error: "Only Administrators can set the opening cash balance." };
-  const existing = await prisma.openingCashBalance.findFirst();
-  if (existing) return { ok: false, error: "An opening cash balance already exists — edit it instead of creating a new one." };
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
   const amountError = validateOpeningBalanceAmounts(amountUsd, amountCdf);
@@ -2600,9 +2743,25 @@ export async function createOpeningCashBalance(input: OpeningCashBalanceInput) {
   if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
   const effectiveDate = new Date(input.effectiveDate + "T00:00:00");
   const notes = input.notes || "";
-  const row = await prisma.openingCashBalance.create({
-    data: { amountUsd, amountCdf, effectiveDate, notes, createdById: user.id },
-  });
+
+  // The singleton check and the create must run inside the SAME advisory lock — a plain
+  // findFirst-then-create race let two concurrent submissions (double-click, two tabs) both pass
+  // "none exists yet" and both create a row, silently breaking the one-row invariant this model
+  // has no DB-level unique constraint to enforce. Same fixed-key pattern as
+  // createCurrencyConversion above (no natural per-entity key for a company-wide singleton).
+  let row;
+  try {
+    row = await withAdvisoryLock(LOCK.CREATE_DEDUP, "opening-cash-balance", async (tx) => {
+      const existing = await tx.openingCashBalance.findFirst();
+      if (existing) throw new RejectedError("An opening cash balance already exists — edit it instead of creating a new one.");
+      return tx.openingCashBalance.create({
+        data: { amountUsd, amountCdf, effectiveDate, notes, createdById: user.id },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await auditChange(user.id, "create", "OpeningCashBalance", `$${amountUsd} · ${amountCdf} CDF · effective ${input.effectiveDate}`, null, openingBalanceSnapshot({ amountUsd, amountCdf, effectiveDate, notes }));
   revalidatePath("/finance");
   revalidatePath("/");
@@ -2684,15 +2843,29 @@ export async function createCurrencyConversion(input: CurrencyConversionInput) {
   if (!input.date) return { ok: false, error: "Conversion date is required." };
   const date = new Date(input.date + "T00:00:00");
 
-  // Duplicate guard — the same date + amounts + rate almost certainly means the same physical
-  // exchange was submitted twice (e.g. a double-click), not two genuinely separate conversions.
-  const existing = await prisma.currencyConversion.findFirst({ where: { date, type: CONVERSION_TYPE, amount, convertedAmount, exchangeRate, deletedAt: null } });
-  if (existing) return { ok: false, error: "An identical conversion for this date already exists — this looks like a duplicate entry." };
-
+  // The duplicate check and the create must run inside the SAME advisory lock — a plain
+  // findFirst-then-create (no lock) is a check-then-act race: two truly concurrent submissions
+  // (double-click, two tabs) can both pass "no duplicate yet" before either commits, and both
+  // create a row, matching the exact pattern already proven for
+  // createSupplierPayment/createSupplierPurchase/createBranchPayment/
+  // createBranchGoodsDispatch/createSupplierGoodsSettlement. CurrencyConversion has no
+  // supplier/branch to key the lock on (it's a company-wide record), so this serializes against
+  // a single fixed key — acceptable since conversion creation is a low-frequency, admin-only
+  // action, not a high-throughput path.
   const notes = input.notes || "";
-  const row = await prisma.currencyConversion.create({
-    data: { date, type: CONVERSION_TYPE, amount, exchangeRate, convertedAmount, notes, createdById: user.id, status: "pending" },
-  });
+  let row;
+  try {
+    row = await withAdvisoryLock(LOCK.CREATE_DEDUP, "currency-conversion", async (tx) => {
+      const existing = await tx.currencyConversion.findFirst({ where: { date, type: CONVERSION_TYPE, amount, convertedAmount, exchangeRate, deletedAt: null } });
+      if (existing) throw new RejectedError("An identical conversion for this date already exists — this looks like a duplicate entry.");
+      return tx.currencyConversion.create({
+        data: { date, type: CONVERSION_TYPE, amount, exchangeRate, convertedAmount, notes, createdById: user.id, status: "pending" },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await auditChange(
     user.id, "create", "CurrencyConversion",
     `CDF → USD: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate} (pending approval)`,
@@ -2718,16 +2891,27 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
   const date = new Date(input.date + "T00:00:00");
 
   // Same duplicate guard as create, excluding this record itself — editing one conversion to
-  // exactly match another existing one would otherwise silently create an indistinguishable pair.
-  const duplicate = await prisma.currencyConversion.findFirst({ where: { date, type: CONVERSION_TYPE, amount, convertedAmount, exchangeRate, deletedAt: null, NOT: { id: input.id } } });
-  if (duplicate) return { ok: false, error: "Another conversion already has these exact date/amounts — this would be a duplicate." };
-
+  // exactly match another existing one would otherwise silently create an indistinguishable
+  // pair. Runs inside the SAME advisory lock as create (and as this same function's own
+  // version-checked write) so a concurrent create/edit can't slip a matching duplicate in
+  // between this check and the update below — same race this file's create path just closed.
   const notes = input.notes || "";
-  const claim = await prisma.currencyConversion.updateMany({
-    where: { id: input.id, version: input.version },
-    data: { date, type: CONVERSION_TYPE, amount, exchangeRate, convertedAmount, notes, updatedById: user.id, updatedAt: new Date(), version: { increment: 1 } },
-  });
-  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  let claimCount;
+  try {
+    claimCount = await withAdvisoryLock(LOCK.CREATE_DEDUP, "currency-conversion", async (tx) => {
+      const duplicate = await tx.currencyConversion.findFirst({ where: { date, type: CONVERSION_TYPE, amount, convertedAmount, exchangeRate, deletedAt: null, NOT: { id: input.id } } });
+      if (duplicate) throw new RejectedError("Another conversion already has these exact date/amounts — this would be a duplicate.");
+      const claim = await tx.currencyConversion.updateMany({
+        where: { id: input.id, version: input.version },
+        data: { date, type: CONVERSION_TYPE, amount, exchangeRate, convertedAmount, notes, updatedById: user.id, updatedAt: new Date(), version: { increment: 1 } },
+      });
+      return claim.count;
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  if (claimCount === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await auditChange(
     user.id, "update", "CurrencyConversion",
     `CDF → USD: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate}`,

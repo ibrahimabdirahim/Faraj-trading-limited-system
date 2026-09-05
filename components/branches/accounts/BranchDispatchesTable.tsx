@@ -1,16 +1,21 @@
 "use client";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import StatusBadge from "@/components/shared/StatusBadge";
 import SortableHeader from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
+import Pagination from "@/components/shared/Pagination";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
+import { useLoadMore } from "@/lib/useLoadMore";
+import { getBranchGoodsDispatchesPage, getBranchGoodsDispatchesExportData } from "@/app/actions";
 import { fmtDate, fmt, branchDispatchNumber } from "@/lib/format";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import BranchDispatchRowActions, { type BranchDispatchRow } from "./BranchDispatchRowActions";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
+
+const PAGE_SIZE = 300;
 
 type Branch = { id: string; name: string };
 
@@ -21,12 +26,19 @@ const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
 const SORTERS = { date: (r: BranchDispatchRow) => new Date(r.date).getTime(), value: (r: BranchDispatchRow) => r.totalValue };
 
 export default function BranchDispatchesTable({
-  rows, branches, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
+  rows: initialRows, branches, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
 }: {
   rows: BranchDispatchRow[]; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
 }) {
+  // useLoadMore gives "Load more" pagination past the page's own capped initial query (previously
+  // there was no way to see dispatches beyond the first 300) and also handles the delete-without-
+  // router.refresh() case this table needs via its own render-time resync on a fresh
+  // `initialRows` reference.
+  const { items: rows, hasMore, loading, loadMore } = useLoadMore<BranchDispatchRow>({
+    initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getBranchGoodsDispatchesPage,
+  });
   const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => rows.filter((r) => {
@@ -39,10 +51,24 @@ export default function BranchDispatchesTable({
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<BranchDispatchRow, "date" | "value">(filtered, SORTERS, { key: "date", dir: "desc" });
 
-  // Totals over the currently visible (filtered/sorted) rows, CDF/USD summed independently — a
-  // dispatch is single-currency per row, so this is just a per-currency bucket sum.
-  const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.totalValue, 0), [sorted]);
-  const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.totalValue, 0), [sorted]);
+  // Totals over the currently visible (filtered/sorted) rows — an instant fallback while the
+  // accurate server-verified total (below) is in flight. Now that this table paginates
+  // (useLoadMore), "sum of what's loaded so far" is no longer necessarily the true full-dataset
+  // total.
+  const clientTotalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.totalValue, 0), [sorted]);
+  const clientTotalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.totalValue, 0), [sorted]);
+
+  const [serverTotals, setServerTotals] = useState<{ totalCdf: number; totalUsd: number } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      const data = await getBranchGoodsDispatchesExportData({ q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined });
+      if (!cancelled) setServerTotals({ totalCdf: data.totalCdf, totalUsd: data.totalUsd });
+    }, 250);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [q, status, from, to]);
+  const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
+  const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
   // Exchange Rate/Equivalent are purely informational — the transaction's own snapshotted rate
   // (never today's current rate), "—" when none was recorded. Never rolled into totalCdf/totalUsd
@@ -57,6 +83,19 @@ export default function BranchDispatchesTable({
       r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—",
     ];
   });
+  // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
+  // fresh on every export click, matching the Supplier tables' own established pattern.
+  const fetchAllExportRows = () => getBranchGoodsDispatchesExportData({ q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined }).then((data) =>
+    data.rows.map((r) => {
+      const equivalent = r.exchangeRate ? convertOneWay(r.totalValue, r.currency as "CDF" | "USD", r.exchangeRate) : null;
+      const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
+      return [
+        branchDispatchNumber(r.seq), fmtDate(r.date), r.branchName, r.totalValue, r.currency,
+        r.exchangeRate ?? "—", equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—",
+        r.lineCount, STATUS_LABEL[r.status] ?? r.status, r.notes || "—",
+      ];
+    })
+  );
 
   if (rows.length === 0) {
     return <EmptyState icon="truck" title="No goods dispatched yet" description="Record a Goods Dispatch when the warehouse sends products to a branch." />;
@@ -74,7 +113,7 @@ export default function BranchDispatchesTable({
         <input type="date" className="field" style={{ width: "auto" }} value={from} onChange={(e) => setFilter("from", e.target.value)} aria-label="Start date" />
         <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
         <input type="date" className="field" style={{ width: "auto" }} value={to} onChange={(e) => setFilter("to", e.target.value)} aria-label="End date" />
-        {canExport && sorted.length > 0 && <ExportToolbar filename="branch-goods-dispatch" title="Branch Goods Dispatch" columns={exportColumns} rows={exportRows} />}
+        {canExport && sorted.length > 0 && <ExportToolbar filename="branch-goods-dispatch" title="Branch Goods Dispatch" columns={exportColumns} rows={exportRows} fetchRows={fetchAllExportRows} />}
       </div>
       {sorted.length === 0 ? (
         <EmptyState icon="search" title="No dispatches match these filters" />
@@ -120,6 +159,7 @@ export default function BranchDispatchesTable({
           </table>
         </div>
       )}
+      <Pagination hasMore={hasMore} loading={loading} onLoadMore={loadMore} />
     </>
   );
 }
