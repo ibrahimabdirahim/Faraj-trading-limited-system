@@ -349,7 +349,12 @@ export async function POST(req: Request) {
 
   const entityLine = isSingle ? `${entityLabel}: ${entityName}` : `${entityLabel} Statements — All ${entityLabelPlural}`;
 
-  const currencies: ("CDF" | "USD")[] = currency ? [currency] : ["CDF", "USD"];
+  // Always consider both currencies as candidate sections — same fix as StatementLedger.tsx's
+  // on-screen rendering (lib/statementReport.ts's selectStatements guarantees the requested
+  // `currency` appears on every entity, even empty; this list must never be narrowed to just
+  // that one currency, or the OTHER currency's real transaction history would silently vanish
+  // from the exported PDF/Excel even though it's now present in the data).
+  const currencies: ("CDF" | "USD")[] = ["CDF", "USD"];
   const sections = currencies
     .map((c) => ({
       currency: c,

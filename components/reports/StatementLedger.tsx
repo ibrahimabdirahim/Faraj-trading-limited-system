@@ -34,9 +34,12 @@ export default function StatementLedger({
     ? `${entityLabel}: ${entities[0]?.name ?? "—"}`
     : `${entityLabel} Statements — All ${entityLabelPlural}`;
 
-  const currencies: ("CDF" | "USD")[] = currencyFilter === "both" ? ["CDF", "USD"] : [currencyFilter];
-
-  const sections = currencies
+  // Always consider both currencies as candidate sections — the currency filter guarantees the
+  // requested currency's statement exists on every entity (see selectStatements in
+  // lib/statementReport.ts), it must never be used here to drop the OTHER currency's real
+  // history. A section is only omitted when literally no entity has a statement for it (nothing
+  // to show), never because of the currencyFilter value alone.
+  const sections = (["CDF", "USD"] as const)
     .map((currency) => ({
       currency,
       entries: entities
@@ -62,7 +65,7 @@ export default function StatementLedger({
           const rows = buildLedgerRows(entries);
           return (
             <div key={currency} className="statement-ledger-section">
-              {currencyFilter === "both" && <div className="statement-currency-heading">{currency} Statement</div>}
+              {sections.length > 1 && <div className="statement-currency-heading">{currency} Statement</div>}
               <div className="table-wrap">
                 <table className="statement-ledger-table">
                   <thead>

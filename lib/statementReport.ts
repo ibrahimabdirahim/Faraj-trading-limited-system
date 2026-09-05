@@ -123,21 +123,25 @@ function buildCurrencyStatement(currency: "CDF" | "USD", openingBalance: number,
   };
 }
 
-// Builds the CDF/USD statement list for a currency filter — always at least one statement (CDF,
-// possibly empty) so the UI never renders nothing, and never both when the caller asked for one
-// specific currency only. A currency with no opening balance and no in-period activity is
-// omitted when the filter is "both" (nothing to say about it), never merged into the other.
+// Builds the CDF/USD statement list — a currency filter must only ever GUARANTEE that the
+// specifically-requested currency appears (even with zero opening balance and no in-period
+// activity, so the caller sees an explicit "nothing here" rather than silent omission); it must
+// never SUPPRESS the other currency's real history. Fixed 2026-09-05: the filter previously
+// excluded the non-selected currency's statement outright (`wantCdf`/`wantUsd`), which silently
+// dropped a supplier/branch's entire CDF (or USD) transaction history — opening balance, every
+// purchase/payment/settlement/dispatch row, closing balance — the moment the OTHER currency was
+// selected, even though that history was real and relevant to the period. A currency with no
+// opening balance and no in-period activity is still omitted (nothing to say about it, and never
+// merged into the other) UNLESS it's the one the caller explicitly asked for.
 function selectStatements(
   currencyFilter: "CDF" | "USD" | undefined,
   openingCdf: number, openingUsd: number, cdfEntries: Entry[], usdEntries: Entry[],
 ): CurrencyStatement[] {
   const out: CurrencyStatement[] = [];
-  const wantCdf = currencyFilter !== "USD";
-  const wantUsd = currencyFilter !== "CDF";
-  if (wantCdf && (currencyFilter === "CDF" || openingCdf !== 0 || cdfEntries.length > 0)) {
+  if (currencyFilter === "CDF" || openingCdf !== 0 || cdfEntries.length > 0) {
     out.push(buildCurrencyStatement("CDF", openingCdf, cdfEntries));
   }
-  if (wantUsd && (currencyFilter === "USD" || openingUsd !== 0 || usdEntries.length > 0)) {
+  if (currencyFilter === "USD" || openingUsd !== 0 || usdEntries.length > 0) {
     out.push(buildCurrencyStatement("USD", openingUsd, usdEntries));
   }
   if (out.length === 0) out.push(buildCurrencyStatement("CDF", 0, []));
