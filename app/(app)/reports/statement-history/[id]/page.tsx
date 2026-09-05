@@ -58,7 +58,6 @@ export default async function ViewSavedStatementPage({ params, searchParams }: {
         entities={entities}
         companyName={settings.companyName} companyLogo={settings.companyLogo}
         periodLabel={saved.periodLabel} generatedAt={saved.generatedAt}
-        currencyFilter={saved.filters.currency ?? "both"}
         usedFilters={usedFilters}
         savedStatementId={id}
       />

@@ -168,7 +168,6 @@ export default function StatementWorkspace({
           entities={ledgerEntities}
           companyName={companyName} companyLogo={companyLogo}
           periodLabel={periodLabel} generatedAt={result.data.generatedAt}
-          currencyFilter={currency}
           usedFilters={result.usedFilters}
         />
       )}

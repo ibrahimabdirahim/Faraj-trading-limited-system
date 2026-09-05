@@ -5,10 +5,10 @@ import { fmtDate } from "@/lib/format";
 // supplier/branch, or "All Suppliers"/"All Branches"), statement period, currency (when scoped
 // to one currency), generated date. One place so a design tweak never has to be made twice.
 export default function StatementHeader({
-  companyName, companyLogo, reportType, entityLine, periodLabel, currencyLabel, generatedAt,
+  companyName, companyLogo, reportType, entityLine, periodLabel, currencyLine, generatedAt,
 }: {
   companyName: string; companyLogo: string; reportType: string; entityLine: string;
-  periodLabel: string; currencyLabel?: string; generatedAt: Date;
+  periodLabel: string; currencyLine?: string; generatedAt: Date;
 }) {
   return (
     <div className="statement-head">
@@ -24,7 +24,7 @@ export default function StatementHeader({
         <div>Report Type: {reportType}</div>
         <div>{entityLine}</div>
         <div>Statement Period: {periodLabel}</div>
-        {currencyLabel && <div>Currency: {currencyLabel}</div>}
+        {currencyLine && <div>{currencyLine}</div>}
         <div className="sub">Generated: {fmtDate(generatedAt)}</div>
       </div>
     </div>
