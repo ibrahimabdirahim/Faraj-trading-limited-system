@@ -9,7 +9,7 @@ import type { CurrencyConversionRow } from "@/lib/metrics";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 
 // Faraj Trading Limited only ever exchanges CDF → USD — same fixed direction as
 // AddConvertedUsdForm, no toggle to pick a direction.

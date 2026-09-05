@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createDeclaration, updateDeclaration, getCurrentExchangeRateForForm } from "@/app/actions";
-import { fmt } from "@/lib/format";
+import { fmt, fmtDateInput } from "@/lib/format";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -15,7 +15,7 @@ type EditingDeclaration = {
   reference: string; currency: string; totalAmount: number; exchangeRate: number | null; notes: string; status: string;
 };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
 // Create/edit modal for a Declaration — a supplier import/customs/shipment declaration, tracked

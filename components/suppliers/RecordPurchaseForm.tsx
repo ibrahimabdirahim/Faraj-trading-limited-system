@@ -5,7 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createDeclaration, createSupplierPurchase, updateSupplierPurchase, getCurrentExchangeRateForForm } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
-import { fmt } from "@/lib/format";
+import { fmt, fmtDateInput } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
@@ -38,7 +38,7 @@ type Purchase = {
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number }[];
 };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const EMPTY_LINE: PurchaseLine = { productId: null, productName: "", quantity: "", unitCost: "", declaration: null };
 const EMPTY_DECLARATION: DeclarationLineData = { number: "", productName: "", value: "", currency: "CDF", notes: "", exchangeRate: "" };

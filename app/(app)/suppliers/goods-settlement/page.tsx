@@ -6,6 +6,7 @@ import RecordGoodsSettlementForm from "@/components/suppliers/RecordGoodsSettlem
 import GoodsSettlementsTable from "@/components/suppliers/GoodsSettlementsTable";
 import type { GoodsSettlementRow } from "@/components/suppliers/GoodsSettlementRowActions";
 import AccessDenied from "@/components/shared/AccessDenied";
+import { fmtDateInput } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +36,7 @@ export default async function GoodsSettlementPage() {
 
   const rows: GoodsSettlementRow[] = settlements.map((s) => ({
     id: s.id, version: s.version, seq: s.seq, supplierId: s.supplierId, supplierName: s.supplier.name, branchId: s.branchId,
-    date: s.date.toISOString().slice(0, 10), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
+    date: fmtDateInput(s.date), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, value: l.unitValue, lineTotal: l.lineTotal })),
   }));
 

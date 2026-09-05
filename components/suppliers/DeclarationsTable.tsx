@@ -13,7 +13,7 @@ import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteDeclaration } from "@/app/actions";
-import { fmtDate, money, fmt } from "@/lib/format";
+import { fmtDate, money, fmt, fmtDateInput } from "@/lib/format";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import DeclarationForm from "./DeclarationForm";
 
@@ -41,7 +41,7 @@ function RowActions({ row, suppliers, canEdit, canDelete, onDeleted }: {
       {canEdit && (
         <DeclarationForm
           suppliers={suppliers}
-          declaration={{ id: row.id, version: row.version, declarationNumber: row.declarationNumber, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), reference: row.reference, currency: row.currency, totalAmount: row.totalAmount, exchangeRate: row.exchangeRate, notes: row.notes, status: row.status }}
+          declaration={{ id: row.id, version: row.version, declarationNumber: row.declarationNumber, supplierId: row.supplierId, date: fmtDateInput(row.date), reference: row.reference, currency: row.currency, totalAmount: row.totalAmount, exchangeRate: row.exchangeRate, notes: row.notes, status: row.status }}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}

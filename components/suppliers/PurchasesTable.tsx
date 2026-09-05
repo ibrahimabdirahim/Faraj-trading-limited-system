@@ -73,7 +73,7 @@ function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, product
         <RecordPurchaseForm
           suppliers={suppliers} goodsReceipts={goodsReceipts} products={products} canCreateProduct={canCreateProduct}
           purchase={{
-            id: row.id, version: row.version, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10), invoiceNumber: row.invoiceNumber,
+            id: row.id, version: row.version, supplierId: row.supplierId, date: fmtDateInput(row.date), invoiceNumber: row.invoiceNumber,
             totalAmount: row.totalAmount, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes,
             dueDate: row.dueDate ? fmtDateInput(row.dueDate) : null, attachment: row.attachment, goodsReceiptId: row.goodsReceiptId,
             lines: row.lines,

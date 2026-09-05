@@ -10,7 +10,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 type Branch = { id: string; name: string };
 type ExistingRow = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: Date | null; notes: string };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 // Unlike every other money input in the app, the opening balance may legitimately be negative
 // (a branch can start with an outstanding liability instead of cash on hand) — mirrors
 // OpeningBalanceForm's own parseNum for the company-wide figure.

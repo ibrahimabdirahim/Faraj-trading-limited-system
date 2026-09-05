@@ -5,7 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createGoodsReceipt, updateGoodsReceipt, getOpenDeclarationsForSupplierAction, createDeclaration } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
-import { fmtDate, money } from "@/lib/format";
+import { fmtDate, money, fmtDateInput } from "@/lib/format";
 import SupplierSelect from "./SupplierSelect";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError } from "@/lib/nextRedirect";
@@ -26,7 +26,7 @@ type EditingReceipt = {
   lines: { productId: string; productName: string; quantity: number; declarationId?: string | null }[];
 };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const EMPTY_LINE: Line = { productId: "", productName: "", quantity: "", declarationId: "" };
 

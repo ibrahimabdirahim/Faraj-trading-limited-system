@@ -5,9 +5,10 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCurrencyConversion } from "@/app/actions";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import { fmtDateInput } from "@/lib/format";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 
 // Faraj Trading Limited only ever exchanges CDF → USD — Available CDF Cash is always the
 // source, Available USD Cash always the destination. There is no direction to pick.

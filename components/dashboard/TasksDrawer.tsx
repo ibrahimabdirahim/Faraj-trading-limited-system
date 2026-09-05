@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { fmtDate } from "@/lib/format";
+import { fmtDate, fmtDateInput } from "@/lib/format";
 import {
   getTasksDrawerData, getTaskDetailAction, getTaskActivityLogAction, completeTask, snoozeReminder, deleteTask,
 } from "@/app/actions";
@@ -114,7 +114,7 @@ function ReminderItem({ t, canEdit, canDelete, users, branches, suppliers, onCha
   const editingTask = {
     id: t.id, version: t.version, title: t.title, description: t.description, category: t.category, priority: t.priority,
     assignedToId: t.assignedToId ?? undefined, dueDate: "", dueTime: "",
-    reminderDate: t.reminderDate ? t.reminderDate.toISOString().slice(0, 10) : "", reminderTime: t.reminderTime,
+    reminderDate: t.reminderDate ? fmtDateInput(t.reminderDate) : "", reminderTime: t.reminderTime,
     reminderRepeat: t.reminderRepeat, reminderRepeatDays: t.reminderRepeatDays ?? undefined,
     branchId: t.branchId ?? undefined, supplierId: t.supplierId ?? undefined, goalId: t.goalId ?? undefined,
   };

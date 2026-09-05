@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createSupplierPayment, updateSupplierPayment } from "@/app/actions";
-import { fmt } from "@/lib/format";
+import { fmt, fmtDateInput } from "@/lib/format";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -17,7 +17,7 @@ type Payment = {
   method: string; referenceNumber: string; notes: string; branchId: string | null;
 };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 // Strips anything that isn't a digit or a decimal point — a "-" typed by the user is silently
 // dropped here, so a negative amount can never actually reach the server in the first place.
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;

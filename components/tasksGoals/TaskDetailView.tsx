@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { fmt, fmtDate } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
 import { completeTask, reopenTask, cancelTask, deleteTask, reassignTask, addTaskComment, type TaskInput } from "@/app/actions";
 import { TASK_PRIORITY_LABELS, TASK_STATUS_LABELS, TASK_REMINDER_REPEAT_LABELS, normalizeTaskCategory, type TaskRow } from "@/lib/taskTypes";
 import { TASK_CATEGORY_META } from "./taskCategoryMeta";
@@ -82,8 +82,8 @@ export default function TaskDetailView({
 
   const editingTask: { id: string; version: number } & TaskInput = {
     id: task.id, version: task.version, title: task.title, description: task.description, category: task.category, priority: task.priority,
-    assignedToId: task.assignedToId ?? undefined, dueDate: task.dueDate ? task.dueDate.toISOString().slice(0, 10) : "", dueTime: task.dueTime,
-    reminderDate: task.reminderDate ? task.reminderDate.toISOString().slice(0, 10) : "", reminderTime: task.reminderTime,
+    assignedToId: task.assignedToId ?? undefined, dueDate: task.dueDate ? fmtDateInput(task.dueDate) : "", dueTime: task.dueTime,
+    reminderDate: task.reminderDate ? fmtDateInput(task.reminderDate) : "", reminderTime: task.reminderTime,
     reminderRepeat: task.reminderRepeat, reminderRepeatDays: task.reminderRepeatDays ?? undefined,
     branchId: task.branchId ?? undefined, supplierId: task.supplierId ?? undefined, goalId: task.goalId ?? undefined,
     linkedRecordType: task.linkedRecordType ?? undefined, linkedRecordId: task.linkedRecordId ?? undefined, linkedRecordLabel: task.linkedRecordLabel,

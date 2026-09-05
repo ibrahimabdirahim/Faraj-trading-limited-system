@@ -2,6 +2,7 @@
 import { useCallback, useMemo } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { DateRangePreset } from "@/lib/metrics";
+import { fmtDateInput } from "@/lib/format";
 
 // Backs a filter's state with a URL search param instead of local useState, so refreshing or
 // sharing a page's URL preserves whatever search/filter/date-range the user had set — the gap
@@ -77,7 +78,7 @@ export function useDateRangeFilter<P extends string = DateRangePreset>(defaultPr
   const searchParams = useSearchParams();
 
   const preset = (searchParams.get("preset") as P | null) ?? defaultPreset;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = fmtDateInput(new Date());
   const customFrom = searchParams.get("from") ?? today;
   const customTo = searchParams.get("to") ?? today;
 

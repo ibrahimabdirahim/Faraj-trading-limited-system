@@ -16,7 +16,7 @@ import { useLoadMore } from "@/lib/useLoadMore";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useRowSelection } from "@/lib/useRowSelection";
 import { deleteGoodsReceipt, approveGoodsReceipt, unapproveGoodsReceipt, getGoodsReceiptsPage } from "@/app/actions";
-import { fmt, fmtDate } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
 import RecordGoodsReceivedForm from "./RecordGoodsReceivedForm";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -87,7 +87,7 @@ function RowActions({ row, suppliers, branches, products, canApprove, canEdit, c
       {!row.locked && canEdit && (
         <RecordGoodsReceivedForm
           suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct}
-          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date.toISOString().slice(0, 10), note: row.note, attachment: row.attachment, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, declarationId: l.declarationId })) }}
+          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: fmtDateInput(row.date), note: row.note, attachment: row.attachment, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, declarationId: l.declarationId })) }}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}

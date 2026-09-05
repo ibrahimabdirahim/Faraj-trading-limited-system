@@ -5,9 +5,10 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { saveValuation } from "@/app/actions";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import { fmtDateInput } from "@/lib/format";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 
 export default function ValuationForm({ branches, defaultPeriodType = "weekly", trigger }: { branches: { id: string; name: string }[]; defaultPeriodType?: "weekly" | "monthly"; trigger?: (open: () => void) => React.ReactNode }) {
   const router = useRouter();

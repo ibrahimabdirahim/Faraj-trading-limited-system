@@ -10,7 +10,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 type Branch = { id: string; name: string };
 type ExistingRow = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: Date | null; notes: string };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 // The opening balance may legitimately be negative (a branch can start already owing more than
 // it had paid) — never clamped or abs()'d, same convention as BranchOpeningBalanceForm's own
 // parseNum (the Monthly Branch Profit counterpart this deliberately does NOT share a model with).

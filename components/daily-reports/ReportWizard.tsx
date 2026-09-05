@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createDailyReport, getProductOptionsForDailyReport } from "@/app/actions";
-import { fmt } from "@/lib/format";
+import { fmt, fmtDateInput } from "@/lib/format";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -18,7 +18,7 @@ type Expense = { description: string; amount: string; currency: string };
 
 const STEP_LABELS = ["Setup", "Stock In", "Cash", "Expenses", "Review"];
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 
 export default function ReportWizard({ branches, canCreateProduct = false }: { branches: Branch[]; canCreateProduct?: boolean }) {
   const router = useRouter();

@@ -6,11 +6,12 @@ import { toast } from "@/lib/toast";
 import { createCompanyExpense, updateCompanyExpense, getCompanyExpenseDetailAction } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import { fmtDateInput } from "@/lib/format";
 
 type Category = { id: string; name: string };
 type Branch = { id: string; name: string };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const PAYMENT_METHODS = ["Cash", "Bank", "Mobile Money"];
 const EMPTY = { date: today(), categoryId: "", description: "", vendorName: "", branchId: "", scope: "company", currency: "CDF", amount: "", paymentMethod: "Cash", receiptImage: "", notes: "" };
@@ -41,7 +42,7 @@ export default function NewExpenseForm({
         const d = await getCompanyExpenseDetailAction(expenseId!);
         if (cancelled || !d) return;
         setF({
-          date: d.date.toISOString().slice(0, 10), categoryId: d.categoryId, description: d.description,
+          date: fmtDateInput(d.date), categoryId: d.categoryId, description: d.description,
           vendorName: d.vendorName, branchId: d.branchId ?? "", scope: d.branchId ? "branch" : "company",
           currency: d.currency, amount: String(d.amount),
           paymentMethod: d.paymentMethod, receiptImage: d.receiptImage ?? "", notes: d.notes,

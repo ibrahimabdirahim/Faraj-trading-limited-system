@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { fmt, fmtDate } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
 import { updateGoalProgress, syncGoalFromLiveData, achieveGoal, closeGoal, updateGoalStatus, deleteGoal, type GoalInput } from "@/app/actions";
 import { GOAL_STATUS_LABELS, normalizeGoalCategory, isGoalOverdue, daysUntil, type GoalRow } from "@/lib/goalTypes";
 import { GOAL_CATEGORY_META } from "./goalCategoryMeta";
@@ -58,7 +58,7 @@ export default function GoalDetailView({
   const editingGoal: { id: string; version: number } & GoalInput = {
     id: goal.id, version: goal.version, name: goal.name, description: goal.description, category: goal.category, scope: goal.scope,
     branchId: goal.branchId ?? undefined, responsibleId: goal.responsibleId ?? undefined,
-    startDate: goal.startDate.toISOString().slice(0, 10), targetDate: goal.targetDate.toISOString().slice(0, 10),
+    startDate: fmtDateInput(goal.startDate), targetDate: fmtDateInput(goal.targetDate),
     targetValue: goal.targetValue, currency: goal.currency ?? undefined, notes: goal.notes,
   };
 

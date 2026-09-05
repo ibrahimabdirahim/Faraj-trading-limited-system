@@ -9,7 +9,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 type Existing = { id: string; amountUsd: number; amountCdf: number; effectiveDate: Date; notes: string } | null;
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => fmtDateInput(new Date());
 // Unlike every other money input in the app, the opening balance may legitimately be negative
 // (the company started with an outstanding liability rather than cash on hand) — so a leading
 // "-" is preserved rather than stripped. Anything else non-numeric is still dropped, and only

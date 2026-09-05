@@ -18,7 +18,7 @@ import { useSortableRows } from "@/lib/useSortableRows";
 import { useRowSelection } from "@/lib/useRowSelection";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment, getSupplierPaymentsPage } from "@/app/actions";
-import { fmt, fmtDate, paymentNumber } from "@/lib/format";
+import { fmt, fmtDate, paymentNumber, fmtDateInput } from "@/lib/format";
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all" };
 import PaySupplierForm from "./PaySupplierForm";
@@ -82,7 +82,7 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete, 
         <PaySupplierForm
           suppliers={suppliers} branches={branches}
           payment={{
-            id: row.id, version: row.version, supplierId: row.supplierId, date: row.date.toISOString().slice(0, 10),
+            id: row.id, version: row.version, supplierId: row.supplierId, date: fmtDateInput(row.date),
             amountUsd: row.amountUsd, amountCdf: row.amountCdf,
             usdSettlesCdf: row.usdSettlesCdf, cdfSettlesUsd: row.cdfSettlesUsd, exchangeRate: row.exchangeRate,
             method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId,
