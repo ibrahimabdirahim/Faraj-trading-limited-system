@@ -25,7 +25,7 @@ import { getProductStockStats } from "@/lib/distribution";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
-import { fmt, fmtDate, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, declarationPaymentNumber } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, declarationPaymentNumber } from "@/lib/format";
 import { getDeclarationsWithBalances, getDeclarationDetail, getOpenDeclarationsForSupplier, getDeclarationBalanceOnly } from "@/lib/declarations";
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
@@ -464,6 +464,102 @@ export async function updateProduct(input: ProductUpdateInput) {
   revalidatePath("/products");
   revalidatePath("/inventory");
   return { ok: true };
+}
+
+// ---- Delete Product (admin-tier only, permanent) — same shape as deleteBranch above ----
+//
+// A product is never actually deleted while ANY inventory/transaction record still references
+// it — every relation on the Product model is checked, not just the obvious ones, because
+// BranchPrice, StockReceipt, and DistributionLine are all configured `onDelete: Cascade` at the
+// database level (a raw prisma.product.delete() would silently cascade-wipe real branch pricing
+// and inventory-receipt/distribution history through those). The other five relations
+// (StockMovement, DailyReportReceiptLine, SupplierGoodsSettlementLine, BranchGoodsDispatchLine,
+// SupplierPurchaseLine) are already `SetNull` — never Cascade — precisely so a deleted product
+// can never take a real transaction record down with it, but this check still refuses deletion
+// whenever any of them reference the product too: a real transaction line losing its product
+// link entirely (name, cost, unit — gone) is exactly the kind of silent history-corruption this
+// feature exists to prevent, even where the schema itself wouldn't stop it.
+type ProductDependencyCounts = {
+  prices: number; receipts: number; movements: number; distributionLines: number;
+  purchaseLines: number; goodsSettlementLines: number; branchDispatchLines: number; dailyReportReceiptLines: number;
+};
+
+const PRODUCT_DEPENDENCY_LABELS: { key: keyof ProductDependencyCounts; label: string }[] = [
+  { key: "receipts", label: "Stock Receipts" },
+  { key: "movements", label: "Stock Movements/Adjustments" },
+  { key: "distributionLines", label: "Warehouse Distributions" },
+  { key: "prices", label: "Branch-specific prices" },
+  { key: "purchaseLines", label: "Supplier Purchase lines" },
+  { key: "goodsSettlementLines", label: "Supplier Goods Settlement lines" },
+  { key: "branchDispatchLines", label: "Branch Goods Dispatch lines" },
+  { key: "dailyReportReceiptLines", label: "Daily Report receipt lines" },
+];
+
+async function getProductDependencyCounts(productId: string, client: typeof prisma | Prisma.TransactionClient = prisma): Promise<{ name: string; status: string; counts: ProductDependencyCounts } | null> {
+  const product = await client.product.findUnique({
+    where: { id: productId },
+    select: {
+      name: true, status: true,
+      _count: {
+        select: {
+          prices: true, receipts: true, movements: true, distributionLines: true,
+          purchaseLines: true, goodsSettlementLines: true, branchDispatchLines: true, dailyReportReceiptLines: true,
+        },
+      },
+    },
+  });
+  if (!product) return null;
+  return { name: product.name, status: product.status, counts: product._count };
+}
+
+export type ProductDependencyPreview = {
+  productName: string; productStatus: string; hasDependents: boolean;
+  dependents: { label: string; count: number }[];
+};
+
+export async function getProductDeletionPreview(productId: string): Promise<{ ok: true; preview: ProductDependencyPreview } | { ok: false; error: string }> {
+  const user = await requirePermission("products", "delete");
+  if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) return { ok: false, error: "Only Administrators can delete a product." };
+  const product = await getProductDependencyCounts(productId);
+  if (!product) return { ok: false, error: "Product not found." };
+  const dependents = PRODUCT_DEPENDENCY_LABELS
+    .map(({ key, label }) => ({ label, count: product.counts[key] }))
+    .filter((d) => d.count > 0);
+  return { ok: true, preview: { productName: product.name, productStatus: product.status, hasDependents: dependents.length > 0, dependents } };
+}
+
+const DELETE_PRODUCT_CONFIRM_PHRASE = "DELETE PRODUCT";
+
+export async function deleteProduct(productId: string, confirmPhrase: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const user = await requirePermission("products", "delete");
+  if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) return { ok: false, error: "Only Administrators can delete a product." };
+  if (confirmPhrase !== DELETE_PRODUCT_CONFIRM_PHRASE) return { ok: false, error: `Type "${DELETE_PRODUCT_CONFIRM_PHRASE}" exactly to confirm.` };
+
+  try {
+    const productName = await prisma.$transaction(async (tx) => {
+      // Re-read and re-check INSIDE the transaction, immediately before deleting — never trust a
+      // dependency check made before this call started (a receipt/movement/dispatch line could
+      // have been created in between); this is what makes the check-then-delete pair atomic and
+      // race-safe.
+      const product = await getProductDependencyCounts(productId, tx);
+      if (!product) throw new Error("NOT_FOUND");
+      const hasDependents = Object.values(product.counts).some((n) => n > 0);
+      if (hasDependents) throw new Error("HAS_DEPENDENTS");
+      await tx.product.delete({ where: { id: productId } });
+      return product.name;
+    });
+    await audit(user.id, "delete", "Product", `${productName} permanently deleted`);
+    revalidatePath("/products");
+    revalidatePath("/inventory");
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof Error && err.message === "NOT_FOUND") return { ok: false, error: "Product not found." };
+    if (err instanceof Error && err.message === "HAS_DEPENDENTS") {
+      return { ok: false, error: "This product cannot be deleted because it has recorded inventory or transaction history. Mark it Inactive instead." };
+    }
+    console.error("deleteProduct failed:", err);
+    return { ok: false, error: "Unable to delete product. Please try again." };
+  }
 }
 
 export async function updateSettings(input: Record<string, string>) {
@@ -976,7 +1072,7 @@ function parseOpeningBalanceInput(input: Pick<SupplierInput, "openingBalanceCdf"
 }
 
 function supplierOpeningBalanceSnapshot(row: { supplierId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string }) {
-  return { supplierId: row.supplierId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: row.effectiveDate.toISOString().slice(0, 10), notes: row.notes };
+  return { supplierId: row.supplierId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
 }
 
 // Upserts (never duplicates — supplierId is @unique) the one opening-balance row for a supplier,
@@ -2298,7 +2394,7 @@ function validateOpeningBalanceAmounts(amountUsd: number, amountCdf: number): st
 }
 
 function openingBalanceSnapshot(row: { amountUsd: number; amountCdf: number; effectiveDate: Date; notes: string }) {
-  return { amountUsd: row.amountUsd, amountCdf: row.amountCdf, effectiveDate: row.effectiveDate.toISOString().slice(0, 10), notes: row.notes };
+  return { amountUsd: row.amountUsd, amountCdf: row.amountCdf, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
 }
 
 export async function createOpeningCashBalance(input: OpeningCashBalanceInput) {
@@ -2383,7 +2479,7 @@ function validateConversionAmounts(amount: number, exchangeRate: number, convert
 }
 
 function conversionSnapshot(row: { date: Date; amount: number; exchangeRate: number; convertedAmount: number; notes: string }) {
-  return { date: row.date.toISOString().slice(0, 10), type: CONVERSION_TYPE, amount: row.amount, exchangeRate: row.exchangeRate, convertedAmount: row.convertedAmount, notes: row.notes };
+  return { date: fmtDateInput(row.date), type: CONVERSION_TYPE, amount: row.amount, exchangeRate: row.exchangeRate, convertedAmount: row.convertedAmount, notes: row.notes };
 }
 
 export async function createCurrencyConversion(input: CurrencyConversionInput) {
@@ -3047,7 +3143,7 @@ function revalidateExpenseManagement() {
 
 function companyExpenseSnapshot(row: { date: Date; categoryId: string; description: string; vendorName: string; branchId: string | null; currency: string; amount: number; paymentMethod: string; notes: string }) {
   return {
-    date: row.date.toISOString().slice(0, 10), categoryId: row.categoryId, description: row.description,
+    date: fmtDateInput(row.date), categoryId: row.categoryId, description: row.description,
     vendorName: row.vendorName, branchId: row.branchId, currency: row.currency, amount: row.amount,
     paymentMethod: row.paymentMethod, notes: row.notes,
   };
@@ -3454,7 +3550,7 @@ export async function deleteMonthlyBranchProfit(id: string, password: string) {
 export type BranchOpeningBalanceInput = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string; notes: string };
 
 function branchOpeningBalanceSnapshot(row: { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string }) {
-  return { branchId: row.branchId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: row.effectiveDate.toISOString().slice(0, 10), notes: row.notes };
+  return { branchId: row.branchId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
 }
 
 // One row per branch (branchId is unique on the model) — upsert rather than separate
@@ -3510,7 +3606,7 @@ function revalidateBranchAccounts() {
 export type BranchGoodsOpeningBalanceInput = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string; notes: string };
 
 function branchGoodsOpeningBalanceSnapshot(row: { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string }) {
-  return { branchId: row.branchId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: row.effectiveDate.toISOString().slice(0, 10), notes: row.notes };
+  return { branchId: row.branchId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
 }
 
 // One row per branch (branchId is unique on the model) — upsert, same convention as
@@ -3642,7 +3738,7 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
 
 function branchGoodsDispatchSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; exchangeRate: number | null; notes: string; lines: { productId: string | null; productName: string; quantity: number; unitPrice: number; lineTotal: number }[] }) {
   return {
-    branchId: row.branchId, date: row.date.toISOString().slice(0, 10), currency: row.currency, totalValue: row.totalValue, exchangeRate: row.exchangeRate, notes: row.notes,
+    branchId: row.branchId, date: fmtDateInput(row.date), currency: row.currency, totalValue: row.totalValue, exchangeRate: row.exchangeRate, notes: row.notes,
     lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
   };
 }
@@ -3922,7 +4018,7 @@ export type BranchPaymentUpdateInput = BranchPaymentInput & { id: string; versio
 
 function branchPaymentSnapshot(row: { branchId: string; date: Date; amountCdf: number; amountUsd: number; settlementDirection: string; exchangeRate: number | null; method: string; referenceNumber: string; notes: string }) {
   return {
-    branchId: row.branchId, date: row.date.toISOString().slice(0, 10), amountCdf: row.amountCdf, amountUsd: row.amountUsd,
+    branchId: row.branchId, date: fmtDateInput(row.date), amountCdf: row.amountCdf, amountUsd: row.amountUsd,
     settlementDirection: row.settlementDirection, exchangeRate: row.exchangeRate,
     method: row.method, referenceNumber: row.referenceNumber, notes: row.notes,
   };
