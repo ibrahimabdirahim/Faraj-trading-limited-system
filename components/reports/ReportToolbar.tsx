@@ -19,7 +19,7 @@ const PRESETS: { key: DateRangePreset; label: string }[] = [
 
 const today = () => fmtDateInput(new Date());
 
-export const EMPTY_FILTERS: ReportFilterState = { from: "", to: "", branchId: "", myBranches: "", supplierId: "", status: "", currency: "" };
+export const EMPTY_FILTERS: ReportFilterState = { from: "", to: "", branchId: "", myBranches: "", supplierId: "", status: "", currency: "", includeInactive: "" };
 
 // Resolves a date-range preset's from/to strings the same way lib/metrics.ts's
 // resolveDateRange does server-side, so the toolbar and the eventual generated report always
@@ -92,6 +92,7 @@ export default function ReportToolbar({
     if (filters.supplierId) bits.push(suppliers.find((s) => s.id === filters.supplierId)?.name ?? "Supplier");
     if (filters.status) bits.push(filters.status === "approved" ? "Approved" : "Pending");
     bits.push(filters.currency ? `${filters.currency} only` : "Both currencies");
+    if (filters.includeInactive === "1") bits.push("Includes inactive branches");
     return bits.join(" · ");
   }
 
@@ -144,6 +145,24 @@ export default function ReportToolbar({
             <div className={`choice ${filters.currency === "USD" ? "sel" : ""}`} onClick={() => onFiltersChange({ ...filters, currency: "USD" })}>USD</div>
           </div>
         </div>
+
+        {/* Branch Settlement Report only — a deactivated branch can still carry a real,
+            historical goods/payment balance that would otherwise silently disappear from this
+            report the moment it's deactivated. Opt-in, never on by default, so every other
+            report (and this one, until asked) keeps today's active-branches-only behavior. */}
+        {slug === "branch-settlement" && (
+          <div className="fg">
+            <label className="field-label">&nbsp;</label>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, height: 38, fontSize: 12.5, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={filters.includeInactive === "1"}
+                onChange={(e) => onFiltersChange({ ...filters, includeInactive: e.target.checked ? "1" : "" })}
+              />
+              Include inactive branches
+            </label>
+          </div>
+        )}
 
         <div className="report-toolbar-actions">
           <button className="btn btn-primary" disabled={generating} onClick={() => onGenerate(filterLabel())}>

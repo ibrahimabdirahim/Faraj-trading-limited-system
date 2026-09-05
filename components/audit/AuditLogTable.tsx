@@ -10,7 +10,7 @@ import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { toast } from "@/lib/toast";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
-import { getAuditLogPage, type AuditLogRow } from "@/app/actions";
+import { getAuditLogPage, getAuditLogExportRows, type AuditLogRow } from "@/app/actions";
 import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 
 const ACTION_TONE: Record<string, "approved" | "pending" | "blocked" | "missing"> = {
@@ -79,7 +79,12 @@ export default function AuditLogTable({
 
   const active = !!(q || userId !== "all" || action !== "all" || entity !== "all" || from || to);
   const exportColumns = ["Date", "Time", "Actor", "Role", "Action", "Entity", "Detail", "Target User", "Branch", "IP Address"];
-  const exportRows = items.map((r) => [formatLocalDate(r.createdAt, tz), formatLocalTime(r.createdAt, tz, { withZone: true }), r.actorName, r.role || "—", r.action, r.entity || "—", r.detail, r.targetUserName || "—", r.branchName || "—", r.ipAddress || "—"]);
+  const toExportRow = (r: AuditLogRow) => [formatLocalDate(r.createdAt, tz), formatLocalTime(r.createdAt, tz, { withZone: true }), r.actorName, r.role || "—", r.action, r.entity || "—", r.detail, r.targetUserName || "—", r.branchName || "—", r.ipAddress || "—"];
+  // Never exports just `items` (whatever's currently loaded/paginated) — fetchRows re-queries the
+  // complete filtered dataset fresh, on every export click, so CSV/Excel/PDF always match the
+  // real total, not just the page(s) loaded so far. See ExportToolbar's own comment on `fetchRows`.
+  const exportRows = items.map(toExportRow);
+  const fetchAllRows = () => getAuditLogExportRows(currentFilters).then((rows) => rows.map(toExportRow));
 
   return (
     <>
@@ -110,7 +115,7 @@ export default function AuditLogTable({
             <input type="date" className="field" value={to} min={from || undefined} onChange={(e) => setFilter("to", e.target.value)} />
           </div>
           {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
-          {items.length > 0 && <ExportToolbar filename="audit-log" title="Audit Log" columns={exportColumns} rows={exportRows} />}
+          {items.length > 0 && <ExportToolbar filename="audit-log" title="Audit Log" columns={exportColumns} rows={exportRows} fetchRows={fetchAllRows} />}
         </div>
       </div>
 

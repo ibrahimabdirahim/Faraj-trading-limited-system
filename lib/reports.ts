@@ -108,6 +108,9 @@ export type ReportFilters = {
   supplierId?: string;
   status?: "approved" | "pending";
   currency?: "CDF" | "USD";
+  // Branch Settlement Report only (see branchSettlementTable) — opt-in, never auto-applied, so
+  // a deactivated branch with a real historical balance can still be reported on when asked for.
+  includeInactive?: boolean;
 };
 
 // Parses the query-string shape shared by the excel/pdf routes and the print page —
@@ -120,6 +123,7 @@ export function parseReportFilters(sp: URLSearchParams): ReportFilters {
   const supplierId = sp.get("supplierId") || undefined;
   const statusRaw = sp.get("status");
   const currencyRaw = sp.get("currency");
+  const includeInactive = sp.get("includeInactive") === "1";
   return {
     from: fromStr ? dayStart(new Date(fromStr + "T00:00:00")) : undefined,
     to: toStr ? addDays(dayStart(new Date(toStr + "T00:00:00")), 1) : undefined,
@@ -128,6 +132,7 @@ export function parseReportFilters(sp: URLSearchParams): ReportFilters {
     supplierId,
     status: statusRaw === "approved" || statusRaw === "pending" ? statusRaw : undefined,
     currency: currencyRaw === "CDF" || currencyRaw === "USD" ? currencyRaw : undefined,
+    includeInactive,
   };
 }
 
@@ -938,7 +943,7 @@ async function declarationTable(filters: ReportFilters): Promise<ReportTableBase
 // and the subtitle are relabeled for that case so the UI honestly signals the different context.
 async function branchSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
   const ranged = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
-  let balances = await getBranchesWithGoodsBalances(filters.branchIds, ranged);
+  let balances = await getBranchesWithGoodsBalances(filters.branchIds, ranged, filters.includeInactive);
   if (filters.branchId) balances = balances.filter((b) => b.id === filters.branchId);
   const columns = ranged
     ? ["Branch", "Opening CDF (before range)", "Period Dispatched CDF", "Period Payments CDF", "Closing Balance CDF", "Opening USD (before range)", "Period Dispatched USD", "Period Payments USD", "Closing Balance USD"]
@@ -946,11 +951,12 @@ async function branchSettlementTable(filters: ReportFilters): Promise<ReportTabl
   const rows = balances.map((b) => [b.name, b.openingCdf, b.dispatchedCdf, b.paidCdf, b.balanceCdf, b.openingUsd, b.dispatchedUsd, b.paidUsd, b.balanceUsd]);
   const totals: (string | number)[] = ["Total"];
   for (let i = 1; i <= 8; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
+  const baseSubtitle = ranged
+    ? `${rangeLabel(ranged.from, ranged.to)} — Opening (before range) − Period Dispatched + Period Payments = Closing Balance`
+    : `As of ${fmtDate(new Date())} — Opening − Goods Dispatched + Payments = Outstanding Balance`;
   return {
     slug: "branch-settlement", title: "Branch Settlement Report",
-    subtitle: ranged
-      ? `${rangeLabel(ranged.from, ranged.to)} — Opening (before range) − Period Dispatched + Period Payments = Closing Balance`
-      : `As of ${fmtDate(new Date())} — Opening − Goods Dispatched + Payments = Outstanding Balance`,
+    subtitle: filters.includeInactive ? `${baseSubtitle} (includes inactive branches)` : baseSubtitle,
     generatedAt: new Date(), columns, rows, totals, numericCols: [1, 2, 3, 4, 5, 6, 7, 8],
     resolvedFrom: ranged?.from, resolvedTo: ranged?.to,
   };

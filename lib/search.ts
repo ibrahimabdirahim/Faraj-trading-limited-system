@@ -5,6 +5,7 @@ import type { PermissionMap } from "./permissionTypes";
 import { REPORTS } from "./reports";
 import { companyExpenseNumber, fmtDate } from "./format";
 import { getBranchAccess, branchWhere } from "./branchAccess";
+import { ADMIN_TIER_ROLE_KEYS, type RoleKey } from "./permissionTypes";
 
 // Global search — every query below reads straight from the database on each call (no
 // cache, no denormalized search index to keep in sync). For this dataset's size that is
@@ -61,6 +62,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
   // branch-restricted user can never surface through search a row they couldn't see on that
   // page directly.
   const access = await getBranchAccess(userId, roleKey);
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
 
   const tasks: Promise<SearchResult[]>[] = [];
 
@@ -73,6 +75,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
           { category: { name: ci(k) } },
         ]),
         include: { category: true },
+        orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((p) => ({
         module: "Products", id: p.id, title: p.name,
@@ -87,12 +90,46 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
     tasks.push(
       prisma.branch.findMany({
         where: keywordWhere(keywords, (k) => [{ name: ci(k) }, { manager: ci(k) }]),
+        orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((b) => ({
         module: "Branches", id: b.id, title: b.name,
         subtitle: b.manager ? `Manager: ${b.manager}` : b.type,
         createdAt: b.createdAt, status: b.active ? "Active" : "Inactive", href: "/branches",
         rank: rankOf(b.name, keywords, b.createdAt),
+      })))
+    );
+
+    tasks.push(
+      prisma.branchPayment.findMany({
+        where: { ...branchWhere(access), ...keywordWhere(keywords, (k) => [
+          { branch: { name: ci(k) } }, { referenceNumber: ci(k) }, { notes: ci(k) }, { method: ci(k) },
+        ]) },
+        include: { branch: true },
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((p) => ({
+        module: "Branch Payments", id: p.id,
+        title: `${p.branch.name} — ${[p.amountCdf > 0 ? `${p.amountCdf} CDF` : null, p.amountUsd > 0 ? `$${p.amountUsd}` : null].filter(Boolean).join(" · ")}`,
+        subtitle: [p.method, p.referenceNumber].filter(Boolean).join(" · "),
+        createdAt: p.createdAt, status: p.status, href: "/branches/accounts/payments",
+        rank: rankOf(p.branch.name, keywords, p.createdAt),
+      })))
+    );
+
+    tasks.push(
+      prisma.branchGoodsDispatch.findMany({
+        where: { ...branchWhere(access), ...keywordWhere(keywords, (k) => [
+          { branch: { name: ci(k) } }, { notes: ci(k) },
+        ]) },
+        include: { branch: true },
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((d) => ({
+        module: "Branch Goods Dispatch", id: d.id, title: `${d.branch.name} — ${d.currency} ${d.totalValue}`,
+        subtitle: d.notes || "Goods dispatch",
+        createdAt: d.createdAt, status: d.status, href: "/branches/accounts/dispatch",
+        rank: rankOf(d.branch.name, keywords, d.createdAt),
       })))
     );
   }
@@ -104,6 +141,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
           { name: ci(k) }, { company: ci(k) },
           { contactPerson: ci(k) }, { phone: ci(k) },
         ]),
+        orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((s) => ({
         module: "Suppliers", id: s.id, title: s.name,
@@ -120,6 +158,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
           { notes: ci(k) }, { method: ci(k) },
         ]) },
         include: { supplier: true },
+        orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((p) => ({
         module: "Supplier Payments", id: p.id,
@@ -136,6 +175,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
           { supplier: { name: ci(k) } }, { invoiceNumber: ci(k) }, { notes: ci(k) },
         ]),
         include: { supplier: true },
+        orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((p) => ({
         module: "Supplier Purchases", id: p.id, title: `${p.supplier.name} — ${p.currency} ${p.totalAmount}`,
@@ -155,6 +195,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
           { supplier: { name: ci(k) } }, { branch: { name: ci(k) } }, { note: ci(k) },
         ]) },
         include: { supplier: true, branch: true, purchases: { select: { id: true } } },
+        orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((g) => ({
         module: "Goods Received", id: g.id, title: `${g.supplier.name} → ${g.branch.name}`,
@@ -167,6 +208,38 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
         rank: rankOf(g.supplier.name, keywords, g.createdAt),
       })))
     );
+
+    tasks.push(
+      prisma.declaration.findMany({
+        where: { deletedAt: null, ...keywordWhere(keywords, (k) => [
+          { declarationNumber: ci(k) }, { supplier: { name: ci(k) } }, { reference: ci(k) }, { notes: ci(k) },
+        ]) },
+        include: { supplier: true },
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((d) => ({
+        module: "Declarations", id: d.id, title: `${d.declarationNumber} — ${d.supplier.name}`,
+        subtitle: [d.reference, `${d.currency} ${d.totalAmount}`].filter(Boolean).join(" · "),
+        createdAt: d.createdAt, status: d.status, href: `/suppliers/declarations/${d.id}`,
+        rank: rankOf(d.declarationNumber, keywords, d.createdAt),
+      })))
+    );
+
+    tasks.push(
+      prisma.supplierGoodsSettlement.findMany({
+        where: { ...branchWhere(access), ...keywordWhere(keywords, (k) => [
+          { supplier: { name: ci(k) } }, { branch: { name: ci(k) } }, { notes: ci(k) },
+        ]) },
+        include: { supplier: true, branch: true },
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((s) => ({
+        module: "Supplier Goods Settlements", id: s.id, title: `${s.supplier.name} → ${s.branch.name}`,
+        subtitle: [`${s.currency} ${s.totalValue}`, s.notes].filter(Boolean).join(" · "),
+        createdAt: s.createdAt, status: s.status, href: "/suppliers/goods-settlement",
+        rank: rankOf(s.supplier.name, keywords, s.createdAt),
+      })))
+    );
   }
 
   if (can("daily-reports")) {
@@ -176,6 +249,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
           { branch: { name: ci(k) } }, { note: ci(k) },
         ]) },
         include: { branch: true },
+        orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((r) => ({
         module: "Daily Reports", id: r.id, title: `${r.branch.name} — ${r.date.toISOString().slice(0, 10)}`,
@@ -191,6 +265,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
       prisma.expense.findMany({
         where: { report: { deletedAt: null, ...branchWhere(access) }, ...keywordWhere(keywords, (k) => [{ description: ci(k) }]) },
         include: { report: { include: { branch: true } } },
+        orderBy: { report: { createdAt: "desc" } },
         take: TAKE,
       }).then((rows) => rows.map((e) => ({
         module: "Expenses", id: e.id, title: e.description || "Expense",
@@ -208,6 +283,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
           { product: { name: ci(k) } }, { branch: { name: ci(k) } }, { type: ci(k) },
         ]) },
         include: { product: true, branch: true },
+        orderBy: { date: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((m) => ({
         module: "Inventory", id: m.id, title: `${m.product?.name ?? "Stock"} · ${m.branch.name}`,
@@ -228,6 +304,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
           { description: ci(k) }, { vendorName: ci(k) }, { category: { name: ci(k) } }, { notes: ci(k) },
         ]) },
         include: { category: true },
+        orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((e) => ({
         module: "Expenses", id: e.id,
@@ -235,6 +312,48 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
         subtitle: e.description,
         createdAt: e.createdAt, status: e.status, href: `/finance/expenses/${e.id}`,
         rank: rankOf(e.description, keywords, e.createdAt),
+      })))
+    );
+  }
+
+  if (can("tasks")) {
+    // Same visibility rule as getTaskList (lib/tasks.ts): a non-admin-tier user only ever sees
+    // tasks assigned to them — search must never surface a task through the search bar that the
+    // Tasks list itself would hide from this same user.
+    tasks.push(
+      prisma.task.findMany({
+        where: {
+          ...(isAdminTier ? branchWhere(access) : { assignedToId: userId }),
+          ...keywordWhere(keywords, (k) => [{ title: ci(k) }, { description: ci(k) }]),
+        },
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((t) => ({
+        module: "Tasks", id: t.id, title: t.title,
+        subtitle: [t.category, t.priority].filter(Boolean).join(" · "),
+        createdAt: t.createdAt, status: t.status, href: `/tasks-goals/tasks/${t.id}`,
+        rank: rankOf(t.title, keywords, t.createdAt),
+      })))
+    );
+  }
+
+  if (can("goals")) {
+    // Same visibility rule as getGoalList (lib/goals.ts): a company-wide goal (branchId: null)
+    // is visible to everyone with the permission; a branch-scoped goal only to those with
+    // access to that branch.
+    tasks.push(
+      prisma.goal.findMany({
+        where: {
+          ...(access.allBranches ? {} : { OR: [{ branchId: null }, { branchId: { in: access.branchIds } }] }),
+          ...keywordWhere(keywords, (k) => [{ name: ci(k) }, { description: ci(k) }]),
+        },
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((g) => ({
+        module: "Goals", id: g.id, title: g.name,
+        subtitle: [g.category, g.status].filter(Boolean).join(" · "),
+        createdAt: g.createdAt, status: g.status, href: `/tasks-goals/goals/${g.id}`,
+        rank: rankOf(g.name, keywords, g.createdAt),
       })))
     );
   }
@@ -247,6 +366,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
           { roleRef: { name: ci(k) } },
         ]),
         include: { roleRef: true },
+        orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((u) => ({
         module: "Users", id: u.id, title: u.name,
@@ -259,6 +379,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
     tasks.push(
       prisma.role.findMany({
         where: keywordWhere(keywords, (k) => [{ name: ci(k) }, { key: ci(k) }]),
+        orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((r) => ({
         module: "Roles", id: r.id, title: r.name, subtitle: r.key,

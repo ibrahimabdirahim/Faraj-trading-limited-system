@@ -25,12 +25,19 @@ type PdfLayout = {
 type ExportFormat = "csv" | "excel" | "pdf" | "print";
 
 export default function ExportToolbar({
-  filename, title, columns, rows, pdfLayout, formats,
+  filename, title, columns, rows, fetchRows, pdfLayout, formats,
 }: {
   filename: string;
   title?: string;
   columns: string[];
+  // The on-screen row set — used directly for CSV/Excel/PDF only when `fetchRows` is omitted.
   rows: (string | number)[][];
+  // When provided, called fresh on each CSV/Excel/PDF click to fetch the COMPLETE filtered
+  // dataset from the server, instead of exporting `rows`. Needed by any table whose on-screen
+  // `rows` only reflect what's been paginated/"Load more"-d into the browser so far (Audit Log,
+  // Purchases, Payments, Goods Received) — without this, an export silently omitted every record
+  // beyond the currently-loaded page. Every other existing caller omits this and is unaffected.
+  fetchRows?: () => Promise<(string | number)[][]>;
   pdfLayout?: PdfLayout;
   // Which buttons to show, in order — omitted shows all 4 (every existing caller). A caller
   // that wants a specific subset (e.g. Print/PDF/Excel with no CSV) passes its own list; the
@@ -41,14 +48,16 @@ export default function ExportToolbar({
   const [busy, setBusy] = useState<"csv" | "excel" | "pdf" | null>(null);
 
   async function download(format: "csv" | "excel" | "pdf") {
-    if (rows.length === 0) { toast("Nothing to export", "This table has no rows.", "err"); return; }
+    if (!fetchRows && rows.length === 0) { toast("Nothing to export", "This table has no rows.", "err"); return; }
     setBusy(format);
     try {
+      const exportRows = fetchRows ? await fetchRows() : rows;
+      if (exportRows.length === 0) { toast("Nothing to export", "This table has no rows.", "err"); return; }
       const res = await fetch("/api/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          format, filename, title, columns, rows,
+          format, filename, title, columns, rows: exportRows,
           // subtitle/boldLastRow are shared by PDF and Excel (both get a proper document header
           // and a highlighted totals row); the rest (orientation, column widths/alignment,
           // negative-red columns) are PDF-only layout knobs.

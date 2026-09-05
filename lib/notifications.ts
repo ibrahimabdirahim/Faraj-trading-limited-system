@@ -33,6 +33,17 @@ export async function getRecentNotifications(userId: string, limit = 20) {
   return prisma.notification.findMany({ where: { userId }, orderBy: { createdAt: "desc" }, take: limit });
 }
 
+// The full-history counterpart to getRecentNotifications' fixed 20-row dropdown feed — every
+// notification a user has ever received stays reachable here (never deleted, never expired), in
+// deterministic newest-first order, paginated so an active user's notification count never
+// silently stops being viewable.
+export async function getNotificationHistoryPage(userId: string, offset: number, pageSize: number) {
+  const rows = await prisma.notification.findMany({
+    where: { userId }, orderBy: { createdAt: "desc" }, skip: offset, take: pageSize + 1,
+  });
+  return { items: rows.slice(0, pageSize), hasMore: rows.length > pageSize };
+}
+
 // Scoped by userId too, so one user can't mark another's notification read via a guessed id.
 export async function markRead(id: string, userId: string): Promise<void> {
   await prisma.notification.updateMany({ where: { id, userId }, data: { readAt: new Date() } });

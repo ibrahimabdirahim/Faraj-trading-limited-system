@@ -82,6 +82,13 @@ function NotificationBell({ initialUnread }: { initialUnread: number }) {
               </button>
             ))
           )}
+          <button
+            className="search-result-item"
+            style={{ textAlign: "center", fontSize: 12, fontWeight: 600, color: "var(--brand)", borderTop: "1px solid var(--border)" }}
+            onClick={() => { setOpen(false); router.push("/notifications"); }}
+          >
+            View all notifications
+          </button>
         </div>
       )}
     </div>

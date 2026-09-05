@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { FileText, CheckCircle2, Package, Boxes, Settings2, UserCog, Building2, CircleDollarSign, Activity, PackageCheck, Receipt, HandCoins } from "lucide-react";
 import { formatLocalDateTime } from "@/lib/timezone";
 
@@ -66,7 +67,7 @@ export default function ActivityTimeline({ activity, tz }: { activity: ActivityI
           ? { icon: <CheckCircle2 size={15} />, bg: "var(--good-soft)", color: "var(--good)" }
           : ENTITY_ICON[a.entity] ?? { icon: <Activity size={15} />, bg: "var(--surface-2)", color: "var(--muted)" };
         return (
-          <div className="timeline-item" key={a.id}>
+          <Link className="timeline-item" href={`/audit-log?entity=${encodeURIComponent(a.entity)}`} key={a.id} style={{ textDecoration: "none", color: "inherit" }} title="View in Audit Log">
             <div className="timeline-ico" style={{ background: meta.bg, color: meta.color }}>{meta.icon}</div>
             <div className="timeline-body">
               <div className="timeline-txt">
@@ -74,7 +75,7 @@ export default function ActivityTimeline({ activity, tz }: { activity: ActivityI
               </div>
               <div className="timeline-time">{formatLocalDateTime(a.createdAt, tz, { withZone: true })}</div>
             </div>
-          </div>
+          </Link>
         );
       })}
     </div>

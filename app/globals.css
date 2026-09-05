@@ -739,6 +739,8 @@ tbody tr:hover td{background:var(--surface-2)}
 .kpi-v2 .kpi-val.negative{color:var(--crit)}
 .kpi-v2 .kpi-second{margin-top:3px;font-size:11px}
 .kpi-v2 .kpi-second .sm{font-size:10px}
+.kpi-v2-link{display:block;text-decoration:none;color:inherit;cursor:pointer}
+.kpi-v2-link:hover{border-color:var(--brand)}
 .kpi-v2-trend{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;font-weight:650;padding:2px 7px;border-radius:20px;margin-top:8px}
 .kpi-v2-trend.up{background:var(--good-soft);color:var(--good)}
 .kpi-v2-trend.down{background:var(--crit-soft);color:var(--crit)}

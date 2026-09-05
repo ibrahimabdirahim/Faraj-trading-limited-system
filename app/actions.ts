@@ -21,10 +21,10 @@ import {
   GOAL_CATEGORY_LABELS, GOAL_STATUS_LABELS, isGoalOverdue,
 } from "@/lib/goals";
 import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
-import { getProductStockStats } from "@/lib/distribution";
+import { getProductStockStats, getProductTransactionHistoryPage } from "@/lib/distribution";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { checkRateLimit } from "@/lib/rateLimit";
-import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, markRead, markAllRead } from "@/lib/notifications";
+import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, getNotificationHistoryPage, markRead, markAllRead } from "@/lib/notifications";
 import { fmt, fmtDate, fmtDateInput, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, declarationPaymentNumber } from "@/lib/format";
 import { getDeclarationsWithBalances, getDeclarationDetail, getOpenDeclarationsForSupplier, getDeclarationBalanceOnly } from "@/lib/declarations";
 import { calculateLineTotal } from "@/lib/calc";
@@ -1485,6 +1485,50 @@ export async function deleteDeclaration(id: string, password: string, reason?: s
   return { ok: true };
 }
 
+// The soft-deleted counterpart to getDeclarationsWithBalances — every read path in
+// lib/declarations.ts filters `deletedAt: null`, so a Declaration archived because it had linked
+// history (see deleteDeclaration above) would otherwise have zero UI path once deleted. Mirrors
+// DailyReport's own Trash pattern (restore-only here, since "Do NOT hard-delete historical
+// declarations" — no permanently-delete action is offered for a row that reached the trash
+// specifically because it has real linked goods receipts/payments to preserve).
+export type DeletedDeclarationRow = {
+  id: string; declarationNumber: string; supplierId: string; supplierName: string;
+  date: Date; reference: string; currency: string; totalAmount: number; exchangeRate: number | null;
+  goodsReceiptCount: number; paymentCount: number;
+  deletedAt: Date; deletedByName: string; deletionReason: string;
+};
+
+export async function getDeletedDeclarations(): Promise<DeletedDeclarationRow[]> {
+  await requirePermission("suppliers", "delete");
+  const rows = await prisma.declaration.findMany({
+    where: { NOT: { deletedAt: null } },
+    orderBy: { deletedAt: "desc" },
+    include: { supplier: true, deletedBy: true, _count: { select: { goodsReceipts: true, payments: true } } },
+  });
+  return rows.map((d) => ({
+    id: d.id, declarationNumber: d.declarationNumber, supplierId: d.supplierId, supplierName: d.supplier.name,
+    date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, exchangeRate: d.exchangeRate,
+    goodsReceiptCount: d._count.goodsReceipts, paymentCount: d._count.payments,
+    deletedAt: d.deletedAt as Date, deletedByName: d.deletedBy?.name ?? "—", deletionReason: d.deletionReason,
+  }));
+}
+
+export async function getDeletedDeclarationCount(): Promise<number> {
+  await requirePermission("suppliers", "delete");
+  return prisma.declaration.count({ where: { NOT: { deletedAt: null } } });
+}
+
+export async function restoreDeclaration(id: string) {
+  const user = await requirePermission("suppliers", "delete");
+  const existing = await prisma.declaration.findUnique({ where: { id }, include: { supplier: true } });
+  if (!existing) return { ok: false, error: "Declaration not found." };
+  if (!existing.deletedAt) return { ok: false, error: "This declaration isn't in the trash." };
+  await prisma.declaration.update({ where: { id }, data: { deletedAt: null, deletedById: null, deletionReason: "" } });
+  await audit(user.id, "restore", "Declaration", `${existing.declarationNumber} · ${existing.supplier.name}`);
+  revalidateSuppliers();
+  return { ok: true };
+}
+
 export async function getDeclarationsAction(supplierId?: string) {
   await requirePermission("suppliers", "view");
   return getDeclarationsWithBalances(supplierId);
@@ -2329,8 +2373,13 @@ export async function getSupplierPurchasesPage(offset: number) {
 }
 
 export async function getSupplierPaymentsPage(offset: number) {
-  await requirePermission("suppliers", "view");
+  const user = await requirePermission("suppliers", "view");
+  // branchWhere(access) — a branch-restricted user's first page (the page's own server
+  // component query) already applies this; without it here too, "Load more" past page 1 would
+  // silently leak every other branch's payments to them.
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const payments = await prisma.supplierPayment.findMany({
+    where: branchWhere(access),
     orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, branch: true },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
@@ -2345,8 +2394,12 @@ export async function getSupplierPaymentsPage(offset: number) {
 }
 
 export async function getGoodsReceiptsPage(offset: number) {
-  await requirePermission("suppliers", "view");
+  const user = await requirePermission("suppliers", "view");
+  // Same branch-scoping gap as getSupplierPaymentsPage above — this page's own initial query
+  // already applies branchWhere(access); "Load more" must match it exactly.
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const receipts = await prisma.goodsReceipt.findMany({
+    where: branchWhere(access),
     orderBy: { date: "desc" }, include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true, declaration: { select: { declarationNumber: true } } } }, purchases: { select: { id: true } }, declaration: { select: { id: true, declarationNumber: true } } },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
@@ -2361,9 +2414,147 @@ export async function getGoodsReceiptsPage(offset: number) {
   return { items, hasMore };
 }
 
+// The "Load more" counterpart to the goods-settlement page's own hard-capped (take: 300) initial
+// query — without this, a branch/supplier pair with more than 300 settlements had no way to ever
+// see the rest (Phase 3 Item 9).
+export async function getGoodsSettlementsPage(offset: number) {
+  const user = await requirePermission("suppliers", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const settlements = await prisma.supplierGoodsSettlement.findMany({
+    where: branchWhere(access),
+    orderBy: { date: "desc" }, include: { supplier: true, lines: true },
+    skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
+  });
+  const hasMore = settlements.length > SUPPLIER_LIST_PAGE_SIZE;
+  const items = settlements.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((s) => ({
+    id: s.id, version: s.version, seq: s.seq, supplierId: s.supplierId, supplierName: s.supplier.name, branchId: s.branchId,
+    date: fmtDateInput(s.date), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
+    lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, value: l.unitValue, lineTotal: l.lineTotal })),
+  }));
+  return { items, hasMore };
+}
+
+export type GoodsSettlementsExportFilters = { q?: string; status?: string; from?: string; to?: string };
+
+// The full-filtered-dataset counterpart to getGoodsSettlementsPage above, mirroring
+// getGoodsReceivedExportData's own comment: GoodsSettlementsTable's totals row and Export
+// toolbar must reflect every matching row, not just whatever pages have been "Load more"'d into
+// the browser so far. Filter semantics mirror the table's own client-side filter exactly.
+export async function getGoodsSettlementsExportData(filters: GoodsSettlementsExportFilters = {}): Promise<{
+  totalCdf: number; totalUsd: number;
+  rows: { seq: number; date: Date; supplierName: string; branchName: string; totalValue: number; currency: string; lineCount: number; status: string; notes: string }[];
+}> {
+  const user = await requirePermission("suppliers", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const where: Prisma.SupplierGoodsSettlementWhereInput = {
+    ...branchWhere(access),
+    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
+  };
+  const settlements = await prisma.supplierGoodsSettlement.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  let totalCdf = 0, totalUsd = 0;
+  const rows = settlements.map((s) => {
+    if (s.currency === "CDF") totalCdf += s.totalValue; else totalUsd += s.totalValue;
+    return { seq: s.seq, date: s.date, supplierName: s.supplier.name, branchName: s.branch.name, totalValue: s.totalValue, currency: s.currency, lineCount: s.lines.length, status: s.status, notes: s.notes };
+  });
+  return { totalCdf, totalUsd, rows };
+}
+
+// Safety ceiling for full-dataset export/total queries only — a single deliberate export click,
+// never a background job, so this stays generous but bounded rather than literally unlimited.
+const SUPPLIER_LIST_EXPORT_CAP = 50_000;
+
+// The full-filtered-dataset counterpart to getSupplierPurchasesPage/getSupplierPaymentsPage/
+// getGoodsReceiptsPage above — used by PurchasesTable/PaymentsTable/GoodsReceivedTable for BOTH
+// their totals row and their Export toolbar, never for the on-screen paginated list itself (which
+// keeps its existing "Load more" behavior unchanged). Without this, both totals and exports only
+// ever reflected whichever page(s) had been loaded into the browser so far — silently wrong (or
+// incomplete) the moment a supplier/branch's real record count passed one page. Filter semantics
+// (case-insensitive substring match, from/to as a closed [00:00, 23:59:59] day range) deliberately
+// mirror each table's own existing client-side filter exactly, so "UI total = export total" holds
+// for identical filter values on both sides.
+export type SupplierPurchasesExportFilters = { q?: string; from?: string; to?: string };
+
+export async function getSupplierPurchasesExportData(filters: SupplierPurchasesExportFilters = {}): Promise<{
+  totalCdf: number; totalUsd: number;
+  rows: { date: Date; supplierName: string; invoiceNumber: string; dueDate: Date | null; totalAmount: number; currency: string; exchangeRate: number | null; createdByName: string; voided: boolean }[];
+}> {
+  await requirePermission("suppliers", "view");
+  const where: Prisma.SupplierPurchaseWhereInput = {
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { invoiceNumber: { contains: filters.q, mode: "insensitive" } }] } : {}),
+  };
+  const purchases = await prisma.supplierPurchase.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, createdBy: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  let totalCdf = 0, totalUsd = 0;
+  const rows = purchases.map((p) => {
+    if (!p.voidedAt) { if (p.currency === "CDF") totalCdf += p.totalAmount; else totalUsd += p.totalAmount; }
+    return { date: p.date, supplierName: p.supplier.name, invoiceNumber: p.invoiceNumber, dueDate: p.dueDate, totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, createdByName: p.createdBy?.name ?? "—", voided: !!p.voidedAt };
+  });
+  return { totalCdf, totalUsd, rows };
+}
+
+export type SupplierPaymentsExportFilters = { q?: string; from?: string; to?: string; status?: string };
+
+export async function getSupplierPaymentsExportData(filters: SupplierPaymentsExportFilters = {}): Promise<{
+  totalCdf: number; totalUsd: number;
+  rows: { seq: number; date: Date; supplierName: string; amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; method: string; referenceNumber: string; branchName: string | null; status: string; createdByName: string }[];
+}> {
+  const user = await requirePermission("suppliers", "view");
+  // Same branch-scoping requirement as getSupplierPaymentsPage — an export/total must never
+  // include payments from a branch this user can't see on-screen.
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const where: Prisma.SupplierPaymentWhereInput = {
+    ...branchWhere(access),
+    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] } : {}),
+  };
+  const payments = await prisma.supplierPayment.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, branch: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  let totalCdf = 0, totalUsd = 0;
+  const rows = payments.map((p) => {
+    totalCdf += p.amountCdf; totalUsd += p.amountUsd;
+    return { seq: p.seq, date: p.date, supplierName: p.supplier.name, amountCdf: p.amountCdf, amountUsd: p.amountUsd, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, branchName: p.branch?.name ?? null, status: p.status, createdByName: p.createdBy?.name ?? "—" };
+  });
+  return { totalCdf, totalUsd, rows };
+}
+
+export type GoodsReceivedExportFilters = { q?: string };
+
+export async function getGoodsReceivedExportData(filters: GoodsReceivedExportFilters = {}): Promise<{
+  totalCount: number;
+  rows: { date: Date; supplierName: string; branchName: string; lines: { productName: string; quantity: number }[]; status: string; createdByName: string }[];
+}> {
+  const user = await requirePermission("suppliers", "view");
+  // Same branch-scoping requirement as getGoodsReceiptsPage — an export/total must never
+  // include receipts from a branch this user can't see on-screen.
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const where: Prisma.GoodsReceiptWhereInput = {
+    ...branchWhere(access),
+    ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { branch: { name: { contains: filters.q, mode: "insensitive" } } }] } : {}),
+  };
+  const receipts = await prisma.goodsReceipt.findMany({
+    where, orderBy: { date: "desc" }, take: SUPPLIER_LIST_EXPORT_CAP,
+    include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } } },
+  });
+  const rows = receipts.map((r) => ({
+    date: r.date, supplierName: r.supplier.name, branchName: r.branch.name,
+    lines: r.receipts.map((l) => ({ productName: l.product.name, quantity: l.quantity })),
+    status: r.status, createdByName: r.createdBy?.name ?? "—",
+  }));
+  return { totalCount: rows.length, rows };
+}
+
 export async function getProductStockStatsAction(productId: string) {
   await requirePermission("products", "view");
   return getProductStockStats(productId);
+}
+
+const PRODUCT_HISTORY_PAGE_SIZE = 100;
+
+export async function getProductTransactionHistoryPageAction(productId: string, offset: number) {
+  await requirePermission("products", "view");
+  return getProductTransactionHistoryPage(productId, offset, PRODUCT_HISTORY_PAGE_SIZE);
 }
 
 // Feeds ProductQuickEntry inside the Daily Report wizard, which — unlike the other three
@@ -3131,6 +3322,13 @@ export async function markAllNotificationsRead() {
   await markAllRead(user.id);
   revalidatePath("/");
   return { ok: true };
+}
+
+const NOTIFICATION_HISTORY_PAGE_SIZE = 50;
+
+export async function getNotificationHistoryPageAction(offset: number) {
+  const user = await requireUser();
+  return getNotificationHistoryPage(user.id, offset, NOTIFICATION_HISTORY_PAGE_SIZE);
 }
 
 // ---- Expense Management (Head Office / company expenses, outside the Daily Report) ----
@@ -4251,6 +4449,29 @@ export type AuditLogRow = {
 };
 
 const AUDIT_LOG_PAGE_SIZE = 300;
+// Safety ceiling for a full-export query only — not a user-facing page size. Exporting is a
+// single deliberate click, not a background job, so this stays generous but bounded rather than
+// truly unlimited; 50,000 rows is far beyond what this app's own audit-log volume has ever
+// approached (342 rows total as of this fix).
+const AUDIT_LOG_EXPORT_CAP = 50_000;
+
+function buildAuditLogWhere(filters: AuditLogFilters) {
+  return {
+    ...(filters.userId ? { userId: filters.userId } : {}),
+    ...(filters.action ? { action: filters.action } : {}),
+    ...(filters.entity ? { entity: filters.entity } : {}),
+    ...(filters.from || filters.to ? { createdAt: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lt: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.search ? { OR: [{ detail: { contains: filters.search, mode: "insensitive" as const } }, { entity: { contains: filters.search, mode: "insensitive" as const } }] } : {}),
+  };
+}
+
+function auditLogRowsToItems(rows: Prisma.AuditLogGetPayload<{ include: { user: true; targetUser: true } }>[]): AuditLogRow[] {
+  return rows.map((r) => ({
+    id: r.id, actorName: r.user?.name ?? "System", role: r.role, targetUserName: r.targetUser?.name ?? null,
+    action: r.action, entity: r.entity, detail: r.detail, branchName: r.branchName, ipAddress: r.ipAddress,
+    userAgent: r.userAgent, createdAt: r.createdAt,
+  }));
+}
 
 // Read-only, permission-gated view over the AuditLog table every write in this app already
 // populates (audit()/auditChange() in this file) — no new business logic, just exposing data
@@ -4260,24 +4481,28 @@ const AUDIT_LOG_PAGE_SIZE = 300;
 // the Permission Matrix, same as any other restricted module.
 export async function getAuditLogPage(offset: number, filters: AuditLogFilters = {}) {
   await requirePermission("audit-log", "view");
-  const where = {
-    ...(filters.userId ? { userId: filters.userId } : {}),
-    ...(filters.action ? { action: filters.action } : {}),
-    ...(filters.entity ? { entity: filters.entity } : {}),
-    ...(filters.from || filters.to ? { createdAt: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lt: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
-    ...(filters.search ? { OR: [{ detail: { contains: filters.search, mode: "insensitive" as const } }, { entity: { contains: filters.search, mode: "insensitive" as const } }] } : {}),
-  };
+  const where = buildAuditLogWhere(filters);
   const rows = await prisma.auditLog.findMany({
     where, orderBy: { createdAt: "desc" }, skip: offset, take: AUDIT_LOG_PAGE_SIZE + 1,
     include: { user: true, targetUser: true },
   });
   const hasMore = rows.length > AUDIT_LOG_PAGE_SIZE;
-  const items: AuditLogRow[] = rows.slice(0, AUDIT_LOG_PAGE_SIZE).map((r) => ({
-    id: r.id, actorName: r.user?.name ?? "System", role: r.role, targetUserName: r.targetUser?.name ?? null,
-    action: r.action, entity: r.entity, detail: r.detail, branchName: r.branchName, ipAddress: r.ipAddress,
-    userAgent: r.userAgent, createdAt: r.createdAt,
-  }));
+  const items: AuditLogRow[] = auditLogRowsToItems(rows.slice(0, AUDIT_LOG_PAGE_SIZE));
   return { items, hasMore };
+}
+
+// The full-dataset counterpart to getAuditLogPage — used ONLY by the Export toolbar (see
+// ExportToolbar's `fetchRows`), never by the on-screen paginated list. Applies the exact same
+// filters/ordering as the page view, but with no `skip`/small `take`, so a CSV/Excel/PDF export
+// always reflects every matching record, not just whatever the browser has paginated in so far.
+export async function getAuditLogExportRows(filters: AuditLogFilters = {}): Promise<AuditLogRow[]> {
+  await requirePermission("audit-log", "view");
+  const where = buildAuditLogWhere(filters);
+  const rows = await prisma.auditLog.findMany({
+    where, orderBy: { createdAt: "desc" }, take: AUDIT_LOG_EXPORT_CAP,
+    include: { user: true, targetUser: true },
+  });
+  return auditLogRowsToItems(rows);
 }
 
 // Distinct action/entity values already on record — populates the Audit Log page's filter

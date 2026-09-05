@@ -140,6 +140,7 @@ export default function DashboardFilteredSection({
         <KpiCard
           icon={<Coins size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Cash Collected (CDF)"
           deltaPct={financeMasked ? null : data.cashCollected.cdfDeltaPct} series={financeMasked ? null : data.cashCollected.cdfSeries} compareTo={cmp}
+          href={financeMasked ? undefined : "/reports-daily"}
         >
           <div className="kpi-val big num">{financeMasked ? MASKED_AMOUNT : fmt(data.cashCollected.cdf ?? 0)}<span className="unit">CDF</span></div>
           {/* A reporting figure only — what branches reported collecting. Branch Payments never
@@ -149,6 +150,7 @@ export default function DashboardFilteredSection({
         <KpiCard
           icon={<DollarSign size={15} />} iconBg="var(--usd-soft)" iconColor="var(--usd)" label="Cash Collected (USD)"
           deltaPct={financeMasked ? null : data.cashCollected.usdDeltaPct} series={financeMasked ? null : data.cashCollected.usdSeries} compareTo={cmp}
+          href={financeMasked ? undefined : "/reports-daily"}
         >
           <div className="kpi-val big num">{financeMasked ? MASKED_AMOUNT : `$${fmt(data.cashCollected.usd ?? 0)}`}</div>
           <span className="tag neutral" style={{ marginTop: 4, display: "inline-block" }}>Report Only</span>
@@ -158,8 +160,9 @@ export default function DashboardFilteredSection({
           cdf={availableCash.cdf === null ? MASKED_AMOUNT : `${availableCash.cdf < 0 ? "-" : ""}${fmt(Math.abs(availableCash.cdf))}`}
           usd={availableCash.usd === null ? MASKED_AMOUNT : `${availableCash.usd < 0 ? "-$" : "$"}${fmt(Math.abs(availableCash.usd))}`}
           cdfNegative={(availableCash.cdf ?? 0) < 0} usdNegative={(availableCash.usd ?? 0) < 0}
+          href={availableCash.cdf === null ? undefined : "/finance"}
         />
-        <StatCard icon={<Warehouse size={15} />} iconBg="var(--cdf-soft)" iconColor="var(--cdf)" label="Warehouse Stock">
+        <StatCard icon={<Warehouse size={15} />} iconBg="var(--cdf-soft)" iconColor="var(--cdf)" label="Warehouse Stock" href="/inventory">
           <div className="kpi-val num">{fmt(warehouseStockTotal)}<span className="unit">units</span></div>
           <div className="kpi-second"><span className="sm">{lowStockCount} low-stock</span></div>
         </StatCard>
@@ -167,8 +170,9 @@ export default function DashboardFilteredSection({
           icon={<Receipt size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label="Total Expenses"
           cdf={expensesMasked ? MASKED_AMOUNT : fmt(data.expenseBreakdown.totalCdf ?? 0)} usd={expensesMasked ? MASKED_AMOUNT : `$${fmt(data.expenseBreakdown.totalUsd ?? 0)}`}
           deltaPct={expensesMasked ? null : data.expenseBreakdown.deltaPct} series={expensesMasked ? null : data.expenseBreakdown.series} compareTo={cmp}
+          href={expensesMasked ? undefined : "/finance/expenses"}
         />
-        <StatCard icon={<ClipboardList size={15} />} iconBg="var(--warn-soft)" iconColor="var(--warn)" label="Pending Reports">
+        <StatCard icon={<ClipboardList size={15} />} iconBg="var(--warn-soft)" iconColor="var(--warn)" label="Pending Reports" href="/reports-daily">
           <div className="kpi-val num">{data.missingReportsCount}</div>
           <div className="kpi-second">
             <span className="sm" style={{ color: data.missingReportsDeltaPct <= 0 ? "var(--good)" : "var(--crit)" }}>

@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { KpiTrendRow } from "./KpiCard";
 import NegativeBalanceBadge from "@/components/shared/NegativeBalanceBadge";
 
@@ -8,14 +9,15 @@ import NegativeBalanceBadge from "@/components/shared/NegativeBalanceBadge";
 // negative (see the Negative Balance business rule) — cdfNegative/usdNegative drive both the red
 // text and the badge, never a clamp to zero.
 export default function DualCurrencyStat({
-  icon, iconBg, iconColor, label, cdf, usd, cdfNegative, usdNegative, deltaPct, series, compareTo,
+  icon, iconBg, iconColor, label, cdf, usd, cdfNegative, usdNegative, deltaPct, series, compareTo, href,
 }: {
   icon: React.ReactNode; iconBg: string; iconColor: string; label: string;
   cdf: string; usd: string; cdfNegative?: boolean; usdNegative?: boolean;
-  deltaPct?: number | null; series?: number[] | null; compareTo?: string;
+  deltaPct?: number | null; series?: number[] | null; compareTo?: string; href?: string;
 }) {
-  return (
-    <div className="card kpi-v2 compact hover-lift fade-in-up">
+  const className = `card kpi-v2 compact hover-lift fade-in-up${href ? " kpi-v2-link" : ""}`;
+  const inner = (
+    <>
       <div className="kpi-top">
         <div className="kpi-ico" style={{ background: iconBg, color: iconColor }}>{icon}</div>
         <div className="kpi-label">{label}</div>
@@ -25,6 +27,8 @@ export default function DualCurrencyStat({
         <div className={`dual-plain-val ${usdNegative ? "negative" : ""}`}>{usd}<span className="unit">USD</span>{usdNegative && <NegativeBalanceBadge />}</div>
       </div>
       <KpiTrendRow deltaPct={deltaPct} series={series} label={compareTo} />
-    </div>
+    </>
   );
+  if (href) return <Link href={href} className={className}>{inner}</Link>;
+  return <div className={className}>{inner}</div>;
 }

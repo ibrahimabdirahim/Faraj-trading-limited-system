@@ -128,7 +128,15 @@ export async function getTaskList(userId: string, isAdminTier: boolean, access: 
     ];
   }
 
-  const rows = await prisma.task.findMany({ where, select: TASK_LIST_SELECT, take: 500 });
+  // Deterministic order before the cap — without it, which 500 rows a query beyond the cap
+  // returns is arbitrary and can change between calls, silently hiding different tasks each
+  // time. Ordered to match compareTasks' own priority (soonest due date first, nulls last) so
+  // if a filter genuinely matches more than 500 tasks, the ones truncated are the least urgent.
+  const rows = await prisma.task.findMany({
+    where, select: TASK_LIST_SELECT,
+    orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
+    take: 500,
+  });
   let mapped = rows.map(toTaskRow);
   if (filters.view === "overdue") mapped = mapped.filter((t) => t.overdue);
   else if (filters.view === "due-today") mapped = mapped.filter((t) => t.dueToday);

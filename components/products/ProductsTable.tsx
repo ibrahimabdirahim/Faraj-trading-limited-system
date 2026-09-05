@@ -116,7 +116,9 @@ export default function ProductsTable({
           </table>
         </div>
       )}
-      {viewing && <ProductDetailModal productId={viewing.id} productName={viewing.name} onClose={() => setViewing(null)} />}
+      {/* key={viewing.id} forces a fresh instance (fresh initial loading state) if `viewing`
+          ever changes directly from one product to another without the modal closing first. */}
+      {viewing && <ProductDetailModal key={viewing.id} productId={viewing.id} productName={viewing.name} onClose={() => setViewing(null)} />}
     </>
   );
 }

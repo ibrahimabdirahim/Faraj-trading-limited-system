@@ -1246,9 +1246,15 @@ export type BranchGoodsBalance = {
 // (lib/statementReport.ts) already uses for the Branch Statement of Account, so a ranged call
 // here can never disagree with a Branch Statement for the same branch+range. Omitting `range`
 // (every caller except branchSettlementTable) keeps today's exact all-time behavior.
-export async function getBranchesWithGoodsBalances(branchIds?: string[], range?: { from: Date; to: Date }): Promise<BranchGoodsBalance[]> {
+// includeInactive defaults to false, so every existing caller (Branch module, Dashboard, every
+// report except the opt-in checkbox below) keeps today's "active branches only" behavior
+// byte-for-byte. When true, a deactivated branch's goods/payment history — real, saved
+// transactions foldBranchGoodsBalance itself is never touched or re-derived differently — is
+// still included, so a closed branch that still owes money doesn't silently vanish from the
+// Branch Settlement Report the moment someone deactivates it (Phase 3 Item 11).
+export async function getBranchesWithGoodsBalances(branchIds?: string[], range?: { from: Date; to: Date }, includeInactive = false): Promise<BranchGoodsBalance[]> {
   const branches = await prisma.branch.findMany({
-    where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) },
+    where: { type: "branch", ...(includeInactive ? {} : { active: true }), ...(branchIds ? { id: { in: branchIds } } : {}) },
     orderBy: { sortOrder: "asc" },
     include: {
       goodsDispatches: { where: { status: "approved" }, select: { totalValue: true, currency: true, date: true } },

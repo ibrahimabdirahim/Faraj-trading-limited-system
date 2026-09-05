@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
@@ -17,7 +17,7 @@ import { useLoadMore } from "@/lib/useLoadMore";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useRowSelection } from "@/lib/useRowSelection";
 import { useUrlFilters } from "@/lib/useUrlFilters";
-import { deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment, getSupplierPaymentsPage } from "@/app/actions";
+import { deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment, getSupplierPaymentsPage, getSupplierPaymentsExportData } from "@/app/actions";
 import { fmt, fmtDate, paymentNumber, fmtDateInput } from "@/lib/format";
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all" };
@@ -140,10 +140,23 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
 
   const { selectedIds, isSelected, toggle, toggleAll, allSelected, someSelected, clear } = useRowSelection(sorted, getId);
 
-  // Totals over the currently visible (filtered/sorted) rows — never the full unfiltered set —
-  // and CDF/USD summed independently, same convention as everywhere else in the app.
-  const totalCdf = useMemo(() => sorted.reduce((a, r) => a + r.amountCdf, 0), [sorted]);
-  const totalUsd = useMemo(() => sorted.reduce((a, r) => a + r.amountUsd, 0), [sorted]);
+  // Totals must reflect the COMPLETE filtered dataset, not just whatever page(s) are loaded —
+  // re-queried server-side whenever the active filters change (debounced, same as AuditLogTable
+  // and PurchasesTable), including on first mount, so the very first render's total is accurate
+  // too, not just later ones. Falls back to the client-side sum over loaded rows while in flight.
+  const [serverTotals, setServerTotals] = useState<{ totalCdf: number; totalUsd: number } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      const data = await getSupplierPaymentsExportData({ q: q || undefined, from: from || undefined, to: to || undefined, status: status !== "all" ? status : undefined });
+      if (!cancelled) setServerTotals({ totalCdf: data.totalCdf, totalUsd: data.totalUsd });
+    }, 250);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [q, from, to, status]);
+  const clientTotalCdf = useMemo(() => sorted.reduce((a, r) => a + r.amountCdf, 0), [sorted]);
+  const clientTotalUsd = useMemo(() => sorted.reduce((a, r) => a + r.amountUsd, 0), [sorted]);
+  const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
+  const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
   async function bulkApprove() {
     const targets = sorted.filter((r) => selectedIds.has(r.id) && r.status === "pending");
@@ -169,6 +182,18 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
     r.cdfSettlesUsd && r.exchangeRate ? r.amountCdf / r.exchangeRate : "—",
     r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName,
   ]);
+  // Never exports just `sorted` (whatever's currently loaded) — fetches the complete filtered
+  // dataset fresh, on every export click, so CSV/Excel/PDF always match the real total.
+  const fetchAllExportRows = async () => {
+    const data = await getSupplierPaymentsExportData({ q: q || undefined, from: from || undefined, to: to || undefined, status: status !== "all" ? status : undefined });
+    return data.rows.map((r) => [
+      paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountCdf, r.amountUsd,
+      r.usdSettlesCdf || r.cdfSettlesUsd ? (r.exchangeRate ?? 0) : "—",
+      r.usdSettlesCdf ? r.amountUsd * (r.exchangeRate ?? 0) : "—",
+      r.cdfSettlesUsd && r.exchangeRate ? r.amountCdf / r.exchangeRate : "—",
+      r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName,
+    ]);
+  };
 
   if (rows.length === 0) {
     return <EmptyState icon="coins" title="No payments yet" description="Pay a supplier to reduce their outstanding balance and update Available Cash." />;
@@ -195,7 +220,7 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
             <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "approved", label: "Approved" }, { value: "pending", label: "Pending" }]} />
           </div>
           {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
-          {canExport && <ExportToolbar filename="supplier-payments" title="Supplier Payments" columns={exportColumns} rows={exportRows} />}
+          {canExport && <ExportToolbar filename="supplier-payments" title="Supplier Payments" columns={exportColumns} rows={exportRows} fetchRows={fetchAllExportRows} />}
         </div>
       </div>
       <BulkActionsBar count={selectedIds.size} onClear={clear}>

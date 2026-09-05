@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
@@ -15,7 +15,7 @@ import BulkActionsBar from "@/components/shared/BulkActionsBar";
 import { useLoadMore } from "@/lib/useLoadMore";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useRowSelection } from "@/lib/useRowSelection";
-import { deleteGoodsReceipt, approveGoodsReceipt, unapproveGoodsReceipt, getGoodsReceiptsPage } from "@/app/actions";
+import { deleteGoodsReceipt, approveGoodsReceipt, unapproveGoodsReceipt, getGoodsReceiptsPage, getGoodsReceivedExportData } from "@/app/actions";
 import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
 import RecordGoodsReceivedForm from "./RecordGoodsReceivedForm";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
@@ -129,6 +129,24 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
 
   const { selectedIds, isSelected, toggle, toggleAll, allSelected, someSelected, clear } = useRowSelection(sorted, getId);
 
+  // The visible list is paginated client-side (useLoadMore), so `sorted.length` only reflects
+  // rows loaded so far, not the true count across all pages. Mirrors the same server-verified
+  // totals pattern used in PurchasesTable/PaymentsTable — this table has no date filter, so the
+  // effect only re-fires on search text.
+  const [serverCount, setServerCount] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const data = await getGoodsReceivedExportData({ q: q || undefined });
+        if (!cancelled) setServerCount(data.totalCount);
+      } catch (err) {
+        if (isNextRedirectError(err)) throw err;
+      }
+    }, 250);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [q]);
+
   async function bulkApprove() {
     const targets = sorted.filter((r) => selectedIds.has(r.id) && r.status === "pending");
     if (targets.length === 0) { toast("Nothing to approve", "None of the selected receipts are pending."); return; }
@@ -147,6 +165,11 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
 
   const exportColumns = ["Date", "Supplier", "Branch", "Goods", "Status", "Recorded By"];
   const exportRows = sorted.map((r) => [fmtDate(r.date), r.supplierName, r.branchName, r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join("; "), r.status, r.createdByName]);
+  // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
+  // fresh on every export click, matching AuditLogTable/PurchasesTable/PaymentsTable.
+  const fetchAllExportRows = () => getGoodsReceivedExportData({ q: q || undefined }).then((data) =>
+    data.rows.map((r) => [fmtDate(r.date), r.supplierName, r.branchName, r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join("; "), r.status, r.createdByName])
+  );
 
   if (rows.length === 0) {
     return <EmptyState icon="inventory" title="No goods received yet" description="Record a delivery to update branch inventory and track what came from each supplier." />;
@@ -155,7 +178,7 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
     <>
       <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 12, flexWrap: "wrap" }}>
         <SearchInput value={q} onChange={setQ} placeholder="Search supplier or branch…" width={260} />
-        {canExport && <ExportToolbar filename="goods-received" title="Goods Received" columns={exportColumns} rows={exportRows} />}
+        {canExport && <ExportToolbar filename="goods-received" title="Goods Received" columns={exportColumns} rows={exportRows} fetchRows={fetchAllExportRows} />}
       </div>
       <BulkActionsBar count={selectedIds.size} onClear={clear}>
         {canApprove && <button className="btn btn-primary" onClick={bulkApprove}>Approve selected</button>}
@@ -194,7 +217,7 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
                 any) — showing a count here instead of fabricating a total value. */}
             <tfoot><tr className="report-totals-row">
               <td colSpan={4}>TOTAL RECEIPTS</td>
-              <td className="num">{sorted.length}</td>
+              <td className="num">{serverCount ?? sorted.length}</td>
               <td colSpan={3}></td>
             </tr></tfoot>
           </table>

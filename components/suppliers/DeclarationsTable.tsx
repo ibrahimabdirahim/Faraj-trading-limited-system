@@ -63,8 +63,8 @@ function RowActions({ row, suppliers, canEdit, canDelete, onDeleted }: {
 
 const SORTERS = { date: (r: DeclarationRow) => r.date.getTime(), total: (r: DeclarationRow) => r.totalAmount, outstanding: (r: DeclarationRow) => r.outstanding };
 
-export default function DeclarationsTable({ rows: initialRows, suppliers, canEdit, canDelete, canExport }: {
-  rows: DeclarationRow[]; suppliers: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+export default function DeclarationsTable({ rows: initialRows, suppliers, canEdit, canDelete, canExport, trashedCount = 0 }: {
+  rows: DeclarationRow[]; suppliers: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean; canExport?: boolean; trashedCount?: number;
 }) {
   // Own copy of the row list so a delete can remove just that one row directly instead of
   // forcing a router.refresh() — see SuppliersTable's own comment for the full reasoning.
@@ -118,6 +118,7 @@ export default function DeclarationsTable({ rows: initialRows, suppliers, canEdi
           </div>
           {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
           {canExport && <ExportToolbar filename="declarations" title="Declarations" columns={exportColumns} rows={exportRows} />}
+          {canDelete && <Link href="/suppliers/declarations/trash" className="btn"><Icon name="trash" className="ico" size={15} />Trash{trashedCount > 0 ? ` (${trashedCount})` : ""}</Link>}
         </div>
       </div>
       {sorted.length === 0 ? (

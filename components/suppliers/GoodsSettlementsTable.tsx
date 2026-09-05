@@ -1,15 +1,20 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import StatusBadge from "@/components/shared/StatusBadge";
 import SortableHeader from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
+import Pagination from "@/components/shared/Pagination";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
+import { useLoadMore } from "@/lib/useLoadMore";
+import { getGoodsSettlementsPage, getGoodsSettlementsExportData } from "@/app/actions";
 import { fmtDate, fmt, goodsSettlementNumber } from "@/lib/format";
 import GoodsSettlementRowActions, { type GoodsSettlementRow } from "./GoodsSettlementRowActions";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
+
+const PAGE_SIZE = 300;
 
 type Supplier = { id: string; name: string };
 type Branch = { id: string; name: string };
@@ -27,18 +32,15 @@ export default function GoodsSettlementsTable({
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
 }) {
-  // Own copy of the row list so a delete can remove just that one row directly instead of
-  // forcing a router.refresh() — see SuppliersTable's own comment for the full reasoning
-  // (a full route refresh re-suspends this page under the shared
+  // useLoadMore both gives "Load more" pagination past the page's own capped initial query
+  // (Phase 3 Item 9 — previously there was no way to see settlements beyond the first 300) and
+  // already handles the delete-without-router.refresh() case this table needs (see
+  // SuppliersTable's own comment: a full route refresh re-suspends this page under the shared
   // app/(app)/suppliers/loading.tsx skeleton, which produced "No settlements match these
-  // filters" on delete). Render-time resync (not an effect) if the server ever sends fresh
-  // `initialRows` for an unrelated reason.
-  const [rows, setRows] = useState(initialRows);
-  const [syncedFrom, setSyncedFrom] = useState(initialRows);
-  if (syncedFrom !== initialRows) {
-    setSyncedFrom(initialRows);
-    setRows(initialRows);
-  }
+  // filters" on delete) via its own render-time resync on a fresh `initialRows` reference.
+  const { items: rows, setItems: setRows, hasMore, loading, loadMore } = useLoadMore<GoodsSettlementRow>({
+    initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getGoodsSettlementsPage,
+  });
   function handleDeleted(id: string) {
     setRows((prev) => prev.filter((r) => r.id !== id));
   }
@@ -55,13 +57,32 @@ export default function GoodsSettlementsTable({
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<GoodsSettlementRow, "date" | "value">(filtered, SORTERS, { key: "date", dir: "desc" });
 
-  // Totals over the currently visible (filtered/sorted) rows, CDF/USD summed independently — a
-  // settlement is single-currency per row, so this is just a per-currency bucket sum.
-  const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.totalValue, 0), [sorted]);
-  const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.totalValue, 0), [sorted]);
+  // Totals over the currently visible (filtered/sorted) rows — an instant fallback while the
+  // accurate server-verified total (below) is in flight. Now that this table paginates
+  // (useLoadMore), "sum of what's loaded so far" is no longer necessarily the true full-dataset
+  // total, exactly like PurchasesTable/PaymentsTable/GoodsReceivedTable.
+  const clientTotalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.totalValue, 0), [sorted]);
+  const clientTotalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.totalValue, 0), [sorted]);
+
+  const [serverTotals, setServerTotals] = useState<{ totalCdf: number; totalUsd: number } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      const data = await getGoodsSettlementsExportData({ q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined });
+      if (!cancelled) setServerTotals({ totalCdf: data.totalCdf, totalUsd: data.totalUsd });
+    }, 250);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [q, status, from, to]);
+  const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
+  const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
   const exportColumns = ["Reference", "Date", "Supplier", "Branch", "Value", "Currency", "Line Items", "Status", "Notes"];
   const exportRows = sorted.map((r) => [goodsSettlementNumber(r.seq), fmtDate(new Date(r.date)), r.supplierName, branchNames[r.branchId] ?? "—", r.totalValue, r.currency, r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]);
+  // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
+  // fresh on every export click, matching AuditLogTable/PurchasesTable/PaymentsTable.
+  const fetchAllExportRows = () => getGoodsSettlementsExportData({ q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined }).then((data) =>
+    data.rows.map((r) => [goodsSettlementNumber(r.seq), fmtDate(new Date(r.date)), r.supplierName, r.branchName, r.totalValue, r.currency, r.lineCount, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"])
+  );
 
   if (rows.length === 0) {
     return <EmptyState icon="truck" title="No goods settlements yet" description="Record a Goods Settlement when a supplier takes physical goods instead of a cash payment." />;
@@ -79,7 +100,7 @@ export default function GoodsSettlementsTable({
         <input type="date" className="field" style={{ width: "auto" }} value={from} onChange={(e) => setFilter("from", e.target.value)} aria-label="Start date" />
         <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
         <input type="date" className="field" style={{ width: "auto" }} value={to} onChange={(e) => setFilter("to", e.target.value)} aria-label="End date" />
-        {canExport && sorted.length > 0 && <ExportToolbar filename="supplier-goods-settlements" title="Supplier Goods Settlements" columns={exportColumns} rows={exportRows} />}
+        {canExport && sorted.length > 0 && <ExportToolbar filename="supplier-goods-settlements" title="Supplier Goods Settlements" columns={exportColumns} rows={exportRows} fetchRows={fetchAllExportRows} />}
       </div>
       {sorted.length === 0 ? (
         <EmptyState icon="search" title="No settlements match these filters" />
@@ -115,6 +136,7 @@ export default function GoodsSettlementsTable({
           </table>
         </div>
       )}
+      <Pagination hasMore={hasMore} loading={loading} onLoadMore={loadMore} />
     </>
   );
 }

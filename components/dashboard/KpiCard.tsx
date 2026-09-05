@@ -30,12 +30,12 @@ export function KpiTrendRow({ deltaPct, series, label }: { deltaPct?: number | n
   );
 }
 
-export default function KpiCard({ icon, iconBg, iconColor, label, deltaPct, series, compareTo, children }: {
+export default function KpiCard({ icon, iconBg, iconColor, label, deltaPct, series, compareTo, href, children }: {
   icon: React.ReactNode; iconBg: string; iconColor: string; label: string;
-  deltaPct?: number | null; series?: number[] | null; compareTo?: string; children: React.ReactNode;
+  deltaPct?: number | null; series?: number[] | null; compareTo?: string; href?: string; children: React.ReactNode;
 }) {
   return (
-    <StatCard icon={icon} iconBg={iconBg} iconColor={iconColor} label={label}>
+    <StatCard icon={icon} iconBg={iconBg} iconColor={iconColor} label={label} href={href}>
       {children}
       <KpiTrendRow deltaPct={deltaPct} series={series} label={compareTo} />
     </StatCard>

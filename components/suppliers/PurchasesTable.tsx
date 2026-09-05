@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
@@ -11,7 +11,7 @@ import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useLoadMore } from "@/lib/useLoadMore";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useUrlFilters } from "@/lib/useUrlFilters";
-import { deleteSupplierPurchase, voidSupplierPurchase, getSupplierPurchasesPage } from "@/app/actions";
+import { deleteSupplierPurchase, voidSupplierPurchase, getSupplierPurchasesPage, getSupplierPurchasesExportData } from "@/app/actions";
 import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import RecordPurchaseForm from "./RecordPurchaseForm";
@@ -124,10 +124,27 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<PurchaseRow, "date" | "amount">(filtered, SORTERS, { key: "date", dir: "desc" });
 
-  // Totals over the currently visible (filtered/sorted) rows, CDF/USD summed independently — a
-  // purchase is single-currency per row, so this is just a per-currency bucket sum.
-  const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF" && !r.voided).reduce((a, r) => a + r.totalAmount, 0), [sorted]);
-  const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD" && !r.voided).reduce((a, r) => a + r.totalAmount, 0), [sorted]);
+  // Totals must reflect the COMPLETE filtered dataset, not just whatever page(s) have been
+  // "Load more"-d into the browser — a client-side sum over `sorted` alone silently under-reports
+  // the instant a supplier/branch's real record count passes one page. Re-queried server-side
+  // whenever the active filters change (debounced, same pattern as AuditLogTable), starting from
+  // a same-shape client-side estimate over what's already loaded so the totals row is never blank
+  // while the accurate server figure is in flight.
+  const [serverTotals, setServerTotals] = useState<{ totalCdf: number; totalUsd: number } | null>(null);
+  useEffect(() => {
+    // Fetches on mount too (not just on later filter changes) — the very first render's totals,
+    // before any filter is touched, must be just as accurate as any other state.
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      const data = await getSupplierPurchasesExportData({ q: q || undefined, from: from || undefined, to: to || undefined });
+      if (!cancelled) setServerTotals({ totalCdf: data.totalCdf, totalUsd: data.totalUsd });
+    }, 250);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [q, from, to]);
+  const clientTotalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF" && !r.voided).reduce((a, r) => a + r.totalAmount, 0), [sorted]);
+  const clientTotalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD" && !r.voided).reduce((a, r) => a + r.totalAmount, 0), [sorted]);
+  const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
+  const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
   // Exchange Rate/Equivalent are purely informational — the transaction's own snapshotted rate
   // (never today's current rate), "—" when none was recorded. Never rolled into totalCdf/totalUsd
@@ -141,6 +158,19 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
       r.exchangeRate ?? "—", equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—", r.createdByName,
     ];
   });
+  // Never exports just `sorted` (whatever's currently loaded) — fetches the complete filtered
+  // dataset fresh, on every export click, so CSV/Excel/PDF always match the real total.
+  const fetchAllExportRows = async () => {
+    const data = await getSupplierPurchasesExportData({ q: q || undefined, from: from || undefined, to: to || undefined });
+    return data.rows.map((r) => {
+      const equivalent = r.exchangeRate ? convertOneWay(r.totalAmount, r.currency as "CDF" | "USD", r.exchangeRate) : null;
+      const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
+      return [
+        fmtDate(r.date), r.supplierName, r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", r.totalAmount, r.currency,
+        r.exchangeRate ?? "—", equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—", r.createdByName,
+      ];
+    });
+  };
 
   if (rows.length === 0) {
     return <EmptyState icon="finance" title="No purchases yet" description="Record an invoice to start tracking what's owed to each supplier." />;
@@ -163,7 +193,7 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
             <input type="date" className="field" value={to} onChange={(e) => setFilter("to", e.target.value)} />
           </div>
           {active && <button type="button" className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
-          {canExport && <ExportToolbar filename="supplier-purchases" title="Supplier Purchases" columns={exportColumns} rows={exportRows} />}
+          {canExport && <ExportToolbar filename="supplier-purchases" title="Supplier Purchases" columns={exportColumns} rows={exportRows} fetchRows={fetchAllExportRows} />}
         </div>
       </div>
       {sorted.length === 0 ? (

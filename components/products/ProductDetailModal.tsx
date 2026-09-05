@@ -1,22 +1,49 @@
 "use client";
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
-import { getProductStockStatsAction } from "@/app/actions";
-import { fmt } from "@/lib/format";
-import type { ProductStockStats } from "@/lib/distribution";
+import Pagination from "@/components/shared/Pagination";
+import { getProductStockStatsAction, getProductTransactionHistoryPageAction } from "@/app/actions";
+import { fmt, fmtDate, money } from "@/lib/format";
+import type { ProductStockStats, ProductTransactionRow } from "@/lib/distribution";
 
+// Transaction history is fetched entirely client-side (unlike PurchasesTable/PaymentsTable, which
+// get their first page from a server-rendered parent page.tsx) — this modal opens dynamically for
+// whichever product was clicked, with no server component of its own to seed an initial page from.
+// So it manages its own load-more state directly rather than via lib/useLoadMore.ts, whose
+// `initialItems` contract assumes that first page already exists when the component mounts.
 export default function ProductDetailModal({ productId, productName, onClose }: { productId: string; productName: string; onClose: () => void }) {
   const [detail, setDetail] = useState<ProductStockStats | null>(null);
+  const [history, setHistory] = useState<ProductTransactionRow[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     getProductStockStatsAction(productId).then((d) => { if (!cancelled) setDetail(d); });
+    getProductTransactionHistoryPageAction(productId, 0).then((page) => {
+      if (cancelled) return;
+      setHistory(page.items);
+      setHistoryHasMore(page.hasMore);
+      setHistoryLoading(false);
+    });
     return () => { cancelled = true; };
   }, [productId]);
 
+  async function loadMoreHistory() {
+    setHistoryLoadingMore(true);
+    try {
+      const page = await getProductTransactionHistoryPageAction(productId, history.length);
+      setHistory((prev) => [...prev, ...page.items]);
+      setHistoryHasMore(page.hasMore);
+    } finally {
+      setHistoryLoadingMore(false);
+    }
+  }
+
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" style={{ maxWidth: 560 }}>
+      <div className="modal" style={{ maxWidth: 640 }}>
         <div className="modal-head"><Icon name="box" size={20} stroke={2} /><h3>{productName}</h3>
           <button className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
         <div className="modal-body" style={{ maxHeight: "70vh", overflowY: "auto" }}>
@@ -50,6 +77,36 @@ export default function ProductDetailModal({ productId, productName, onClose }: 
                     <div className="review-line" key={b.branchId}><span className="rl">{b.branchName}</span><span className="rv num">{fmt(b.stockQty)}</span></div>
                   ))}
                 </div>
+              )}
+
+              <label className="field-label">Transaction history — everything recorded for this product</label>
+              {historyLoading ? (
+                <div style={{ fontSize: 12.5, color: "var(--muted)", padding: "10px 0" }}>Loading…</div>
+              ) : history.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No transactions recorded yet.</div>
+              ) : (
+                <>
+                  <div className="table-wrap" style={{ border: "1px solid var(--border)", borderRadius: 10 }}>
+                    <table>
+                      <thead><tr><th>Date</th><th>Type</th><th>Branch</th><th>Qty</th><th>Value</th><th>Reference</th><th>Notes</th><th>Recorded by</th></tr></thead>
+                      <tbody>
+                        {history.map((h) => (
+                          <tr key={h.id}>
+                            <td className="t-sub">{fmtDate(h.date)}</td>
+                            <td className="t-name">{h.label}</td>
+                            <td className="dot-unit">{h.branchName ?? "—"}</td>
+                            <td className="num">{fmt(h.quantity)}</td>
+                            <td className="num">{h.value != null && h.currency ? `${money(h.value, h.currency as "CDF" | "USD")}${h.exchangeRate ? ` @ ${h.exchangeRate}` : ""}` : "—"}</td>
+                            <td className="dot-unit">{h.reference}</td>
+                            <td className="dot-unit">{h.notes || "—"}</td>
+                            <td className="dot-unit">{h.recordedByName ?? "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination hasMore={historyHasMore} loading={historyLoadingMore} onLoadMore={loadMoreHistory} />
+                </>
               )}
             </>
           )}

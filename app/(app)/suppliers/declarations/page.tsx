@@ -18,9 +18,10 @@ export default async function DeclarationsPage() {
     hasPermission(user.id, "suppliers", "export"),
   ]);
 
-  const [rows, allSuppliers] = await Promise.all([
+  const [rows, allSuppliers, trashedCount] = await Promise.all([
     getDeclarationsWithBalances(),
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
+    canDelete ? prisma.declaration.count({ where: { NOT: { deletedAt: null } } }) : Promise.resolve(0),
   ]);
   const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");
 
@@ -33,7 +34,7 @@ export default async function DeclarationsPage() {
       <SupplierTabs />
       {/* Unfiltered (allSuppliers) — a declaration already tied to a since-deactivated supplier
           still needs it in its own edit dropdown. */}
-      <DeclarationsTable rows={rows} suppliers={allSuppliers} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
+      <DeclarationsTable rows={rows} suppliers={allSuppliers} canEdit={canEdit} canDelete={canDelete} canExport={canExport} trashedCount={trashedCount} />
     </>
   );
 }

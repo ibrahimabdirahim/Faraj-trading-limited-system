@@ -190,6 +190,72 @@ export type ProductStockStats = {
   totalMovements: number;
 };
 
+// ---- Product Transaction History ----
+// "Show me everything that happened to this product" — a read-only, chronological merge of every
+// existing record that ever moved this product's quantity: the one-time Opening Quantity (never a
+// real row of its own — see Product.openingQuantity's schema comment), every StockReceipt (goods
+// received, from any source), and every StockMovement (adjustments, plus "receipt"-type movements
+// created alongside a StockReceipt). Never creates a new record — purely a merged view over what
+// already exists, and never touches the quantity math itself (getProductStockStats above is
+// unchanged and remains the single source for current totals).
+export type ProductTransactionRow = {
+  id: string; date: Date; label: string;
+  branchName: string | null; quantity: number;
+  value: number | null; currency: string | null; exchangeRate: number | null;
+  reference: string; notes: string; recordedByName: string | null;
+};
+
+// Deliberately bounded per source table (a single product's own history, never company-wide
+// volume) rather than true cross-table cursor pagination — merging two independently-paginated
+// sources by date would need a much more involved keyset scheme for a case this app has never
+// actually needed. `SOURCE_CAP` is a generous safety ceiling, not a user-facing limit: the merged,
+// sorted result is then paginated in-memory via `offset`/`pageSize`, so "Load more" always reaches
+// every row up to that ceiling — never an arbitrary cutoff with no way back to older records.
+const SOURCE_CAP = 2000;
+
+export async function getProductTransactionHistoryPage(productId: string, offset: number, pageSize: number): Promise<{ items: ProductTransactionRow[]; hasMore: boolean }> {
+  const [product, receipts, movements] = await Promise.all([
+    prisma.product.findUnique({ where: { id: productId }, select: { name: true, openingQuantity: true, createdAt: true } }),
+    prisma.stockReceipt.findMany({
+      where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
+      include: { branch: { select: { name: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, report: { select: { createdBy: { select: { name: true } } } } },
+    }),
+    prisma.stockMovement.findMany({
+      where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
+      include: { branch: { select: { name: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } } },
+    }),
+  ]);
+  if (!product) return { items: [], hasMore: false };
+
+  const rows: ProductTransactionRow[] = [];
+  // Always shown, even when 0 — a confirmed "started at zero" is a fact, not the absence of one.
+  rows.push({
+    id: "opening", date: product.createdAt, label: "Opening Quantity",
+    branchName: null, quantity: product.openingQuantity, value: null, currency: null, exchangeRate: null,
+    reference: "Product creation", notes: "", recordedByName: null,
+  });
+  for (const r of receipts) {
+    rows.push({
+      id: r.id, date: r.date, label: "Goods Received / Stock Receipt",
+      branchName: r.branch.name, quantity: r.quantity, value: null, currency: null, exchangeRate: null,
+      reference: r.supplier || "—", notes: r.note,
+      recordedByName: r.goodsReceipt?.createdBy?.name ?? r.report?.createdBy?.name ?? null,
+    });
+  }
+  for (const m of movements) {
+    rows.push({
+      id: m.id, date: m.date, label: m.type === "adjustment" ? "Stock Adjustment" : m.type === "receipt" ? "Goods Received (movement)" : m.type,
+      branchName: m.branch.name, quantity: m.quantity, value: m.value, currency: m.currency, exchangeRate: m.exchangeRate,
+      reference: [m.fromName, m.toName].filter(Boolean).join(" → ") || "—", notes: m.note,
+      recordedByName: m.goodsReceipt?.createdBy?.name ?? null,
+    });
+  }
+  rows.sort((a, b) => b.date.getTime() - a.date.getTime());
+
+  const page = rows.slice(offset, offset + pageSize);
+  return { items: page, hasMore: offset + pageSize < rows.length };
+}
+
 export async function getProductStockStats(productId: string): Promise<ProductStockStats> {
   const warehouses = await getWarehouseBranches();
   const warehouseMaps = await getWarehouseStockMaps(warehouses.map((w) => w.id));

@@ -72,7 +72,7 @@ export default async function InventoryPage() {
       <PageHeader
         title="Inventory"
         subtitle="Warehouse & branch stock · valuations · movement history"
-        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link>{canCreateReport && <NewReportButton label="Receive Products" />}</>}
+        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateReport && <NewReportButton label="Receive Products" />}</>}
       />
 
       <div className="grid mini-stats">

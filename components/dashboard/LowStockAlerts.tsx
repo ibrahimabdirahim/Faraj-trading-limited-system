@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { AlertTriangle, PackageX } from "lucide-react";
 import { fmt } from "@/lib/format";
 
@@ -25,14 +26,14 @@ export default function LowStockAlerts({ alerts }: { alerts: LowStockAlert[] }) 
         const color = a.severity === "red" ? "var(--crit)" : "var(--warn)";
         const bg = a.severity === "red" ? "var(--crit-soft)" : "var(--warn-soft)";
         return (
-          <div className="timeline-item" key={`${a.productId}-${a.branchId}`}>
+          <Link className="timeline-item" href="/products" key={`${a.productId}-${a.branchId}`} style={{ textDecoration: "none", color: "inherit" }} title="View in Products">
             <div className="timeline-ico" style={{ background: bg, color }}><AlertTriangle size={15} /></div>
             <div className="timeline-body">
               <div className="timeline-txt"><b>{a.productName}</b> · {a.branchName}</div>
               <div className="timeline-time">Received: {fmt(a.receivedQty)} {a.unit}</div>
             </div>
             <span style={{ width: 8, height: 8, borderRadius: "50%", background: color, flexShrink: 0, alignSelf: "center", marginLeft: "auto" }} title={a.severity === "red" ? "Never received" : "Marked low"} />
-          </div>
+          </Link>
         );
       })}
     </div>
