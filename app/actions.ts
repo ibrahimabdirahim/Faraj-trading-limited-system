@@ -3598,17 +3598,37 @@ export async function cancelCompanyExpense(id: string, reason?: string) {
 }
 
 // Hard delete — draft/rejected/cancelled expenses never had a live Available Cash effect to
-// preserve for audit reversal.
+// preserve for audit reversal. An APPROVED expense may also be deleted directly (2026-09-05,
+// requested explicitly) rather than requiring unapprove-then-delete first — safe because
+// Available Cash is always live-computed from currently-existing approved rows (see
+// getApprovedCompanyExpensesTotal in lib/metrics.ts, "compute, don't store"), so removing the
+// row automatically and correctly reverses its effect with no separate bookkeeping. Unlike the
+// non-approved cases, this one logs the before/after Available Cash delta (same convention
+// unapproveCompanyExpense already uses), since a real, approved financial transaction is being
+// undone, not just a draft/rejected/cancelled row that was never counted.
 export async function deleteCompanyExpense(id: string, password: string) {
   const user = await requirePermission("expense-management", "delete");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
-  const existing = await prisma.companyExpense.findUnique({ where: { id } });
+  const existing = await prisma.companyExpense.findUnique({ where: { id }, include: { category: true } });
   if (!existing) return { ok: false, error: "Expense not found." };
-  if (!["draft", "rejected", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft, rejected, or cancelled expenses can be deleted." };
+  if (!["draft", "rejected", "cancelled", "approved"].includes(existing.status)) {
+    return { ok: false, error: "This expense can't be deleted in its current status." };
+  }
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  await prisma.companyExpense.delete({ where: { id } });
-  await audit(user.id, "delete", "CompanyExpense", `${companyExpenseNumber(existing.seq)} deleted`);
+
+  if (existing.status === "approved") {
+    const cur = existing.currency as "CDF" | "USD";
+    const before = await getAvailableCash(await getOverallCashCollected());
+    const beforeInCurrency = cur === "USD" ? before.usd : before.cdf;
+    await prisma.companyExpense.delete({ where: { id } });
+    const after = await getAvailableCash(await getOverallCashCollected());
+    const afterInCurrency = cur === "USD" ? after.usd : after.cdf;
+    await audit(user.id, "delete", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — approved expense deleted · Available Cash ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`);
+  } else {
+    await prisma.companyExpense.delete({ where: { id } });
+    await audit(user.id, "delete", "CompanyExpense", `${companyExpenseNumber(existing.seq)} deleted`);
+  }
   revalidateExpenseManagement();
   return { ok: true };
 }

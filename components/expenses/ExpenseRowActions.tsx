@@ -140,7 +140,7 @@ export default function ExpenseRowActions({
   const canShowReject = row.status === "submitted" && canApprove;
   const canShowUnapprove = row.status === "approved" && canEdit;
   const canShowCancel = ["draft", "submitted"].includes(row.status) && canEdit;
-  const canShowDelete = ["draft", "rejected", "cancelled"].includes(row.status) && canDelete;
+  const canShowDelete = ["draft", "rejected", "cancelled", "approved"].includes(row.status) && canDelete;
   const hasMoreActions = canShowEdit || canShowSubmit || canShowApprove || canShowReject || canShowUnapprove || canShowCancel || canShowDelete;
 
   return (
@@ -191,10 +191,14 @@ export default function ExpenseRowActions({
       {showDelete && (
         <ConfirmDeleteModal
           title={`Delete ${companyExpenseNumber(row.seq)}?`}
-          description={`This permanently removes "${row.description}".`}
+          description={
+            row.status === "approved"
+              ? `This is an APPROVED expense — deleting "${row.description}" permanently removes it and restores its amount to Available Cash.`
+              : `This permanently removes "${row.description}".`
+          }
           onClose={() => setShowDelete(false)}
           onConfirm={(password) => deleteCompanyExpense(row.id, password)}
-          onSuccess={() => { setShowDelete(false); toast("Expense deleted", companyExpenseNumber(row.seq)); router.refresh(); }}
+          onSuccess={() => { setShowDelete(false); toast("Expense deleted", row.status === "approved" ? `${companyExpenseNumber(row.seq)} · Available Cash updated` : companyExpenseNumber(row.seq)); router.refresh(); }}
         />
       )}
     </div>
