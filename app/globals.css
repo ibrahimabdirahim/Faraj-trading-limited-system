@@ -1307,13 +1307,6 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
   border-top:2px solid var(--brand);font-size:13px;text-transform:uppercase;letter-spacing:.3px;break-inside:avoid}
 .statement-ledger-closing td:last-child{text-transform:none;letter-spacing:normal;font-size:14px}
 
-/* Goods Summary — a lighter-weight variant of the entity separator, so it reads as informational
-   detail rather than another accounting total. */
-.statement-ledger-goods-summary-head td{font-weight:700;font-size:10.5px;letter-spacing:.5px;
-  text-transform:uppercase;color:var(--text-2);background:var(--surface-2)!important;
-  border-top:1px solid var(--border);padding:8px 16px!important}
-.statement-ledger-goods-summary-row td{color:var(--text-2);font-size:12.5px}
-
 .statement-section-title{font-size:11.5px;font-weight:700;letter-spacing:.9px;text-transform:uppercase;
   color:var(--text-2);padding:22px 24px 10px}
 .statement-actions{padding:16px 24px 20px;display:flex;justify-content:flex-end;gap:8px}

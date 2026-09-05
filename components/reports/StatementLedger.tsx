@@ -96,18 +96,6 @@ export default function StatementLedger({
                           <td className="num" style={{ color: r.closingNegative ? "var(--crit)" : undefined }}>{r.closing}</td>
                         </tr>
                       );
-                      if (r.kind === "goodsSummaryHeader") return (
-                        <tr key={i} className="statement-ledger-goods-summary-head">
-                          <td colSpan={10}>GOODS SUMMARY</td>
-                        </tr>
-                      );
-                      if (r.kind === "goodsSummaryRow") return (
-                        <tr key={i} className="statement-ledger-goods-summary-row">
-                          <td colSpan={3}>{r.productName}</td>
-                          <td className="num">{r.qty}</td>
-                          <td colSpan={6}></td>
-                        </tr>
-                      );
                       return (
                         <tr key={i}>
                           <td>{r.date}</td>

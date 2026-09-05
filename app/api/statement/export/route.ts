@@ -46,8 +46,16 @@ const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "U
 // table — still red, via Excel's own [Red] negative-section color, just not parenthesized. Qty
 // uses its own format since quantities can be fractional (e.g. weights), unlike whole-currency amounts.
 const XL_LINE_NUM_FMT = '#,##0;[Red]-#,##0;"—"';
-const XL_NUM_FMT = '#,##0;[Red]-#,##0';
 const XL_QTY_FMT = '#,##0.##;[Red]-#,##0.##;"—"';
+
+// Currency-marked variants of the two formats above — same real, summable/sortable number
+// (never pre-formatted text), just with the currency mark baked into the cell's own display
+// format instead of relying solely on the section heading/row label for context, matching this
+// screen/print's own money()-based convention (lib/format.ts) for the same figures.
+function xlCurrencyFmt(currency: "CDF" | "USD", withZeroDash: boolean): string {
+  const zero = withZeroDash ? ';"—"' : "";
+  return currency === "USD" ? `"$"#,##0;[Red]-"$"#,##0${zero}` : `#,##0" FC";[Red]-#,##0" FC"${zero}`;
+}
 
 type AutoTableCell = string | { content: string; colSpan?: number; styles?: Record<string, unknown> };
 
@@ -74,16 +82,6 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
     if (r.kind === "closing") {
       return [{ content: "CLOSING BALANCE", colSpan: 9, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, halign: "left" } },
         { content: r.closing, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, textColor: r.closingNegative ? docColor("var(--crit)") : DOC_THEME.brandDark } }];
-    }
-    if (r.kind === "goodsSummaryHeader") {
-      return [{ content: "GOODS SUMMARY", colSpan: 10, styles: { fontStyle: "bold" as const, fillColor: DOC_THEME.border, halign: "left" as const, fontSize: 7 } }];
-    }
-    if (r.kind === "goodsSummaryRow") {
-      return [
-        { content: r.productName, colSpan: 3, styles: { halign: "left" } },
-        { content: r.qty, styles: {} },
-        { content: "", colSpan: 6, styles: {} },
-      ];
     }
     return [r.date, r.reference, r.description, r.qty, r.unitValue, r.debit, r.credit, r.rate, r.equivalent, r.balance];
   });
@@ -218,7 +216,7 @@ async function buildLedgerExcel(opts: {
         qtyCell.value = row.totalQtyValue; qtyCell.numFmt = XL_QTY_FMT; qtyCell.font = { bold: true }; qtyCell.alignment = { horizontal: "right" };
         [row.totalDebitValue, row.totalCreditValue].forEach((v, i) => {
           const cell = ws.getCell(r, 6 + i);
-          cell.value = v; cell.numFmt = XL_NUM_FMT; cell.font = { bold: true }; cell.alignment = { horizontal: "right" };
+          cell.value = v; cell.numFmt = xlCurrencyFmt(section.currency, false); cell.font = { bold: true }; cell.alignment = { horizontal: "right" };
         });
         [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].forEach((ci) => {
           const cell = ws.getCell(r, ci);
@@ -233,7 +231,7 @@ async function buildLedgerExcel(opts: {
         const labelCell = ws.getCell(r, 1);
         labelCell.value = "CLOSING BALANCE"; labelCell.font = { bold: true, color: { argb: "FF0A5D50" } };
         const valueCell = ws.getCell(r, 10);
-        valueCell.value = row.closingValue; valueCell.numFmt = XL_NUM_FMT;
+        valueCell.value = row.closingValue; valueCell.numFmt = xlCurrencyFmt(section.currency, false);
         valueCell.font = { bold: true, color: { argb: row.closingNegative ? "FFDC2626" : "FF0A5D50" } };
         valueCell.alignment = { horizontal: "right" };
         [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].forEach((ci) => {
@@ -242,29 +240,6 @@ async function buildLedgerExcel(opts: {
           cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
         });
         r += 2;
-        continue;
-      }
-      if (row.kind === "goodsSummaryHeader") {
-        ws.mergeCells(r, 1, r, 10);
-        const cell = ws.getCell(r, 1);
-        cell.value = "GOODS SUMMARY";
-        cell.font = { bold: true, size: 9, color: { argb: "FF69766F" } };
-        cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF5F6F5" } };
-        cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
-        r++;
-        continue;
-      }
-      if (row.kind === "goodsSummaryRow") {
-        ws.mergeCells(r, 1, r, 3);
-        const nameCell = ws.getCell(r, 1);
-        nameCell.value = row.productName;
-        nameCell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
-        const qtyCell = ws.getCell(r, 4);
-        qtyCell.value = row.qtyValue; qtyCell.numFmt = XL_QTY_FMT; qtyCell.alignment = { horizontal: "right" };
-        [4, 5, 6, 7, 8, 9, 10].forEach((ci) => {
-          ws.getCell(r, ci).border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
-        });
-        r++;
         continue;
       }
       const values: (string | number)[] = [
@@ -276,10 +251,15 @@ async function buildLedgerExcel(opts: {
         cell.value = v;
         cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
         if (ci === 3) cell.numFmt = XL_QTY_FMT;
-        // Rate/Equivalent (ci 7,8) reuse the same "—" for zero/missing formatting as Unit
-        // Value/Debit/Credit — a row with no exchangeRate recorded shows "—", never a misleading 0.
-        if (ci === 4 || ci === 5 || ci === 6 || ci === 7 || ci === 8) cell.numFmt = XL_LINE_NUM_FMT;
-        if (ci === 9) cell.numFmt = XL_NUM_FMT;
+        // Unit Value/Debit/Credit (ci 4,5,6) carry this row's own currency mark — always
+        // statement.currency, never the equivalent currency. Rate (ci 7) is a bare ratio, not a
+        // currency amount. Equivalent (ci 8) reuses the same "—" for zero/missing formatting as
+        // Unit Value/Debit/Credit — a row with no exchangeRate recorded shows "—", never a
+        // misleading 0 — and stays currency-neutral here since its OWN string form (r.equivalent,
+        // rendered on screen/PDF) already names the other currency explicitly.
+        if (ci === 4 || ci === 5 || ci === 6) cell.numFmt = xlCurrencyFmt(section.currency, true);
+        if (ci === 7 || ci === 8) cell.numFmt = XL_LINE_NUM_FMT;
+        if (ci === 9) cell.numFmt = xlCurrencyFmt(section.currency, false);
         if (ci >= 3) cell.alignment = { horizontal: "right" };
         if (ci === 9 && row.balanceNegative) cell.font = { color: { argb: "FFDC2626" } };
       });
