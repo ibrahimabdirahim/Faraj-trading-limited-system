@@ -10,7 +10,8 @@ import { requirePermission, hasPermission, ADMIN_TIER_ROLE_KEYS, canManageOpenin
 import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
-import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, type ConversionType } from "@/lib/metrics";
+import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, foldBranchGoodsBalance, foldOpeningBalance, type ConversionType } from "@/lib/metrics";
+import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
 import {
   findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
   TASK_CATEGORY_LABELS,
@@ -20,8 +21,8 @@ import {
   getDebtReductionProgress, getBranchExpansionProgress, getGoalActivityLog,
   GOAL_CATEGORY_LABELS, GOAL_STATUS_LABELS, isGoalOverdue,
 } from "@/lib/goals";
-import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
-import { getProductStockStats, getProductTransactionHistoryPage } from "@/lib/distribution";
+import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
+import { getProductStockStats, getProductTransactionHistoryPage, getWarehouseStockMaps } from "@/lib/distribution";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -1913,13 +1914,12 @@ export async function voidSupplierPurchase(id: string, reason: string, password:
 
 export type SupplierPaymentInput = {
   supplierId: string; date: string; amountUsd: number; amountCdf: number;
-  // false (default): amountUsd settles Balance USD directly, unconverted — today's original
-  // behavior. true: amountUsd is converted via exchangeRate and settles Balance CDF instead —
-  // the mixed-currency settlement feature (see schema comment on SupplierPayment.usdSettlesCdf).
-  usdSettlesCdf: boolean;
-  // The reverse direction: amountCdf is converted via exchangeRate and settles Balance USD
-  // instead. Mutually exclusive with usdSettlesCdf (see schema comment on cdfSettlesUsd).
-  cdfSettlesUsd: boolean;
+  // Every payment now uses the "both" settlement direction (2026-09-06 — see
+  // applyCurrencySettlementDirection's own comment): amountUsd and amountCdf are both real
+  // portions of the SAME payment, each also converting into the other currency via exchangeRate
+  // (always required, never optional). The form no longer offers any per-direction choice — this
+  // reuses SupplierPayment's existing usdSettlesCdf/cdfSettlesUsd booleans (both set true) rather
+  // than a new field; createSupplierPayment/updateSupplierPayment always write both true.
   exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; branchId?: string;
 };
@@ -1941,28 +1941,27 @@ function describePaymentAmounts(amountUsd: number, amountCdf: number, usdSettles
 
 // A payment must have at least one currency amount greater than zero, and neither may be
 // negative — enforced here rather than relying on the form, since these are also the rules
-// for any future API/import path into the same table. An exchange rate is required exactly
-// when the USD portion is being converted toward Balance CDF, or the CDF portion toward Balance
-// USD (see SupplierPaymentInput). usdSettlesCdf/cdfSettlesUsd are mutually exclusive.
-function validatePaymentAmounts(amountUsd: number, amountCdf: number, usdSettlesCdf: boolean, exchangeRate: number, cdfSettlesUsd = false): string | null {
-  if (!Number.isFinite(amountUsd) || !Number.isFinite(amountCdf)) return "Enter valid amounts.";
-  if (amountUsd < 0 || amountCdf < 0) return "Amounts cannot be negative.";
-  if (amountUsd <= 0 && amountCdf <= 0) return "Enter a USD amount, a CDF amount, or both — at least one must be greater than zero.";
-  if (usdSettlesCdf && cdfSettlesUsd) return "A payment can only settle in one direction at a time.";
-  if (usdSettlesCdf && amountUsd > 0 && (!Number.isFinite(exchangeRate) || exchangeRate <= 0)) return "Enter the exchange rate used to convert the USD payment into CDF.";
-  if (cdfSettlesUsd && amountCdf > 0 && (!Number.isFinite(exchangeRate) || exchangeRate <= 0)) return "Enter the exchange rate used to convert the CDF payment into USD.";
-  return null;
+// for any future API/import path into the same table. Every payment now uses the "both"
+// settlement direction (2026-09-06 — see applyCurrencySettlementDirection's own comment):
+// amountUsd/amountCdf are both real portions of the SAME payment, each converting into the other
+// currency via the entered rate, so a rate is always required — never optional, unlike the
+// legacy usdSettlesCdf/cdfSettlesUsd-gated requirement this replaces.
+function validatePaymentAmounts(amountUsd: number, amountCdf: number, exchangeRate: number): string | null {
+  return validateBothCurrencyPaymentAmounts(amountUsd, amountCdf, exchangeRate);
 }
 
 export async function createSupplierPayment(input: SupplierPaymentInput) {
   const user = await requirePermission("suppliers", "create");
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
-  const usdSettlesCdf = !!input.usdSettlesCdf;
-  const cdfSettlesUsd = !usdSettlesCdf && !!input.cdfSettlesUsd;
-  const exchangeRate = usdSettlesCdf || cdfSettlesUsd ? Number(input.exchangeRate) || 0 : null;
+  const exchangeRate = Number(input.exchangeRate) || 0;
+  // Every new payment uses the "both" settlement direction (2026-09-06) — reuses the existing
+  // usdSettlesCdf/cdfSettlesUsd booleans (both true) rather than a new field; see
+  // applyCurrencySettlementDirection's own comment for the shared math this feeds.
+  const usdSettlesCdf = true;
+  const cdfSettlesUsd = true;
   if (!input.supplierId) return { ok: false, error: "Supplier is required." };
-  const amountError = validatePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0, cdfSettlesUsd);
+  const amountError = validatePaymentAmounts(amountUsd, amountCdf, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
@@ -2019,11 +2018,15 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
-  const usdSettlesCdf = !!input.usdSettlesCdf;
-  const cdfSettlesUsd = !usdSettlesCdf && !!input.cdfSettlesUsd;
-  const exchangeRate = usdSettlesCdf || cdfSettlesUsd ? Number(input.exchangeRate) || 0 : null;
+  const exchangeRate = Number(input.exchangeRate) || 0;
+  // Editing always re-saves under the current "both" settlement direction (2026-09-06) —
+  // reversing the old stored effect and applying the new one is handled entirely by
+  // recomputing from these fields wherever balances are folded (foldOpeningBalance /
+  // settleSupplierPayments), never by touching the old row a second time.
+  const usdSettlesCdf = true;
+  const cdfSettlesUsd = true;
   if (!input.supplierId) return { ok: false, error: "Supplier is required." };
-  const amountError = validatePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate ?? 0, cdfSettlesUsd);
+  const amountError = validatePaymentAmounts(amountUsd, amountCdf, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { ok: false, error: "Supplier not found." };
@@ -2527,12 +2530,13 @@ export async function getBranchGoodsDispatchesPage(offset: number) {
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const dispatches = await prisma.branchGoodsDispatch.findMany({
     where: branchWhere(access),
-    orderBy: { date: "desc" }, include: { branch: true, lines: true },
+    orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = dispatches.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = dispatches.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((d) => ({
     id: d.id, version: d.version, seq: d.seq, branchId: d.branchId, branchName: d.branch.name,
+    warehouseId: d.warehouseId, warehouseName: d.warehouse?.name ?? null,
     date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status,
     lines: d.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
   }));
@@ -2546,7 +2550,7 @@ export type BranchGoodsDispatchExportFilters = { q?: string; status?: string; fr
 // paginated list itself. Filter semantics mirror the table's own client-side filter exactly.
 export async function getBranchGoodsDispatchesExportData(filters: BranchGoodsDispatchExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
-  rows: { seq: number; date: Date; branchName: string; totalValue: number; currency: string; exchangeRate: number | null; lineCount: number; status: string; notes: string }[];
+  rows: { seq: number; date: Date; branchName: string; warehouseName: string | null; totalValue: number; currency: string; exchangeRate: number | null; lineCount: number; status: string; notes: string }[];
 }> {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -2556,11 +2560,11 @@ export async function getBranchGoodsDispatchesExportData(filters: BranchGoodsDis
     ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
     ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
-  const dispatches = await prisma.branchGoodsDispatch.findMany({ where, orderBy: { date: "desc" }, include: { branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  const dispatches = await prisma.branchGoodsDispatch.findMany({ where, orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = dispatches.map((d) => {
     if (d.currency === "CDF") totalCdf += d.totalValue; else totalUsd += d.totalValue;
-    return { seq: d.seq, date: d.date, branchName: d.branch.name, totalValue: d.totalValue, currency: d.currency, exchangeRate: d.exchangeRate, lineCount: d.lines.length, status: d.status, notes: d.notes };
+    return { seq: d.seq, date: d.date, branchName: d.branch.name, warehouseName: d.warehouse?.name ?? null, totalValue: d.totalValue, currency: d.currency, exchangeRate: d.exchangeRate, lineCount: d.lines.length, status: d.status, notes: d.notes };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -2633,7 +2637,7 @@ export type BranchPaymentsExportFilters = { q?: string; status?: string; from?: 
 // branch's separate daily cash collection, not a real payment toward the goods-ledger balance).
 export async function getBranchPaymentsExportData(filters: BranchPaymentsExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
-  rows: { seq: number; date: string; branchName: string; amountCdf: number; amountUsd: number; method: string; referenceNumber: string; status: string; createdByName: string; isReference: boolean }[];
+  rows: { seq: number; date: string; branchName: string; amountCdf: number; amountUsd: number; settlementDirection: SettlementDirection; exchangeRate: number | null; method: string; referenceNumber: string; status: string; createdByName: string; isReference: boolean }[];
 }> {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -2649,7 +2653,7 @@ export async function getBranchPaymentsExportData(filters: BranchPaymentsExportF
   for (const r of filtered) { if (!r.isReference) { totalCdf += r.amountCdf; totalUsd += r.amountUsd; } }
   return {
     totalCdf, totalUsd,
-    rows: filtered.map((r) => ({ seq: r.seq, date: r.date, branchName: r.branchName, amountCdf: r.amountCdf, amountUsd: r.amountUsd, method: r.method, referenceNumber: r.referenceNumber, status: r.status, createdByName: r.createdByName, isReference: r.isReference })),
+    rows: filtered.map((r) => ({ seq: r.seq, date: r.date, branchName: r.branchName, amountCdf: r.amountCdf, amountUsd: r.amountUsd, settlementDirection: r.settlementDirection as SettlementDirection, exchangeRate: r.exchangeRate, method: r.method, referenceNumber: r.referenceNumber, status: r.status, createdByName: r.createdByName, isReference: r.isReference })),
   };
 }
 
@@ -4169,6 +4173,56 @@ export async function getBranchGoodsBalanceForForm(branchId: string) {
   return { ...balance, currentRate: rate?.rate ?? null };
 }
 
+// Powers Branch Payment Detail's "Outstanding Before" / "Balance After Payment" (§12) — the
+// balance immediately before/after THIS specific payment, not just today's live balance (which
+// would already reflect every payment made since, if any). Dates in this system are day-only, so
+// "before" is defined as every OTHER approved transaction dated on-or-before this payment's own
+// date (this payment's own row excluded), folded via the exact same foldBranchGoodsBalance the
+// rest of Branch Accounts uses — never a second formula. "After" adds back this payment's own
+// effect, computed via the same shared applyCurrencySettlementDirection, so it works identically
+// whether the payment is pending (a preview of what approving it will do) or already approved.
+export async function getBranchPaymentBalanceContext(paymentId: string): Promise<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null> {
+  await requirePermission("branches", "view");
+  const payment = await prisma.branchPayment.findUnique({ where: { id: paymentId } });
+  if (!payment) return null;
+  const branch = await prisma.branch.findUnique({
+    where: { id: payment.branchId },
+    include: {
+      goodsDispatches: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, date: true } },
+      payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } },
+      goodsOpeningBalance: true,
+    },
+  });
+  if (!branch) return null;
+  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance);
+  const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, (payment.settlementDirection ?? "none") as SettlementDirection, payment.exchangeRate);
+  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf + applied.cdf, afterUsd: before.balanceUsd + applied.usd };
+}
+
+// Supplier Payment's own equivalent of getBranchPaymentBalanceContext above — same day-only
+// "before = every other approved transaction on-or-before this date" definition, folded via
+// foldOpeningBalance (never a second formula). Balance SUBTRACTS a payment's effect (opposite
+// sign from Branch Payment — see foldOpeningBalance's own comment), so After = Before - applied.
+export async function getSupplierPaymentBalanceContext(paymentId: string): Promise<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null> {
+  await requirePermission("suppliers", "view");
+  const payment = await prisma.supplierPayment.findUnique({ where: { id: paymentId } });
+  if (!payment) return null;
+  const supplier = await prisma.supplier.findUnique({
+    where: { id: payment.supplierId },
+    include: {
+      purchases: { where: { voidedAt: null, date: { lte: payment.date } }, select: { totalAmount: true, currency: true, date: true } },
+      payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
+      goodsSettlements: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, date: true } },
+      openingBalance: true,
+    },
+  });
+  if (!supplier) return null;
+  const before = foldOpeningBalance(supplier.purchases, supplier.payments, supplier.goodsSettlements, supplier.openingBalance);
+  const direction: SettlementDirection = payment.usdSettlesCdf && payment.cdfSettlesUsd ? "both" : payment.usdSettlesCdf ? "usd_to_cdf" : payment.cdfSettlesUsd ? "cdf_to_usd" : "none";
+  const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, direction, payment.exchangeRate);
+  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf - applied.cdf, afterUsd: before.balanceUsd - applied.usd };
+}
+
 // ---- Branch Goods Dispatch ----
 
 // Each line's financial value is Quantity × Unit Price, computed HERE — server-side, once, the
@@ -4179,7 +4233,7 @@ export async function getBranchGoodsBalanceForForm(branchId: string) {
 // not found" error).
 export type BranchGoodsDispatchLineInput = { productId?: string; productName: string; quantity: number; unitPrice: number };
 export type BranchGoodsDispatchInput = {
-  branchId: string; date: string; currency: string; notes: string;
+  branchId: string; warehouseId: string; date: string; currency: string; notes: string;
   // Purely informational (2026-09-03) — never affects totalValue/currency or Branch Goods
   // Outstanding, which stay derived from those two exactly as before.
   exchangeRate?: number;
@@ -4194,8 +4248,29 @@ function describeBranchDispatchLines(lines: unknown[]): string {
   return `${lines.length} line item${lines.length === 1 ? "" : "s"}`;
 }
 
+// Builds this dispatch's warehouse stock-out StockMovement rows — one per line that has a real
+// productId (a free-text-only line with no catalogue link has nothing to move in the stock
+// ledger, exactly like Purchase/Goods Received lines with no productId never touch stock either).
+// Quantity is always negative (stock leaving the warehouse). Created at dispatch-creation time,
+// alongside the dispatch+lines themselves, but only counted toward warehouse stock once the
+// parent dispatch's own status is "approved" — see getWarehouseStockMaps's dispatchId join filter
+// (lib/distribution.ts). Never a second stock formula: this only shapes rows for the SAME
+// groupBy/sum getWarehouseStockMaps already performs for every other StockMovement type.
+function branchDispatchStockMovementData(
+  dispatchId: string, warehouseId: string, warehouseName: string, branchName: string, date: Date,
+  lines: { productId?: string | null; productName: string; quantity: number }[],
+) {
+  return lines
+    .filter((l): l is typeof l & { productId: string } => !!l.productId)
+    .map((l) => ({
+      dispatchId, branchId: warehouseId, productId: l.productId, type: "dispatch",
+      quantity: -l.quantity, fromName: warehouseName, toName: branchName, date,
+    }));
+}
+
 async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
   if (!input.branchId) return { error: "Branch is required." };
+  if (!input.warehouseId) return { error: "Source warehouse is required." };
   if (!input.date) return { error: "Date is required." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
   const rateError = validateOptionalExchangeRate(input.exchangeRate);
@@ -4211,7 +4286,10 @@ async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { error: "Branch not found." };
   if (branch.type !== "branch") return { error: "Goods can only be dispatched to a regular branch, not a warehouse." };
-  return { date: new Date(input.date + "T00:00:00"), lines, totalValue, branch };
+  const warehouse = await prisma.branch.findUnique({ where: { id: input.warehouseId } });
+  if (!warehouse) return { error: "Source warehouse not found." };
+  if (warehouse.type !== "warehouse") return { error: "Goods must be dispatched from a warehouse." };
+  return { date: new Date(input.date + "T00:00:00"), lines, totalValue, branch, warehouse };
 }
 
 export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput) {
@@ -4227,14 +4305,19 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
         where: { branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, createdAt: { gte: recentSubmitWindow() } },
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
-      return tx.branchGoodsDispatch.create({
+      const created = await tx.branchGoodsDispatch.create({
         data: {
-          branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          branchId: input.branchId, warehouseId: input.warehouseId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
           exchangeRate: input.exchangeRate ?? null,
           createdById: user.id,
           lines: { create: v.lines.map(branchDispatchLineData) },
         },
       });
+      // Created now (draft), only counted toward warehouse stock once approved — see
+      // getWarehouseStockMaps's dispatchId join filter (lib/distribution.ts).
+      const movements = branchDispatchStockMovementData(created.id, v.warehouse.id, v.warehouse.name, v.branch.name, v.date, v.lines);
+      if (movements.length > 0) await tx.stockMovement.createMany({ data: movements });
+      return created;
     });
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
@@ -4245,9 +4328,9 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
   return { ok: true, id: d.id };
 }
 
-function branchGoodsDispatchSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; exchangeRate: number | null; notes: string; lines: { productId: string | null; productName: string; quantity: number; unitPrice: number; lineTotal: number }[] }) {
+function branchGoodsDispatchSnapshot(row: { branchId: string; warehouseId: string | null; date: Date; currency: string; totalValue: number; exchangeRate: number | null; notes: string; lines: { productId: string | null; productName: string; quantity: number; unitPrice: number; lineTotal: number }[] }) {
   return {
-    branchId: row.branchId, date: fmtDateInput(row.date), currency: row.currency, totalValue: row.totalValue, exchangeRate: row.exchangeRate, notes: row.notes,
+    branchId: row.branchId, warehouseId: row.warehouseId, date: fmtDateInput(row.date), currency: row.currency, totalValue: row.totalValue, exchangeRate: row.exchangeRate, notes: row.notes,
     lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
   };
 }
@@ -4270,7 +4353,7 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
       const claim = await tx.branchGoodsDispatch.updateMany({
         where: { id: input.id, version: input.version },
         data: {
-          branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          branchId: input.branchId, warehouseId: input.warehouseId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
           exchangeRate: input.exchangeRate ?? null,
           status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
           version: { increment: 1 },
@@ -4279,6 +4362,12 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
       await tx.branchGoodsDispatchLine.deleteMany({ where: { dispatchId: input.id } });
       await tx.branchGoodsDispatchLine.createMany({ data: v.lines.map((l) => ({ dispatchId: input.id, ...branchDispatchLineData(l) })) });
+      // Full replace, mirroring updateGoodsReceipt's exact pattern — delete every StockMovement
+      // row this dispatch previously created, then recreate from the new line set, so an edit can
+      // never double-count (old quantity still counted alongside the new one).
+      await tx.stockMovement.deleteMany({ where: { dispatchId: input.id } });
+      const movements = branchDispatchStockMovementData(input.id, v.warehouse.id, v.warehouse.name, v.branch.name, v.date, v.lines);
+      if (movements.length > 0) await tx.stockMovement.createMany({ data: movements });
       return tx.branchGoodsDispatch.findUniqueOrThrow({ where: { id: input.id }, include: { lines: true } });
     });
   } catch (err) {
@@ -4320,10 +4409,29 @@ export async function approveBranchGoodsDispatch(id: string) {
 
   let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
   try {
-    await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.branchId, async (tx) => {
-      const current = await tx.branchGoodsDispatch.findUnique({ where: { id } });
+    // Two independent aggregates guarded atomically in one transaction: the destination branch's
+    // financial Outstanding Balance (existing lock, unchanged) AND the source warehouse's
+    // available stock (new, 2026-09-06) — see withAdvisoryLocks's own comment for why this can't
+    // be two separate withAdvisoryLock calls. Every caller acquires them in this same order.
+    await withAdvisoryLocks([[LOCK.BRANCH_GOODS_BALANCE, existing.branchId], [LOCK.WAREHOUSE_STOCK, existing.warehouseId ?? "no-warehouse"]], async (tx) => {
+      const current = await tx.branchGoodsDispatch.findUnique({ where: { id }, include: { lines: true } });
       if (!current) throw new RejectedError("Dispatch not found.");
       if (current.status !== "submitted") throw new RejectedError("Only submitted dispatches can be approved.");
+      // A legacy dispatch created before the Source Warehouse field existed has no linked stock
+      // movements at all (see BranchGoodsDispatch.warehouseId's own schema comment) — nothing to
+      // check or decrement for it; every dispatch created going forward always has one (required
+      // by validateBranchDispatchInput).
+      if (current.warehouseId) {
+        const stockMaps = await getWarehouseStockMaps([current.warehouseId], tx);
+        const available = stockMaps.get(current.warehouseId) ?? new Map<string, number>();
+        for (const line of current.lines) {
+          if (!line.productId) continue; // a free-text-only line was never linked to real stock.
+          const onHand = available.get(line.productId) ?? 0;
+          if (onHand < line.quantity) {
+            throw new RejectedError(`Insufficient stock for ${line.productName} (available: ${onHand}, requested: ${line.quantity}).`);
+          }
+        }
+      }
       balanceBefore = await getBranchGoodsBalanceOnly(current.branchId, tx);
       const claim = await tx.branchGoodsDispatch.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This dispatch was already processed by someone else.");
@@ -4421,7 +4529,13 @@ export async function deleteBranchGoodsDispatch(id: string, password: string) {
   if (!["draft", "rejected", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft, rejected, or cancelled dispatches can be deleted." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  await prisma.branchGoodsDispatch.delete({ where: { id } });
+  // Never approved (guard above), so these rows never counted toward warehouse stock — deleted
+  // explicitly anyway (mirrors deleteGoodsReceipt) rather than relying on onDelete: SetNull, which
+  // would just leave them as orphaned dead rows instead of a clean removal.
+  await prisma.$transaction([
+    prisma.stockMovement.deleteMany({ where: { dispatchId: id } }),
+    prisma.branchGoodsDispatch.delete({ where: { id } }),
+  ]);
   await audit(user.id, "delete", "BranchGoodsDispatch", `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} deleted`);
   revalidateBranchAccounts();
   return { ok: true };
@@ -4431,9 +4545,13 @@ export async function deleteBranchGoodsDispatch(id: string, password: string) {
 
 export type BranchPaymentInput = {
   branchId: string; date: string; amountCdf: number; amountUsd: number; method: string; referenceNumber: string; notes: string;
-  // Cross-currency settlement — mirrors SupplierPayment's usdSettlesCdf/exchangeRate, generalized
-  // to both directions. "none"/omitted behaves exactly like before this feature existed.
-  settlementDirection?: "none" | "usd_to_cdf" | "cdf_to_usd"; exchangeRate?: number | null;
+  // Every payment now uses the "both" settlement direction (2026-09-06 — see
+  // applyCurrencySettlementDirection's own comment): amountCdf/amountUsd are both real portions
+  // of the SAME payment, each also converting into the other currency via exchangeRate (always
+  // required, never optional). The form no longer offers any per-direction choice; createBranchPayment/
+  // updateBranchPayment always write settlementDirection: "both". The legacy "none"/"usd_to_cdf"/
+  // "cdf_to_usd" values remain only on historical rows, never written by new code.
+  exchangeRate?: number | null;
 };
 
 function describeBranchPaymentAmounts(amountCdf: number, amountUsd: number): string {
@@ -4443,6 +4561,8 @@ function describeBranchPaymentAmounts(amountCdf: number, amountUsd: number): str
   return parts.join(" + ") || "0";
 }
 
+// Used by Declaration Payment only (a separate feature from Branch/Supplier Payment, out of
+// scope for the "both" settlement redesign) — still the legacy per-direction-optional-rate rule.
 function validateBranchPaymentAmounts(amountCdf: number, amountUsd: number, settlementDirection: string, exchangeRate: number | null): string | null {
   if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return "Enter valid amounts.";
   if (amountCdf < 0 || amountUsd < 0) return "Amounts cannot be negative.";
@@ -4458,14 +4578,29 @@ function validateBranchPaymentAmounts(amountCdf: number, amountUsd: number, sett
   return null;
 }
 
+// Shared by Branch Payment and Supplier Payment (2026-09-06 "both" redesign — see
+// applyCurrencySettlementDirection's own comment): every new/edited payment on either surface
+// uses the same "both" direction, so a rate is always required and the rule is identical
+// regardless of which amount is CDF vs USD — see §16 "no different logic between Branch and
+// Supplier Payment".
+function validateBothCurrencyPaymentAmounts(amount1: number, amount2: number, exchangeRate: number): string | null {
+  if (!Number.isFinite(amount1) || !Number.isFinite(amount2)) return "Enter valid amounts.";
+  if (amount1 < 0 || amount2 < 0) return "Amounts cannot be negative.";
+  if (amount1 <= 0 && amount2 <= 0) return "Enter a USD amount, a CDF amount, or both — at least one must be greater than zero.";
+  if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) return "Enter the exchange rate.";
+  return null;
+}
+
 export async function createBranchPayment(input: BranchPaymentInput) {
   const user = await requirePermission("branches", "create");
   const amountCdf = Number(input.amountCdf) || 0;
   const amountUsd = Number(input.amountUsd) || 0;
-  const settlementDirection = input.settlementDirection ?? "none";
-  const exchangeRate = settlementDirection !== "none" ? (Number(input.exchangeRate) || null) : null;
+  const exchangeRate = Number(input.exchangeRate) || 0;
+  // Every new payment uses the "both" settlement direction (2026-09-06) — see
+  // applyCurrencySettlementDirection's own comment for the shared math this feeds.
+  const settlementDirection = "both";
   if (!input.branchId) return { ok: false, error: "Branch is required." };
-  const amountError = validateBranchPaymentAmounts(amountCdf, amountUsd, settlementDirection, exchangeRate);
+  const amountError = validateBothCurrencyPaymentAmounts(amountCdf, amountUsd, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { ok: false, error: "Branch not found." };
@@ -4537,10 +4672,14 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
   const user = await requirePermission("branches", "edit");
   const amountCdf = Number(input.amountCdf) || 0;
   const amountUsd = Number(input.amountUsd) || 0;
-  const settlementDirection = input.settlementDirection ?? "none";
-  const exchangeRate = settlementDirection !== "none" ? (Number(input.exchangeRate) || null) : null;
+  const exchangeRate = Number(input.exchangeRate) || 0;
+  // Editing always re-saves under the current "both" settlement direction (2026-09-06) — see
+  // createBranchPayment's matching comment; reversing the old effect and applying the new one is
+  // handled entirely by recomputing from these fields wherever balances are folded
+  // (foldBranchGoodsBalance), never by touching the old row a second time.
+  const settlementDirection = "both";
   if (!input.branchId) return { ok: false, error: "Branch is required." };
-  const amountError = validateBranchPaymentAmounts(amountCdf, amountUsd, settlementDirection, exchangeRate);
+  const amountError = validateBothCurrencyPaymentAmounts(amountCdf, amountUsd, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { ok: false, error: "Branch not found." };

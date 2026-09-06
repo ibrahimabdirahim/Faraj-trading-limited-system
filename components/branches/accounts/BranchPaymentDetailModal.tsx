@@ -1,12 +1,34 @@
 "use client";
+import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, branchPaymentNumber } from "@/lib/format";
+import { getBranchPaymentBalanceContext } from "@/app/actions";
+import { isNextRedirectError } from "@/lib/nextRedirect";
 import type { BranchPaymentRow } from "./BranchPaymentsTable";
 
 // Read-only detail view for a single Branch Payment — surfaces fields the list row doesn't show
-// (notably Notes), and gives a clean way to review a payment without opening the editable Record
-// form (only available for pending/unlocked) or Unapproving an approved one just to look.
+// (notably Notes, Outstanding Before, Balance After Payment), and gives a clean way to review a
+// payment without opening the editable Record form (only available for pending/unlocked) or
+// Unapproving an approved one just to look.
+//
+// 2026-09-06 redesign (§12): always shows Amount Paid USD, Amount Paid CDF, Rate, Outstanding
+// Before (both currencies), and Balance After Payment (both currencies) — never hiding either
+// currency when both were entered. Outstanding Before/After come from
+// getBranchPaymentBalanceContext, which folds the branch's real transaction history via the same
+// shared foldBranchGoodsBalance/applyCurrencySettlementDirection functions everywhere else uses —
+// never a separate calculation.
 export default function BranchPaymentDetailModal({ row, onClose }: { row: BranchPaymentRow; onClose: () => void }) {
+  const [ctx, setCtx] = useState<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null>(null);
+
+  useEffect(() => {
+    if (row.isReference) return;
+    let cancelled = false;
+    getBranchPaymentBalanceContext(row.id)
+      .then((c) => { if (!cancelled) setCtx(c); })
+      .catch((err) => { if (isNextRedirectError(err)) throw err; });
+    return () => { cancelled = true; };
+  }, [row.id, row.isReference]);
+
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" style={{ maxWidth: 480 }}>
@@ -16,29 +38,22 @@ export default function BranchPaymentDetailModal({ row, onClose }: { row: Branch
           <div className="review-block">
             <div className="review-line"><span className="rl">Branch</span><span className="rv">{row.branchName}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(new Date(row.date))}</span></div>
-            {row.amountCdf > 0 && (
-              <div className="review-line">
-                <span className="rl">Amount (CDF)</span>
-                <span className="rv num">
-                  {fmt(row.amountCdf)}
-                  {row.settlementDirection === "cdf_to_usd" && <span style={{ display: "block", fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ ${fmt(row.exchangeRate ? row.amountCdf / row.exchangeRate : 0, 2)} @ 1 USD = {row.exchangeRate} CDF</span>}
-                </span>
-              </div>
-            )}
-            {row.amountUsd > 0 && (
-              <div className="review-line">
-                <span className="rl">Amount (USD)</span>
-                <span className="rv num">
-                  ${fmt(row.amountUsd, 2)}
-                  {row.settlementDirection === "usd_to_cdf" && <span style={{ display: "block", fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ {fmt(row.amountUsd * (row.exchangeRate ?? 0))} CDF @ 1 USD = {row.exchangeRate} CDF</span>}
-                </span>
-              </div>
-            )}
+            <div className="review-line"><span className="rl">Amount Paid (CDF)</span><span className="rv num">{row.amountCdf > 0 ? `${fmt(row.amountCdf)} CDF` : "—"}</span></div>
+            <div className="review-line"><span className="rl">Amount Paid (USD)</span><span className="rv num">{row.amountUsd > 0 ? `$${fmt(row.amountUsd, 2)}` : "—"}</span></div>
+            <div className="review-line"><span className="rl">Rate</span><span className="rv num">{row.exchangeRate ?? "—"}</span></div>
             <div className="review-line"><span className="rl">Method</span><span className="rv">{row.method}</span></div>
             <div className="review-line"><span className="rl">Reference</span><span className="rv">{row.referenceNumber || "—"}</span></div>
             <div className="review-line"><span className="rl">Status</span><span className="rv">{row.status === "approved" ? "Approved" : "Pending"}</span></div>
             <div className="review-line"><span className="rl">Recorded by</span><span className="rv">{row.createdByName}</span></div>
           </div>
+          {!row.isReference && (
+            <div className="review-block" style={{ marginTop: 10 }}>
+              <div className="review-line"><span className="rl">Outstanding Before (CDF)</span><span className="rv num">{ctx ? fmt(ctx.beforeCdf) : "…"}</span></div>
+              <div className="review-line"><span className="rl">Outstanding Before (USD)</span><span className="rv num">{ctx ? `$${fmt(ctx.beforeUsd, 2)}` : "…"}</span></div>
+              <div className="review-line"><span className="rl">Balance After Payment (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{ctx ? fmt(ctx.afterCdf) : "…"}</span></div>
+              <div className="review-line"><span className="rl">Balance After Payment (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{ctx ? `$${fmt(ctx.afterUsd, 2)}` : "…"}</span></div>
+            </div>
+          )}
           <label className="field-label" style={{ marginTop: 14 }}>Notes</label>
           <p style={{ fontSize: 13 }}>{row.notes || "—"}</p>
         </div>

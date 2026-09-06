@@ -26,9 +26,9 @@ const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
 const SORTERS = { date: (r: BranchDispatchRow) => new Date(r.date).getTime(), value: (r: BranchDispatchRow) => r.totalValue };
 
 export default function BranchDispatchesTable({
-  rows: initialRows, branches, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
+  rows: initialRows, branches, warehouses, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
 }: {
-  rows: BranchDispatchRow[]; branches: Branch[];
+  rows: BranchDispatchRow[]; branches: Branch[]; warehouses: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
 }) {
@@ -73,12 +73,12 @@ export default function BranchDispatchesTable({
   // Exchange Rate/Equivalent are purely informational — the transaction's own snapshotted rate
   // (never today's current rate), "—" when none was recorded. Never rolled into totalCdf/totalUsd
   // above, which stay currency-separated exactly as before this column existed.
-  const exportColumns = ["Reference", "Date", "Branch", "Value", "Currency", "Exchange Rate", "Equivalent", "Line Items", "Status", "Notes"];
+  const exportColumns = ["Reference", "Date", "Warehouse", "Branch", "Value", "Currency", "Exchange Rate", "Equivalent", "Line Items", "Status", "Notes"];
   const exportRows = sorted.map((r) => {
     const equivalent = r.exchangeRate ? convertOneWay(r.totalValue, r.currency as "CDF" | "USD", r.exchangeRate) : null;
     const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
     return [
-      branchDispatchNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.totalValue, r.currency,
+      branchDispatchNumber(r.seq), fmtDate(new Date(r.date)), r.warehouseName || "—", r.branchName, r.totalValue, r.currency,
       r.exchangeRate ?? "—", equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—",
       r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—",
     ];
@@ -90,7 +90,7 @@ export default function BranchDispatchesTable({
       const equivalent = r.exchangeRate ? convertOneWay(r.totalValue, r.currency as "CDF" | "USD", r.exchangeRate) : null;
       const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
       return [
-        branchDispatchNumber(r.seq), fmtDate(r.date), r.branchName, r.totalValue, r.currency,
+        branchDispatchNumber(r.seq), fmtDate(r.date), r.warehouseName || "—", r.branchName, r.totalValue, r.currency,
         r.exchangeRate ?? "—", equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—",
         r.lineCount, STATUS_LABEL[r.status] ?? r.status, r.notes || "—",
       ];
@@ -123,6 +123,7 @@ export default function BranchDispatchesTable({
             <thead><tr>
               <th>Reference</th>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Warehouse</th>
               <th>Branch</th>
               <SortableHeader label="Value" sortKey="value" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Rate</th><th>Equivalent</th>
@@ -139,19 +140,20 @@ export default function BranchDispatchesTable({
                   <tr key={r.id}>
                     <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{branchDispatchNumber(r.seq)}</td>
                     <td className="num">{fmtDate(new Date(r.date))}</td>
+                    <td className="t-sub">{r.warehouseName || "—"}</td>
                     <td className="t-sub">{r.branchName}</td>
                     <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                     <td className="num">{equivalent !== null ? `${otherCurrency} ${fmt(equivalent)}` : "—"}</td>
                     <td className="t-sub">{r.lines.length}</td>
                     <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                    <td><BranchDispatchRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
+                    <td><BranchDispatchRowActions row={r} branches={branches} warehouses={warehouses} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
                   </tr>
                 );
               })}
             </tbody>
             <tfoot><tr className="report-totals-row">
-              <td colSpan={3}>TOTAL DISPATCH VALUE</td>
+              <td colSpan={4}>TOTAL DISPATCH VALUE</td>
               <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
               <td colSpan={2}></td>
               <td colSpan={3}></td>

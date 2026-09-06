@@ -16,7 +16,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useLoadMore } from "@/lib/useLoadMore";
 import { deleteBranchPayment, approveBranchPayment, unapproveBranchPayment, getBranchPaymentsPage, getBranchPaymentsExportData } from "@/app/actions";
 import { fmt, fmtDate, branchPaymentNumber } from "@/lib/format";
-import type { SettlementDirection } from "@/lib/currencySettlementMath";
+import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
 import RecordBranchPaymentForm from "./RecordBranchPaymentForm";
 import BranchPaymentDetailModal from "./BranchPaymentDetailModal";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -44,6 +44,13 @@ export type BranchPaymentRow = {
   // own comment for why this exists instead of creating a phantom BranchPayment row.
   isReference: boolean;
 };
+
+// USD Effect / CDF Effect (§21/§22) — the actual post-cross-conversion impact on each currency's
+// balance, via the exact same shared function foldBranchGoodsBalance uses. Never a second
+// formula, and never assumes "both" for historical rows that used a different direction.
+function effectsOf(r: { amountCdf: number; amountUsd: number; settlementDirection: SettlementDirection; exchangeRate: number | null }) {
+  return applyCurrencySettlementDirection(r.amountCdf, r.amountUsd, r.settlementDirection, r.exchangeRate);
+}
 
 function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentRow; branches: Branch[]; canEdit: boolean; canDelete: boolean }) {
   const router = useRouter();
@@ -88,7 +95,7 @@ function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentR
           branches={branches}
           payment={{
             id: row.id, version: row.version, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd,
-            settlementDirection: row.settlementDirection, exchangeRate: row.exchangeRate,
+            exchangeRate: row.exchangeRate,
             method: row.method, referenceNumber: row.referenceNumber, notes: row.notes,
           }}
         />
@@ -162,12 +169,20 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
   const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
   const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
-  const exportColumns = ["Payment #", "Date", "Branch", "CDF Paid", "USD Paid", "Method", "Reference", "Status", "User"];
-  const exportRows = sorted.map((r) => [branchPaymentNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.amountCdf, r.amountUsd, r.method, r.referenceNumber || "—", r.status, r.createdByName]);
+  // Every export uses the exact same shared calculation as the UI (effectsOf ->
+  // applyCurrencySettlementDirection) — never a separate export-side formula (§22).
+  const exportColumns = ["Payment #", "Date", "Branch", "CDF Paid", "USD Paid", "Rate", "USD Effect", "CDF Effect", "Method", "Reference", "Status", "User"];
+  const exportRows = sorted.map((r) => {
+    const eff = effectsOf(r);
+    return [branchPaymentNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, r.method, r.referenceNumber || "—", r.status, r.createdByName];
+  });
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching the Supplier tables' own established pattern.
   const fetchAllExportRows = () => getBranchPaymentsExportData({ q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined }).then((data) =>
-    data.rows.map((r) => [r.isReference ? "—" : branchPaymentNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.amountCdf, r.amountUsd, r.method || "—", r.referenceNumber || "—", r.status, r.createdByName])
+    data.rows.map((r) => {
+      const eff = effectsOf(r);
+      return [r.isReference ? "—" : branchPaymentNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, r.method || "—", r.referenceNumber || "—", r.status, r.createdByName];
+    })
   );
 
   if (rows.length === 0) {
@@ -210,22 +225,22 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
               <th>Branch</th>
               <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Rate</th><th>USD Effect</th><th>CDF Effect</th>
               <th>Method</th><th>Reference</th><th>Status</th><th>Reporting</th><th>User</th><th></th>
             </tr></thead>
             <tbody>
-              {sorted.map((r) => (
+              {sorted.map((r) => {
+                const eff = effectsOf(r);
+                return (
                 <tr key={r.id} style={r.isReference ? { opacity: 0.85 } : undefined}>
                   <td className="t-sub">{r.isReference ? "—" : branchPaymentNumber(r.seq)}</td>
                   <td className="num">{fmtDate(new Date(r.date))}</td>
                   <td className="t-name">{r.branchName}</td>
-                  <td className="num">
-                    {r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}
-                    {r.settlementDirection === "cdf_to_usd" && r.amountCdf > 0 && <div style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ ${fmt(r.exchangeRate ? r.amountCdf / r.exchangeRate : 0, 2)}</div>}
-                  </td>
-                  <td className="num">
-                    {r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}
-                    {r.settlementDirection === "usd_to_cdf" && r.amountUsd > 0 && <div style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ {fmt(r.amountUsd * (r.exchangeRate ?? 0))} CDF</div>}
-                  </td>
+                  <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
+                  <td className="num">{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>
+                  <td className="num">{r.exchangeRate ?? "—"}</td>
+                  <td className="num">{eff.usd !== 0 ? `$${fmt(eff.usd, 2)}` : "—"}</td>
+                  <td className="num">{eff.cdf !== 0 ? `${fmt(eff.cdf)} CDF` : "—"}</td>
                   <td className="t-sub">{r.isReference ? <span className="tag neutral">Daily Report</span> : r.method}</td>
                   <td className="t-sub">{r.isReference ? "—" : (r.referenceNumber || "—")}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
@@ -235,13 +250,14 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
                   <td className="t-sub">{r.createdByName}</td>
                   <td>{!r.isReference && <RowActions row={r} branches={branches} canEdit={canEdit} canDelete={canDelete} />}</td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
             <tfoot><tr className="report-totals-row">
               <td colSpan={3}>TOTAL PAYMENTS</td>
               <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} CDF` : "—"}</td>
               <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
-              <td colSpan={6}></td>
+              <td colSpan={9}></td>
             </tr></tfoot>
           </table>
         </div>

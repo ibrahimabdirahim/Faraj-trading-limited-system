@@ -23,6 +23,7 @@ export default function BranchDispatchDetailModal({ row, onClose }: { row: Branc
           <button className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
         <div className="modal-body">
           <div className="review-block">
+            <div className="review-line"><span className="rl">Source Warehouse</span><span className="rv">{row.warehouseName ?? "—"}</span></div>
             <div className="review-line"><span className="rl">Branch</span><span className="rv">{row.branchName}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(new Date(row.date))}</span></div>
             <div className="review-line"><span className="rl">Currency</span><span className="rv">{row.currency}</span></div>

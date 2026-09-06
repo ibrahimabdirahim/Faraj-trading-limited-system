@@ -201,7 +201,18 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
   for (const pay of supplier.payments) {
     if (pay.date < from || pay.date >= to) continue;
     const ref = pay.referenceNumber || paymentNumber(pay.seq);
-    if (pay.usdSettlesCdf) {
+    if (pay.usdSettlesCdf && pay.cdfSettlesUsd) {
+      // "Both" (2026-09-06) — the current, only-user-facing payment model: amountCdf and amountUsd
+      // are both real portions of the SAME payment, each ALSO converting into the other currency,
+      // so both balances move — see applyCurrencySettlementDirection's own "both" comment. This
+      // reuses the two existing booleans (see settleSupplierPayments' matching comment) rather
+      // than a competing formula — same shared function every other kind here already calls.
+      const applied = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "both", pay.exchangeRate);
+      const cdfDesc = pay.amountUsd > 0 ? `Payment Made (${pay.method}, incl. $${pay.amountUsd} @ ${pay.exchangeRate})` : `Payment Made (${pay.method})`;
+      const usdDesc = pay.amountCdf > 0 ? `Payment Made (${pay.method}, incl. ${pay.amountCdf} CDF @ ${pay.exchangeRate})` : `Payment Made (${pay.method})`;
+      if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: -applied.cdf, kind: "payment", exchangeRate: pay.exchangeRate });
+      if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: -applied.usd, kind: "payment", exchangeRate: pay.exchangeRate });
+    } else if (pay.usdSettlesCdf) {
       // Mirrors settleSupplierPayments: the whole payment (CDF portion + USD portion converted
       // via its own stored exchangeRate) reduces Balance CDF only — Balance USD is untouched.
       const converted = pay.amountCdf + pay.amountUsd * (pay.exchangeRate ?? 0);
@@ -302,14 +313,18 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
   for (const p of branch.payments) {
     if (p.date < from || p.date >= to) continue;
     const ref = p.referenceNumber || branchPaymentNumber(p.seq);
-    // Same fold the server uses (applyCurrencySettlementDirection) — a settled payment credits
-    // only ONE currency, matching foldBranchGoodsBalance exactly (never both, never neither).
+    // Same fold the server uses (applyCurrencySettlementDirection) — matching foldBranchGoodsBalance
+    // exactly. "both" (2026-09-06, the current payment model) genuinely credits BOTH currencies at
+    // once (amountCdf/amountUsd are both real portions of the SAME payment, each also converting
+    // into the other) — everything else ("none"/legacy usd_to_cdf/cdf_to_usd) still credits at
+    // most one side, exactly as before.
     const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, p.settlementDirection as SettlementDirection, p.exchangeRate);
     // Mirrors SupplierPayment's own cross-currency description convention above — a settled
     // payment's description names the portion that got converted, instead of looking like a
     // plain same-currency payment.
-    const cdfDesc = p.settlementDirection === "usd_to_cdf" && p.amountUsd > 0 ? `Payment Received (${p.method}, incl. $${p.amountUsd} @ ${p.exchangeRate})` : `Payment Received (${p.method})`;
-    const usdDesc = p.settlementDirection === "cdf_to_usd" && p.amountCdf > 0 ? `Payment Received (${p.method}, incl. ${p.amountCdf} CDF @ ${p.exchangeRate})` : `Payment Received (${p.method})`;
+    const isBoth = p.settlementDirection === "both";
+    const cdfDesc = (isBoth && p.amountUsd > 0) || (p.settlementDirection === "usd_to_cdf" && p.amountUsd > 0) ? `Payment Received (${p.method}, incl. $${p.amountUsd} @ ${p.exchangeRate})` : `Payment Received (${p.method})`;
+    const usdDesc = (isBoth && p.amountCdf > 0) || (p.settlementDirection === "cdf_to_usd" && p.amountCdf > 0) ? `Payment Received (${p.method}, incl. ${p.amountCdf} CDF @ ${p.exchangeRate})` : `Payment Received (${p.method})`;
     // Shown under "Credit" and ADDS to the balance — see foldBranchGoodsBalance (a payment
     // reduces the debt, moving the balance back toward/through zero). exchangeRate carried
     // through (null for a plain, non-settling payment — see createBranchPayment) so the Rate/

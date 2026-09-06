@@ -203,6 +203,7 @@ model Branch {
   goodsSettlements  SupplierGoodsSettlement[]
   goodsOpeningBalance BranchGoodsOpeningBalance?
   goodsDispatches   BranchGoodsDispatch[]
+  dispatchesAsWarehouse BranchGoodsDispatch[] @relation("BranchDispatchWarehouse")
   payments          BranchPayment[]
   tasks             Task[]
   goals             Goal[]
@@ -421,7 +422,7 @@ model StockMovement {
   branch    Branch   @relation(fields: [branchId], references: [id], onDelete: Restrict)
   productId String?
   product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
-  type      String // receipt | transfer | sale | adjustment
+  type      String // receipt | transfer | sale | adjustment | dispatch
   quantity  Float
   fromName  String   @default("")
   toName    String   @default("")
@@ -434,6 +435,16 @@ model StockMovement {
   // instead of guessing by branch/product/note match.
   goodsReceiptId String?
   goodsReceipt   GoodsReceipt? @relation(fields: [goodsReceiptId], references: [id], onDelete: SetNull)
+
+  // Set only for "dispatch" movements created by a BranchGoodsDispatch (2026-09-06) — mirrors
+  // goodsReceiptId's exact pattern: created at dispatch-creation time (branchId here is the SOURCE
+  // WAREHOUSE, quantity always negative — stock leaving), but only counted toward warehouse stock
+  // once the parent dispatch's own status is "approved" (see getWarehouseStockMaps in
+  // lib/distribution.ts), same approved-only gate GoodsReceipt/StockReceipt already established.
+  // Lets updateBranchGoodsDispatch/deleteBranchGoodsDispatch find and replace/remove exactly the
+  // movement rows a given dispatch created, instead of guessing by branch/product/note match.
+  dispatchId String?
+  dispatch   BranchGoodsDispatch? @relation(fields: [dispatchId], references: [id], onDelete: SetNull)
 
   // Purely informational valuation for a manual Stock Adjustment (2026-09-03) — StockMovement
   // itself has no monetary concept otherwise; `quantity`/the stock-on-hand math above is entirely
@@ -451,6 +462,7 @@ model StockMovement {
   @@index([productId])
   @@index([date])
   @@index([goodsReceiptId])
+  @@index([dispatchId])
 }
 
 // ---- Suppliers ----
@@ -1031,6 +1043,14 @@ model BranchGoodsDispatch {
   version    Int      @default(1)
   branchId   String
   branch     Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  // The SOURCE warehouse goods physically leave (destination is `branch` above) — nullable at the
+  // DB level (existing rows predate this field, backfilled to the app's one real warehouse rather
+  // than forced NOT NULL on a live table) but required at the application layer for every new
+  // dispatch (see validateBranchDispatchInput in app/actions.ts). Feeds the StockMovement
+  // "dispatch" rows this dispatch creates (see StockMovement.dispatchId) — the actual warehouse
+  // stock-out effect, once approved, mirrors GoodsReceipt's own approved-only counting rule.
+  warehouseId String?
+  warehouse   Branch?  @relation("BranchDispatchWarehouse", fields: [warehouseId], references: [id], onDelete: SetNull)
   date       DateTime
   currency   String   @default("CDF") // CDF | USD
   totalValue Float
@@ -1060,17 +1080,25 @@ model BranchGoodsDispatch {
   cancellationReason String    @default("")
 
   lines BranchGoodsDispatchLine[]
+  // The warehouse stock-out StockMovement rows this dispatch created — one per line, `type:
+  // "dispatch"`, negative quantity, created at dispatch-creation time but only counted toward
+  // warehouse stock once this dispatch's own `status` is "approved" (see getWarehouseStockMaps in
+  // lib/distribution.ts), same join-filter gating GoodsReceipt/StockReceipt already established.
+  stockMovements StockMovement[]
 
   @@index([branchId])
+  @@index([warehouseId])
   @@index([status])
   @@index([date])
 }
 
 // Per-product breakdown — the financial value (lineTotal) is computed server-side as
 // Quantity × Unit Price, the sole authoritative calculation (never trusts a frontend-computed
-// total). `quantity` and `unitPrice` are both required and calculation-relevant. Never
-// creates/reads a StockMovement — purely financial, per the spec's explicit "no inventory
-// effect" requirement. `productName` is free text (never validated against the Products table);
+// total). `quantity` and `unitPrice` are both required and calculation-relevant. The parent
+// BranchGoodsDispatch (not this line) owns the StockMovement "dispatch" rows this dispatch
+// creates — one per line, same quantity, at the SOURCE warehouse (warehouseId), gated by
+// approval (2026-09-06) — this line stays purely a financial breakdown row.
+// `productName` is free text (never validated against the Products table);
 // productId is optional and unused by this feature's own UI (no picker, no lookup, no "product
 // not found" error). onDelete: SetNull (not Cascade) — deleting a Product must never delete a
 // dispatch's financial history, only unlink it.
@@ -1108,12 +1136,16 @@ model BranchPayment {
   amountCdf       Float    @default(0)
   amountUsd       Float    @default(0)
   // Cross-currency settlement, mirroring SupplierPayment.usdSettlesCdf/exchangeRate — generalized
-  // to a 3-state direction since Branch Payment supports both USD->CDF and CDF->USD (Supplier
-  // Payment only ever needed one direction). "none" (default) means amountCdf/amountUsd settle
-  // their own currency's balance directly, exactly as before this field existed. See
-  // applyCurrencySettlementDirection in lib/currencySettlementMath.ts for the exact math, and
-  // foldBranchGoodsBalance in lib/metrics.ts for how it folds into Outstanding Balance.
-  settlementDirection String @default("none") // none | usd_to_cdf | cdf_to_usd
+  // to a string direction since Branch Payment supports both USD->CDF and CDF->USD (Supplier
+  // Payment only ever needed one direction). "none" (legacy default) means amountCdf/amountUsd
+  // settle their own currency's balance directly, exactly as before this field existed. 2026-09-06:
+  // "both" is now the standard for every new/edited payment — amountCdf/amountUsd are each real
+  // portions of the SAME payment that ALSO cross-convert into the other currency, with the two
+  // currencies' effects summed (see applyCurrencySettlementDirection's "both" direction). A plain
+  // String column, so this 4th value needed no migration. See applyCurrencySettlementDirection in
+  // lib/currencySettlementMath.ts for the exact math, and foldBranchGoodsBalance in lib/metrics.ts
+  // for how it folds into Outstanding Balance.
+  settlementDirection String @default("none") // none | usd_to_cdf | cdf_to_usd | both
   exchangeRate    Float?
   method          String   @default("Cash")
   referenceNumber String   @default("")
@@ -1266,12 +1298,17 @@ model SupplierPayment {
   // always independent of the CDF side. true: amountUsd is a USD *cash* payment being converted
   // (via exchangeRate) and applied toward Balance CDF instead — the mixed-currency settlement
   // feature, for suppliers whose debt is recorded in CDF but who are being paid partly in USD
-  // cash. Mutually exclusive with cdfSettlesUsd below; never both true in one row.
+  // cash. 2026-09-06: usdSettlesCdf and cdfSettlesUsd BOTH true is now the standard case — every
+  // new/edited payment sets both, meaning amountUsd/amountCdf are each real portions of the SAME
+  // payment that ALSO cross-convert into the other currency, with the two currencies' effects
+  // summed (see applyCurrencySettlementDirection's "both" direction). "Both true" was never a
+  // legitimate state before this — it's a safe reuse of the existing columns, not a new field.
   usdSettlesCdf   Boolean   @default(false)
   // The reverse direction (2026-08-28): amountCdf is being converted (via exchangeRate) and
   // applied toward Balance USD instead of Balance CDF — for suppliers whose debt is recorded in
-  // USD but who are being paid partly in CDF cash. Mutually exclusive with usdSettlesCdf.
-  // Both directions share the exact same calculation (applyCurrencySettlementDirection in
+  // USD but who are being paid partly in CDF cash. See usdSettlesCdf's own comment above for the
+  // 2026-09-06 "both true" case, now the standard for every new/edited payment.
+  // All directions share the exact same calculation (applyCurrencySettlementDirection in
   // lib/currencySettlementMath.ts) that Branch Payment's own settlementDirection field uses.
   cdfSettlesUsd   Boolean   @default(false)
   // CDF per 1 USD, required only when usdSettlesCdf && amountUsd > 0, or cdfSettlesUsd &&

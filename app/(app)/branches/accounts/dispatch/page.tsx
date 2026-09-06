@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
+import { getWarehouseBranches } from "@/lib/distribution";
 import BranchAccountsTabs from "@/components/branches/accounts/BranchAccountsTabs";
 import RecordBranchDispatchForm from "@/components/branches/accounts/RecordBranchDispatchForm";
 import BranchDispatchesTable from "@/components/branches/accounts/BranchDispatchesTable";
@@ -23,9 +24,10 @@ export default async function BranchGoodsDispatchPage() {
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [dispatches, branches, products, latestPurchaseLines] = await Promise.all([
-    prisma.branchGoodsDispatch.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, lines: true }, take: 300 }),
+  const [dispatches, branches, warehouses, products, latestPurchaseLines] = await Promise.all([
+    prisma.branchGoodsDispatch.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    getWarehouseBranches(),
     // baseCost/currency feed RecordBranchDispatchForm's saved-price auto-fill (see that form's
     // own comment) — the only one of this page's consumers that needs them.
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true, baseCost: true, currency: true } }),
@@ -55,6 +57,7 @@ export default async function BranchGoodsDispatchPage() {
 
   const rows: BranchDispatchRow[] = dispatches.map((d) => ({
     id: d.id, version: d.version, seq: d.seq, branchId: d.branchId, branchName: d.branch.name,
+    warehouseId: d.warehouseId, warehouseName: d.warehouse?.name ?? null,
     date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status,
     lines: d.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
   }));
@@ -63,13 +66,13 @@ export default async function BranchGoodsDispatchPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Goods Dispatched</div><div className="page-sub">Goods sent from the warehouse to a branch</div></div>
-        <div className="head-actions">{canCreate && <RecordBranchDispatchForm branches={branches} products={productsWithPurchasePrice} canCreateProduct={canCreateProduct} />}</div>
+        <div className="head-actions">{canCreate && <RecordBranchDispatchForm branches={branches} warehouses={warehouses} products={productsWithPurchasePrice} canCreateProduct={canCreateProduct} />}</div>
       </div>
       <BranchAccountsTabs />
       {branches.length === 0 && (
         <div className="notice" style={{ marginBottom: 16 }}>No branch assigned to your account — goods dispatches can&apos;t be recorded here.</div>
       )}
-      <BranchDispatchesTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} products={productsWithPurchasePrice} canCreateProduct={canCreateProduct} />
+      <BranchDispatchesTable rows={rows} branches={branches} warehouses={warehouses} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} products={productsWithPurchasePrice} canCreateProduct={canCreateProduct} />
     </>
   );
 }

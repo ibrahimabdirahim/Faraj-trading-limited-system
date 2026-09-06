@@ -842,18 +842,22 @@ function sumPayments(rows: { amountCdf: number; amountUsd: number }[]): { cdf: n
 // from sumPayments above (which just totals cash out, regardless of which balance it paid down).
 // Per payment: usdSettlesCdf/cdfSettlesUsd both false (default — every payment before these
 // fields existed) settles each currency against its own balance, unconverted, exactly like
-// sumPayments. usdSettlesCdf converts the USD portion via the payment's own stored exchangeRate
-// and applies the result to Balance CDF instead (Balance USD untouched). cdfSettlesUsd is the
-// reverse: converts the CDF portion and applies it to Balance USD instead (Balance CDF
-// untouched). The two are mutually exclusive per payment (enforced in
-// createSupplierPayment/updateSupplierPayment) — never both true in one row.
+// sumPayments. usdSettlesCdf (only) converts the USD portion via the payment's own stored
+// exchangeRate and applies the result to Balance CDF instead (Balance USD untouched); cdfSettlesUsd
+// (only) is the reverse. Both true together (2026-09-06) is the current, only-user-facing payment
+// model — see applyCurrencySettlementDirection's own "both" direction comment: amountCdf and
+// amountUsd are both real portions of the SAME payment, each also converting into the other
+// currency, so both balances move. This reuses the two existing booleans rather than adding a
+// third field — "both true" was never a legitimate state before this (mutually exclusive was
+// enforced in createSupplierPayment/updateSupplierPayment), so no existing historical row is
+// reinterpreted.
 export function settleSupplierPayments(rows: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null }[]): { cdf: number; usd: number } {
   let cdf = 0, usd = 0;
   for (const r of rows) {
     // Shared math with Branch Payment's own settlement (see foldBranchGoodsBalance below) — the
-    // exact same 3-state applyCurrencySettlementDirection, just derived from two mutually
-    // exclusive booleans here instead of Branch Payment's single settlementDirection string.
-    const direction = r.usdSettlesCdf ? "usd_to_cdf" : r.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    // exact same applyCurrencySettlementDirection, just derived from two booleans here instead of
+    // Branch Payment's single settlementDirection string.
+    const direction = r.usdSettlesCdf && r.cdfSettlesUsd ? "both" : r.usdSettlesCdf ? "usd_to_cdf" : r.cdfSettlesUsd ? "cdf_to_usd" : "none";
     const applied = applyCurrencySettlementDirection(r.amountCdf, r.amountUsd, direction, r.exchangeRate);
     cdf += applied.cdf;
     usd += applied.usd;

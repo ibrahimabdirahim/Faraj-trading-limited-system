@@ -19,6 +19,7 @@ import { useRowSelection } from "@/lib/useRowSelection";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment, getSupplierPaymentsPage, getSupplierPaymentsExportData } from "@/app/actions";
 import { fmt, fmtDate, paymentNumber, fmtDateInput } from "@/lib/format";
+import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all" };
 import PaySupplierForm from "./PaySupplierForm";
@@ -31,6 +32,20 @@ export type PaymentRow = {
   method: string; referenceNumber: string; notes: string; createdByName: string; status: string; locked: boolean;
   branchId: string | null; branchName: string | null;
 };
+
+// usdSettlesCdf/cdfSettlesUsd are the on-disk representation of the settlement direction — both
+// true means "both" (2026-09-06, every new payment), one true is a legacy single-direction
+// settlement, neither is a plain unconverted payment. Never inferred any other way, so historical
+// rows keep whatever direction they actually were created with.
+function directionOf(r: { usdSettlesCdf: boolean; cdfSettlesUsd: boolean }): SettlementDirection {
+  return r.usdSettlesCdf && r.cdfSettlesUsd ? "both" : r.usdSettlesCdf ? "usd_to_cdf" : r.cdfSettlesUsd ? "cdf_to_usd" : "none";
+}
+// USD Effect / CDF Effect (§21/§22) — the actual post-cross-conversion impact on each currency's
+// balance, via the exact same shared function the server folds balances with. Never a second
+// formula, so the table can never disagree with foldOpeningBalance/settleSupplierPayments.
+function effectsOf(r: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null }) {
+  return applyCurrencySettlementDirection(r.amountCdf, r.amountUsd, directionOf(r), r.exchangeRate);
+}
 
 function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete, onDeleted }: {
   row: PaymentRow; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[]; branches: { id: string; name: string }[];
@@ -83,8 +98,7 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete, 
           suppliers={suppliers} branches={branches}
           payment={{
             id: row.id, version: row.version, supplierId: row.supplierId, date: fmtDateInput(row.date),
-            amountUsd: row.amountUsd, amountCdf: row.amountCdf,
-            usdSettlesCdf: row.usdSettlesCdf, cdfSettlesUsd: row.cdfSettlesUsd, exchangeRate: row.exchangeRate,
+            amountUsd: row.amountUsd, amountCdf: row.amountCdf, exchangeRate: row.exchangeRate,
             method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId,
           }}
         />
@@ -174,25 +188,29 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
     }
   }
 
-  const exportColumns = ["Payment #", "Date", "Supplier", "CDF Paid", "USD Paid", "Exchange Rate", "USD Converted to CDF", "CDF Converted to USD", "Method", "Reference", "Branch", "Status", "User"];
-  const exportRows = sorted.map((r) => [
-    paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountCdf, r.amountUsd,
-    r.usdSettlesCdf || r.cdfSettlesUsd ? (r.exchangeRate ?? 0) : "—",
-    r.usdSettlesCdf ? r.amountUsd * (r.exchangeRate ?? 0) : "—",
-    r.cdfSettlesUsd && r.exchangeRate ? r.amountCdf / r.exchangeRate : "—",
-    r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName,
-  ]);
+  // Every export uses the exact same shared calculation as the UI (effectsOf ->
+  // applyCurrencySettlementDirection) — never a separate export-side formula (§22).
+  const exportColumns = ["Payment #", "Date", "Supplier", "CDF Paid", "USD Paid", "Rate", "USD Effect", "CDF Effect", "Method", "Reference", "Branch", "Status", "User"];
+  const exportRows = sorted.map((r) => {
+    const eff = effectsOf(r);
+    return [
+      paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountCdf, r.amountUsd,
+      r.exchangeRate ?? "—", eff.usd, eff.cdf,
+      r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName,
+    ];
+  });
   // Never exports just `sorted` (whatever's currently loaded) — fetches the complete filtered
   // dataset fresh, on every export click, so CSV/Excel/PDF always match the real total.
   const fetchAllExportRows = async () => {
     const data = await getSupplierPaymentsExportData({ q: q || undefined, from: from || undefined, to: to || undefined, status: status !== "all" ? status : undefined });
-    return data.rows.map((r) => [
-      paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountCdf, r.amountUsd,
-      r.usdSettlesCdf || r.cdfSettlesUsd ? (r.exchangeRate ?? 0) : "—",
-      r.usdSettlesCdf ? r.amountUsd * (r.exchangeRate ?? 0) : "—",
-      r.cdfSettlesUsd && r.exchangeRate ? r.amountCdf / r.exchangeRate : "—",
-      r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName,
-    ]);
+    return data.rows.map((r) => {
+      const eff = effectsOf(r);
+      return [
+        paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountCdf, r.amountUsd,
+        r.exchangeRate ?? "—", eff.usd, eff.cdf,
+        r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName,
+      ];
+    });
   };
 
   if (rows.length === 0) {
@@ -238,27 +256,23 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
               <th>Supplier</th>
               <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Rate</th><th>USD Effect</th><th>CDF Effect</th>
               <th>Method</th><th>Reference</th><th>Branch</th><th>Status</th><th>User</th><th></th>
             </tr></thead>
             <tbody>
-              {sorted.map((r) => (
+              {sorted.map((r) => {
+                const eff = effectsOf(r);
+                return (
                 <tr key={r.id}>
                   <td><RowCheckbox checked={isSelected(r.id)} onChange={() => toggle(r.id)} label={`Select payment ${paymentNumber(r.seq)}`} /></td>
                   <td className="t-sub">{paymentNumber(r.seq)}</td>
                   <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-name">{r.supplierName}</td>
-                  <td className="num">
-                    {r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}
-                    {r.cdfSettlesUsd && r.amountCdf > 0 && (
-                      <div style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ ${fmt(r.exchangeRate ? r.amountCdf / r.exchangeRate : 0, 2)}</div>
-                    )}
-                  </td>
-                  <td className="num">
-                    {r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}
-                    {r.usdSettlesCdf && r.amountUsd > 0 && (
-                      <div style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ {fmt(r.amountUsd * (r.exchangeRate ?? 0))} CDF</div>
-                    )}
-                  </td>
+                  <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
+                  <td className="num">{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>
+                  <td className="num">{r.exchangeRate ?? "—"}</td>
+                  <td className="num">{eff.usd !== 0 ? `$${fmt(eff.usd, 2)}` : "—"}</td>
+                  <td className="num">{eff.cdf !== 0 ? `${fmt(eff.cdf)} CDF` : "—"}</td>
                   <td className="t-sub">{r.method}</td>
                   <td className="t-sub">{r.referenceNumber || "—"}</td>
                   <td className="t-sub">{r.branchName || "—"}</td>
@@ -266,13 +280,14 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
                   <td className="t-sub">{r.createdByName}</td>
                   <td><RowActions row={r} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} /></td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
             <tfoot><tr className="report-totals-row">
               <td colSpan={4}>TOTAL PAYMENTS</td>
               <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} CDF` : "—"}</td>
               <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
-              <td colSpan={6}></td>
+              <td colSpan={9}></td>
             </tr></tfoot>
           </table>
         </div>

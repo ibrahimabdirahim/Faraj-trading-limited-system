@@ -30,7 +30,7 @@ type Branch = { id: string; name: string };
 // saved price later becomes.
 type DispatchLine = { productId: string | null; productName: string; quantity: string; unitPrice: string; autoFilled: boolean };
 type Dispatch = {
-  id: string; version: number; branchId: string; date: string; currency: string; notes: string;
+  id: string; version: number; branchId: string; warehouseId: string; date: string; currency: string; notes: string;
   exchangeRate: number | null;
   lines: { productId: string | null; productName: string; quantity: number; unitPrice: number }[];
 };
@@ -51,8 +51,8 @@ const EMPTY_LINE: DispatchLine = { productId: null, productName: "", quantity: "
 // local state, no request per keystroke) — the server independently recalculates and stores the
 // authoritative total on submit. Deliberately never touches real inventory — see
 // BranchGoodsDispatchLine's schema comment.
-export default function RecordBranchDispatchForm({ branches, dispatch, products = [], canCreateProduct = false }: {
-  branches: Branch[]; dispatch?: Dispatch; products?: ProductOption[]; canCreateProduct?: boolean;
+export default function RecordBranchDispatchForm({ branches, warehouses, dispatch, products = [], canCreateProduct = false }: {
+  branches: Branch[]; warehouses: Branch[]; dispatch?: Dispatch; products?: ProductOption[]; canCreateProduct?: boolean;
 }) {
   const router = useRouter();
   const editing = !!dispatch;
@@ -60,6 +60,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [branchId, setBranchId] = useState(dispatch?.branchId ?? branches[0]?.id ?? "");
+  const [warehouseId, setWarehouseId] = useState(dispatch?.warehouseId || warehouses[0]?.id || "");
   const [date, setDate] = useState(dispatch?.date ?? today());
   const [currency, setCurrency] = useState(dispatch?.currency ?? "CDF");
   // Purely informational (2026-09-03) — never affects totalValue/currency or Branch Goods
@@ -112,7 +113,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
   const convertedTotal = totalValue > 0 ? convertOneWay(totalValue, currency as "CDF" | "USD", rateNum || null) : null;
 
   function reset() {
-    setBranchId(branches[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setExchangeRate(""); setNotes(""); setLines([{ ...EMPTY_LINE }]);
+    setBranchId(branches[0]?.id ?? ""); setWarehouseId(warehouses[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setExchangeRate(""); setNotes(""); setLines([{ ...EMPTY_LINE }]);
     setError(null);
   }
 
@@ -135,13 +136,14 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
   async function save() {
     setError(null);
     if (!branchId) { setError("Branch is required."); return; }
+    if (!warehouseId) { setError("Source warehouse is required."); return; }
     const lineError = validateLines();
     if (lineError) { setError(lineError); return; }
     if (validLines.length === 0) { setError("Add at least one product."); return; }
     setSaving(true);
     try {
       const input = {
-        branchId, date, currency, notes,
+        branchId, warehouseId, date, currency, notes,
         exchangeRate: rateNum > 0 ? rateNum : undefined,
         lines: validLines.map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseQty(l.quantity), unitPrice: parseNum(l.unitPrice) })),
       };
@@ -174,11 +176,20 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
             <div className="modal-head"><Icon name="truck" size={20} stroke={2} /><h3>{editing ? "Edit Goods Dispatch" : "Goods Dispatched"}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
-              <label className="field-label">Branch</label>
-              <select className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
-                {branches.length === 0 && <option value="">No branches available</option>}
-                {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-              </select>
+              <div className="field-row">
+                <div className="fg"><label className="field-label">Source Warehouse</label>
+                  <select className="field" value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
+                    {warehouses.length === 0 && <option value="">No warehouses available</option>}
+                    {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                  </select>
+                </div>
+                <div className="fg"><label className="field-label">Branch</label>
+                  <select className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+                    {branches.length === 0 && <option value="">No branches available</option>}
+                    {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                  </select>
+                </div>
+              </div>
 
               <div style={{ marginTop: 10, marginBottom: 4 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em", marginBottom: 6 }}>CURRENT OUTSTANDING BALANCE</div>

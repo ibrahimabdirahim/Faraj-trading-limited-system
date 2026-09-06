@@ -26,7 +26,10 @@ export async function getWarehouseBranches(): Promise<{ id: string; name: string
 // (e.g. entered directly via a Daily Report's Stock In step) - committed-but-not-yet-confirmed
 // Distribution quantities (status "approved" or "completed" — completed still counts here since
 // that stock has physically left the warehouse) + manual StockMovement "adjustment" entries
-// (signed, see createStockAdjustment in app/actions.ts).
+// (signed, see createStockAdjustment in app/actions.ts) + approved BranchGoodsDispatch stock-out
+// StockMovement "dispatch" entries (2026-09-06, always negative — see createBranchGoodsDispatch;
+// only counted once the parent dispatch's own status is "approved", same approved-only gate as
+// the GoodsReceipt-linked StockReceipt bucket above, via the dispatchId join).
 // Batched form of getWarehouseStockMap — one set of queries (filtered to `branchId: { in: ... }`)
 // covering every requested warehouse, instead of one set per warehouse. Callers that need every
 // warehouse's stock (getProductDistributionStats, getWarehouseStockTotal, the Product Distribution
@@ -37,7 +40,7 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
   for (const id of warehouseBranchIds) maps.set(id, new Map());
   if (warehouseBranchIds.length === 0) return maps;
 
-  const [approvedReceipts, directReceipts, committed, adjustments] = await Promise.all([
+  const [approvedReceipts, directReceipts, committed, adjustments, dispatches] = await Promise.all([
     client.stockReceipt.groupBy({
       by: ["branchId", "productId"],
       where: { branchId: { in: warehouseBranchIds }, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } },
@@ -59,6 +62,14 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
       where: { branchId: { in: warehouseBranchIds }, type: "adjustment" },
       _sum: { quantity: true },
     }),
+    // Approved-only, same rule as approvedReceipts above — a draft/submitted/rejected/cancelled
+    // dispatch's stock-out rows exist (created at dispatch-creation time) but never count until
+    // the parent dispatch itself is approved.
+    client.stockMovement.groupBy({
+      by: ["branchId", "productId"],
+      where: { branchId: { in: warehouseBranchIds }, type: "dispatch", dispatchId: { not: null }, dispatch: { status: "approved" } },
+      _sum: { quantity: true },
+    }),
   ]);
 
   const add = (branchId: string, productId: string | null, qty: number | null | undefined) => {
@@ -71,6 +82,7 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
   for (const r of directReceipts) add(r.branchId, r.productId, r._sum.quantity);
   for (const r of committed) add(r.distribution.warehouseBranchId, r.productId, r.quantitySent ? -r.quantitySent : 0);
   for (const r of adjustments) add(r.branchId, r.productId, r._sum.quantity);
+  for (const r of dispatches) add(r.branchId, r.productId, r._sum.quantity);
   return maps;
 }
 
@@ -240,7 +252,7 @@ export async function getProductTransactionHistoryPage(productId: string, offset
     }),
     prisma.stockMovement.findMany({
       where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
-      include: { branch: { select: { name: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } } },
+      include: { branch: { select: { name: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, dispatch: { select: { createdBy: { select: { name: true } } } } },
     }),
   ]);
   if (!product) return { items: [], hasMore: false };
@@ -262,10 +274,10 @@ export async function getProductTransactionHistoryPage(productId: string, offset
   }
   for (const m of movements) {
     rows.push({
-      id: m.id, date: m.date, label: m.type === "adjustment" ? "Stock Adjustment" : m.type === "receipt" ? "Goods Received (movement)" : m.type,
+      id: m.id, date: m.date, label: m.type === "adjustment" ? "Stock Adjustment" : m.type === "receipt" ? "Goods Received (movement)" : m.type === "dispatch" ? "Goods Dispatched" : m.type,
       branchName: m.branch.name, quantity: m.quantity, value: m.value, currency: m.currency, exchangeRate: m.exchangeRate,
       reference: [m.fromName, m.toName].filter(Boolean).join(" → ") || "—", notes: m.note,
-      recordedByName: m.goodsReceipt?.createdBy?.name ?? null,
+      recordedByName: m.goodsReceipt?.createdBy?.name ?? m.dispatch?.createdBy?.name ?? null,
     });
   }
   rows.sort((a, b) => b.date.getTime() - a.date.getTime());

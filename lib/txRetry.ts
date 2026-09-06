@@ -59,6 +59,11 @@ export const LOCK = {
   // balance, same reasoning as SUPPLIER_BALANCE/BRANCH_GOODS_BALANCE — two declarations' balances
   // never interact, so approvals against different declarations at the same instant never block
   // each other.
+  WAREHOUSE_STOCK: 8, // objId = hashtext(warehouseId) — per-warehouse, not global. Guards
+  // approveBranchGoodsDispatch's read-check-write against that ONE warehouse's available stock
+  // (2026-09-06) — two warehouses' stock never interact, so approvals sourcing from different
+  // warehouses at the same instant never block each other. A fresh id, not a reuse of the retired
+  // 2/4 (see BRANCH_GOODS_BALANCE's comment) — this is a new, unrelated feature.
 } as const;
 
 export async function withAdvisoryLock<T>(
@@ -71,6 +76,28 @@ export async function withAdvisoryLock<T>(
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${classId}::int, ${objKey}::int)`;
     } else {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${classId}::int, hashtext(${objKey}))`;
+    }
+    return fn(tx);
+  });
+}
+
+// Same as withAdvisoryLock, but for a caller that must guard two independent aggregates at once
+// inside ONE transaction (e.g. approveBranchGoodsDispatch: the destination branch's financial
+// Outstanding Balance AND the source warehouse's available stock) — a single withAdvisoryLock
+// call can't do this since each one opens its own transaction. Locks are acquired in the order
+// given; every caller of this function acquires them in the SAME fixed order every time, so this
+// never introduces a deadlock cycle with itself.
+export async function withAdvisoryLocks<T>(
+  locks: [classId: number, objKey: string | number][],
+  fn: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    for (const [classId, objKey] of locks) {
+      if (typeof objKey === "number") {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${classId}::int, ${objKey}::int)`;
+      } else {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${classId}::int, hashtext(${objKey}))`;
+      }
     }
     return fn(tx);
   });
