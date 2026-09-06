@@ -222,6 +222,23 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
                   never clamped/absolute-valued. */}
               {balance && (applied.cdf !== 0 || applied.usd !== 0) && (
                 <div className="review-block" style={{ margin: "0 0 16px" }}>
+                  {/* Original amount + its converted equivalent — same convertedCdf/convertedUsd
+                      already computed above for the inline Converted Amount field near Exchange
+                      Rate, never a second conversion formula. Only the currency actually being
+                      settled/converted shows here (the other side, if any, is a plain same-
+                      currency payment with nothing to convert). */}
+                  {settlementDirection === "usd_to_cdf" && usdVal > 0 && convertedCdf > 0 && (
+                    <>
+                      <div className="review-line"><span className="rl">Amount Paid (USD)</span><span className="rv num">${fmt(usdVal, 2)}</span></div>
+                      <div className="review-line"><span className="rl">Converted Amount (CDF)</span><span className="rv num">{fmt(convertedCdf)} CDF</span></div>
+                    </>
+                  )}
+                  {settlementDirection === "cdf_to_usd" && cdfVal > 0 && convertedUsd > 0 && (
+                    <>
+                      <div className="review-line"><span className="rl">Amount Paid (CDF)</span><span className="rv num">{fmt(cdfVal)} CDF</span></div>
+                      <div className="review-line"><span className="rl">Converted Amount (USD)</span><span className="rv num">${fmt(convertedUsd, 2)}</span></div>
+                    </>
+                  )}
                   {applied.cdf !== 0 && <div className="review-line"><span className="rl">Balance After Payment (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>}
                   {applied.usd !== 0 && <div className="review-line"><span className="rl">Balance After Payment (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>}
                 </div>

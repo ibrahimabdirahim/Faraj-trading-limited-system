@@ -287,6 +287,12 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
 
               <div className="review-block" style={{ marginTop: 14 }}>
                 <div className="review-line"><span className="rl">Total Goods Dispatched</span><span className="rv num">{fmt(totalValue)} {currency}</span></div>
+                {convertedTotal !== null && (
+                  <div className="review-line">
+                    <span className="rl">Converted Total ({currency === "USD" ? "CDF" : "USD"})</span>
+                    <span className="rv num">{currency === "USD" ? "FC" : "$"}{fmt(convertedTotal, currency === "USD" ? 0 : 2)}</span>
+                  </div>
+                )}
                 <div className="review-line"><span className="rl">New Outstanding Balance</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfter !== null ? `${fmt(balanceAfter)} ${currency}` : "—"}</span></div>
               </div>
 
