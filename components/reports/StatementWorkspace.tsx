@@ -49,6 +49,8 @@ export default function StatementWorkspace({
   const [preset, setPreset] = useState<DateRangePreset>("month");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
+  // A statement is always entirely one currency — there is no "Both Currencies" mixed table.
+  const [currency, setCurrency] = useState<"CDF" | "USD">("CDF");
   const [result, setResult] = useState<Result | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,18 +73,19 @@ export default function StatementWorkspace({
     if (preset === "custom" && (!customFrom || !customTo)) { setError("Choose both a start and end date for the custom range."); return; }
     setLoading(true); setError(null);
     try {
-      // The statement always includes both currencies now (no per-currency filter to select one
-      // and silently drop the other) — `currency: undefined` is exactly what selectStatements()
-      // in lib/statementReport.ts already treats as "unified": every currency with real history
-      // is included, merged into ONE chronological table (see StatementLedger.tsx's `isUnified`
-      // branch). No new statement/ledger logic needed — this reuses that existing path.
-      const usedFilters: UsedFilters = { entityId: entityId || undefined, preset, customFrom, customTo, currency: undefined };
+      // selectStatements() (lib/statementReport.ts) guarantees the requested currency's own
+      // statement always appears, and ALSO returns the other currency's real statement when it
+      // has one — needed so StatementLedger can build the other currency's transactions as
+      // reference rows inside this (primary-currency-only) statement. Nothing about the fold/
+      // balance math changes; this is the same data-fetching path already used before "Both
+      // Currencies" existed.
+      const usedFilters: UsedFilters = { entityId: entityId || undefined, preset, customFrom, customTo, currency };
       if (kind === "supplier") {
-        const res = await getSupplierStatementAction({ supplierId: entityId || undefined, preset, customFrom, customTo, currency: undefined });
+        const res = await getSupplierStatementAction({ supplierId: entityId || undefined, preset, customFrom, customTo, currency });
         if ("error" in res) { setError(res.error); setResult(null); return; }
         setResult({ kind: "supplier", data: res, usedFilters });
       } else {
-        const res = await getBranchStatementAction({ branchId: entityId || undefined, preset, customFrom, customTo, currency: undefined });
+        const res = await getBranchStatementAction({ branchId: entityId || undefined, preset, customFrom, customTo, currency });
         if ("error" in res) { setError(res.error); setResult(null); return; }
         setResult({ kind: "branch", data: res, usedFilters });
       }
@@ -146,6 +149,15 @@ export default function StatementWorkspace({
                 <input type="date" className="field" value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
               </div>
             )}
+          </div>
+
+          <div className="statement-field">
+            <span>Currency</span>
+            <div className="statement-pill-row">
+              {(["CDF", "USD"] as const).map((c) => (
+                <button key={c} type="button" className={`rank-filter-btn ${currency === c ? "active" : ""}`} onClick={() => setCurrency(c)}>{c} Statement</button>
+              ))}
+            </div>
           </div>
 
           {error && <p style={{ color: "var(--crit)", fontSize: 12.5, margin: 0 }}>{error}</p>}

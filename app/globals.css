@@ -844,6 +844,16 @@ tbody tr:hover td{background:var(--surface-2)}
    1360px reading-width cap) and pull its padding in tight, per "maximize available width /
    reduce the sidebar gap." :has() is well-supported in every evergreen browser as of 2026. */
 .content:has(.dash-fit){max-width:none; padding:10px 16px 10px}
+/* Same mechanism as .dash-fit above — a 10-column accounting ledger (Date/Reference/Description/
+   Qty/Unit Value/Debit/Credit/Rate/Equivalent/Balance, see StatementLedger.tsx) needs more than
+   the 1360px reading-width cap every other page keeps; widened, not uncapped, since unlike the
+   dashboard's grid this is still a document meant to read like a printed statement, not stretch
+   edge-to-edge on an ultrawide monitor. Scoped to `screen` so it can never outrank the higher-
+   specificity-order-independent `@media print{.content{max-width:none}}` rule further down this
+   file — print already gets the unbounded width it needs on its own. */
+@media screen{
+  .content:has(.statement-doc){max-width:1600px}
+}
 /* Desktop viewport fit — the SAME mechanism this file already trusts for mobile (see
    `.content{height:calc(...); overflow-y:auto}` under the ≤768px mobile shell further down: a
    capped box height with internal auto-scroll, never a hard clip), extended to desktop and
@@ -1293,6 +1303,18 @@ tbody tr:hover td{background:var(--surface-2)}
    specifically for this document. */
 table.statement-ledger-table{border-left:1px solid var(--border);border-right:1px solid var(--border)}
 table.statement-ledger-table th,table.statement-ledger-table td{border-right:1px solid var(--border)}
+/* Overrides the app-wide `table{width:100%}` (globals.css) with a floor, not a cap — width:100%
+   still applies and lets the table stretch to fill a wide desktop .table-wrap, but it can never
+   compress BELOW this sum of the colgroup's own column widths (see StatementLedger.tsx) plus a
+   reasonable Description/Goods floor, so a large Debit/Credit/Balance or a long Equivalent value
+   (e.g. "CDF 741,000,000") never gets squeezed into an unreadable column. table-layout:fixed
+   makes the colgroup widths authoritative instead of content-driven, and nowrap on every numeric
+   cell keeps a value on one line instead of wrapping mid-number — narrower than this min-width,
+   .table-wrap's own overflow-x:auto (already the app-wide default) takes over, scoped to just the
+   table, never the whole page. */
+table.statement-ledger-table{table-layout:fixed;min-width:1260px}
+table.statement-ledger-table td.num,table.statement-ledger-table th{white-space:nowrap}
+table.statement-ledger-table td:nth-child(3){white-space:normal;overflow-wrap:break-word}
 table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-child{border-right:none}
 
 /* Entity separator row — full-width via colSpan, `!important` needed to win over the app-wide

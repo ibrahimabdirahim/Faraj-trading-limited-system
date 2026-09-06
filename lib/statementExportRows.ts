@@ -4,16 +4,18 @@
 // the three can never disagree about what a row looks like or how a total was computed.
 // Deliberately NOT in lib/statementReport.ts, which is `import "server-only"` and would break
 // the client bundle if a client component imported it.
+//
+// Currency architecture (2026-09-06): a statement is always ENTIRELY one currency — there is no
+// "Both Currencies" mixed table. A CDF Statement's opening/running/closing balance is exactly
+// foldOpeningBalance's/foldBranchGoodsBalance's own CDF-native fold (untouched, unchanged,
+// identical to Supplier Balance/Branch Goods Outstanding shown everywhere else) — a USD
+// transaction NEVER contributes to it. A USD transaction can still APPEAR as an extra reference
+// row in the CDF statement (see buildReferenceRow) showing its stored-rate CDF equivalent, purely
+// for visibility — its Balance cell stays "—" because it does not participate in this statement's
+// own running total.
 import { fmt, fmtDate, fmtQty, money } from "./format";
 import { convertOneWay } from "./currencySettlementMath";
 import type { CurrencyStatement, StatementRow } from "./statementReport";
-
-// CDF always first, USD always second — a fixed display order for the multi-currency Totals/
-// Closing Balance lines, independent of whichever order the underlying CurrencyStatement array
-// happens to be in (never a data change, purely which line is listed first).
-function byCdfFirst<T extends { currency: "CDF" | "USD" }>(a: T, b: T): number {
-  return (a.currency === "CDF" ? 0 : 1) - (b.currency === "CDF" ? 0 : 1);
-}
 
 // Every amount carries both its display string (what the on-screen table and PDF cells render
 // verbatim) and its raw number (what the Excel export writes as a real, sortable/summable cell
@@ -24,15 +26,18 @@ export type LedgerRow =
   | { kind: "separator"; entityName: string; openingLabel: string }
   | {
       kind: "data"; entityName: string; date: string; reference: string; description: string;
-      // This row's own transaction currency — a row is always ONE currency (never both at
-      // once); needed explicitly (not re-derived from a section/context) because a unified
-      // (Currency = "Both") table interleaves CDF and USD rows in the same table with no
-      // surrounding per-currency section to infer it from.
+      // This row's own transaction currency — a row is always ONE currency (never both at once).
+      // For a native row this is the statement's own currency; for a cross-currency reference row
+      // (see buildReferenceRow) it's still the STATEMENT's currency, since debit/credit there are
+      // already the converted equivalent, not the original transaction's own currency.
       currency: "CDF" | "USD";
       qty: string; qtyValue: number | null;
       unitValue: string; unitValueValue: number | null;
       debit: string; debitValue: number; credit: string; creditValue: number;
-      balance: string; balanceValue: number; balanceNegative: boolean;
+      // null (rendered "—") only for a cross-currency reference row — it never participated in
+      // this statement's own running balance, so there is no meaningful number to report, real or
+      // fabricated. Every native row always has a real balanceValue, exactly as before.
+      balance: string; balanceValue: number | null; balanceNegative: boolean;
       // Purely informational (2026-09-03) — the transaction's own snapshotted rate, "—"/null
       // when none was recorded. Never included in debit/credit/balance above.
       rate: string; rateValue: number | null;
@@ -41,9 +46,9 @@ export type LedgerRow =
   | {
       kind: "totals"; entityName: string;
       totalQty: string; totalQtyValue: number;
-      // One entry per currency actually present in this entity's statement(s) — never combined
-      // into a single mixed number (see buildUnifiedEntityLedgerRows below). The single-currency
-      // path (buildEntityLedgerRows) always produces exactly one entry here.
+      // Always exactly one entry — a statement is always one currency — but kept as an array
+      // (not a flat value) so the on-screen/PDF/Excel renderers built for the array shape need no
+      // further change.
       byCurrency: { currency: "CDF" | "USD"; totalDebit: string; totalDebitValue: number; totalCredit: string; totalCreditValue: number }[];
     }
   | {
@@ -82,10 +87,8 @@ export function buildSummaryRow(entityName: string, statement: CurrencyStatement
   };
 }
 
-// One transaction row — shared by the single-currency path (buildEntityLedgerRows) and the
-// unified multi-currency path (buildUnifiedEntityLedgerRows) below, so a row looks byte-identical
-// either way; only which OTHER rows surround it (sectioned per currency vs. merged chronologically)
-// differs between the two callers.
+// One NATIVE transaction row — the row's own currency matches the statement it came from, its
+// balance is a real, meaningful point in that statement's own running total.
 function buildDataRow(entityName: string, statement: CurrencyStatement, r: StatementRow): LedgerRow {
   // Equivalent is derived from whichever side (debit/credit) actually carries this row's real
   // amount in its OWN currency (statement.currency) — never a second, independently-entered
@@ -108,6 +111,32 @@ function buildDataRow(entityName: string, statement: CurrencyStatement, r: State
     balance: money(r.balance, statement.currency), balanceValue: r.balance, balanceNegative: r.balance < 0,
     rate: r.exchangeRate ? fmt(r.exchangeRate) : "—", rateValue: r.exchangeRate ?? null,
     equivalent: equivalentValue !== null ? `${otherCurrency} ${fmt(equivalentValue)}` : "—", equivalentValue,
+  };
+}
+
+// One CROSS-CURRENCY reference row — an otherStatement transaction (e.g. a USD purchase) shown
+// inside the PRIMARY currency's statement (e.g. CDF), converted via its own stored exchange rate.
+// Debit/Credit show the converted amount in the primary currency (never the original — the
+// original stays exactly as recorded, this is purely a presentation-layer view of it). Balance
+// is always "—": this row never participated in, and never changes, the primary statement's own
+// running total (that stays exactly foldOpeningBalance's/foldBranchGoodsBalance's untouched
+// native-currency fold) — see this file's own header comment for why. Equivalent shows the
+// ORIGINAL native amount instead of a second conversion, so the row is fully traceable back to
+// the real transaction it represents. Never called for a row with no stored exchangeRate — there
+// is nothing valid to convert, and this file never fabricates one from today's rate.
+function buildReferenceRow(entityName: string, primaryCurrency: "CDF" | "USD", otherStatement: CurrencyStatement, r: StatementRow): LedgerRow {
+  const originalAmount = r.debit || r.credit;
+  const convertedAmount = convertOneWay(originalAmount, otherStatement.currency, r.exchangeRate as number)!;
+  return {
+    kind: "data", entityName, date: fmtDate(r.date), reference: r.reference, description: `${r.description} (converted)`,
+    currency: primaryCurrency,
+    qty: r.quantity != null ? fmtQty(r.quantity) : "—", qtyValue: r.quantity ?? null,
+    unitValue: "—", unitValueValue: null,
+    debit: r.debit ? money(convertedAmount, primaryCurrency) : "—", debitValue: r.debit ? convertedAmount : 0,
+    credit: r.credit ? money(convertedAmount, primaryCurrency) : "—", creditValue: r.credit ? convertedAmount : 0,
+    balance: "—", balanceValue: null, balanceNegative: false,
+    rate: fmt(r.exchangeRate as number), rateValue: r.exchangeRate ?? null,
+    equivalent: `${otherStatement.currency} ${fmt(originalAmount)}`, equivalentValue: originalAmount,
   };
 }
 
@@ -146,83 +175,61 @@ export function buildEntityLedgerRows(entityName: string, statement: CurrencySta
   return rows;
 }
 
-export function buildLedgerRows(entities: { name: string; statement: CurrencyStatement }[]): LedgerRow[] {
-  return entities.flatMap((e) => buildEntityLedgerRows(e.name, e.statement));
-}
+// The CDF-only (or USD-only) statement for one entity, WITH the other currency's transactions
+// shown as extra, chronologically-interleaved reference rows (see buildReferenceRow). Opening,
+// every native row's running balance, totals, and closing are exactly buildEntityLedgerRows'
+// own untouched output for the primary currency — nothing here recalculates them. A transaction
+// with no stored exchange rate is simply omitted from the reference view (never fabricated).
+export function buildCrossCurrencyEntityLedgerRows(entityName: string, statements: CurrencyStatement[], primaryCurrency: "CDF" | "USD"): LedgerRow[] {
+  const primary = statements.find((s) => s.currency === primaryCurrency)
+    ?? { currency: primaryCurrency, openingBalance: 0, rows: [], totalGoods: 0, totalPayments: 0, totalSettlements: 0, totalGoodsQuantity: 0, closingBalance: 0 };
+  const other = statements.find((s) => s.currency !== primaryCurrency);
+  if (!other || other.rows.length === 0) return buildEntityLedgerRows(entityName, primary);
 
-// The unified (Currency = "Both") equivalent of buildEntityLedgerRows — ONE table per entity
-// instead of one table per currency: opening balances for every currency shown together up
-// front, every transaction from every currency merged into one chronological ledger (never CDF
-// rows first then USD rows), and one Total/Closing block whose figures stay a list of per-
-// currency amounts (never summed across currencies — a CDF total and a USD total are different
-// monetary units, exactly like buildEntityLedgerRows' own single-currency totals, just one entry
-// per currency instead of always exactly one).
-export function buildUnifiedEntityLedgerRows(entityName: string, statements: CurrencyStatement[]): LedgerRow[] {
-  // Nothing to unify — same single-currency output as buildEntityLedgerRows/buildLedgerRows.
-  if (statements.length <= 1) return statements.flatMap((s) => buildEntityLedgerRows(entityName, s));
-
-  const summaries = statements.map((s) => buildSummaryRow(entityName, s));
-  const rows: LedgerRow[] = [{
-    kind: "separator", entityName,
-    openingLabel: `Opening Balance:\n${summaries.map((s) => s.opening).join("\n")}`,
-  }];
-
-  // One "Opening Balance" data row per currency (same convention buildEntityLedgerRows uses for
-  // a single currency), so the merged chronological rows below still start from a visible,
-  // explicit opening point for EACH currency's own running balance.
-  statements.forEach((statement, i) => {
-    const summary = summaries[i];
-    const openingDebitValue = Math.abs(statement.openingBalance);
-    rows.push({
-      kind: "data", entityName, date: "Opening", reference: "—", description: `Opening Balance — ${statement.currency}`,
-      currency: statement.currency,
-      qty: "—", qtyValue: null, unitValue: "—", unitValueValue: null,
-      debit: statement.openingBalance !== 0 ? money(openingDebitValue, statement.currency) : "—", debitValue: openingDebitValue,
-      credit: "—", creditValue: 0,
-      balance: summary.opening, balanceValue: statement.openingBalance, balanceNegative: summary.openingNegative,
-      rate: "—", rateValue: null, equivalent: "—", equivalentValue: null,
-    });
+  const summary = buildSummaryRow(entityName, primary);
+  const rows: LedgerRow[] = [{ kind: "separator", entityName, openingLabel: `Opening Balance: ${summary.opening}` }];
+  const openingDebitValue = Math.abs(primary.openingBalance);
+  rows.push({
+    kind: "data", entityName, date: "Opening", reference: "—", description: "Opening Balance",
+    currency: primaryCurrency,
+    qty: "—", qtyValue: null, unitValue: "—", unitValueValue: null,
+    debit: primary.openingBalance !== 0 ? money(openingDebitValue, primaryCurrency) : "—", debitValue: openingDebitValue,
+    credit: "—", creditValue: 0,
+    balance: summary.opening, balanceValue: primary.openingBalance, balanceNegative: summary.openingNegative,
+    rate: "—", rateValue: null, equivalent: "—", equivalentValue: null,
   });
 
-  // Merge every currency's own already-chronologically-sorted rows into ONE list, each row still
-  // built from its OWN CurrencyStatement (buildDataRow), so debit/credit/balance/rate/equivalent
-  // stay in that row's own currency — never blended with the other. A single stable sort by date
-  // (Array.prototype.sort is stable) preserves each currency's own internal same-date order,
-  // satisfying "stable ordering on ties" without inventing a second tiebreak rule.
-  const merged = statements.flatMap((s) => s.rows.map((row) => ({ statement: s, row })));
-  merged.sort((a, b) => a.row.date.getTime() - b.row.date.getTime());
-  for (const { statement, row } of merged) rows.push(buildDataRow(entityName, statement, row));
+  // Merge the primary currency's own real rows (buildDataRow — real balance, exactly as
+  // buildEntityLedgerRows produces) with the other currency's rows shown as reference-only
+  // (buildReferenceRow — balance "—", never affects the running total), sorted chronologically
+  // together. A stable sort (Array.prototype.sort) keeps same-date rows in each source's own
+  // original relative order.
+  type Merged = { date: Date; row: LedgerRow };
+  const merged: Merged[] = [
+    ...primary.rows.map((r): Merged => ({ date: r.date, row: buildDataRow(entityName, primary, r) })),
+    ...other.rows.filter((r) => r.exchangeRate != null).map((r): Merged => ({ date: r.date, row: buildReferenceRow(entityName, primaryCurrency, other, r) })),
+  ];
+  merged.sort((a, b) => a.date.getTime() - b.date.getTime());
+  for (const m of merged) rows.push(m.row);
 
-  // Qty is a physical unit count, not a monetary amount — summing it across currencies is valid
-  // (unlike Debit/Credit/Closing below, which stay one entry per currency, never added together).
-  const totalQtyValue = statements.reduce((a, s) => a + s.totalGoodsQuantity, 0);
   rows.push({
     kind: "totals", entityName,
-    totalQty: totalQtyValue ? fmtQty(totalQtyValue) : "—", totalQtyValue,
-    byCurrency: statements.map((s, i) => ({
-      currency: s.currency, totalDebit: summaries[i].debit, totalDebitValue: summaries[i].debitValue,
-      totalCredit: summaries[i].credit, totalCreditValue: summaries[i].creditValue,
-    })).sort(byCdfFirst),
+    totalQty: primary.totalGoodsQuantity ? fmtQty(primary.totalGoodsQuantity) : "—", totalQtyValue: primary.totalGoodsQuantity,
+    byCurrency: [{ currency: primaryCurrency, totalDebit: summary.debit, totalDebitValue: summary.debitValue, totalCredit: summary.credit, totalCreditValue: summary.creditValue }],
   });
   rows.push({
     kind: "closing", entityName,
-    byCurrency: statements.map((s, i) => ({ currency: s.currency, closing: summaries[i].closing, closingValue: summaries[i].closingValue, closingNegative: summaries[i].closingNegative })).sort(byCdfFirst),
+    byCurrency: [{ currency: primaryCurrency, closing: summary.closing, closingValue: summary.closingValue, closingNegative: summary.closingNegative }],
   });
   return rows;
 }
 
-export function buildUnifiedLedgerRows(entities: { name: string; statements: CurrencyStatement[] }[]): LedgerRow[] {
-  return entities.flatMap((e) => buildUnifiedEntityLedgerRows(e.name, e.statements));
+export function buildCrossCurrencyLedgerRows(entities: { name: string; statements: CurrencyStatement[] }[], primaryCurrency: "CDF" | "USD"): LedgerRow[] {
+  return entities.flatMap((e) => buildCrossCurrencyEntityLedgerRows(e.name, e.statements, primaryCurrency));
 }
 
-// The statement header's currency line — derived from the ACTUALLY rendered sections (never the
-// raw currency filter value), so a filter that still renders both currencies' sections (see
-// selectStatements in lib/statementReport.ts, which only guarantees the requested currency
-// appears, never suppresses the other one) is reflected honestly instead of overstating a single
-// currency. Shared by the on-screen header, PDF subtitle, and Excel metadata row so the three can
-// never disagree about which currencies the statement actually contains.
-export function statementCurrencyLine(sections: { currency: "CDF" | "USD" }[]): string | undefined {
-  if (sections.length === 0) return undefined;
-  const currencies = sections.map((s) => s.currency);
-  return `${currencies.length > 1 ? "Currencies" : "Currency"}: ${currencies.join(" · ")}`;
+// The statement header's currency line — always exactly one currency now (no more "Both
+// Currencies" mixed view), so this simply names the statement's own currency.
+export function statementCurrencyLine(currency: "CDF" | "USD"): string {
+  return `Currency: ${currency}`;
 }

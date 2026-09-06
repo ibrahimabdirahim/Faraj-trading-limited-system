@@ -10,7 +10,7 @@ import {
   getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement,
   resolveDateRange, type DateRangePreset, type CurrencyStatement, type AllSuppliersStatement, type AllBranchesStatement,
 } from "@/lib/statementReport";
-import { buildLedgerRows, buildUnifiedLedgerRows, statementCurrencyLine, type LedgerRow } from "@/lib/statementExportRows";
+import { buildCrossCurrencyLedgerRows, statementCurrencyLine, type LedgerRow } from "@/lib/statementExportRows";
 import { THIN_BORDER, safeSheetName, drawPdfPageHeader, drawPdfFooters, looksNegative } from "@/lib/exportDoc";
 import { DOC_THEME, docColor } from "@/lib/docTheme";
 import { fmtDate } from "@/lib/format";
@@ -20,12 +20,12 @@ import { getSavedStatement } from "@/lib/statementHistory";
 // One continuous professional ledger — every supplier/branch (or just the one selected) in ONE
 // table, grouped by a bold separator row per entity, each entity's own Total Debit/Total Credit/
 // Closing Balance immediately after its own rows (never a single combined total across entities
-// — see lib/statementExportRows.ts's buildEntityLedgerRows/buildUnifiedEntityLedgerRows). Reuses
-// the exact same row-building the on-screen StatementLedger.tsx renders from, so the exported
-// document can never show different numbers than what's on screen. Currency = "Both" produces
-// exactly ONE table per entity (every CDF/USD transaction merged into one chronological ledger);
-// Currency = "CDF"/"USD" keeps the existing per-currency-section behavior (a currency's own
-// section only appears when it has real history, or when it's the one specifically requested).
+// — see lib/statementExportRows.ts's buildEntityLedgerRows/buildCrossCurrencyEntityLedgerRows).
+// Reuses the exact same row-building the on-screen StatementLedger.tsx renders from, so the
+// exported document can never show different numbers than what's on screen. A statement is
+// always entirely one currency — the other currency's transactions (if any) appear as extra
+// reference rows converted via their own stored rate, never affecting this statement's own
+// balance (see lib/statementExportRows.ts's own header comment).
 //
 // A `savedStatementId` exports a locked SavedStatement snapshot instead of the live filters below
 // — the two are mutually exclusive; when present, entityId/preset/customFrom/customTo/currency
@@ -36,12 +36,6 @@ type Body = {
   preset: DateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD";
   savedStatementId?: string;
 };
-
-// One physical table to render — an optional currency heading (only used in sectioned mode, when
-// more than one currency-specific section is shown) plus its already-built rows. Both PDF and
-// Excel builders below iterate this list, never touching "currency"/"sections" directly, so the
-// unified-vs-sectioned decision lives in ONE place (the POST handler).
-type LedgerTable = { heading?: string; rows: LedgerRow[] };
 
 const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Rate", "Equivalent", "Balance"];
 
@@ -112,55 +106,41 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
 
 async function buildLedgerPdf(opts: {
   settings: AppSettings; reportType: string; entityLine: string; periodLabel: string; currencyLine?: string; entityLabel: string;
-  tables: LedgerTable[];
+  rows: LedgerRow[];
 }): Promise<ArrayBuffer> {
-  const { settings, reportType, entityLine, periodLabel, currencyLine, entityLabel, tables } = opts;
+  const { settings, reportType, entityLine, periodLabel, currencyLine, entityLabel, rows } = opts;
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
   const margin = { left: 28, right: 28, top: 74, bottom: 40 };
   const critColor = docColor("var(--crit)");
   const title = "Statement of Account";
-  const baseSubtitle = [reportType, entityLine, periodLabel, currencyLine].filter(Boolean).join(" · ");
-  let cursorY = margin.top;
-
-  // Every autoTable() call below gets its own didDrawPage hook, and jsPDF-autotable fires that
-  // hook for every page the *individual table* touches — including a page another table already
-  // started (e.g. a second table beginning partway down the same page the first one's
-  // continuation ends on). Without a per-physical-page guard, two hooks fire on that shared page
-  // and draw the header on top of each other. Track the last page we actually drew a header on
-  // and skip repeats.
+  const subtitle = [reportType, entityLine, periodLabel, currencyLine].filter(Boolean).join(" · ");
   let headerDrawnOnPage = 0;
-  const drawHeaderOncePerPage = (subtitle: string) => {
+  const drawHeaderOncePerPage = () => {
     const pageNumber = doc.getNumberOfPages();
     if (pageNumber === headerDrawnOnPage) return;
     headerDrawnOnPage = pageNumber;
     drawPdfPageHeader(doc, { settings, title, subtitle, margin });
   };
 
-  for (const table of tables) {
-    const body = ledgerBodyRows(table.rows, entityLabel);
-    const subtitle = table.heading ? `${baseSubtitle} · ${table.heading}` : baseSubtitle;
-
+  if (rows.length > 0) {
+    const body = ledgerBodyRows(rows, entityLabel);
     autoTable(doc, {
       head: [LEDGER_HEAD()],
       body,
-      startY: cursorY,
+      startY: margin.top,
       margin,
       styles: { fontSize: 8, cellPadding: { top: 4, right: 5, bottom: 4, left: 5 }, lineColor: DOC_THEME.border, lineWidth: 0.5, valign: "middle", font: "helvetica" },
       headStyles: { fillColor: DOC_THEME.brand, textColor: "#FFFFFF", fontSize: 7.5, fontStyle: "bold", cellPadding: { top: 5, right: 5, bottom: 5, left: 5 }, halign: "center", valign: "middle" },
       columnStyles: { 0: { halign: "left" }, 1: { halign: "left" }, 2: { halign: "left" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" }, 8: { halign: "right" }, 9: { halign: "right" } },
       showHead: "everyPage",
-      didDrawPage: () => drawHeaderOncePerPage(subtitle),
+      didDrawPage: () => drawHeaderOncePerPage(),
       didParseCell: (data) => {
         if (data.section !== "body") return;
         if (data.column.index === 9 && looksNegative(String(data.cell.raw))) data.cell.styles.textColor = critColor;
       },
     });
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    cursorY = (doc as any).lastAutoTable.finalY + 22;
-  }
-
-  if (tables.length === 0) {
-    drawHeaderOncePerPage(baseSubtitle);
+  } else {
+    drawHeaderOncePerPage();
     doc.setFont("helvetica", "normal");
     doc.setFontSize(10);
     doc.text(`No ${entityLabel === "Branch" ? "branches" : "suppliers"} to show.`, margin.left, margin.top);
@@ -172,9 +152,9 @@ async function buildLedgerPdf(opts: {
 
 async function buildLedgerExcel(opts: {
   settings: AppSettings; reportType: string; entityLine: string; periodLabel: string; currencyLine?: string; entityLabel: string;
-  tables: LedgerTable[];
+  rows: LedgerRow[];
 }): Promise<ArrayBuffer> {
-  const { settings, reportType, entityLine, periodLabel, currencyLine, entityLabel, tables } = opts;
+  const { settings, reportType, entityLine, periodLabel, currencyLine, entityLabel, rows } = opts;
   const wb = new ExcelJS.Workbook();
   wb.creator = "Faraj OS";
   wb.created = new Date();
@@ -200,13 +180,8 @@ async function buildLedgerExcel(opts: {
   r++; // spacer
 
   let headerRowIndex = 0;
-  for (const table of tables) {
-    if (table.heading) {
-      ws.getCell(r, 1).value = table.heading;
-      ws.getCell(r, 1).font = { bold: true, size: 10.5, color: { argb: "FF131C1A" } };
-      r += 2;
-    }
-    headerRowIndex = headerRowIndex || r;
+  if (rows.length > 0) {
+    headerRowIndex = r;
     const headerRow = ws.getRow(r);
     headerRow.values = columns;
     headerRow.eachCell((cell) => {
@@ -217,7 +192,7 @@ async function buildLedgerExcel(opts: {
     });
     r++;
 
-    for (const row of table.rows) {
+    for (const row of rows) {
       if (row.kind === "separator") {
         ws.mergeCells(r, 1, r, 10);
         const cell = ws.getCell(r, 1);
@@ -287,9 +262,11 @@ async function buildLedgerExcel(opts: {
         r += 2;
         continue;
       }
+      // Balance (ci 9) is handled separately below — it's the one cell that can be null (a
+      // cross-currency reference row never had a real balance to report, real or fabricated).
       const values: (string | number)[] = [
         row.date, row.reference, row.description, row.qtyValue ?? 0, row.unitValueValue ?? 0, row.debitValue, row.creditValue,
-        row.rateValue ?? 0, row.equivalentValue ?? 0, row.balanceValue,
+        row.rateValue ?? 0, row.equivalentValue ?? 0,
       ];
       values.forEach((v, ci) => {
         const cell = ws.getCell(r, ci + 1);
@@ -304,10 +281,18 @@ async function buildLedgerExcel(opts: {
         // rendered on screen/PDF) already names the other currency explicitly.
         if (ci === 4 || ci === 5 || ci === 6) cell.numFmt = xlCurrencyFmt(row.currency, true);
         if (ci === 7 || ci === 8) cell.numFmt = XL_LINE_NUM_FMT;
-        if (ci === 9) cell.numFmt = xlCurrencyFmt(row.currency, false);
         if (ci >= 3) cell.alignment = { horizontal: "right" };
-        if (ci === 9 && row.balanceNegative) cell.font = { color: { argb: "FFDC2626" } };
       });
+      const balanceCell = ws.getCell(r, 10);
+      balanceCell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
+      balanceCell.alignment = { horizontal: "right" };
+      if (row.balanceValue === null) {
+        balanceCell.value = "—";
+      } else {
+        balanceCell.value = row.balanceValue;
+        balanceCell.numFmt = xlCurrencyFmt(row.currency, false);
+        if (row.balanceNegative) balanceCell.font = { color: { argb: "FFDC2626" } };
+      }
       r++;
     }
   }
@@ -346,11 +331,11 @@ export async function POST(req: Request) {
   let periodLabel: string;
   let isSingle: boolean;
   let entityName: string;
-  // "Both" (no specific currency requested) means ONE unified, chronologically-merged table —
-  // never a CDF table + a USD table. A specific currency filter keeps the existing sectioned
-  // behavior below completely unchanged (see the previous fix: a currency filter must guarantee
-  // the requested currency appears, but never suppress the other one's real history).
-  let isUnified: boolean;
+  // A statement is always entirely one currency — see lib/statementExportRows.ts's own header
+  // comment. Falls back to CDF only for a legacy saved statement created before "Both Currencies"
+  // was removed (which may still have filters.currency: undefined stored) — every live export
+  // request now always sends a definite value.
+  let currency: "CDF" | "USD";
 
   if (body.savedStatementId) {
     const access = body.kind === "branch" ? await getBranchAccess(user.id, user.roleRef?.key) : undefined;
@@ -362,21 +347,21 @@ export async function POST(req: Request) {
     periodLabel = saved.periodLabel;
     isSingle = !!saved.filters.entityId;
     entityName = saved.entityName;
-    isUnified = saved.filters.currency === undefined;
+    currency = saved.filters.currency ?? "CDF";
   } else {
     const { from, to } = resolveDateRange(body.preset, body.customFrom, body.customTo);
     periodLabel = `${fmtDate(from)} – ${fmtDate(new Date(to.getTime() - 86400000))}`;
     isSingle = !!body.entityId;
-    isUnified = body.currency === undefined;
+    currency = body.currency ?? "CDF";
 
     if (body.kind === "supplier") {
       if (body.entityId) {
-        const s = await getSupplierStatement({ supplierId: body.entityId, from, to, currency: body.currency });
+        const s = await getSupplierStatement({ supplierId: body.entityId, from, to, currency });
         if (!s) return NextResponse.json({ error: "Supplier not found." }, { status: 404 });
         entities = [{ id: s.supplier.id, name: s.supplier.name, statements: s.statements }];
         entityName = s.supplier.name;
       } else {
-        const data = await getAllSuppliersStatement({ from, to, currency: body.currency });
+        const data = await getAllSuppliersStatement({ from, to, currency });
         entities = data.suppliers.map((s) => ({ id: s.supplier.id, name: s.supplier.name, statements: s.statements }));
         entityName = "All Suppliers";
       }
@@ -384,12 +369,12 @@ export async function POST(req: Request) {
       const access = await getBranchAccess(user.id, user.roleRef?.key);
       if (body.entityId) {
         if (!canAccessBranch(access, body.entityId)) return NextResponse.json({ error: "You do not have access to this branch." }, { status: 403 });
-        const b = await getBranchStatement({ branchId: body.entityId, from, to, currency: body.currency });
+        const b = await getBranchStatement({ branchId: body.entityId, from, to, currency });
         if (!b) return NextResponse.json({ error: "Branch not found." }, { status: 404 });
         entities = [{ id: b.branch.id, name: b.branch.name, statements: b.statements }];
         entityName = b.branch.name;
       } else {
-        const data = await getAllBranchesStatement({ from, to, currency: body.currency, restrictToIds: access.allBranches ? undefined : access.branchIds });
+        const data = await getAllBranchesStatement({ from, to, currency, restrictToIds: access.allBranches ? undefined : access.branchIds });
         entities = data.branches.map((b) => ({ id: b.branch.id, name: b.branch.name, statements: b.statements }));
         entityName = "All Branches";
       }
@@ -398,28 +383,17 @@ export async function POST(req: Request) {
 
   const entityLine = isSingle ? `${entityLabel}: ${entityName}` : `${entityLabel} Statements — All ${entityLabelPlural}`;
 
-  // Always consider both currencies as candidate sections — a currency filter guarantees the
-  // requested currency's statement exists on every entity (see selectStatements in
-  // lib/statementReport.ts), it must never be used to drop the OTHER currency's real history. A
-  // section is only omitted when literally no entity has a statement for it. Used for the header
-  // currency line in BOTH modes, and for building the sectioned tables in specific-currency mode.
-  const sections = (["CDF", "USD"] as const)
-    .map((c) => ({
-      currency: c,
-      entries: entities
-        .map((e) => ({ name: e.name, statement: e.statements.find((s) => s.currency === c) }))
-        .filter((e): e is { name: string; statement: CurrencyStatement } => !!e.statement),
-    }))
-    .filter((s) => s.entries.length > 0);
-
-  const tables: LedgerTable[] = entities.length === 0 ? [] : isUnified
-    ? [{ rows: buildUnifiedLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements }))) }]
-    : sections.map((s) => ({ heading: sections.length > 1 ? `${s.currency} Statement` : undefined, rows: buildLedgerRows(s.entries) }));
+  // The requested currency's own statement (opening/running/closing balance) plus the other
+  // currency's real transactions as reference rows — see buildCrossCurrencyLedgerRows's own
+  // header comment in lib/statementExportRows.ts. selectStatements (lib/statementReport.ts)
+  // already guarantees `currency`'s own statement exists on every entity and includes the other
+  // currency whenever it has real history, so this never has to special-case an empty result.
+  const rows = entities.length === 0 ? [] : buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency);
 
   await audit(user.id, "export", "Table", `Exported "${reportType}" as ${body.format.toUpperCase()} (${entities.length} ${entities.length === 1 ? entityLabel.toLowerCase() : entityLabelPlural.toLowerCase()})${body.savedStatementId ? " · from saved statement" : ""}`);
 
   const filename = safeSheetName(reportType).toLowerCase().replace(/\s+/g, "-");
-  const opts = { settings, reportType, entityLine, periodLabel, currencyLine: statementCurrencyLine(sections), entityLabel, tables };
+  const opts = { settings, reportType, entityLine, periodLabel, currencyLine: statementCurrencyLine(currency), entityLabel, rows };
   if (body.format === "excel") {
     const buffer = await buildLedgerExcel(opts);
     return new NextResponse(buffer, {

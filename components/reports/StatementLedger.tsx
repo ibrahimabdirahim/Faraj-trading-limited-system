@@ -2,7 +2,7 @@
 import Icon from "@/components/shared/Icon";
 import StatementHeader from "./StatementHeader";
 import StatementExportButtons from "./StatementExportButtons";
-import { buildLedgerRows, buildUnifiedLedgerRows, statementCurrencyLine, type LedgerRow } from "@/lib/statementExportRows";
+import { buildCrossCurrencyLedgerRows, statementCurrencyLine, type LedgerRow } from "@/lib/statementExportRows";
 import type { CurrencyStatement } from "@/lib/statementReport";
 import type { UsedFilters } from "./StatementWorkspace";
 
@@ -10,19 +10,38 @@ export type LedgerEntity = { id: string; name: string; statements: CurrencyState
 
 // One continuous professional accounting ledger table, rows built by lib/statementExportRows.ts
 // so this component, the PDF, and the Excel export can never disagree about what a row looks
-// like. Currency = "Both" renders ONE unified table per entity (every CDF/USD transaction merged
-// into one chronological ledger — see buildUnifiedLedgerRows); Currency = "CDF"/"USD" keeps the
-// existing per-currency-section behavior (a currency's whole section only ever appears when it
-// has real history, or when it's the one specifically requested — see selectStatements in
-// lib/statementReport.ts). Single-entity selection renders through this exact same component
-// (just one entry in `entities`), so all four modes (All Suppliers/One Supplier/All Branches/One
-// Branch) look and behave identically.
-function LedgerTable({ rows, entityLabel, heading }: { rows: LedgerRow[]; entityLabel: string; heading?: string }) {
+// like. A statement is always entirely ONE currency (no more mixed "Both Currencies" table) —
+// see buildCrossCurrencyLedgerRows: the selected currency's own opening/running/closing balance
+// is exactly foldOpeningBalance's/foldBranchGoodsBalance's untouched native fold, and the OTHER
+// currency's transactions (if any) appear as extra reference rows converted via their own stored
+// exchange rate, never affecting this statement's balance. Single-entity selection renders
+// through this exact same component (just one entry in `entities`), so all four modes (All
+// Suppliers/One Supplier/All Branches/One Branch) look and behave identically.
+function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: string }) {
   return (
     <div className="statement-ledger-section">
-      {heading && <div className="statement-currency-heading">{heading}</div>}
       <div className="table-wrap">
         <table className="statement-ledger-table">
+          {/* Fixed per-column minimum widths (paired with table-layout:fixed in globals.css) so a
+              genuinely wide value — a large Debit/Credit/Balance, a long Equivalent like
+              "CDF 741,000,000" — always has room to render on one line instead of wrapping/
+              cramping illegibly. Description/Goods is the one column with no explicit width, so
+              it absorbs whatever space is left over on a wide screen instead of everything being
+              stretched evenly; on a narrow one, the table's own min-width (globals.css) keeps
+              every column at its floor and the section's own overflow-x:auto (.table-wrap) takes
+              over instead of squeezing anything below readable. */}
+          <colgroup>
+            <col style={{ width: 100 }} />
+            <col style={{ width: 110 }} />
+            <col />
+            <col style={{ width: 60 }} />
+            <col style={{ width: 110 }} />
+            <col style={{ width: 130 }} />
+            <col style={{ width: 130 }} />
+            <col style={{ width: 80 }} />
+            <col style={{ width: 150 }} />
+            <col style={{ width: 140 }} />
+          </colgroup>
           <thead>
             <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>Unit Value</th><th>Debit</th><th>Credit</th><th>Rate</th><th>Equivalent</th><th>Balance</th></tr>
           </thead>
@@ -114,25 +133,10 @@ export default function StatementLedger({
     ? `${entityLabel}: ${entities[0]?.name ?? "—"}`
     : `${entityLabel} Statements — All ${entityLabelPlural}`;
 
-  // "Both" (no specific currency requested) means ONE unified, chronologically-merged table —
-  // never a CDF table + a USD table. A specific currency filter keeps the existing sectioned
-  // behavior below completely unchanged.
-  const isUnified = usedFilters.currency === undefined;
-
-  // Always consider both currencies as candidate sections — the currency filter (applied
-  // upstream, see selectStatements in lib/statementReport.ts) only guarantees the requested
-  // currency's statement exists on every entity, it never drops the OTHER currency's real
-  // history. A section is only omitted here when literally no entity has a statement for it
-  // (nothing to show). Used for the header's currency line in BOTH modes, and for the sectioned
-  // table rendering when a specific currency was requested.
-  const sections = (["CDF", "USD"] as const)
-    .map((currency) => ({
-      currency,
-      entries: entities
-        .map((e) => ({ name: e.name, statement: e.statements.find((s) => s.currency === currency) }))
-        .filter((e): e is { name: string; statement: CurrencyStatement } => !!e.statement),
-    }))
-    .filter((s) => s.entries.length > 0);
+  // A legacy saved statement from before "Both Currencies" was removed may still have
+  // currency: undefined stored in its filters — fall back to CDF rather than fail to render it.
+  // Every LIVE generation from StatementWorkspace.tsx now always sets a definite value.
+  const currency = usedFilters.currency ?? "CDF";
 
   const hasAnyData = entities.length > 0;
 
@@ -140,26 +144,17 @@ export default function StatementLedger({
     <div className="card statement-doc">
       <StatementHeader
         companyName={companyName} companyLogo={companyLogo} reportType={reportType} entityLine={entityLine}
-        periodLabel={periodLabel} currencyLine={statementCurrencyLine(sections)}
+        periodLabel={periodLabel} currencyLine={statementCurrencyLine(currency)}
         generatedAt={generatedAt}
       />
 
       {!hasAnyData ? (
         <div className="empty" style={{ padding: "28px 20px" }}><Icon name="report" className="ico" size={28} stroke={1.5} /><div>No {entityLabelPlural.toLowerCase()} to show.</div></div>
-      ) : isUnified ? (
+      ) : (
         <LedgerTable
-          rows={buildUnifiedLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })))}
+          rows={buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency)}
           entityLabel={entityLabel}
         />
-      ) : (
-        sections.map(({ currency, entries }) => (
-          <LedgerTable
-            key={currency}
-            rows={buildLedgerRows(entries)}
-            entityLabel={entityLabel}
-            heading={sections.length > 1 ? `${currency} Statement` : undefined}
-          />
-        ))
       )}
 
       <StatementExportButtons kind={kind} usedFilters={usedFilters} savedStatementId={savedStatementId} />
