@@ -33,17 +33,24 @@ type Entry = {
   date: Date; reference: string; description: string; debit: number; credit: number; delta: number; kind: Kind;
   productName?: string; quantity?: number; unitValue?: number;
   // Purely informational (2026-09-03) — the transaction's own snapshotted rate (Purchase/
-  // Dispatch), never fed into delta/debit/credit above, which stay derived from the real
-  // currency-separated amount exactly as before this field existed. Undefined when the
-  // transaction never recorded one — never invented or backfilled from today's current rate.
-  exchangeRate?: number | null;
+  // Dispatch/Payment), never fed into delta/debit/credit above, which stay derived from the real
+  // currency-separated amount exactly as before this field existed. Deliberately REQUIRED (not
+  // `?:`), not just typed `| null` — a payment-entry construction once silently omitted this
+  // field entirely (TypeScript let it slide because it was optional), which left a genuinely
+  // cross-currency-settled payment's own stored rate invisible in its own statement row even
+  // though the database had it (fixed 2026-09-06). Requiring it means any future entry-
+  // construction call site that forgets this field fails to COMPILE instead of silently
+  // dropping the rate — pass `exchangeRate: null` explicitly when a transaction type genuinely
+  // has none (e.g. Goods Settlement, which has no exchangeRate column at all).
+  exchangeRate: number | null;
 };
 
 export type StatementRow = {
   date: Date; reference: string; description: string;
   debit: number; credit: number; balance: number; kind: Kind;
   productName?: string; quantity?: number; unitValue?: number;
-  exchangeRate?: number | null;
+  // Required for the same reason as Entry.exchangeRate above — see that field's comment.
+  exchangeRate: number | null;
 };
 
 export type CurrencyStatement = {
@@ -71,7 +78,7 @@ type LineLike = { productName: string; quantity: number | null; lineTotal: numbe
 function splitEntriesByLines(
   lines: LineLike[],
   parentTotal: number,
-  base: { date: Date; reference: string; description: string; kind: Kind; column: "debit" | "credit"; deltaSign: 1 | -1; exchangeRate?: number | null },
+  base: { date: Date; reference: string; description: string; kind: Kind; column: "debit" | "credit"; deltaSign: 1 | -1; exchangeRate: number | null },
 ): Entry[] {
   // A per-product split row's description carries BOTH the transaction type and the product
   // ("Goods Settlement — Bunga"), same "Type — Goods" convention the no-lines-reconcile fallback
@@ -216,14 +223,18 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
         usdEntries.push({ date: pay.date, reference: ref, description: desc, debit: 0, credit: converted, delta: -converted, kind: "payment", exchangeRate: pay.exchangeRate });
       }
     } else {
-      if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: -pay.amountCdf, kind: "payment" });
-      if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: -pay.amountUsd, kind: "payment" });
+      // A plain (non-settling) payment never has a stored rate — see createSupplierPayment,
+      // which only ever populates exchangeRate for the usdSettlesCdf/cdfSettlesUsd branches above.
+      if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: -pay.amountCdf, kind: "payment", exchangeRate: null });
+      if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: -pay.amountUsd, kind: "payment", exchangeRate: null });
     }
   }
   for (const s of supplier.goodsSettlements) {
     if (s.date < from || s.date >= to) continue;
     const entries = splitEntriesByLines(s.lines, s.totalValue, {
-      date: s.date, reference: goodsSettlementNumber(s.seq), description: "Goods Settlement", kind: "settlement", column: "credit", deltaSign: -1,
+      // SupplierGoodsSettlement has no exchangeRate column at all (schema) — always null, never
+      // a cross-currency settlement in the Payment sense.
+      date: s.date, reference: goodsSettlementNumber(s.seq), description: "Goods Settlement", kind: "settlement", column: "credit", deltaSign: -1, exchangeRate: null,
     });
     (s.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
   }
