@@ -2,6 +2,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { checkPageAccess } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
+import { fmtDateInput } from "@/lib/format";
 import PageHeader from "@/components/shared/PageHeader";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -26,7 +27,11 @@ export default async function InventoryValuationsPage() {
   });
 
   const rows: ValuationRow[] = valuations.map((v) => ({
-    id: v.id, periodEnding: v.periodEnding.toISOString().slice(0, 10), periodType: v.periodType,
+    // fmtDateInput (local calendar-date getters), NOT v.periodEnding.toISOString().slice(0, 10)
+    // (UTC) — the stored value is local-midnight (see createInventoryValuation's own
+    // `new Date(input.periodEnding + "T00:00:00")`), so a UTC-based read-back lands on the WRONG
+    // calendar day whenever the server's local timezone isn't UTC.
+    id: v.id, periodEnding: fmtDateInput(v.periodEnding), periodType: v.periodType,
     branchName: v.branch?.name ?? "Warehouse", valueCdf: v.valueCdf, valueUsd: v.valueUsd, remarks: v.remarks,
     cashCdf: v.cashCdf, cashUsd: v.cashUsd, warehouseValue: v.warehouseValue, branchValue: v.branchValue,
     createdAt: v.createdAt,

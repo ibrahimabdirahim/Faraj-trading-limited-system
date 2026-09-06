@@ -3,7 +3,7 @@ import { prisma } from "./db";
 import { getEffectivePermissions } from "./permissions";
 import type { PermissionMap } from "./permissionTypes";
 import { REPORTS } from "./reports";
-import { companyExpenseNumber, fmtDate } from "./format";
+import { companyExpenseNumber, fmtDate, fmtDateInput } from "./format";
 import { getBranchAccess, branchWhere, branchIdWhere } from "./branchAccess";
 import { ADMIN_TIER_ROLE_KEYS, type RoleKey } from "./permissionTypes";
 
@@ -256,7 +256,11 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
         orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((r) => ({
-        module: "Daily Reports", id: r.id, title: `${r.branch.name} — ${r.date.toISOString().slice(0, 10)}`,
+        // fmtDateInput (local calendar-date getters), NOT r.date.toISOString().slice(0, 10) (UTC)
+        // — the stored value is local-midnight (see createDailyReport's own
+        // `new Date(input.date + "T00:00:00")`), so a UTC-based read-back lands on the WRONG
+        // calendar day whenever the server's local timezone isn't UTC.
+        module: "Daily Reports", id: r.id, title: `${r.branch.name} — ${fmtDateInput(r.date)}`,
         subtitle: r.note || `${r.cashCdf} CDF collected`,
         createdAt: r.createdAt, status: r.status, href: "/reports-daily",
         rank: rankOf(r.branch.name, keywords, r.createdAt),

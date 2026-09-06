@@ -2,6 +2,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { checkPageAccess } from "@/lib/permissions";
 import { getBranchAccess, branchWhere } from "@/lib/branchAccess";
+import { fmtDateInput } from "@/lib/format";
 import PageHeader from "@/components/shared/PageHeader";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -27,7 +28,10 @@ export default async function StockAdjustmentsPage() {
   });
 
   const rows: StockAdjustmentRow[] = movements.map((m) => ({
-    id: m.id, date: m.date.toISOString().slice(0, 10), branchName: m.branch.name, productName: m.product?.name ?? "—",
+    // fmtDateInput (local calendar-date getters), NOT m.date.toISOString().slice(0, 10) (UTC) —
+    // a UTC-based read-back lands on the WRONG calendar day whenever the server's local timezone
+    // isn't UTC (matches the same fix applied elsewhere, e.g. branches/accounts/payments/page.tsx).
+    id: m.id, date: fmtDateInput(m.date), branchName: m.branch.name, productName: m.product?.name ?? "—",
     quantity: m.quantity, value: m.value, currency: m.currency, exchangeRate: m.exchangeRate, note: m.note,
   }));
 

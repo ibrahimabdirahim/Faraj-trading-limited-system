@@ -200,7 +200,12 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
       const converted = pay.amountCdf + pay.amountUsd * (pay.exchangeRate ?? 0);
       if (converted !== 0) {
         const desc = pay.amountUsd > 0 ? `Payment Made (${pay.method}, incl. $${pay.amountUsd} @ ${pay.exchangeRate})` : `Payment Made (${pay.method})`;
-        cdfEntries.push({ date: pay.date, reference: ref, description: desc, debit: 0, credit: converted, delta: -converted, kind: "payment" });
+        // exchangeRate carried through so the Rate/Equivalent ledger columns can show the rate
+        // this payment actually converted at — same "purely informational, never fed into
+        // delta/debit/credit" rule this file's header comment already establishes for Goods
+        // Dispatched/Purchase; this was previously dropped here, leaving a genuinely-settled
+        // cross-currency payment's own stored rate invisible in its own statement row.
+        cdfEntries.push({ date: pay.date, reference: ref, description: desc, debit: 0, credit: converted, delta: -converted, kind: "payment", exchangeRate: pay.exchangeRate });
       }
     } else if (pay.cdfSettlesUsd) {
       // Reverse direction: the whole payment (USD portion + CDF portion converted via exchangeRate)
@@ -208,7 +213,7 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
       const converted = pay.amountUsd + (pay.exchangeRate ? pay.amountCdf / pay.exchangeRate : 0);
       if (converted !== 0) {
         const desc = pay.amountCdf > 0 ? `Payment Made (${pay.method}, incl. ${pay.amountCdf} CDF @ ${pay.exchangeRate})` : `Payment Made (${pay.method})`;
-        usdEntries.push({ date: pay.date, reference: ref, description: desc, debit: 0, credit: converted, delta: -converted, kind: "payment" });
+        usdEntries.push({ date: pay.date, reference: ref, description: desc, debit: 0, credit: converted, delta: -converted, kind: "payment", exchangeRate: pay.exchangeRate });
       }
     } else {
       if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: -pay.amountCdf, kind: "payment" });
@@ -289,10 +294,18 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     // Same fold the server uses (applyCurrencySettlementDirection) — a settled payment credits
     // only ONE currency, matching foldBranchGoodsBalance exactly (never both, never neither).
     const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, p.settlementDirection as SettlementDirection, p.exchangeRate);
+    // Mirrors SupplierPayment's own cross-currency description convention above — a settled
+    // payment's description names the portion that got converted, instead of looking like a
+    // plain same-currency payment.
+    const cdfDesc = p.settlementDirection === "usd_to_cdf" && p.amountUsd > 0 ? `Payment Received (${p.method}, incl. $${p.amountUsd} @ ${p.exchangeRate})` : `Payment Received (${p.method})`;
+    const usdDesc = p.settlementDirection === "cdf_to_usd" && p.amountCdf > 0 ? `Payment Received (${p.method}, incl. ${p.amountCdf} CDF @ ${p.exchangeRate})` : `Payment Received (${p.method})`;
     // Shown under "Credit" and ADDS to the balance — see foldBranchGoodsBalance (a payment
-    // reduces the debt, moving the balance back toward/through zero).
-    if (applied.cdf !== 0) cdfEntries.push({ date: p.date, reference: ref, description: `Payment Received (${p.method})`, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment" });
-    if (applied.usd !== 0) usdEntries.push({ date: p.date, reference: ref, description: `Payment Received (${p.method})`, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment" });
+    // reduces the debt, moving the balance back toward/through zero). exchangeRate carried
+    // through (null for a plain, non-settling payment — see createBranchPayment) so the Rate/
+    // Equivalent ledger columns can show the rate a genuinely-settled payment converted at,
+    // purely informational — never fed into applied.cdf/applied.usd above.
+    if (applied.cdf !== 0) cdfEntries.push({ date: p.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: p.exchangeRate });
+    if (applied.usd !== 0) usdEntries.push({ date: p.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: p.exchangeRate });
   }
 
   return {
