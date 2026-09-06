@@ -1,11 +1,14 @@
+import Link from "next/link";
 import { checkPageAccess, hasPermission, canManageMonthlyProfit } from "@/lib/permissions";
 import { prisma } from "@/lib/db";
 import { getMonthlyBranchProfitList, getBranchOpeningBalances } from "@/lib/branchProfit";
 import { getBranchMonthlyPerformance } from "@/lib/metrics";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import { getSettings } from "@/lib/settings";
+import { getDeletedMonthlyBranchProfitCount } from "@/app/actions";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
+import Icon from "@/components/shared/Icon";
 import ProfitEntryForm from "@/components/branchProfit/ProfitEntryForm";
 import ProfitTable from "@/components/branchProfit/ProfitTable";
 import PerformanceComparisonTable from "@/components/branchProfit/PerformanceComparisonTable";
@@ -30,7 +33,7 @@ export default async function MonthlyBranchProfitPage() {
   // reach this page today. Threaded through anyway for defense-in-depth/consistency with every
   // other branch-scoped page, in case that hard rule is ever relaxed later.
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [canCreate, canEdit, canDelete, canExport, branches, rows, performanceRows, openingBalances, settings] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canExport, branches, rows, performanceRows, openingBalances, settings, trashedCount] = await Promise.all([
     hasPermission(user.id, "monthly-branch-profit", "create"),
     hasPermission(user.id, "monthly-branch-profit", "edit"),
     hasPermission(user.id, "monthly-branch-profit", "delete"),
@@ -40,6 +43,7 @@ export default async function MonthlyBranchProfitPage() {
     getBranchMonthlyPerformance(now.getMonth() + 1, now.getFullYear(), access.allBranches ? undefined : access.branchIds),
     getBranchOpeningBalances(access.allBranches ? undefined : access.branchIds),
     getSettings(),
+    getDeletedMonthlyBranchProfitCount(),
   ]);
 
   return (
@@ -48,6 +52,7 @@ export default async function MonthlyBranchProfitPage() {
         title="Monthly Branch Performance"
         subtitle="The official month-end profit each branch reports to Head Office, alongside its real operational activity"
         actions={<>
+          <Link href="/monthly-branch-profit/trash" className="btn"><Icon name="trash" className="ico" size={15} />Trash{trashedCount > 0 ? ` (${trashedCount})` : ""}</Link>
           {canEdit && <BranchOpeningBalanceForm branches={branches} existing={openingBalances} />}
           {canCreate && <ProfitEntryForm branches={branches} />}
         </>}

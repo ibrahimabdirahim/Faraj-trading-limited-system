@@ -41,8 +41,22 @@ function LedgerTable({ rows, entityLabel, heading }: { rows: LedgerRow[]; entity
                   <td colSpan={3}>TOTAL</td>
                   <td className="num">{r.totalQty}</td>
                   <td></td>
-                  <td className="num" style={{ whiteSpace: "pre-line" }}>{r.byCurrency.map((c) => c.totalDebit).join("\n")}</td>
-                  <td className="num" style={{ whiteSpace: "pre-line" }}>{r.byCurrency.map((c) => c.totalCredit).join("\n")}</td>
+                  <td className="num">
+                    {r.byCurrency.map((c, ci) => (
+                      <div key={ci} className="statement-currency-line">
+                        {r.byCurrency.length > 1 && <span className="statement-currency-tag">{c.currency}</span>}
+                        <span>{c.totalDebit}</span>
+                      </div>
+                    ))}
+                  </td>
+                  <td className="num">
+                    {r.byCurrency.map((c, ci) => (
+                      <div key={ci} className="statement-currency-line">
+                        {r.byCurrency.length > 1 && <span className="statement-currency-tag">{c.currency}</span>}
+                        <span>{c.totalCredit}</span>
+                      </div>
+                    ))}
+                  </td>
                   <td></td>
                   <td></td>
                   <td></td>
@@ -51,9 +65,12 @@ function LedgerTable({ rows, entityLabel, heading }: { rows: LedgerRow[]; entity
               if (r.kind === "closing") return (
                 <tr key={i} className="statement-ledger-closing">
                   <td colSpan={9}>CLOSING BALANCE</td>
-                  <td className="num" style={{ whiteSpace: "pre-line" }}>
+                  <td className="num">
                     {r.byCurrency.map((c, ci) => (
-                      <div key={ci} style={{ color: c.closingNegative ? "var(--crit)" : undefined }}>{c.closing}</div>
+                      <div key={ci} className="statement-currency-line" style={{ color: c.closingNegative ? "var(--crit)" : undefined }}>
+                        {r.byCurrency.length > 1 && <span className="statement-currency-tag">{c.currency}</span>}
+                        <span>{c.closing}</span>
+                      </div>
                     ))}
                   </td>
                 </tr>

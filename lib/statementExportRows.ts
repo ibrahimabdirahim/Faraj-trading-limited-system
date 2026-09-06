@@ -8,6 +8,13 @@ import { fmt, fmtDate, fmtQty, money } from "./format";
 import { convertOneWay } from "./currencySettlementMath";
 import type { CurrencyStatement, StatementRow } from "./statementReport";
 
+// CDF always first, USD always second — a fixed display order for the multi-currency Totals/
+// Closing Balance lines, independent of whichever order the underlying CurrencyStatement array
+// happens to be in (never a data change, purely which line is listed first).
+function byCdfFirst<T extends { currency: "CDF" | "USD" }>(a: T, b: T): number {
+  return (a.currency === "CDF" ? 0 : 1) - (b.currency === "CDF" ? 0 : 1);
+}
+
 // Every amount carries both its display string (what the on-screen table and PDF cells render
 // verbatim) and its raw number (what the Excel export writes as a real, sortable/summable cell
 // with its own numFmt — an Excel cell holding the literal text "1,500,000" can't be summed or
@@ -195,11 +202,11 @@ export function buildUnifiedEntityLedgerRows(entityName: string, statements: Cur
     byCurrency: statements.map((s, i) => ({
       currency: s.currency, totalDebit: summaries[i].debit, totalDebitValue: summaries[i].debitValue,
       totalCredit: summaries[i].credit, totalCreditValue: summaries[i].creditValue,
-    })),
+    })).sort(byCdfFirst),
   });
   rows.push({
     kind: "closing", entityName,
-    byCurrency: statements.map((s, i) => ({ currency: s.currency, closing: summaries[i].closing, closingValue: summaries[i].closingValue, closingNegative: summaries[i].closingNegative })),
+    byCurrency: statements.map((s, i) => ({ currency: s.currency, closing: summaries[i].closing, closingValue: summaries[i].closingValue, closingNegative: summaries[i].closingNegative })).sort(byCdfFirst),
   });
   return rows;
 }

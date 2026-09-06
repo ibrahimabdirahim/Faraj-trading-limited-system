@@ -23,9 +23,10 @@ import {
 import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
 import { getProductStockStats, getProductTransactionHistoryPage } from "@/lib/distribution";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
+import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, getNotificationHistoryPage, markRead, markAllRead } from "@/lib/notifications";
-import { fmt, fmtDate, fmtDateInput, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, declarationPaymentNumber } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, declarationPaymentNumber, reportNumber } from "@/lib/format";
 import { getDeclarationsWithBalances, getDeclarationDetail, getOpenDeclarationsForSupplier, getDeclarationBalanceOnly } from "@/lib/declarations";
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
@@ -379,6 +380,52 @@ export async function permanentlyDeleteReport(id: string, password: string) {
   revalidatePath("/");
   revalidatePath("/reports-daily/trash");
   return { ok: true };
+}
+
+const DAILY_REPORTS_PAGE_SIZE = 300;
+const DAILY_REPORTS_EXPORT_CAP = 50_000;
+
+export async function getDailyReportsPage(offset: number) {
+  const user = await requirePermission("daily-reports", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const reports = await prisma.dailyReport.findMany({
+    where: { deletedAt: null, ...branchWhere(access) },
+    orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+    include: DAILY_REPORT_INCLUDE,
+    skip: offset, take: DAILY_REPORTS_PAGE_SIZE + 1,
+  });
+  const hasMore = reports.length > DAILY_REPORTS_PAGE_SIZE;
+  const items = reports.slice(0, DAILY_REPORTS_PAGE_SIZE).map(mapDailyReportRow);
+  return { items, hasMore };
+}
+
+export type DailyReportsExportFilters = { q?: string; branchId?: string; status?: string; from?: string; to?: string };
+
+// The full-filtered-dataset counterpart to getDailyReportsPage above — used by
+// DailyReportsTable's Export toolbar, never for the on-screen paginated list itself. Filter
+// semantics mirror the table's own client-side filter exactly (q against branch/manager/creator,
+// branchId, status, inclusive from/to date range).
+export async function getDailyReportsExportData(filters: DailyReportsExportFilters = {}): Promise<{ columns: string[]; rows: (string | number)[][] }> {
+  const user = await requirePermission("daily-reports", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const where: Prisma.DailyReportWhereInput = {
+    deletedAt: null,
+    ...branchWhere(access),
+    ...(filters.branchId && filters.branchId !== "all" ? { branchId: filters.branchId } : {}),
+    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { branch: { manager: { contains: filters.q, mode: "insensitive" } } }, { createdBy: { name: { contains: filters.q, mode: "insensitive" } } }] } : {}),
+  };
+  const reports = await prisma.dailyReport.findMany({
+    where, orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+    include: DAILY_REPORT_INCLUDE,
+    take: DAILY_REPORTS_EXPORT_CAP,
+  });
+  const rows = reports.map(mapDailyReportRow).map((r) => [
+    reportNumber(r.branchName, r.date), fmtDate(r.date), r.branchName, r.branchManager,
+    r.cashCdf, r.cashUsd, r.expCdf, r.expUsd, r.cashCdf - r.expCdf, r.status, r.createdByName,
+  ]);
+  return { columns: ["Report #", "Date", "Branch", "Manager", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Profit CDF", "Status", "Created By"], rows };
 }
 
 export type ProductInput = {
@@ -3836,6 +3883,7 @@ export async function getCompanyExpenseDetailAction(id: string) {
 function revalidateMonthlyProfit() {
   revalidatePath("/");
   revalidatePath("/monthly-branch-profit");
+  revalidatePath("/monthly-branch-profit/trash");
 }
 
 function monthlyProfitSnapshot(row: { branchId: string; month: number; year: number; amount: number; currency: string; notes: string }) {
@@ -3905,7 +3953,7 @@ export async function updateMonthlyBranchProfit(input: MonthlyBranchProfitInput 
   const user = await requirePermission("monthly-branch-profit", "edit");
   if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false, error: "Only Super Administrator and General Administrator can manage Monthly Branch Profit." };
   const existing = await prisma.monthlyBranchProfit.findUnique({ where: { id: input.id } });
-  if (!existing) return { ok: false, error: "Profit entry not found." };
+  if (!existing || existing.deletedAt) return { ok: false, error: "Profit entry not found." };
   const v = await validateMonthlyBranchProfitInput(input);
   if ("error" in v) return { ok: false, error: v.error };
 
@@ -3928,14 +3976,73 @@ export async function updateMonthlyBranchProfit(input: MonthlyBranchProfitInput 
   return { ok: true };
 }
 
+// Soft-delete only — a submitted month's profit/loss feeds getBranchTotalPosition's running
+// Balance After chain for every later month too (see that function in lib/metrics.ts and
+// MonthlyBranchProfit's own schema comment), so a hard delete would silently reshape Branch
+// Performance history it doesn't own. Mirrors deleteDeclaration's soft-delete convention — the
+// row, its original amount/currency, and every other financial field stay intact; only
+// deletedAt/deletedById change, and every read path that folds this into Branch Performance
+// (getBranchTotalPosition, getMonthlyBranchProfits, getMonthlyBranchProfitList) filters
+// deletedAt: null so a soft-deleted entry stops participating immediately.
 export async function deleteMonthlyBranchProfit(id: string, password: string) {
   const user = await requirePermission("monthly-branch-profit", "delete");
   if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false, error: "Only Super Administrator and General Administrator can manage Monthly Branch Profit." };
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
   const existing = await prisma.monthlyBranchProfit.findUnique({ where: { id }, include: { branch: true } });
   if (!existing) return { ok: false, error: "Profit entry not found." };
-  await prisma.monthlyBranchProfit.delete({ where: { id } });
-  await auditChange(user.id, "delete", "MonthlyBranchProfit", `${existing.branch.name} ${existing.month}/${existing.year}: ${money(existing.amount, existing.currency as "CDF" | "USD")} deleted`, monthlyProfitSnapshot(existing), null);
+  if (existing.deletedAt) return { ok: false, error: "This profit entry is already in the Trash." };
+  const deletedAt = new Date();
+  await prisma.monthlyBranchProfit.update({ where: { id }, data: { deletedAt, deletedById: user.id } });
+  await auditChange(
+    user.id, "delete", "MonthlyBranchProfit",
+    `${existing.branch.name} ${existing.month}/${existing.year}: ${money(existing.amount, existing.currency as "CDF" | "USD")} moved to Trash`,
+    monthlyProfitSnapshot(existing), { ...monthlyProfitSnapshot(existing), deletedAt, deletedById: user.id },
+  );
+  revalidateMonthlyProfit();
+  return { ok: true };
+}
+
+export type DeletedMonthlyBranchProfitRow = {
+  id: string; branchId: string; branchName: string;
+  month: number; year: number; amount: number; currency: string; notes: string;
+  deletedAt: Date; deletedByName: string;
+};
+
+// The soft-deleted counterpart to getMonthlyBranchProfitList — every read path that folds this
+// model into Branch Performance filters deletedAt: null, so a row reaching this state would
+// otherwise have zero UI path once deleted. Mirrors getDeletedDeclarations exactly.
+export async function getDeletedMonthlyBranchProfits(): Promise<DeletedMonthlyBranchProfitRow[]> {
+  const user = await requirePermission("monthly-branch-profit", "delete");
+  if (!canManageMonthlyProfit(user.roleRef?.key)) return [];
+  const rows = await prisma.monthlyBranchProfit.findMany({
+    where: { NOT: { deletedAt: null } },
+    orderBy: { deletedAt: "desc" },
+    include: { branch: true, deletedBy: true },
+  });
+  return rows.map((r) => ({
+    id: r.id, branchId: r.branchId, branchName: r.branch.name,
+    month: r.month, year: r.year, amount: r.amount, currency: r.currency, notes: r.notes,
+    deletedAt: r.deletedAt as Date, deletedByName: r.deletedBy?.name ?? "—",
+  }));
+}
+
+export async function getDeletedMonthlyBranchProfitCount(): Promise<number> {
+  const user = await requirePermission("monthly-branch-profit", "delete");
+  if (!canManageMonthlyProfit(user.roleRef?.key)) return 0;
+  return prisma.monthlyBranchProfit.count({ where: { NOT: { deletedAt: null } } });
+}
+
+// Restoring re-enters this entry into getBranchTotalPosition's running chain exactly where it
+// was — no separate re-entry logic, since that function (and every other reader) simply reads
+// deletedAt: null again; nothing about the amount/currency/month/year was ever touched.
+export async function restoreMonthlyBranchProfit(id: string) {
+  const user = await requirePermission("monthly-branch-profit", "delete");
+  if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false, error: "Only Super Administrator and General Administrator can manage Monthly Branch Profit." };
+  const existing = await prisma.monthlyBranchProfit.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Profit entry not found." };
+  if (!existing.deletedAt) return { ok: false, error: "This profit entry isn't in the Trash." };
+  await prisma.monthlyBranchProfit.update({ where: { id }, data: { deletedAt: null, deletedById: null } });
+  await audit(user.id, "restore", "MonthlyBranchProfit", `${existing.branch.name} ${existing.month}/${existing.year}: ${money(existing.amount, existing.currency as "CDF" | "USD")} restored`);
   revalidateMonthlyProfit();
   return { ok: true };
 }

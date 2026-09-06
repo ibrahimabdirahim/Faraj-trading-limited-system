@@ -1716,7 +1716,7 @@ export async function branchRunningBalanceBefore(branchId: string, asOf: Date): 
 export async function getBranchTotalPosition(branchId: string, month: number, year: number): Promise<{ cdf: number; usd: number }> {
   const [opening, allProfits] = await Promise.all([
     prisma.branchOpeningBalance.findUnique({ where: { branchId } }),
-    prisma.monthlyBranchProfit.findMany({ where: { branchId }, select: { month: true, year: true, amount: true, currency: true } }),
+    prisma.monthlyBranchProfit.findMany({ where: { branchId, deletedAt: null }, select: { month: true, year: true, amount: true, currency: true } }),
   ]);
   const selectedPeriod = year * 12 + month;
   const startPeriod = opening ? opening.effectiveDate.getFullYear() * 12 + (opening.effectiveDate.getMonth() + 1) : -Infinity;

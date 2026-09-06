@@ -4,7 +4,7 @@ import { getEffectivePermissions } from "./permissions";
 import type { PermissionMap } from "./permissionTypes";
 import { REPORTS } from "./reports";
 import { companyExpenseNumber, fmtDate } from "./format";
-import { getBranchAccess, branchWhere } from "./branchAccess";
+import { getBranchAccess, branchWhere, branchIdWhere } from "./branchAccess";
 import { ADMIN_TIER_ROLE_KEYS, type RoleKey } from "./permissionTypes";
 
 // Global search — every query below reads straight from the database on each call (no
@@ -89,7 +89,11 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
   if (can("branches")) {
     tasks.push(
       prisma.branch.findMany({
-        where: keywordWhere(keywords, (k) => [{ name: ci(k) }, { manager: ci(k) }]),
+        // Branch's own primary key is `id`, not `branchId` — branchIdWhere (not branchWhere) is
+        // the correct helper here, same as every other direct Branch query in the app. Missing
+        // this let a branch-restricted user find another branch's name/manager/active-status
+        // through search even though the Branches list page itself would never show it to them.
+        where: { ...keywordWhere(keywords, (k) => [{ name: ci(k) }, { manager: ci(k) }]), ...branchIdWhere(access) },
         orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((b) => ({

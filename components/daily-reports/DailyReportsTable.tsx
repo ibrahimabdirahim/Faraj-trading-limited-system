@@ -12,10 +12,12 @@ import SortableHeader from "@/components/shared/SortableHeader";
 import RowCheckbox from "@/components/shared/RowCheckbox";
 import BulkActionsBar from "@/components/shared/BulkActionsBar";
 import ExportToolbar from "@/components/shared/ExportToolbar";
+import Pagination from "@/components/shared/Pagination";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useRowSelection } from "@/lib/useRowSelection";
-import { approveReport } from "@/app/actions";
+import { useLoadMore } from "@/lib/useLoadMore";
+import { approveReport, getDailyReportsPage, getDailyReportsExportData } from "@/app/actions";
 import { toast } from "@/lib/toast";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import NewReportButton from "@/components/daily-reports/NewReportButton";
@@ -59,9 +61,20 @@ const SORTERS = {
   profit: (r: DailyReportRow) => r.cashCdf - r.expCdf,
 };
 const getId = (r: DailyReportRow) => r.id;
+const PAGE_SIZE = 300;
+
+// getDailyReportsPage's items are structurally identical to DailyReportRow (same
+// mapDailyReportRow the initial server-rendered page.tsx query also uses) but come back as a
+// plain inferred shape from the server action, not the client-only DailyReportRow type itself —
+// same cast convention BranchPaymentsTable/BranchDispatchesTable already use for their own
+// paginated fetchers.
+async function fetchDailyReportsPage(offset: number): Promise<{ items: DailyReportRow[]; hasMore: boolean }> {
+  const page = await getDailyReportsPage(offset);
+  return { items: page.items as DailyReportRow[], hasMore: page.hasMore };
+}
 
 export default function DailyReportsTable({
-  rows, branches, canCreate, canEdit, canDelete, canExport, canApprove, missing, pendingToday, trashedCount,
+  rows: initialRows, branches, canCreate, canEdit, canDelete, canExport, canApprove, missing, pendingToday, trashedCount,
 }: {
   rows: DailyReportRow[];
   branches: { id: string; name: string; manager: string }[];
@@ -76,6 +89,9 @@ export default function DailyReportsTable({
 }) {
   const router = useRouter();
   const [{ q, from, to, branchId, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
+  const { items: rows, hasMore, loading, loadMore } = useLoadMore<DailyReportRow>({
+    initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: fetchDailyReportsPage,
+  });
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !`${r.branchName} ${r.branchManager} ${r.createdByName}`.toLowerCase().includes(q.toLowerCase())) return false;
@@ -113,6 +129,12 @@ export default function DailyReportsTable({
     reportNumber(r.branchName, r.date), fmtDate(r.date), r.branchName, r.branchManager,
     r.cashCdf, r.cashUsd, r.expCdf, r.expUsd, r.cashCdf - r.expCdf, r.status, r.createdByName,
   ]);
+  // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
+  // fresh on every export click, matching the Supplier/Branch tables' own established pattern.
+  const fetchAllExportRows = () => getDailyReportsExportData({
+    q: q || undefined, branchId: branchId !== "all" ? branchId : undefined, status: status !== "all" ? status : undefined,
+    from: from || undefined, to: to || undefined,
+  }).then((data) => data.rows);
 
   return (
     <>
@@ -154,7 +176,7 @@ export default function DailyReportsTable({
             <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "approved", label: "Approved" }, { value: "pending", label: "Pending" }]} />
           </div>
           {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
-          {canExport && sorted.length > 0 && <ExportToolbar filename="daily-reports" title="Daily Reports" columns={exportColumns} rows={exportRows} />}
+          {canExport && sorted.length > 0 && <ExportToolbar filename="daily-reports" title="Daily Reports" columns={exportColumns} rows={exportRows} fetchRows={fetchAllExportRows} />}
         </div>
       </div>
 
@@ -221,6 +243,7 @@ export default function DailyReportsTable({
           </table>
         </div>
       )}
+      <Pagination hasMore={hasMore} loading={loading} onLoadMore={loadMore} />
     </>
   );
 }

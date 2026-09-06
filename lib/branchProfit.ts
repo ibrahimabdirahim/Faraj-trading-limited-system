@@ -23,7 +23,7 @@ export const getMonthlyBranchProfits = cache(async (month: number, year: number,
   const [branches, rows] = await Promise.all([
     prisma.branch.findMany({ where: { type: "branch", active: true, ...(branchIds ? { id: { in: branchIds } } : {}) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, color: true } }),
     prisma.monthlyBranchProfit.findMany({
-      where: { month, year, ...(branchIds ? { branchId: { in: branchIds } } : {}) },
+      where: { month, year, deletedAt: null, ...(branchIds ? { branchId: { in: branchIds } } : {}) },
       include: { createdBy: true, updatedBy: true },
     }),
   ]);
@@ -51,6 +51,7 @@ export type MonthlyBranchProfitListRow = {
 export async function getMonthlyBranchProfitList(filters: { branchId?: string; branchIds?: string[]; year?: number } = {}): Promise<MonthlyBranchProfitListRow[]> {
   const rows = await prisma.monthlyBranchProfit.findMany({
     where: {
+      deletedAt: null,
       ...(filters.branchId ? { branchId: filters.branchId } : {}),
       ...(filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
       ...(filters.year ? { year: filters.year } : {}),

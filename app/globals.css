@@ -1306,6 +1306,12 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 .statement-ledger-closing td{font-weight:800;background:var(--brand-soft)!important;color:var(--brand-2)!important;
   border-top:2px solid var(--brand);font-size:13px;text-transform:uppercase;letter-spacing:.3px;break-inside:avoid}
 .statement-ledger-closing td:last-child{text-transform:none;letter-spacing:normal;font-size:14px}
+/* One line per currency inside the Totals/Closing Balance cell when a statement holds both CDF
+   and USD — the currency tag is only shown when there's more than one line to disambiguate (see
+   StatementLedger.tsx), never for an ordinary single-currency statement. */
+.statement-currency-line{display:flex;justify-content:flex-end;align-items:baseline;gap:10px}
+.statement-currency-line+.statement-currency-line{margin-top:3px}
+.statement-currency-tag{font-size:10.5px;font-weight:700;letter-spacing:.4px;opacity:.65;text-transform:uppercase}
 
 .statement-section-title{font-size:11.5px;font-weight:700;letter-spacing:.9px;text-transform:uppercase;
   color:var(--text-2);padding:22px 24px 10px}

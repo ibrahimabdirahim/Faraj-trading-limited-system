@@ -68,6 +68,13 @@ function xlCurrencyFmt(currency: "CDF" | "USD", withZeroDash: boolean): string {
 
 type AutoTableCell = string | { content: string; colSpan?: number; styles?: Record<string, unknown> };
 
+// CDF always first, USD always second (already guaranteed by lib/statementExportRows.ts's own
+// byCdfFirst sort — this just formats it) — the currency tag is only prefixed when there's more
+// than one line to disambiguate, matching the on-screen table's own rule exactly.
+function byCurrencyLines(byCurrency: { currency: "CDF" | "USD" }[], values: string[]): string {
+  return values.map((v, i) => (byCurrency.length > 1 ? `${byCurrency[i].currency}  ${v}` : v)).join("\n");
+}
+
 function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[][] {
   return rows.map((r): AutoTableCell[] => {
     if (r.kind === "separator") {
@@ -84,8 +91,8 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
         { content: "TOTAL", colSpan: 3, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, halign: "left" } },
         { content: r.totalQty, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill } },
         { content: "", styles: { fillColor: DOC_THEME.bandFill } },
-        { content: r.byCurrency.map((c) => c.totalDebit).join("\n"), styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill } },
-        { content: r.byCurrency.map((c) => c.totalCredit).join("\n"), styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill } },
+        { content: byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.totalDebit)), styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill } },
+        { content: byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.totalCredit)), styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill } },
         { content: "", styles: { fillColor: DOC_THEME.bandFill } },
         { content: "", styles: { fillColor: DOC_THEME.bandFill } },
         { content: "", styles: { fillColor: DOC_THEME.bandFill } },
@@ -97,7 +104,7 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
       // (the per-currency sign is still visible in the text itself, e.g. "-$53,275.93").
       const allNegative = r.byCurrency.every((c) => c.closingNegative);
       return [{ content: "CLOSING BALANCE", colSpan: 9, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, halign: "left" } },
-        { content: r.byCurrency.map((c) => c.closing).join("\n"), styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, textColor: allNegative ? docColor("var(--crit)") : DOC_THEME.brandDark } }];
+        { content: byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.closing)), styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, textColor: allNegative ? docColor("var(--crit)") : DOC_THEME.brandDark } }];
     }
     return [r.date, r.reference, r.description, r.qty, r.unitValue, r.debit, r.credit, r.rate, r.equivalent, r.balance];
   });
@@ -239,8 +246,8 @@ async function buildLedgerExcel(opts: {
           debitCell.value = row.byCurrency[0].totalDebitValue; debitCell.numFmt = xlCurrencyFmt(row.byCurrency[0].currency, false);
           creditCell.value = row.byCurrency[0].totalCreditValue; creditCell.numFmt = xlCurrencyFmt(row.byCurrency[0].currency, false);
         } else {
-          debitCell.value = row.byCurrency.map((c) => c.totalDebit).join("\n");
-          creditCell.value = row.byCurrency.map((c) => c.totalCredit).join("\n");
+          debitCell.value = byCurrencyLines(row.byCurrency, row.byCurrency.map((c) => c.totalDebit));
+          creditCell.value = byCurrencyLines(row.byCurrency, row.byCurrency.map((c) => c.totalCredit));
           debitCell.alignment = { wrapText: true }; creditCell.alignment = { wrapText: true };
           ws.getRow(r).height = 14 * row.byCurrency.length;
         }
@@ -265,7 +272,7 @@ async function buildLedgerExcel(opts: {
           valueCell.numFmt = xlCurrencyFmt(row.byCurrency[0].currency, false);
           valueCell.font = { bold: true, color: { argb: row.byCurrency[0].closingNegative ? "FFDC2626" : "FF0A5D50" } };
         } else {
-          valueCell.value = row.byCurrency.map((c) => c.closing).join("\n");
+          valueCell.value = byCurrencyLines(row.byCurrency, row.byCurrency.map((c) => c.closing));
           valueCell.alignment = { wrapText: true };
           const allNegative = row.byCurrency.every((c) => c.closingNegative);
           valueCell.font = { bold: true, color: { argb: allNegative ? "FFDC2626" : "FF0A5D50" } };

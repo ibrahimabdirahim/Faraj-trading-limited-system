@@ -3,7 +3,8 @@ import { startOfToday } from "@/lib/metrics";
 import { getEffectivePermissions, checkPageAccess } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
-import DailyReportsTable, { type DailyReportRow } from "@/components/daily-reports/DailyReportsTable";
+import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
+import DailyReportsTable from "@/components/daily-reports/DailyReportsTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,7 @@ export default async function DailyReportsPage() {
     prisma.dailyReport.findMany({
       where: { deletedAt: null, ...branchWhere(access) },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
-      include: { branch: true, expenses: true, createdBy: true, receipts: { include: { product: true } }, receiptLines: true, branchPayments: { select: { id: true } } },
+      include: DAILY_REPORT_INCLUDE,
       take: 300,
     }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
@@ -32,35 +33,7 @@ export default async function DailyReportsPage() {
   const pendingToday = reports.filter((r) => r.date.getTime() === today.getTime() && r.status === "pending").length;
   const missing = branchCount - reportedToday;
 
-  const rows: DailyReportRow[] = reports.map((r) => {
-    let expCdf = 0, expUsd = 0;
-    for (const e of r.expenses) { if (e.currency === "USD") expUsd += e.amount; else expCdf += e.amount; }
-    return {
-      id: r.id,
-      version: r.version,
-      date: r.date,
-      branchId: r.branchId,
-      branchName: r.branch.name,
-      branchManager: r.branch.manager,
-      cashCdf: r.cashCdf,
-      cashUsd: r.cashUsd,
-      expCdf, expUsd,
-      source: r.source,
-      linkedPaymentCount: r.branchPayments.length,
-      status: r.status === "approved" ? "approved" : "pending",
-      locked: r.locked,
-      createdByName: r.createdBy?.name ?? "—",
-      note: r.note,
-      expenses: r.expenses.map((e) => ({ id: e.id, description: e.description, amount: e.amount, currency: e.currency })),
-      // Older reports (before manual entry was split out of the inventory ledger) may still
-      // carry real StockReceipt rows — shown alongside the free-text DailyReportReceiptLine
-      // rows every report uses going forward, so history never disappears from this view.
-      receipts: [
-        ...r.receipts.map((rc) => ({ id: rc.id, productName: rc.product.name, unit: rc.product.unit, quantity: rc.quantity, supplier: rc.supplier, note: rc.note })),
-        ...r.receiptLines.map((rl) => ({ id: rl.id, productName: rl.productName, unit: "", quantity: rl.quantity, supplier: rl.supplier, note: "" })),
-      ],
-    };
-  });
+  const rows = reports.map(mapDailyReportRow);
 
   return (
     <DailyReportsTable

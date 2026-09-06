@@ -73,6 +73,7 @@ model User {
   companyExpensesCancelled       CompanyExpense[]          @relation("CompanyExpenseCancelledBy")
   monthlyProfitsCreated          MonthlyBranchProfit[]     @relation("MonthlyProfitCreatedBy")
   monthlyProfitsUpdated          MonthlyBranchProfit[]     @relation("MonthlyProfitUpdatedBy")
+  monthlyProfitsDeleted          MonthlyBranchProfit[]     @relation("MonthlyProfitDeletedBy")
   branchOpeningBalancesCreated   BranchOpeningBalance[]    @relation("BranchOpeningBalanceCreatedBy")
   branchOpeningBalancesUpdated   BranchOpeningBalance[]    @relation("BranchOpeningBalanceUpdatedBy")
   supplierOpeningBalancesCreated SupplierOpeningBalance[]  @relation("SupplierOpeningBalanceCreatedBy")
@@ -943,10 +944,20 @@ model MonthlyBranchProfit {
   updatedBy   User?     @relation("MonthlyProfitUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   updatedAt   DateTime?
 
+  // Soft-delete only — a submitted month's profit/loss feeds getBranchTotalPosition's running
+  // Balance After chain for every later month too, so a hard delete would silently reshape
+  // history it doesn't own. Mirrors Declaration's own trash/restore convention (see that model's
+  // own comment). Every read path that folds this into Branch Performance (getBranchTotalPosition)
+  // must filter deletedAt: null; the row itself, and its original amount/currency, is never lost.
+  deletedAt   DateTime?
+  deletedById String?
+  deletedBy   User?     @relation("MonthlyProfitDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
+
   // One entry per branch per month — createMonthlyBranchProfit pre-checks this exact compound
   // key (mirrors DailyReport's branchId_date) to reject duplicates with a friendly message.
   @@unique([branchId, month, year])
   @@index([year, month])
+  @@index([deletedAt])
 }
 
 // A branch's own starting cash position — the per-branch counterpart to the company-wide
