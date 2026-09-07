@@ -8,20 +8,22 @@
 // questions call this exact same action (with their transcribed text as `question`) — there is
 // no separate, less-checked data route for voice.
 import { prisma } from "@/lib/db";
-import { requirePermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
+import { requirePermission, hasPermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
 import { getCurrentUser } from "@/lib/session";
+import { getBranchAccess } from "@/lib/branchAccess";
 import { getBusinessContext, type SectionKey } from "@/lib/aiContext";
 import {
   generateBusinessSummary, answerBusinessQuestion, answerComparisonQuestion, answerGeneralConversation, answerSystemHelp,
   type BusinessSummaryResult, type QuestionAnswerResult, type ConversationTurn,
 } from "@/lib/ai";
 import {
-  detectLocalGreeting, localGreetingReply, firstNameOf, isExplicitSummaryRequest,
+  detectLocalGreeting, localGreetingReply, firstNameOf, isExplicitSummaryRequest, isTodaySummaryRequest,
   summaryResultToAnswerText, isGeneralConversationFiller, isSystemHelpQuestion, detectModules,
   isLikelyFollowUp, hasReferentialContinuation, hasTrailingReferentialPronoun, classifyIntentForAnalytics, detectIncompleteMessage, incompleteMessageReply,
   isBalanceQuestion,
   type AnalyticsIntent,
 } from "@/lib/aiIntent";
+import { getTodaySummaryData, formatTodaySummary } from "@/lib/todaySummary";
 import { resolvePeriodPhrase, resolveComparisonPeriods } from "@/lib/aiPeriod";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { MODULE_KNOWLEDGE, searchModuleKnowledge, renderKnowledgeForPrompt, findModuleKnowledge, SECTION_TO_KNOWLEDGE_KEYS, type ModuleKnowledge } from "@/lib/aiKnowledge";
@@ -233,6 +235,24 @@ export async function askFarajAI(
   // needs `wasFollowUp` to recognize continuation independently of whether this message also
   // stands on its own.
   const wasFollowUp = hasReferentialContinuation(question) || isLikelyFollowUp(question);
+
+  // TODAY_SUMMARY — a first-class Faraj OS command ("today summary", "what happened today", ...),
+  // checked BEFORE the AI-generated summary branch below so it can never fall through to it.
+  // Deliberately built ENTIRELY from live database data via lib/todaySummary.ts's own
+  // deterministic formatter — never calls generateBusinessSummary/lib/ai.ts's client() at all, so
+  // this has ZERO dependency on an external AI API key being configured. Company-wide by design
+  // (matches the AI summary branch below), always "today" (never a period phrase in the message —
+  // that's what the AI-generated summary branch already handles for every OTHER period).
+  if (isTodaySummaryRequest(question)) {
+    const [context, access, canViewProducts] = await Promise.all([
+      getBusinessContext(user.id, user.roleRef?.key, "today"),
+      getBranchAccess(user.id, user.roleRef?.key),
+      hasPermission(user.id, "products", "view"),
+    ]);
+    const data = await getTodaySummaryData(context, access, canViewProducts);
+    const result: QuestionAnswerResult = { ok: true, answer: formatTodaySummary(data), linkType: null, linkId: null };
+    return finish(result, { intent: "BUSINESS_SUMMARY", module: null, usedLocalOnly: true, carry: { modules: null, preset: "today" } });
+  }
 
   // An explicit "give me a summary/overview" request still reuses the exact same summary-
   // generation logic as before (never a duplicated calculation) — just rendered as a normal chat

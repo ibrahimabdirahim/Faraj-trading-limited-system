@@ -139,6 +139,22 @@ export function isExplicitSummaryRequest(question: string): boolean {
   return SUMMARY_TRIGGER_RE.test(question.trim());
 }
 
+// --- TODAY_SUMMARY — a deliberately EXPLICIT, narrower trigger, checked before
+// isExplicitSummaryRequest above (app/aiActions.ts) so it can route to a fully deterministic,
+// database-only summary that works with zero AI-provider dependency (see lib/todaySummary.ts) —
+// unlike the AI-generated summary above, which requires lib/ai.ts's client()/API-key gate. Only
+// ever means TODAY (never "yesterday"/"this month"/an arbitrary period): "daily summary" and
+// "today('s) summary/report/business" are the noun-first phrasings, the rest are the natural-
+// language variants a manager might actually type. Deliberately does NOT overlap with
+// SUMMARY_TRIGGER_RE's own "today's performance" (a pre-existing, still AI-routed phrase) — this
+// only adds NEW phrasings that previously matched nothing and fell through to
+// "Faraj AI isn't configured yet" whenever no API key was set.
+const TODAY_SUMMARY_TRIGGER_RE = /\b(today'?s?\s+(summary|report|business)|daily\s+summary|summarize\s+today|what\s+happened\s+today|how\s+did\s+we\s+do\s+today|business\s+summary\s+today|give\s+me\s+today'?s?\s+(report|summary))\b/i;
+
+export function isTodaySummaryRequest(question: string): boolean {
+  return TODAY_SUMMARY_TRIGGER_RE.test(question.trim());
+}
+
 // --- Module detection — keyword -> BusinessContext section, so only the relevant authorized
 // data is fetched. A question can match more than one section (e.g. "cash by branch" matches
 // both cash and branches) — union, never a forced single label. No match returns an empty set;
