@@ -8,7 +8,7 @@ import { fmtDateInput } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
-type ExistingRow = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: Date | null; notes: string };
+type ExistingRow = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string | null; notes: string };
 
 const today = () => fmtDateInput(new Date());
 // The opening balance may legitimately be negative (a branch can start already owing more than
@@ -40,7 +40,7 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
     const row = existingByBranch.get(id);
     setAmountCdf(row?.amountCdf ? String(row.amountCdf) : "");
     setAmountUsd(row?.amountUsd ? String(row.amountUsd) : "");
-    setEffectiveDate(row?.effectiveDate ? fmtDateInput(row.effectiveDate) : today());
+    setEffectiveDate(row?.effectiveDate ?? today());
     setNotes(row?.notes ?? "");
   }
 

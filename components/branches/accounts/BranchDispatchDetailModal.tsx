@@ -18,14 +18,17 @@ export default function BranchDispatchDetailModal({ row, onClose }: { row: Branc
   const otherCurrency = row.currency === "USD" ? "CDF" : "USD";
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" style={{ maxWidth: 640 }}>
+      {/* Widened (2026-09-07) from 640 so the Products line-item table has real room to breathe
+          — a layout-only change, same modal/overlay CSS as every other detail view; still
+          shrinks naturally on small viewports via .modal's own width:100%. */}
+      <div className="modal" style={{ maxWidth: 860 }}>
         <div className="modal-head"><Icon name="truck" size={20} stroke={2} /><h3>{branchDispatchNumber(row.seq)}</h3>
           <button className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
         <div className="modal-body">
           <div className="review-block">
             <div className="review-line"><span className="rl">Source Warehouse</span><span className="rv">{row.warehouseName ?? "—"}</span></div>
             <div className="review-line"><span className="rl">Branch</span><span className="rv">{row.branchName}</span></div>
-            <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(new Date(row.date))}</span></div>
+            <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
             <div className="review-line"><span className="rl">Currency</span><span className="rv">{row.currency}</span></div>
             {row.exchangeRate && (
               <div className="review-line"><span className="rl">Exchange Rate</span><span className="rv num">1 USD = {fmt(row.exchangeRate)} CDF</span></div>

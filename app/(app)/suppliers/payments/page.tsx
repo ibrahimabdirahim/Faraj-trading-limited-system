@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getSuppliersWithBalances } from "@/lib/metrics";
+import { fmtDateInput } from "@/lib/format";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import PaySupplierForm from "@/components/suppliers/PaySupplierForm";
@@ -30,7 +31,7 @@ export default async function PaymentsPage() {
   ]);
 
   const rows: PaymentRow[] = payments.map((p) => ({
-    id: p.id, version: p.version, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date,
+    id: p.id, version: p.version, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: fmtDateInput(p.date),
     amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate,
     method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,

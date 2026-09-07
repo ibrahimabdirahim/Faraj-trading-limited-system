@@ -37,13 +37,44 @@ export function compact(n: number): string {
   return fmt(n);
 }
 
+const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// A business transaction date ("2026-09-07") is a calendar day with no time-of-day — it must
+// render identically no matter which OS timezone the server happens to be running in or which
+// timezone the viewer's browser is set to. Parses "YYYY-MM-DD" purely by string-splitting —
+// NEVER via `new Date(str)` (a bare date-only string parses as UTC MIDNIGHT per the JS spec,
+// and re-formatting that instant with any locale-aware method then resolves in whichever
+// timezone happens to be running the code — the exact bug this guards against: a viewer whose
+// browser is west of UTC sees the day shift back by one). Returns null for anything that isn't
+// this exact shape (e.g. a full ISO datetime with a time/zone suffix), so callers can fall back.
+function splitDateOnly(s: string): { y: number; m: number; d: number } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  return m ? { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) } : null;
+}
+
 export function fmtDate(d: Date | string): string {
+  if (typeof d === "string") {
+    const parts = splitDateOnly(d);
+    // The common, correct case: `d` is already a "YYYY-MM-DD" business-date string (from
+    // fmtDateInput, or a table row that was built as a string server-side) — format it with
+    // zero Date construction, so this can never be timezone-shifted by anything downstream.
+    if (parts) return `${String(parts.d).padStart(2, "0")} ${MONTH_ABBR[parts.m - 1]} ${parts.y}`;
+  }
+  // A real Date object (or an unusual non-date-only string, e.g. a full ISO datetime) — reduce
+  // it to the same "YYYY-MM-DD" shape via fmtDateInput's own local-getter extraction (correct as
+  // long as this runs in the same process/timezone context the Date was built in — true for
+  // every remaining caller, which are all server-side) and format via the identical string path
+  // above, so a Date and its equivalent string can never render differently from each other.
   const date = typeof d === "string" ? new Date(d) : d;
-  return date.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+  return fmtDate(fmtDateInput(date));
 }
 
 // Local calendar-date components, not UTC — a Date built as local midnight (as report dates
 // are) would otherwise shift a day when the server's timezone isn't UTC (toISOString does).
+// Only ever call this with a Date that was itself constructed in — and is about to be read back
+// in — the SAME process (i.e. server-side, round-tripping through Prisma within one request);
+// never pass its result, or call this, from client-side code that received the Date as a prop
+// from the server — see fmtDate's own comment for why that specific combination is unsafe.
 export function fmtDateInput(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -58,9 +89,12 @@ export function fmtTime(d: Date | string): string {
 
 // Derived, display-only report number — not stored, just a readable label built from the
 // branch's initials (numeric suffixes like "Luilu 1"/"Luilu 2" survive as "L1"/"L2") + date.
-export function reportNumber(branchName: string, date: Date): string {
+export function reportNumber(branchName: string, date: Date | string): string {
   const code = branchName.trim().split(/\s+/).map((w) => w[0]).join("").toUpperCase() || "BR";
-  const d = fmtDateInput(typeof date === "string" ? new Date(date) : date).replace(/-/g, "");
+  // String input: split it directly (no Date, no timezone — see fmtDate's own comment). Date
+  // input: reduce via fmtDateInput's local getters (safe only server-side, same as fmtDate).
+  const parts = typeof date === "string" ? splitDateOnly(date) : null;
+  const d = parts ? `${parts.y}${String(parts.m).padStart(2, "0")}${String(parts.d).padStart(2, "0")}` : fmtDateInput(typeof date === "string" ? new Date(date) : date).replace(/-/g, "");
   return `RPT-${code}-${d}`;
 }
 

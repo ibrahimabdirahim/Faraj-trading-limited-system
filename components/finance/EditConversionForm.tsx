@@ -19,7 +19,7 @@ export default function EditConversionForm({ conversion }: { conversion: Currenc
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [date, setDate] = useState(fmtDateInput(conversion.date));
+  const [date, setDate] = useState(conversion.date);
   const [amount, setAmount] = useState(String(conversion.amount));
   const [exchangeRate, setExchangeRate] = useState(String(conversion.exchangeRate));
   const [convertedAmount, setConvertedAmount] = useState(String(conversion.convertedAmount));

@@ -7,13 +7,13 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import StatusBadge from "@/components/shared/StatusBadge";
 import { approveDeclarationPayment, unapproveDeclarationPayment, deleteDeclarationPayment } from "@/app/actions";
-import { fmt, fmtDate, declarationPaymentNumber, fmtDateInput } from "@/lib/format";
+import { fmt, fmtDate, declarationPaymentNumber } from "@/lib/format";
 import type { SettlementDirection } from "@/lib/currencySettlementMath";
 import PayDeclarationForm from "./PayDeclarationForm";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export type DeclarationPaymentRow = {
-  id: string; version: number; seq: number; date: Date; amountCdf: number; amountUsd: number;
+  id: string; version: number; seq: number; date: string; amountCdf: number; amountUsd: number;
   settlementDirection: string; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; status: string; locked: boolean; createdByName: string;
 };
@@ -73,7 +73,7 @@ function RowActions({ row, declaration, canApprove, canEdit, canDelete, onDelete
         <PayDeclarationForm
           declaration={declaration}
           payment={{
-            id: row.id, version: row.version, date: fmtDateInput(row.date), amountCdf: row.amountCdf, amountUsd: row.amountUsd,
+            id: row.id, version: row.version, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd,
             settlementDirection: row.settlementDirection as SettlementDirection, exchangeRate: row.exchangeRate,
             method: row.method, referenceNumber: row.referenceNumber, notes: row.notes,
           }}

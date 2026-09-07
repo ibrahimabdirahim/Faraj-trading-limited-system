@@ -34,9 +34,9 @@ export default async function PurchasesPage() {
   const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");
 
   const rows: PurchaseRow[] = purchases.map((p) => ({
-    id: p.id, version: p.version, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date, invoiceNumber: p.invoiceNumber,
+    id: p.id, version: p.version, supplierId: p.supplierId, supplierName: p.supplier.name, date: fmtDateInput(p.date), invoiceNumber: p.invoiceNumber,
     totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
-    dueDate: p.dueDate, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
+    dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
     lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
     voided: !!p.voidedAt, voidReason: p.voidReason,
@@ -45,13 +45,17 @@ export default async function PurchasesPage() {
   const goodsReceiptOptions = goodsReceipts.map((g) => ({ id: g.id, supplierId: g.supplierId, date: fmtDateInput(g.date), branchName: g.branch.name }));
 
   return (
-    <>
+    // .wide-page (app/globals.css) lets this page use the full workspace width next to the
+    // sidebar instead of the 1360px reading-width cap every other page keeps — layout only, see
+    // that rule's own comment; display:contents means this div changes nothing about how its
+    // children lay out.
+    <div className="wide-page">
       <div className="page-head">
         <div><div className="page-title">Purchases</div><div className="page-sub">Supplier invoices &amp; outstanding balance</div></div>
         <div className="head-actions">{canCreate && <RecordPurchaseForm suppliers={activeSuppliers} goodsReceipts={goodsReceiptOptions} products={products} canCreateProduct={canCreateProduct} />}</div>
       </div>
       <SupplierTabs />
       <PurchasesTable rows={rows} suppliers={allSuppliers} goodsReceipts={goodsReceiptOptions} canEdit={canEdit} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} />
-    </>
+    </div>
   );
 }

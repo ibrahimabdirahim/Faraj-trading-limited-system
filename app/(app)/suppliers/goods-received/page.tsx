@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
+import { fmtDateInput } from "@/lib/format";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import RecordGoodsReceivedForm from "@/components/suppliers/RecordGoodsReceivedForm";
 import GoodsReceivedTable, { type GoodsReceiptRow } from "@/components/suppliers/GoodsReceivedTable";
@@ -39,7 +40,7 @@ export default async function GoodsReceivedPage() {
   const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");
 
   const rows: GoodsReceiptRow[] = receipts.map((r) => ({
-    id: r.id, date: r.date, supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: r.branch.name,
+    id: r.id, date: fmtDateInput(r.date), supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: r.branch.name,
     note: r.note, attachment: r.attachment, createdByName: r.createdBy?.name ?? "—", status: r.status, locked: r.locked,
     hasLinkedPurchase: r.purchases.length > 0,
     declarationId: r.declarationId, declarationNumber: r.declaration?.declarationNumber ?? null,

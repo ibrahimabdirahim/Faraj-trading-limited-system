@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "Product" ADD COLUMN     "minimumStock" DOUBLE PRECISION NOT NULL DEFAULT 0;

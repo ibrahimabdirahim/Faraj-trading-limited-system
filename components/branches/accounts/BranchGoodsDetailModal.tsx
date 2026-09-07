@@ -6,7 +6,9 @@ import { fmt, fmtDate, branchDispatchNumber, branchPaymentNumber } from "@/lib/f
 import type { BranchGoodsDetail } from "@/lib/metrics";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
 
-type Txn = { date: Date; type: string; reference: string; description: string; amount: number; status: string };
+// date is a "YYYY-MM-DD" string throughout — see BranchGoodsDetail's own comment in
+// lib/metrics.ts for why (never a Date object crossing into this client component).
+type Txn = { date: string; type: string; reference: string; description: string; amount: number; status: string };
 
 // Merges approved dispatches (−) and approved payments (+) into one running-balance ledger, CDF
 // and USD kept as separate running totals — exactly the "Transaction History" shape the spec
@@ -17,7 +19,9 @@ type Txn = { date: Date; type: string; reference: string; description: string; a
 function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") {
   const txns: Txn[] = [];
   if (currency === "CDF" ? detail.openingCdf !== 0 : detail.openingUsd !== 0) {
-    txns.push({ date: detail.openingEffectiveDate ?? new Date(0), type: "Opening Balance", reference: "—", description: "Carried forward", amount: currency === "CDF" ? detail.openingCdf : detail.openingUsd, status: "—" });
+    // "1970-01-01" sentinel (matches the previous new Date(0) behavior) only when no effective
+    // date was ever recorded — sorts first, same as before, and is still a valid displayable date.
+    txns.push({ date: detail.openingEffectiveDate ?? "1970-01-01", type: "Opening Balance", reference: "—", description: "Carried forward", amount: currency === "CDF" ? detail.openingCdf : detail.openingUsd, status: "—" });
   }
   for (const d of detail.dispatches) {
     if (d.currency !== currency || d.status !== "approved") continue;
@@ -36,7 +40,8 @@ function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") {
     if (!amt) continue;
     txns.push({ date: p.date, type: "Payment", reference: branchPaymentNumber(p.seq), description: p.method, amount: amt, status: p.status });
   }
-  txns.sort((a, b) => a.date.getTime() - b.date.getTime());
+  // Plain string comparison — never round-tripped through Date (see the Txn type's own comment).
+  txns.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   let running = 0;
   return txns.map((t) => { running += t.amount; return { ...t, balanceAfter: running }; });
 }

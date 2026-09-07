@@ -8,7 +8,7 @@ import { PRODUCT_UNITS, OTHER_UNIT } from "@/lib/units";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const EMPTY = { name: "", categoryId: "", baseCost: "", currency: "CDF", unit: "Piece" as string, customUnit: "", barcode: "", status: "Active", openingQuantity: "" };
+const EMPTY = { name: "", categoryId: "", baseCost: "", currency: "CDF", unit: "Piece" as string, customUnit: "", barcode: "", status: "Active", openingQuantity: "", minimumStock: "" };
 
 export default function AddProductForm({ categories }: { categories: { id: string; name: string }[] }) {
   const router = useRouter();
@@ -23,7 +23,7 @@ export default function AddProductForm({ categories }: { categories: { id: strin
     if (!unit) { toast("Unit required", "Enter a unit of measure", "err"); return; }
     setSaving(true);
     try {
-      const res = await createProduct({ name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status, openingQuantity: parseNum(f.openingQuantity) });
+      const res = await createProduct({ name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status, openingQuantity: parseNum(f.openingQuantity), minimumStock: parseNum(f.minimumStock) });
       if (res.ok) { setOpen(false); setF({ ...EMPTY, categoryId: categories[0]?.id ?? "" }); toast("Product added", f.name); router.refresh(); }
       else toast("Could not add product", res.error, "err");
     } catch (err) {
@@ -59,6 +59,11 @@ export default function AddProductForm({ categories }: { categories: { id: strin
               <div className="field-row">
                 <div className="fg" style={{ maxWidth: 180 }}><label className="field-label">Opening quantity</label>
                   <input className="field num" inputMode="decimal" value={f.openingQuantity} onChange={(e) => set("openingQuantity", e.target.value)} placeholder="0" /></div>
+                <div className="fg" style={{ maxWidth: 220 }}><label className="field-label">Minimum Stock / Reorder Level</label>
+                  <input className="field num" inputMode="decimal" value={f.minimumStock} onChange={(e) => set("minimumStock", e.target.value)} placeholder="0" /></div>
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "-6px 0 14px" }}>
+                Determines when this product appears on the Low Stock card — left at 0, it&apos;s never flagged for reorder.
               </div>
               {f.unit === OTHER_UNIT && (
                 <div className="field-row">

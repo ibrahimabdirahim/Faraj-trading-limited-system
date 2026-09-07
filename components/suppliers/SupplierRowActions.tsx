@@ -7,12 +7,12 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { updateSupplier, deleteSupplier } from "@/app/actions";
 import SupplierDetailModal from "./SupplierDetailModal";
 import type { SupplierBalance } from "@/lib/metrics";
-import { fmtDateInput } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
-// A supplier's outstanding balance can legitimately be negative (overpayment) — see
-// SuppliersTable's negColor() — so its opening balance may start negative too, same convention
-// as BranchOpeningBalanceForm's own parseNum.
+// A supplier's outstanding balance can legitimately be negative (Faraj owes the supplier — the
+// ordinary state after a purchase, not an overpayment; see SuppliersTable's negColor(), which
+// flags it red for exactly that reason) — so its opening balance may start negative too, same
+// convention as BranchOpeningBalanceForm's own parseNum.
 function parseNum(s: string): number {
   const str = String(s).trim();
   const negative = str.startsWith("-");
@@ -38,7 +38,7 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete, onDel
   const [f, setF] = useState({
     name: supplier.name, company: supplier.company, contactPerson: supplier.contactPerson, phone: supplier.phone, status: supplier.status, notes: supplier.notes,
     openingBalanceCdf: supplier.openingCdf ? String(supplier.openingCdf) : "", openingBalanceUsd: supplier.openingUsd ? String(supplier.openingUsd) : "",
-    openingBalanceEffectiveDate: supplier.openingEffectiveDate ? fmtDateInput(supplier.openingEffectiveDate) : "", openingBalanceNote: supplier.openingNote,
+    openingBalanceEffectiveDate: supplier.openingEffectiveDate ?? "", openingBalanceNote: supplier.openingNote,
   });
   const set = (k: keyof typeof f, v: string) => setF((p) => ({ ...p, [k]: v }));
 

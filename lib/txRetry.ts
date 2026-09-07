@@ -59,9 +59,15 @@ export const LOCK = {
   // balance, same reasoning as SUPPLIER_BALANCE/BRANCH_GOODS_BALANCE — two declarations' balances
   // never interact, so approvals against different declarations at the same instant never block
   // each other.
-  WAREHOUSE_STOCK: 8, // objId = hashtext(warehouseId) — per-warehouse, not global. Guards
-  // approveBranchGoodsDispatch's read-check-write against that ONE warehouse's available stock
-  // (2026-09-06) — two warehouses' stock never interact, so approvals sourcing from different
+  WAREHOUSE_STOCK: 8, // objId = hashtext(warehouseId) — per-warehouse, not global. Added
+  // 2026-09-06 to guard approveBranchGoodsDispatch's own read-check-write against Central Stock
+  // going negative; that check was deliberately REMOVED 2026-09-07 (Goods Dispatch no longer
+  // checks or is blocked by stock availability at all — see approveBranchGoodsDispatch's own
+  // comment), so this lock's only remaining user is checkPurchaseStockReduction
+  // (updateSupplierPurchase/voidSupplierPurchase guarding a PURCHASE edit/void from being the
+  // direct cause of Central Stock going negative) — kept under the same id rather than
+  // renumbered, since it's still the same "guard Central Stock against a concurrent write" lock,
+  // just with one fewer caller. Two warehouses' stock never interact, so calls against different
   // warehouses at the same instant never block each other. A fresh id, not a reuse of the retired
   // 2/4 (see BRANCH_GOODS_BALANCE's comment) — this is a new, unrelated feature.
 } as const;
@@ -82,11 +88,13 @@ export async function withAdvisoryLock<T>(
 }
 
 // Same as withAdvisoryLock, but for a caller that must guard two independent aggregates at once
-// inside ONE transaction (e.g. approveBranchGoodsDispatch: the destination branch's financial
-// Outstanding Balance AND the source warehouse's available stock) — a single withAdvisoryLock
-// call can't do this since each one opens its own transaction. Locks are acquired in the order
-// given; every caller of this function acquires them in the SAME fixed order every time, so this
-// never introduces a deadlock cycle with itself.
+// inside ONE transaction (e.g. a single write that touches both a branch's financial Outstanding
+// Balance AND a warehouse's available stock) — a single withAdvisoryLock call can't do this since
+// each one opens its own transaction. Locks are acquired in the order given; every caller of this
+// function must acquire them in the SAME fixed order every time, so this never introduces a
+// deadlock cycle with itself. Currently unused (2026-09-07 — its one caller,
+// approveBranchGoodsDispatch, dropped its own stock-availability check and with it its second
+// lock; see that function's own comment) but kept for the next caller that needs this shape.
 export async function withAdvisoryLocks<T>(
   locks: [classId: number, objKey: string | number][],
   fn: (tx: Prisma.TransactionClient) => Promise<T>,

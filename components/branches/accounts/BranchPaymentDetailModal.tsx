@@ -37,7 +37,7 @@ export default function BranchPaymentDetailModal({ row, onClose }: { row: Branch
         <div className="modal-body">
           <div className="review-block">
             <div className="review-line"><span className="rl">Branch</span><span className="rv">{row.branchName}</span></div>
-            <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(new Date(row.date))}</span></div>
+            <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
             <div className="review-line"><span className="rl">Amount Paid (CDF)</span><span className="rv num">{row.amountCdf > 0 ? `${fmt(row.amountCdf)} CDF` : "—"}</span></div>
             <div className="review-line"><span className="rl">Amount Paid (USD)</span><span className="rv num">{row.amountUsd > 0 ? `$${fmt(row.amountUsd, 2)}` : "—"}</span></div>
             <div className="review-line"><span className="rl">Rate</span><span className="rv num">{row.exchangeRate ?? "—"}</span></div>

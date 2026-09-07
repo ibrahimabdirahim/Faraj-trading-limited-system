@@ -16,7 +16,7 @@ import { useLoadMore } from "@/lib/useLoadMore";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useRowSelection } from "@/lib/useRowSelection";
 import { deleteGoodsReceipt, approveGoodsReceipt, unapproveGoodsReceipt, getGoodsReceiptsPage, getGoodsReceivedExportData } from "@/app/actions";
-import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
+import { fmt, fmtDate } from "@/lib/format";
 import RecordGoodsReceivedForm from "./RecordGoodsReceivedForm";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -25,7 +25,7 @@ type Supplier = { id: string; name: string };
 type Branch = { id: string; name: string };
 
 export type GoodsReceiptRow = {
-  id: string; date: Date; supplierId: string; supplierName: string; branchId: string; branchName: string;
+  id: string; date: string; supplierId: string; supplierName: string; branchId: string; branchName: string;
   note: string; attachment: string | null; createdByName: string; status: string; locked: boolean;
   hasLinkedPurchase: boolean;
   // Whole-receipt convenience link only (set when every line shares one declaration) — the
@@ -35,8 +35,11 @@ export type GoodsReceiptRow = {
 };
 
 const PAGE_SIZE = 300;
-// Module-level, not inline — useSortableRows/useRowSelection depend on these staying stable.
-const SORTERS = { date: (r: GoodsReceiptRow) => r.date.getTime() };
+// r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
+// zero-padded ISO dates is chronological order), never via a Date object (see lib/format.ts's
+// fmtDate comment for why that shifts by a day for some browser timezones). Module-level, not
+// inline — useSortableRows/useRowSelection depend on these staying stable.
+const SORTERS = { date: (r: GoodsReceiptRow) => r.date };
 const getId = (r: GoodsReceiptRow) => r.id;
 
 function RowActions({ row, suppliers, branches, products, canApprove, canEdit, canDelete, canCreateProduct, onDeleted }: {
@@ -87,7 +90,7 @@ function RowActions({ row, suppliers, branches, products, canApprove, canEdit, c
       {!row.locked && canEdit && (
         <RecordGoodsReceivedForm
           suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct}
-          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: fmtDateInput(row.date), note: row.note, attachment: row.attachment, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, declarationId: l.declarationId })) }}
+          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date, note: row.note, attachment: row.attachment, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, declarationId: l.declarationId })) }}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}

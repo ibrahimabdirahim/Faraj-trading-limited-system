@@ -10,7 +10,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 export type TrashedReportRow = {
   id: string;
-  date: Date;
+  date: string;
   branchName: string;
   branchManager: string;
   cashCdf: number;

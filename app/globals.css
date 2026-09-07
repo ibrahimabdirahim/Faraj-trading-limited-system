@@ -380,6 +380,20 @@ tbody tr:hover td{background:var(--surface-2)}
 .modal-head h3{font-size:16px}
 .modal-head .close{margin-left:auto;width:34px;height:34px;border-radius:9px;display:grid;place-items:center;color:var(--muted)}
 .modal-head .close:hover{background:var(--surface-2);color:var(--text)}
+/* Wide, fixed-header/footer modal variant (2026-09-07) — Goods Dispatch and Record Purchase are
+   the two most content-heavy forms in the app; both were outgrowing the viewport, forcing the
+   whole .overlay (and, via it, feeling like the page) to scroll just to reach the footer buttons.
+   Opt-in via .modal-lg/.overlay-lg (RecordBranchDispatchForm, RecordPurchaseForm only) so every
+   other .modal/.overlay in the app keeps its existing auto-height, scroll-the-overlay-if-needed
+   behavior byte-for-byte. Caps the modal itself at 90vh and makes .modal-body the ONLY scrolling
+   region (header/footer pinned via flex:none), per the "one scroll region, footer always visible"
+   layout every other Faraj OS modal already gets for free at its shorter, unwidened height. */
+.overlay-lg{padding:24px 20px;align-items:center}
+.modal-lg{max-width:960px;max-height:90vh;display:flex;flex-direction:column}
+.modal-lg .modal-head,.modal-lg .modal-foot{flex:none}
+.modal-lg .modal-body{flex:1;min-height:0;overflow-y:auto}
+@media (max-width:1000px){.modal-lg{max-width:94vw}}
+@media (max-width:640px){.overlay-lg{padding:16px 12px;align-items:flex-start}.modal-lg{max-height:calc(100vh - 32px)}}
 .steps{display:flex;gap:0;padding:16px 22px;border-bottom:1px solid var(--border)}
 .step{display:flex;align-items:center;gap:9px;flex:1;position:relative;font-size:12px;color:var(--muted)}
 .step:not(:last-child)::after{content:"";position:absolute;left:38px;right:8px;top:14px;height:2px;background:var(--border)}
@@ -854,6 +868,26 @@ tbody tr:hover td{background:var(--surface-2)}
 @media screen{
   .content:has(.statement-doc){max-width:1600px}
 }
+/* Same :has() mechanism as .dash-fit/.statement-doc above, applied to Goods Dispatch and
+   Supplier Purchase (2026-09-07) — those two pages' tables are wide/column-dense enough to
+   benefit from the full workspace, same complaint the Dashboard's own widen already fixed.
+   .wide-page is display:contents purely so a page can wrap its whole return in one without
+   changing its own box layout at all — :has() still matches it anywhere in .content's subtree
+   regardless of display. Deliberately NOT .dash-fit's extra height-capped internal-scroll box:
+   these are normal list/table pages that should keep the app's existing single-scrollbar
+   page-scroll behavior, just wider — see .content's own default (no height/overflow set) for
+   what "normal" already means here. Every other page keeps the 1360px reading-width cap. */
+.wide-page{display:contents}
+.content:has(.wide-page){max-width:none}
+/* Inside a widened page only — every right-aligned .num cell (dates, amounts, rates,
+   equivalents — always short, fixed-format values in these two tables) hugs its own content
+   instead of stretching to fill the extra room table-layout:auto would otherwise hand it;
+   genuinely descriptive columns (Supplier/Branch/Warehouse name, Recorded By) are deliberately
+   left alone so they keep wrapping normally rather than being forced nowrap into a horizontal
+   scroll. Scoped to .wide-page tables only — this is not a global .num change, so no other
+   page's table is affected (see this file's own "do not modify unrelated pages" constraint
+   upheld by every other :has()-scoped rule around this one). */
+.wide-page table td.num, .wide-page table th.num{white-space:nowrap}
 /* Desktop viewport fit — the SAME mechanism this file already trusts for mobile (see
    `.content{height:calc(...); overflow-y:auto}` under the ≤768px mobile shell further down: a
    capped box height with internal auto-scroll, never a hard clip), extended to desktop and

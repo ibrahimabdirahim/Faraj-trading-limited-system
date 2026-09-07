@@ -8,9 +8,13 @@ import { fmt } from "@/lib/format";
 type Option = { id: string; name: string };
 type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
 
-// The Warehouse Manager's stock view — Product/Available/Unit Cost/Stock Value ONLY. No selling
+// Central Stock (Head Office) view — Product/Available/Unit Cost/Stock Value ONLY. No selling
 // price anywhere on this component, deliberately (see the module comment on setBranchPrice in
 // app/actions.ts) — this is the cost side of inventory, not the branch's pricing decision.
+// "warehouses" here is the underlying Branch.type==="warehouse" record(s) (see getCentralBranch's
+// own comment in lib/distribution.ts) — surfaced to the user only as "Central Stock", never as a
+// warehouse concept they need to manage. Normally there is exactly one; the selector below only
+// appears if more than one such record exists.
 export default function WarehouseStockTable({ warehouses, stockByWarehouse }: { warehouses: Option[]; stockByWarehouse: Record<string, StockRow[]> }) {
   const [warehouseId, setWarehouseId] = useState(warehouses[0]?.id ?? "");
   const [q, setQ] = useState("");
@@ -27,13 +31,13 @@ export default function WarehouseStockTable({ warehouses, stockByWarehouse }: { 
   }, [rows]);
 
   if (warehouses.length === 0) {
-    return <EmptyState icon="inventory" title="No warehouse configured" description="Create a branch with Type: Warehouse in Settings → Branches first." />;
+    return <EmptyState icon="inventory" title="No Central Stock location configured" description="Create a branch with Type: Warehouse in Settings → Branches first." />;
   }
 
   return (
     <div className="card">
       <div className="card-head">
-        <div><h3>Warehouse Stock</h3><div className="sub">Quantity on hand, valued at catalogue cost — no selling prices</div></div>
+        <div><h3>Central Stock</h3><div className="sub">Quantity on hand at Head Office, valued at catalogue cost — no selling prices</div></div>
       </div>
       <div style={{ display: "flex", gap: 10, padding: "0 18px 12px", flexWrap: "wrap", alignItems: "center" }}>
         {warehouses.length > 1 && (
@@ -53,7 +57,7 @@ export default function WarehouseStockTable({ warehouses, stockByWarehouse }: { 
       ) : (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Product</th><th className="num">Available</th><th className="num">Unit Cost</th><th className="num">Stock Value</th></tr></thead>
+            <thead><tr><th>Product</th><th className="num">Quantity</th><th className="num">Unit Cost</th><th className="num">Stock Value</th></tr></thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.productId}>

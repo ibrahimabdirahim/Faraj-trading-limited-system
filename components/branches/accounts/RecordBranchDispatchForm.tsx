@@ -6,7 +6,7 @@ import { toast } from "@/lib/toast";
 import { createBranchGoodsDispatch, updateBranchGoodsDispatch, getBranchGoodsBalanceForForm } from "@/app/actions";
 import { fmt, fmtDateInput } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
-import { convertOneWay } from "@/lib/currencySettlementMath";
+import { convertOneWay, applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -30,7 +30,7 @@ type Branch = { id: string; name: string };
 // saved price later becomes.
 type DispatchLine = { productId: string | null; productName: string; quantity: string; unitPrice: string; autoFilled: boolean };
 type Dispatch = {
-  id: string; version: number; branchId: string; warehouseId: string; date: string; currency: string; notes: string;
+  id: string; version: number; branchId: string; date: string; currency: string; notes: string;
   exchangeRate: number | null;
   lines: { productId: string | null; productName: string; quantity: number; unitPrice: number }[];
 };
@@ -46,13 +46,15 @@ const formatTyped = (raw: string): string => {
 };
 const EMPTY_LINE: DispatchLine = { productId: null, productName: "", quantity: "", unitPrice: "", autoFilled: false };
 
-// Goods sent from the warehouse to a branch — a financial commitment the branch now owes for.
-// Each line's value is Quantity × Unit Price, calculated live for display as the user types (pure
-// local state, no request per keystroke) — the server independently recalculates and stores the
-// authoritative total on submit. Deliberately never touches real inventory — see
-// BranchGoodsDispatchLine's schema comment.
-export default function RecordBranchDispatchForm({ branches, warehouses, dispatch, products = [], canCreateProduct = false }: {
-  branches: Branch[]; warehouses: Branch[]; dispatch?: Dispatch; products?: ProductOption[]; canCreateProduct?: boolean;
+// Goods sent from Central (Head Office) Stock to a branch — a financial commitment the branch
+// now owes for. There is no warehouse to choose (2026-09-07 — see getCentralBranch's own comment
+// in lib/distribution.ts): every dispatch always draws from the one canonical Central Stock
+// location, resolved server-side. Each line's value is Quantity × Unit Price, calculated live
+// for display as the user types (pure local state, no request per keystroke) — the server
+// independently recalculates and stores the authoritative total on submit. Deliberately never
+// touches Branch Goods Outstanding — see BranchGoodsDispatchLine's schema comment.
+export default function RecordBranchDispatchForm({ branches, dispatch, products = [], canCreateProduct = false }: {
+  branches: Branch[]; dispatch?: Dispatch; products?: ProductOption[]; canCreateProduct?: boolean;
 }) {
   const router = useRouter();
   const editing = !!dispatch;
@@ -60,7 +62,6 @@ export default function RecordBranchDispatchForm({ branches, warehouses, dispatc
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [branchId, setBranchId] = useState(dispatch?.branchId ?? branches[0]?.id ?? "");
-  const [warehouseId, setWarehouseId] = useState(dispatch?.warehouseId || warehouses[0]?.id || "");
   const [date, setDate] = useState(dispatch?.date ?? today());
   const [currency, setCurrency] = useState(dispatch?.currency ?? "CDF");
   // Purely informational (2026-09-03) — never affects totalValue/currency or Branch Goods
@@ -104,16 +105,26 @@ export default function RecordBranchDispatchForm({ branches, warehouses, dispatc
   // Goods Dispatched Total = SUM(quantity × unitPrice) — live preview only; the server
   // independently recomputes and stores the authoritative total, never trusting this value.
   const totalValue = validLines.reduce((a, l) => a + calculateLineTotal(parseQty(l.quantity), parseNum(l.unitPrice)), 0);
-  const currentBalanceInCurrency = balance ? (currency === "USD" ? balance.balanceUsd : balance.balanceCdf) : null;
-  // Dispatch increases what the branch owes — negative = owed, so this SUBTRACTS (pushes the
-  // balance further negative). See foldBranchGoodsBalance in lib/metrics.ts.
-  const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency - totalValue : null;
-  // Purely informational — never feeds balanceAfter/totalValue above.
   const rateNum = parseNum(exchangeRate);
+  // Dispatch increases what the branch owes — negative = owed, so this SUBTRACTS (pushes the
+  // balance further negative) — in BOTH currencies (2026-09-07): the dispatch's own native amount
+  // subtracts from its own currency, AND its converted equivalent (via the rate entered above)
+  // subtracts from the OTHER currency too — exactly like a "both"-direction Branch Payment's own
+  // afterCdf/afterUsd (see applyCurrencySettlementDirection's "both" comment and
+  // foldBranchGoodsBalance in lib/metrics.ts, which folds every approved dispatch the exact same
+  // way). No rate entered yet = no cross-currency effect (same "hasRate" guard the payment preview
+  // already relies on), so the other currency simply carries the current balance forward until a
+  // rate is typed. Both starting points come from the same canonical `balance` object
+  // (getBranchGoodsBalanceForForm → getBranchGoodsBalanceOnly → foldBranchGoodsBalance) Branch
+  // Payment's own live preview reads — never a second formula.
+  const dispatchApplied = applyCurrencySettlementDirection(currency === "CDF" ? totalValue : 0, currency === "USD" ? totalValue : 0, "both", rateNum || null);
+  const balanceAfterCdf = balance ? balance.balanceCdf - dispatchApplied.cdf : null;
+  const balanceAfterUsd = balance ? balance.balanceUsd - dispatchApplied.usd : null;
+  // Purely informational — never feeds balanceAfterCdf/balanceAfterUsd/totalValue above.
   const convertedTotal = totalValue > 0 ? convertOneWay(totalValue, currency as "CDF" | "USD", rateNum || null) : null;
 
   function reset() {
-    setBranchId(branches[0]?.id ?? ""); setWarehouseId(warehouses[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setExchangeRate(""); setNotes(""); setLines([{ ...EMPTY_LINE }]);
+    setBranchId(branches[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setExchangeRate(""); setNotes(""); setLines([{ ...EMPTY_LINE }]);
     setError(null);
   }
 
@@ -136,14 +147,13 @@ export default function RecordBranchDispatchForm({ branches, warehouses, dispatc
   async function save() {
     setError(null);
     if (!branchId) { setError("Branch is required."); return; }
-    if (!warehouseId) { setError("Source warehouse is required."); return; }
     const lineError = validateLines();
     if (lineError) { setError(lineError); return; }
     if (validLines.length === 0) { setError("Add at least one product."); return; }
     setSaving(true);
     try {
       const input = {
-        branchId, warehouseId, date, currency, notes,
+        branchId, date, currency, notes,
         exchangeRate: rateNum > 0 ? rateNum : undefined,
         lines: validLines.map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseQty(l.quantity), unitPrice: parseNum(l.unitPrice) })),
       };
@@ -171,27 +181,25 @@ export default function RecordBranchDispatchForm({ branches, warehouses, dispatc
         <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Goods Dispatch</button>
       )}
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 640 }}>
+        <div className="overlay overlay-lg" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-lg">
             <div className="modal-head"><Icon name="truck" size={20} stroke={2} /><h3>{editing ? "Edit Goods Dispatch" : "Goods Dispatched"}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div className="field-row">
-                <div className="fg"><label className="field-label">Source Warehouse</label>
-                  <select className="field" value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
-                    {warehouses.length === 0 && <option value="">No warehouses available</option>}
-                    {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-                  </select>
-                </div>
-                <div className="fg"><label className="field-label">Branch</label>
+                <div className="fg" style={{ flex: 1.4 }}><label className="field-label">Branch</label>
                   <select className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
                     {branches.length === 0 && <option value="">No branches available</option>}
                     {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                   </select>
                 </div>
+                <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Date</label>
+                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                <div className="fg" style={{ maxWidth: 110 }}><label className="field-label">Currency</label>
+                  <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value)}><option>CDF</option><option>USD</option></select></div>
               </div>
 
-              <div style={{ marginTop: 10, marginBottom: 4 }}>
+              <div style={{ marginBottom: 16 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em", marginBottom: 6 }}>CURRENT OUTSTANDING BALANCE</div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                   <div style={{ border: "1px solid var(--border)", borderRadius: 8, padding: "8px 10px" }}>
@@ -203,13 +211,6 @@ export default function RecordBranchDispatchForm({ branches, warehouses, dispatc
                     <div className="num" style={{ fontSize: 15, fontWeight: 700 }}>{balanceLoading ? "…" : balance ? `$${fmt(balance.balanceUsd, 2)}` : "—"}</div>
                   </div>
                 </div>
-              </div>
-
-              <div className="field-row" style={{ marginTop: 14 }}>
-                <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Date</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
-                <div className="fg" style={{ maxWidth: 110 }}><label className="field-label">Currency</label>
-                  <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value)}><option>CDF</option><option>USD</option></select></div>
               </div>
 
               <label className="field-label" style={{ marginTop: 10 }}>Products</label>
@@ -304,7 +305,8 @@ export default function RecordBranchDispatchForm({ branches, warehouses, dispatc
                     <span className="rv num">{currency === "USD" ? "FC" : "$"}{fmt(convertedTotal, currency === "USD" ? 0 : 2)}</span>
                   </div>
                 )}
-                <div className="review-line"><span className="rl">New Outstanding Balance</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfter !== null ? `${fmt(balanceAfter)} ${currency}` : "—"}</span></div>
+                <div className="review-line"><span className="rl">New Outstanding Balance (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfterCdf !== null ? fmt(balanceAfterCdf) : "—"}</span></div>
+                <div className="review-line"><span className="rl">New Outstanding Balance (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfterUsd !== null ? `$${fmt(balanceAfterUsd, 2)}` : "—"}</span></div>
               </div>
 
               <label className="field-label" style={{ marginTop: 14 }}>Notes</label>

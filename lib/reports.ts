@@ -2,7 +2,7 @@ import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getDeclarationsWithBalances } from "./declarations";
-import { fmt, fmtDate, money, reportNumber, companyExpenseNumber, goodsSettlementNumber } from "./format";
+import { fmt, fmtDate, fmtDateInput, money, reportNumber, companyExpenseNumber, goodsSettlementNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -869,7 +869,8 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
 // by that definition (no balance, or no purchase with a past due date).
 async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
   const balances = (await getSuppliersWithBalances()).filter((b) => !filters.supplierId || b.id === filters.supplierId);
-  const supplierIdsWithBalance = balances.filter((b) => b.balanceCdf > 0 || b.balanceUsd > 0).map((b) => b.id);
+  // "Has a balance" = we still owe them (negative — see foldOpeningBalance's sign-convention comment).
+  const supplierIdsWithBalance = balances.filter((b) => b.balanceCdf < 0 || b.balanceUsd < 0).map((b) => b.id);
   const overduePurchases = supplierIdsWithBalance.length
     ? await prisma.supplierPurchase.findMany({
         where: { supplierId: { in: supplierIdsWithBalance }, dueDate: { lt: new Date() } },
@@ -909,7 +910,11 @@ async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTa
 // which covers Supplier Outstanding only.
 async function declarationTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { from, to, defaulted } = resolveUnboundedRange(filters);
-  let declarations = (await getDeclarationsWithBalances(filters.supplierId)).filter((d) => d.date >= from && d.date < to);
+  // d.date is a "YYYY-MM-DD" string (see lib/declarations.ts) — compared against the range
+  // boundaries as strings too, never by re-wrapping it in a Date (see lib/format.ts's fmtDate
+  // comment for why that's the class of bug this avoids). `to` is exclusive.
+  const fromStr = fmtDateInput(from), toStr = fmtDateInput(to);
+  let declarations = (await getDeclarationsWithBalances(filters.supplierId)).filter((d) => d.date >= fromStr && d.date < toStr);
   if (filters.currency) declarations = declarations.filter((d) => d.currency === filters.currency);
   if (filters.status === "approved") declarations = declarations.filter((d) => d.outstanding <= 0);
   else if (filters.status === "pending") declarations = declarations.filter((d) => d.outstanding > 0);
@@ -987,7 +992,9 @@ function shortRef(prefix: string, id: string): string {
 // to one another anywhere in the schema.
 function supplierStatus(bal: { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number }): string {
   if (bal.paidCdf <= 0 && bal.paidUsd <= 0) return "Unpaid";
-  if (bal.balanceCdf <= 0 && bal.balanceUsd <= 0) return "Paid";
+  // "Paid" = balance is zero or positive credit — negative means we still owe (see
+  // foldOpeningBalance's own sign-convention comment).
+  if (bal.balanceCdf >= 0 && bal.balanceUsd >= 0) return "Paid";
   return "Partially Paid";
 }
 

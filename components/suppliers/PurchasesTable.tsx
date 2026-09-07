@@ -23,20 +23,27 @@ type Supplier = { id: string; name: string };
 type GoodsReceiptOption = { id: string; supplierId: string; date: string; branchName: string };
 
 export type PurchaseRow = {
-  id: string; version: number; supplierId: string; supplierName: string; date: Date; invoiceNumber: string;
+  id: string; version: number; supplierId: string; supplierName: string; date: string; invoiceNumber: string;
   totalAmount: number; currency: string; exchangeRate: number | null; notes: string; createdByName: string;
-  dueDate: Date | null; attachment: string | null; goodsReceiptId: string | null;
+  dueDate: string | null; attachment: string | null; goodsReceiptId: string | null;
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number }[];
   supplierHasBalance: boolean;
   voided: boolean; voidReason: string;
 };
 
 const PAGE_SIZE = 300;
-// Module-level, not inline — useSortableRows depends on this staying stable across renders.
-const SORTERS = { date: (r: PurchaseRow) => r.date.getTime(), amount: (r: PurchaseRow) => r.totalAmount };
+// r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
+// zero-padded ISO dates is chronological order), never via a Date object (see lib/format.ts's
+// fmtDate comment for why that shifts by a day for some browser timezones). Module-level, not
+// inline — useSortableRows depends on this staying stable across renders.
+const SORTERS = { date: (r: PurchaseRow) => r.date, amount: (r: PurchaseRow) => r.totalAmount };
 
 function isOverdue(row: PurchaseRow): boolean {
-  return !!row.dueDate && row.dueDate.getTime() < Date.now() && row.supplierHasBalance;
+  // "Today" here is a genuine live/current-moment comparison (is this due date overdue AS OF
+  // RIGHT NOW, for whoever is looking at this) — correctly computed client-side, in the
+  // viewer's own real "today", via fmtDateInput(new Date()) — unlike row.dueDate itself, which
+  // is a STORED business date and must never be touched with a Date object (see SORTERS above).
+  return !!row.dueDate && row.dueDate < fmtDateInput(new Date()) && row.supplierHasBalance;
 }
 
 // A single "Delete Purchase" action per row, regardless of whether the purchase is still live
@@ -73,9 +80,9 @@ function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, product
         <RecordPurchaseForm
           suppliers={suppliers} goodsReceipts={goodsReceipts} products={products} canCreateProduct={canCreateProduct}
           purchase={{
-            id: row.id, version: row.version, supplierId: row.supplierId, date: fmtDateInput(row.date), invoiceNumber: row.invoiceNumber,
+            id: row.id, version: row.version, supplierId: row.supplierId, date: row.date, invoiceNumber: row.invoiceNumber,
             totalAmount: row.totalAmount, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes,
-            dueDate: row.dueDate ? fmtDateInput(row.dueDate) : null, attachment: row.attachment, goodsReceiptId: row.goodsReceiptId,
+            dueDate: row.dueDate, attachment: row.attachment, goodsReceiptId: row.goodsReceiptId,
             lines: row.lines,
           }}
         />
@@ -117,8 +124,9 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !`${r.supplierName} ${r.invoiceNumber}`.toLowerCase().includes(q.toLowerCase())) return false;
-    if (from && r.date < new Date(from + "T00:00:00")) return false;
-    if (to && r.date > new Date(to + "T23:59:59")) return false;
+    // Plain string comparison — never round-tripped through Date (see SORTERS' comment above).
+    if (from && r.date < from) return false;
+    if (to && r.date > to) return false;
     return true;
   }), [rows, q, from, to]);
 

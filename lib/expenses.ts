@@ -5,6 +5,7 @@
 import { cache } from "react";
 import { prisma } from "./db";
 import { startOfToday, addDays, getApprovedCompanyExpensesTotal, trailingWeekRange, bucketByDay } from "./metrics";
+import { fmtDateInput } from "./format";
 
 export type ExpenseCategoryRow = {
   id: string; name: string; code: string | null; description: string;
@@ -26,7 +27,7 @@ export async function getExpenseCategories(includeInactive = true): Promise<Expe
 }
 
 export type CompanyExpenseListRow = {
-  id: string; seq: number; date: Date; categoryName: string; description: string;
+  id: string; seq: number; date: string; categoryName: string; description: string;
   vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
   paymentMethod: string; status: string; createdByName: string;
 };
@@ -53,14 +54,14 @@ export async function getCompanyExpenses(filters: {
     orderBy: { date: "desc" },
   });
   return rows.map((e) => ({
-    id: e.id, seq: e.seq, date: e.date, categoryName: e.category.name, description: e.description,
+    id: e.id, seq: e.seq, date: fmtDateInput(e.date), categoryName: e.category.name, description: e.description,
     vendorName: e.vendorName, branchId: e.branchId, branchName: e.branch?.name ?? null, currency: e.currency, amount: e.amount,
     paymentMethod: e.paymentMethod, status: e.status, createdByName: e.createdBy?.name ?? "—",
   }));
 }
 
 export type CompanyExpenseDetail = {
-  id: string; version: number; seq: number; date: Date; categoryId: string; categoryName: string; description: string;
+  id: string; version: number; seq: number; date: string; categoryId: string; categoryName: string; description: string;
   vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
   paymentMethod: string; receiptImage: string | null; notes: string;
   status: string;
@@ -78,7 +79,7 @@ export async function getCompanyExpenseDetail(id: string): Promise<CompanyExpens
   });
   if (!e) return null;
   return {
-    id: e.id, version: e.version, seq: e.seq, date: e.date, categoryId: e.categoryId, categoryName: e.category.name, description: e.description,
+    id: e.id, version: e.version, seq: e.seq, date: fmtDateInput(e.date), categoryId: e.categoryId, categoryName: e.category.name, description: e.description,
     vendorName: e.vendorName, branchId: e.branchId, branchName: e.branch?.name ?? null, currency: e.currency, amount: e.amount,
     paymentMethod: e.paymentMethod, receiptImage: e.receiptImage, notes: e.notes,
     status: e.status,

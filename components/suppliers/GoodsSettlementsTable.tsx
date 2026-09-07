@@ -23,7 +23,10 @@ const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submi
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approved", rejected: "blocked", cancelled: "blocked" } as const;
 
 const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
-const SORTERS = { date: (r: GoodsSettlementRow) => new Date(r.date).getTime(), value: (r: GoodsSettlementRow) => r.totalValue };
+// r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
+// zero-padded ISO dates is chronological order), never via `new Date(r.date)` (see
+// lib/format.ts's fmtDate comment for why that shifts by a day for some browser timezones).
+const SORTERS = { date: (r: GoodsSettlementRow) => r.date, value: (r: GoodsSettlementRow) => r.totalValue };
 
 export default function GoodsSettlementsTable({
   rows: initialRows, suppliers, branches, branchNames, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
@@ -50,8 +53,9 @@ export default function GoodsSettlementsTable({
   const filtered = useMemo(() => rows.filter((r) => {
     if (status && r.status !== status) return false;
     if (q && !`${r.supplierName} ${branchNames[r.branchId] ?? ""} ${r.notes}`.toLowerCase().includes(q.toLowerCase())) return false;
-    if (from && new Date(r.date) < new Date(from + "T00:00:00")) return false;
-    if (to && new Date(r.date) > new Date(to + "T23:59:59")) return false;
+    // Plain string comparison — never round-tripped through Date (see SORTERS' comment above).
+    if (from && r.date < from) return false;
+    if (to && r.date > to) return false;
     return true;
   }), [rows, status, q, branchNames, from, to]);
 
@@ -77,11 +81,11 @@ export default function GoodsSettlementsTable({
   const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
   const exportColumns = ["Reference", "Date", "Supplier", "Branch", "Value", "Currency", "Line Items", "Status", "Notes"];
-  const exportRows = sorted.map((r) => [goodsSettlementNumber(r.seq), fmtDate(new Date(r.date)), r.supplierName, branchNames[r.branchId] ?? "—", r.totalValue, r.currency, r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]);
+  const exportRows = sorted.map((r) => [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, branchNames[r.branchId] ?? "—", r.totalValue, r.currency, r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]);
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching AuditLogTable/PurchasesTable/PaymentsTable.
   const fetchAllExportRows = () => getGoodsSettlementsExportData({ q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined }).then((data) =>
-    data.rows.map((r) => [goodsSettlementNumber(r.seq), fmtDate(new Date(r.date)), r.supplierName, r.branchName, r.totalValue, r.currency, r.lineCount, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"])
+    data.rows.map((r) => [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, r.branchName, r.totalValue, r.currency, r.lineCount, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"])
   );
 
   if (rows.length === 0) {
@@ -118,7 +122,7 @@ export default function GoodsSettlementsTable({
               {sorted.map((r) => (
                 <tr key={r.id}>
                   <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{goodsSettlementNumber(r.seq)}</td>
-                  <td className="num">{fmtDate(new Date(r.date))}</td>
+                  <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-sub">{r.supplierName}</td>
                   <td className="t-sub">{branchNames[r.branchId] ?? "—"}</td>
                   <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>

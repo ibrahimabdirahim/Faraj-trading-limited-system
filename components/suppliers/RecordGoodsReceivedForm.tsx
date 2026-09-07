@@ -12,7 +12,7 @@ import { isNextRedirectError } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
 type Branch = { id: string; name: string };
-type DeclarationOption = { id: string; declarationNumber: string; date: Date; reference: string; currency: string; totalAmount: number; paid: number; outstanding: number };
+type DeclarationOption = { id: string; declarationNumber: string; date: string; reference: string; currency: string; totalAmount: number; paid: number; outstanding: number };
 const NEW_DECLARATION = "__new__";
 // productName only ever drives ProductQuickEntry's own display/search text — it's never sent
 // to the server. This form (unlike Purchases/Dispatch/Settlement/Daily Reports) requires a real
@@ -124,7 +124,7 @@ export default function RecordGoodsReceivedForm({
       });
       if (!res.ok || !res.id) { setError(res.error ?? "Could not create the declaration."); return; }
       const created: DeclarationOption = {
-        id: res.id, declarationNumber: newDeclNumber.trim(), date: new Date(newDeclDate + "T00:00:00"),
+        id: res.id, declarationNumber: newDeclNumber.trim(), date: newDeclDate,
         reference: "", currency: newDeclCurrency, totalAmount: parseNum(newDeclTotal), paid: 0, outstanding: parseNum(newDeclTotal),
       };
       setDeclarationsData((d) => ({ supplierId, rows: [created, ...(d?.supplierId === supplierId ? d.rows : [])] }));

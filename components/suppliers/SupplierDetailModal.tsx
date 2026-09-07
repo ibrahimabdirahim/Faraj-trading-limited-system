@@ -50,7 +50,7 @@ export default function SupplierDetailModal({ supplierId, onClose }: { supplierI
               ) : (
                 <div className="review-block">
                   {detail.purchases.map((p) => {
-                    const overdue = isOverdue(p.dueDate, detail.balanceCdf > 0 || detail.balanceUsd > 0);
+                    const overdue = isOverdue(p.dueDate, detail.balanceCdf < 0 || detail.balanceUsd < 0);
                     return (
                       <div key={p.id} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
                         <div className="review-line" style={{ padding: 0, border: "none" }}>

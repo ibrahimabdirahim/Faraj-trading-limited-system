@@ -21,8 +21,8 @@ import {
   getDebtReductionProgress, getBranchExpansionProgress, getGoalActivityLog,
   GOAL_CATEGORY_LABELS, GOAL_STATUS_LABELS, isGoalOverdue,
 } from "@/lib/goals";
-import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
-import { getProductStockStats, getProductTransactionHistoryPage, getWarehouseStockMaps } from "@/lib/distribution";
+import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
+import { getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction } from "@/lib/distribution";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -436,6 +436,11 @@ export type ProductInput = {
   // caller — e.g. ProductQuickEntry's quick-create — that doesn't pass this keeps working exactly
   // as before).
   openingQuantity?: number;
+  // Reorder level — see Product.minimumStock's own schema comment and
+  // lib/distribution.ts's computeStockStatus for the rule this feeds. Optional/omitted defaults
+  // to 0 ("no threshold defined", never flagged Low Stock) — every existing caller that doesn't
+  // pass this keeps working exactly as before.
+  minimumStock?: number;
 };
 
 export async function createProduct(input: ProductInput) {
@@ -446,6 +451,9 @@ export async function createProduct(input: ProductInput) {
   if (input.openingQuantity !== undefined && (!Number.isFinite(input.openingQuantity) || input.openingQuantity < 0)) {
     return { ok: false, error: "Opening quantity can't be negative." };
   }
+  if (input.minimumStock !== undefined && (!Number.isFinite(input.minimumStock) || input.minimumStock < 0)) {
+    return { ok: false, error: "Minimum stock can't be negative." };
+  }
   let categoryId = input.categoryId || null;
   if (!categoryId && input.categoryName) {
     const cat = await prisma.category.upsert({ where: { name: input.categoryName }, update: {}, create: { name: input.categoryName } });
@@ -455,6 +463,7 @@ export async function createProduct(input: ProductInput) {
     data: {
       name: input.name, categoryId, baseCost: input.baseCost || 0, currency: input.currency || "CDF", unit: input.unit || "Unit",
       barcode: input.barcode || null, status: input.status || "Active", openingQuantity: input.openingQuantity || 0,
+      minimumStock: input.minimumStock || 0,
     },
   });
   await audit(user.id, "create", "Product", input.name);
@@ -477,6 +486,9 @@ export async function updateProduct(input: ProductUpdateInput) {
   if (input.baseCost < 0) return { ok: false, error: "Base cost can't be negative." };
   if (input.openingQuantity !== undefined && (!Number.isFinite(input.openingQuantity) || input.openingQuantity < 0)) {
     return { ok: false, error: "Opening quantity can't be negative." };
+  }
+  if (input.minimumStock !== undefined && (!Number.isFinite(input.minimumStock) || input.minimumStock < 0)) {
+    return { ok: false, error: "Minimum stock can't be negative." };
   }
   const existing = await prisma.product.findUnique({ where: { id: input.id }, select: { openingQuantity: true } });
   if (!existing) return { ok: false, error: "Product not found." };
@@ -505,6 +517,7 @@ export async function updateProduct(input: ProductUpdateInput) {
       name: input.name, categoryId, baseCost: input.baseCost || 0, currency: input.currency || "CDF",
       unit: input.unit || "Unit", barcode: input.barcode || null, status: input.status || "Active",
       ...(input.openingQuantity !== undefined ? { openingQuantity: input.openingQuantity } : {}),
+      ...(input.minimumStock !== undefined ? { minimumStock: input.minimumStock } : {}),
       updatedAt: new Date(), updatedById: user.id,
     },
   });
@@ -1852,9 +1865,19 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
     if (gr.supplierId !== input.supplierId) return { ok: false, error: "That goods receipt belongs to a different supplier." };
   }
   const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
+  // Editing a purchase's own lines/goodsReceiptId changes its Central Stock contribution (see
+  // getWarehouseStockMaps' own comment) — guarded under the SAME LOCK.WAREHOUSE_STOCK advisory
+  // lock a dispatch approval uses against the Central Branch, so a concurrent dispatch/edit/void
+  // can never race past this check. A purchase reduced (or newly linked to a GoodsReceipt, which
+  // also removes its own contribution) is rejected outright if that would take any product's
+  // Central Stock negative — see checkPurchaseStockReduction's own comment.
+  const centralBranch = await getCentralBranch();
   let p;
   try {
-    p = await prisma.$transaction(async (tx) => {
+    const runUpdate = async (tx: Prisma.TransactionClient) => {
+      const existing = await tx.supplierPurchase.findUniqueOrThrow({ where: { id: input.id }, include: { lines: true } });
+      const stockError = await checkPurchaseStockReduction(tx, existing.lines, existing.goodsReceiptId, lines, input.goodsReceiptId || null);
+      if (stockError) throw new RejectedError(stockError);
       const claim = await tx.supplierPurchase.updateMany({
         where: { id: input.id, version: input.version },
         data: {
@@ -1869,13 +1892,16 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
       await tx.supplierPurchaseLine.deleteMany({ where: { purchaseId: input.id } });
       await tx.supplierPurchaseLine.createMany({ data: lines.map((l) => ({ purchaseId: input.id, productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) });
       return tx.supplierPurchase.findUniqueOrThrow({ where: { id: input.id }, include: { supplier: true } });
-    });
+    };
+    p = centralBranch ? await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, centralBranch.id, runUpdate) : await prisma.$transaction(runUpdate);
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "update", "SupplierPurchase", `${p.supplier.name} · ${p.invoiceNumber || "no invoice #"}${purchaseAuditExtras(input, lines.length)}`);
   revalidateSuppliers();
+  revalidatePath("/products");
+  revalidatePath("/inventory");
   return { ok: true, id: p.id };
 }
 
@@ -1903,12 +1929,31 @@ export async function voidSupplierPurchase(id: string, reason: string, password:
   const user = await requirePermission("suppliers", "delete");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
   if (!reason.trim()) return { ok: false, error: "A reason is required to void a purchase." };
-  const existing = await prisma.supplierPurchase.findUnique({ where: { id }, include: { supplier: true } });
+  const existing = await prisma.supplierPurchase.findUnique({ where: { id }, include: { supplier: true, lines: true } });
   if (!existing) return { ok: false, error: "Purchase not found." };
   if (existing.voidedAt) return { ok: false, error: "This purchase has already been voided." };
-  await prisma.supplierPurchase.update({ where: { id }, data: { voidedAt: new Date(), voidedById: user.id, voidReason: reason.trim() } });
+  // Voiding removes this purchase's Central Stock contribution entirely (see
+  // getWarehouseStockMaps' own comment — only unlinked, non-voided purchase lines ever
+  // contribute) — reject if any product has already been partly dispatched below what voiding
+  // would leave, exactly the same guard updateSupplierPurchase uses, under the same
+  // LOCK.WAREHOUSE_STOCK advisory lock so this can't race a concurrent dispatch/edit/void.
+  const centralBranch = await getCentralBranch();
+  try {
+    const runVoid = async (tx: Prisma.TransactionClient) => {
+      const stockError = await checkPurchaseStockReduction(tx, existing.lines, existing.goodsReceiptId, [], null);
+      if (stockError) throw new RejectedError(stockError);
+      await tx.supplierPurchase.update({ where: { id }, data: { voidedAt: new Date(), voidedById: user.id, voidReason: reason.trim() } });
+    };
+    if (centralBranch) await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, centralBranch.id, runVoid);
+    else await prisma.$transaction(runVoid);
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "void", "SupplierPurchase", `${existing.supplier.name} · ${existing.invoiceNumber || "no invoice #"} · ${money(existing.totalAmount, existing.currency as "CDF" | "USD")} · reason: ${reason.trim()}`);
   revalidateSuppliers();
+  revalidatePath("/products");
+  revalidatePath("/inventory");
   return { ok: true };
 }
 
@@ -2422,9 +2467,9 @@ export async function getSupplierPurchasesPage(offset: number) {
   ]);
   const hasMore = purchases.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = purchases.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((p) => ({
-    id: p.id, version: p.version, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date, invoiceNumber: p.invoiceNumber,
+    id: p.id, version: p.version, supplierId: p.supplierId, supplierName: p.supplier.name, date: fmtDateInput(p.date), invoiceNumber: p.invoiceNumber,
     totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
-    dueDate: p.dueDate, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
+    dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
     lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
     voided: !!p.voidedAt, voidReason: p.voidReason,
@@ -2445,7 +2490,7 @@ export async function getSupplierPaymentsPage(offset: number) {
   });
   const hasMore = payments.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = payments.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((p) => ({
-    id: p.id, version: p.version, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: p.date,
+    id: p.id, version: p.version, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: fmtDateInput(p.date),
     amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate,
     method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,
@@ -2465,7 +2510,7 @@ export async function getGoodsReceiptsPage(offset: number) {
   });
   const hasMore = receipts.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = receipts.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((r) => ({
-    id: r.id, date: r.date, supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: r.branch.name,
+    id: r.id, date: fmtDateInput(r.date), supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: r.branch.name,
     note: r.note, attachment: r.attachment, createdByName: r.createdBy?.name ?? "—", status: r.status, locked: r.locked,
     hasLinkedPurchase: r.purchases.length > 0,
     declarationId: r.declarationId, declarationNumber: r.declaration?.declarationNumber ?? null,
@@ -2674,7 +2719,7 @@ export type SupplierPurchasesExportFilters = { q?: string; from?: string; to?: s
 
 export async function getSupplierPurchasesExportData(filters: SupplierPurchasesExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
-  rows: { date: Date; supplierName: string; invoiceNumber: string; dueDate: Date | null; totalAmount: number; currency: string; exchangeRate: number | null; createdByName: string; voided: boolean }[];
+  rows: { date: string; supplierName: string; invoiceNumber: string; dueDate: string | null; totalAmount: number; currency: string; exchangeRate: number | null; createdByName: string; voided: boolean }[];
 }> {
   await requirePermission("suppliers", "view");
   const where: Prisma.SupplierPurchaseWhereInput = {
@@ -2685,7 +2730,7 @@ export async function getSupplierPurchasesExportData(filters: SupplierPurchasesE
   let totalCdf = 0, totalUsd = 0;
   const rows = purchases.map((p) => {
     if (!p.voidedAt) { if (p.currency === "CDF") totalCdf += p.totalAmount; else totalUsd += p.totalAmount; }
-    return { date: p.date, supplierName: p.supplier.name, invoiceNumber: p.invoiceNumber, dueDate: p.dueDate, totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, createdByName: p.createdBy?.name ?? "—", voided: !!p.voidedAt };
+    return { date: fmtDateInput(p.date), supplierName: p.supplier.name, invoiceNumber: p.invoiceNumber, dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, createdByName: p.createdBy?.name ?? "—", voided: !!p.voidedAt };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -2694,7 +2739,7 @@ export type SupplierPaymentsExportFilters = { q?: string; from?: string; to?: st
 
 export async function getSupplierPaymentsExportData(filters: SupplierPaymentsExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
-  rows: { seq: number; date: Date; supplierName: string; amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; method: string; referenceNumber: string; branchName: string | null; status: string; createdByName: string }[];
+  rows: { seq: number; date: string; supplierName: string; amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; method: string; referenceNumber: string; branchName: string | null; status: string; createdByName: string }[];
 }> {
   const user = await requirePermission("suppliers", "view");
   // Same branch-scoping requirement as getSupplierPaymentsPage — an export/total must never
@@ -2710,7 +2755,7 @@ export async function getSupplierPaymentsExportData(filters: SupplierPaymentsExp
   let totalCdf = 0, totalUsd = 0;
   const rows = payments.map((p) => {
     totalCdf += p.amountCdf; totalUsd += p.amountUsd;
-    return { seq: p.seq, date: p.date, supplierName: p.supplier.name, amountCdf: p.amountCdf, amountUsd: p.amountUsd, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, branchName: p.branch?.name ?? null, status: p.status, createdByName: p.createdBy?.name ?? "—" };
+    return { seq: p.seq, date: fmtDateInput(p.date), supplierName: p.supplier.name, amountCdf: p.amountCdf, amountUsd: p.amountUsd, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, branchName: p.branch?.name ?? null, status: p.status, createdByName: p.createdBy?.name ?? "—" };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -2719,7 +2764,7 @@ export type GoodsReceivedExportFilters = { q?: string };
 
 export async function getGoodsReceivedExportData(filters: GoodsReceivedExportFilters = {}): Promise<{
   totalCount: number;
-  rows: { date: Date; supplierName: string; branchName: string; lines: { productName: string; quantity: number }[]; status: string; createdByName: string }[];
+  rows: { date: string; supplierName: string; branchName: string; lines: { productName: string; quantity: number }[]; status: string; createdByName: string }[];
 }> {
   const user = await requirePermission("suppliers", "view");
   // Same branch-scoping requirement as getGoodsReceiptsPage — an export/total must never
@@ -2734,7 +2779,7 @@ export async function getGoodsReceivedExportData(filters: GoodsReceivedExportFil
     include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } } },
   });
   const rows = receipts.map((r) => ({
-    date: r.date, supplierName: r.supplier.name, branchName: r.branch.name,
+    date: fmtDateInput(r.date), supplierName: r.supplier.name, branchName: r.branch.name,
     lines: r.receipts.map((l) => ({ productName: l.product.name, quantity: l.quantity })),
     status: r.status, createdByName: r.createdBy?.name ?? "—",
   }));
@@ -4188,7 +4233,7 @@ export async function getBranchPaymentBalanceContext(paymentId: string): Promise
   const branch = await prisma.branch.findUnique({
     where: { id: payment.branchId },
     include: {
-      goodsDispatches: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, date: true } },
+      goodsDispatches: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
       payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } },
       goodsOpeningBalance: true,
     },
@@ -4201,8 +4246,9 @@ export async function getBranchPaymentBalanceContext(paymentId: string): Promise
 
 // Supplier Payment's own equivalent of getBranchPaymentBalanceContext above — same day-only
 // "before = every other approved transaction on-or-before this date" definition, folded via
-// foldOpeningBalance (never a second formula). Balance SUBTRACTS a payment's effect (opposite
-// sign from Branch Payment — see foldOpeningBalance's own comment), so After = Before - applied.
+// foldOpeningBalance (never a second formula). Balance ADDS a payment's effect (2026-09-07 —
+// same direction as Branch Payment now; see foldOpeningBalance's own sign-convention comment),
+// so After = Before + applied, regardless of Before's current sign.
 export async function getSupplierPaymentBalanceContext(paymentId: string): Promise<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null> {
   await requirePermission("suppliers", "view");
   const payment = await prisma.supplierPayment.findUnique({ where: { id: paymentId } });
@@ -4220,7 +4266,7 @@ export async function getSupplierPaymentBalanceContext(paymentId: string): Promi
   const before = foldOpeningBalance(supplier.purchases, supplier.payments, supplier.goodsSettlements, supplier.openingBalance);
   const direction: SettlementDirection = payment.usdSettlesCdf && payment.cdfSettlesUsd ? "both" : payment.usdSettlesCdf ? "usd_to_cdf" : payment.cdfSettlesUsd ? "cdf_to_usd" : "none";
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, direction, payment.exchangeRate);
-  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf - applied.cdf, afterUsd: before.balanceUsd - applied.usd };
+  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf + applied.cdf, afterUsd: before.balanceUsd + applied.usd };
 }
 
 // ---- Branch Goods Dispatch ----
@@ -4233,7 +4279,12 @@ export async function getSupplierPaymentBalanceContext(paymentId: string): Promi
 // not found" error).
 export type BranchGoodsDispatchLineInput = { productId?: string; productName: string; quantity: number; unitPrice: number };
 export type BranchGoodsDispatchInput = {
-  branchId: string; warehouseId: string; date: string; currency: string; notes: string;
+  // warehouseId is no longer a user-facing choice (2026-09-07 — see getCentralBranch's own
+  // comment: Faraj OS has exactly one Central/Head Office Stock pool, never a pickable
+  // "Warehouse A/B/C" list) — kept optional only so a caller can still pass it explicitly; every
+  // real form omits it and validateBranchDispatchInput below always resolves it to the one
+  // canonical Central Branch, ignoring whatever (if anything) was passed in.
+  branchId: string; warehouseId?: string; date: string; currency: string; notes: string;
   // Purely informational (2026-09-03) — never affects totalValue/currency or Branch Goods
   // Outstanding, which stay derived from those two exactly as before.
   exchangeRate?: number;
@@ -4270,7 +4321,6 @@ function branchDispatchStockMovementData(
 
 async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
   if (!input.branchId) return { error: "Branch is required." };
-  if (!input.warehouseId) return { error: "Source warehouse is required." };
   if (!input.date) return { error: "Date is required." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
   const rateError = validateOptionalExchangeRate(input.exchangeRate);
@@ -4285,10 +4335,11 @@ async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
   const totalValue = lines.reduce((a, l) => a + calculateLineTotal(l.quantity, l.unitPrice), 0);
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { error: "Branch not found." };
-  if (branch.type !== "branch") return { error: "Goods can only be dispatched to a regular branch, not a warehouse." };
-  const warehouse = await prisma.branch.findUnique({ where: { id: input.warehouseId } });
-  if (!warehouse) return { error: "Source warehouse not found." };
-  if (warehouse.type !== "warehouse") return { error: "Goods must be dispatched from a warehouse." };
+  if (branch.type !== "branch") return { error: "Goods can only be dispatched to a regular branch, not Central Stock." };
+  // Source is always the ONE canonical Central Branch (see getCentralBranch's own comment) —
+  // never a user choice, regardless of what input.warehouseId (if anything) was passed.
+  const warehouse = await getCentralBranch();
+  if (!warehouse) return { error: "No Central Stock location is configured yet — ask an administrator to set one up." };
   return { date: new Date(input.date + "T00:00:00"), lines, totalValue, branch, warehouse };
 }
 
@@ -4307,7 +4358,7 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       const created = await tx.branchGoodsDispatch.create({
         data: {
-          branchId: input.branchId, warehouseId: input.warehouseId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          branchId: input.branchId, warehouseId: v.warehouse.id, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
           exchangeRate: input.exchangeRate ?? null,
           createdById: user.id,
           lines: { create: v.lines.map(branchDispatchLineData) },
@@ -4353,7 +4404,7 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
       const claim = await tx.branchGoodsDispatch.updateMany({
         where: { id: input.id, version: input.version },
         data: {
-          branchId: input.branchId, warehouseId: input.warehouseId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          branchId: input.branchId, warehouseId: v.warehouse.id, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
           exchangeRate: input.exchangeRate ?? null,
           status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
           version: { increment: 1 },
@@ -4409,29 +4460,19 @@ export async function approveBranchGoodsDispatch(id: string) {
 
   let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
   try {
-    // Two independent aggregates guarded atomically in one transaction: the destination branch's
-    // financial Outstanding Balance (existing lock, unchanged) AND the source warehouse's
-    // available stock (new, 2026-09-06) — see withAdvisoryLocks's own comment for why this can't
-    // be two separate withAdvisoryLock calls. Every caller acquires them in this same order.
-    await withAdvisoryLocks([[LOCK.BRANCH_GOODS_BALANCE, existing.branchId], [LOCK.WAREHOUSE_STOCK, existing.warehouseId ?? "no-warehouse"]], async (tx) => {
-      const current = await tx.branchGoodsDispatch.findUnique({ where: { id }, include: { lines: true } });
+    // 2026-09-07: Central Stock availability is deliberately NEVER checked here — Goods Dispatch
+    // is allowed to send more than Central Stock currently holds, same as any other stock-out
+    // event in this app, and Central Stock is allowed to go negative as a result (see
+    // getWarehouseStockMaps in lib/distribution.ts, which nets it straight from StockMovement with
+    // no floor). This dispatch's own stock-out StockMovement rows already exist (created at
+    // dispatch-creation time — see branchDispatchStockMovementData) and only start counting toward
+    // Central/Branch Stock once this approval flips status to "approved"; approving never re-reads
+    // or re-writes stock itself, so only the branch's financial Outstanding Balance needs guarding
+    // here — same single-lock pattern as approveBranchPayment/unapproveBranchGoodsDispatch.
+    await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.branchId, async (tx) => {
+      const current = await tx.branchGoodsDispatch.findUnique({ where: { id } });
       if (!current) throw new RejectedError("Dispatch not found.");
       if (current.status !== "submitted") throw new RejectedError("Only submitted dispatches can be approved.");
-      // A legacy dispatch created before the Source Warehouse field existed has no linked stock
-      // movements at all (see BranchGoodsDispatch.warehouseId's own schema comment) — nothing to
-      // check or decrement for it; every dispatch created going forward always has one (required
-      // by validateBranchDispatchInput).
-      if (current.warehouseId) {
-        const stockMaps = await getWarehouseStockMaps([current.warehouseId], tx);
-        const available = stockMaps.get(current.warehouseId) ?? new Map<string, number>();
-        for (const line of current.lines) {
-          if (!line.productId) continue; // a free-text-only line was never linked to real stock.
-          const onHand = available.get(line.productId) ?? 0;
-          if (onHand < line.quantity) {
-            throw new RejectedError(`Insufficient stock for ${line.productName} (available: ${onHand}, requested: ${line.quantity}).`);
-          }
-        }
-      }
       balanceBefore = await getBranchGoodsBalanceOnly(current.branchId, tx);
       const claim = await tx.branchGoodsDispatch.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This dispatch was already processed by someone else.");
@@ -4614,8 +4655,10 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       // A branch payment is an independent positive transaction — the current outstanding
-      // balance (which can already be negative, i.e. the branch overpaid/is in credit) is
-      // informational only and never limits how much can be paid. No overpay guard here or in
+      // balance (negative = the branch owes Faraj, the ordinary state; positive = the branch
+      // overpaid/is in credit — see foldBranchGoodsBalance's own sign-convention comment) is
+      // informational only and never limits how much can be paid, so a payment can freely push it
+      // from negative through zero into positive. No overpay guard here or in
       // updateBranchPayment/approveBranchPayment — see foldBranchGoodsBalance, which has no
       // floor either.
       const date = new Date(input.date + "T00:00:00");
@@ -5634,9 +5677,11 @@ export async function getManagementSuggestions(access: BranchAccess): Promise<At
   // Supplier — large outstanding balance (reuses the exact canonical balance function every
   // other supplier screen uses; never re-derives it). Company-wide by nature.
   const suppliers = await getSuppliersWithBalances();
+  // Debt (what we owe) is the NEGATIVE side of the balance — see foldOpeningBalance's own
+  // sign-convention comment. Sorted ascending to surface the most-negative (most owed) first.
   const worstSupplier = suppliers
-    .filter((s) => s.balanceCdf > 5_000_000 || s.balanceUsd > 2_000)
-    .sort((a, b) => (b.balanceCdf + b.balanceUsd * 2800) - (a.balanceCdf + a.balanceUsd * 2800))[0];
+    .filter((s) => s.balanceCdf < -5_000_000 || s.balanceUsd < -2_000)
+    .sort((a, b) => (a.balanceCdf + a.balanceUsd * 2800) - (b.balanceCdf + b.balanceUsd * 2800))[0];
   if (worstSupplier) {
     items.push({
       id: "supplier-balance", area: "supplier", kind: "create_task", priority: "high",

@@ -5,6 +5,7 @@
 // file, where every export must itself be an async Server Action) purely so this plain
 // object/function pair can be exported and shared.
 import type { Prisma } from "@prisma/client";
+import { fmtDateInput } from "./format";
 
 export const DAILY_REPORT_INCLUDE = {
   branch: true, expenses: true, createdBy: true,
@@ -17,7 +18,7 @@ export function mapDailyReportRow(r: DailyReportWithRelations) {
   let expCdf = 0, expUsd = 0;
   for (const e of r.expenses) { if (e.currency === "USD") expUsd += e.amount; else expCdf += e.amount; }
   return {
-    id: r.id, version: r.version, date: r.date, branchId: r.branchId,
+    id: r.id, version: r.version, date: fmtDateInput(r.date), branchId: r.branchId,
     branchName: r.branch.name, branchManager: r.branch.manager,
     cashCdf: r.cashCdf, cashUsd: r.cashUsd, expCdf, expUsd,
     source: r.source, linkedPaymentCount: r.branchPayments.length,

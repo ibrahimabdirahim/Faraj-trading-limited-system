@@ -5,6 +5,7 @@ import { getBranchAccess, branchWhere } from "@/lib/branchAccess";
 import Icon from "@/components/shared/Icon";
 import TrashTable, { type TrashedReportRow } from "@/components/daily-reports/TrashTable";
 import AccessDenied from "@/components/shared/AccessDenied";
+import { fmtDateInput } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -22,7 +23,7 @@ export default async function ReportsTrashPage() {
 
   const rows: TrashedReportRow[] = reports.map((r) => ({
     id: r.id,
-    date: r.date,
+    date: fmtDateInput(r.date),
     branchName: r.branch.name,
     branchManager: r.branch.manager,
     cashCdf: r.cashCdf,

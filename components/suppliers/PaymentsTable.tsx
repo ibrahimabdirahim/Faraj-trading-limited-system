@@ -18,7 +18,7 @@ import { useSortableRows } from "@/lib/useSortableRows";
 import { useRowSelection } from "@/lib/useRowSelection";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment, getSupplierPaymentsPage, getSupplierPaymentsExportData } from "@/app/actions";
-import { fmt, fmtDate, paymentNumber, fmtDateInput } from "@/lib/format";
+import { fmt, fmtDate, paymentNumber } from "@/lib/format";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all" };
@@ -27,7 +27,7 @@ import SupplierPaymentDetailModal from "./SupplierPaymentDetailModal";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export type PaymentRow = {
-  id: string; version: number; seq: number; supplierId: string; supplierName: string; date: Date; amountUsd: number; amountCdf: number;
+  id: string; version: number; seq: number; supplierId: string; supplierName: string; date: string; amountUsd: number; amountCdf: number;
   usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; createdByName: string; status: string; locked: boolean;
   branchId: string | null; branchName: string | null;
@@ -97,7 +97,7 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete, 
         <PaySupplierForm
           suppliers={suppliers} branches={branches}
           payment={{
-            id: row.id, version: row.version, supplierId: row.supplierId, date: fmtDateInput(row.date),
+            id: row.id, version: row.version, supplierId: row.supplierId, date: row.date,
             amountUsd: row.amountUsd, amountCdf: row.amountCdf, exchangeRate: row.exchangeRate,
             method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId,
           }}
@@ -125,7 +125,10 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete, 
 
 const PAGE_SIZE = 300;
 // Module-level, not inline — useSortableRows/useRowSelection depend on these staying stable.
-const SORTERS = { date: (r: PaymentRow) => r.date.getTime(), usd: (r: PaymentRow) => r.amountUsd, cdf: (r: PaymentRow) => r.amountCdf };
+// r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
+// zero-padded ISO dates is chronological order), never via a Date object (see lib/format.ts's
+// fmtDate comment for why that shifts by a day for some browser timezones).
+const SORTERS = { date: (r: PaymentRow) => r.date, usd: (r: PaymentRow) => r.amountUsd, cdf: (r: PaymentRow) => r.amountCdf };
 const getId = (r: PaymentRow) => r.id;
 
 export default function PaymentsTable({ rows: initialRows, suppliers, branches, canApprove, canEdit, canDelete, canExport }: {
@@ -145,8 +148,9 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !`${r.supplierName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(q.toLowerCase())) return false;
     if (status !== "all" && r.status !== status) return false;
-    if (from && r.date < new Date(from + "T00:00:00")) return false;
-    if (to && r.date > new Date(to + "T23:59:59")) return false;
+    // Plain string comparison — never round-tripped through Date (see SORTERS' comment above).
+    if (from && r.date < from) return false;
+    if (to && r.date > to) return false;
     return true;
   }), [rows, q, status, from, to]);
 

@@ -89,9 +89,11 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
   // recomputes and stores the authoritative total, never trusting this value.
   const totalValue = validLines.reduce((a, l) => a + calculateLineTotal(parseQty(l.quantity), parseNum(l.value)), 0);
   // A settlement greater than the outstanding balance is always allowed (see
-  // approveSupplierGoodsSettlement in app/actions.ts) — balanceAfter can and should go negative.
+  // approveSupplierGoodsSettlement in app/actions.ts) — balanceAfter can and should go positive
+  // (a settlement reduces what we owe, moving the balance toward/through zero — see
+  // foldOpeningBalance's own sign-convention comment).
   const currentBalanceInCurrency = balance ? (currency === "USD" ? balance.balanceUsd : balance.balanceCdf) : null;
-  const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency - totalValue : null;
+  const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency + totalValue : null;
 
   function reset() {
     setSupplierId(suppliers[0]?.id ?? ""); setBranchId(branches[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setNotes(""); setLines([{ ...EMPTY_LINE }]);

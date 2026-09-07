@@ -2,6 +2,7 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
+import { fmtDateInput } from "./format";
 
 // Declaration — a supplier import/customs/shipment declaration. A SEPARATE financial obligation
 // from Supplier Outstanding (SupplierPurchase/SupplierPayment/SupplierGoodsSettlement) — see the
@@ -34,7 +35,7 @@ export function foldDeclarationBalance(
 
 export type DeclarationRow = {
   id: string; version: number; seq: number; declarationNumber: string; supplierId: string; supplierName: string;
-  date: Date; reference: string; currency: string; totalAmount: number; exchangeRate: number | null; paid: number; outstanding: number;
+  date: string; reference: string; currency: string; totalAmount: number; exchangeRate: number | null; paid: number; outstanding: number;
   status: string; goodsReceiptCount: number; notes: string;
   // Aggregated across every StockReceipt line actually linked to this declaration (the per-line
   // source of truth — see StockReceipt.declarationId's own schema comment), one entry per
@@ -73,7 +74,7 @@ export async function getDeclarationsWithBalances(supplierId?: string): Promise<
       : null;
     return {
       id: d.id, version: d.version, seq: d.seq, declarationNumber: d.declarationNumber, supplierId: d.supplierId, supplierName: d.supplier.name,
-      date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, exchangeRate: d.exchangeRate, paid, outstanding,
+      date: fmtDateInput(d.date), reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, exchangeRate: d.exchangeRate, paid, outstanding,
       status: d.status, goodsReceiptCount: d.goodsReceipts.length, notes: d.notes,
       products: [...byProduct.entries()].map(([productName, quantity]) => ({ productName, quantity })),
       paymentCount: approvedPayments.length, lastPaymentDate,
@@ -96,17 +97,22 @@ export async function getDeclarationBalanceOnly(declarationId: string, client: P
 
 export type DeclarationDetail = {
   id: string; version: number; seq: number; declarationNumber: string; supplierId: string; supplierName: string;
-  date: Date; reference: string; currency: string; totalAmount: number; exchangeRate: number | null; paid: number; outstanding: number;
+  date: string; reference: string; currency: string; totalAmount: number; exchangeRate: number | null; paid: number; outstanding: number;
   status: string; notes: string; createdByName: string;
   // One row per distinct product, summed across every Goods Received line linked to this
   // declaration — Part 2's "one Declaration, multiple products" view.
   products: { productName: string; quantity: number }[];
   // One row per Goods Received transaction that has at least one line linked to this
   // declaration — `lines` only lists THIS declaration's own lines from that receipt, never a
-  // receipt's other, differently- (or non-) declared products.
+  // receipt's other, differently- (or non-) declared products. Rendered directly on this
+  // page's own server component (never passed into a "use client" table), so this can safely
+  // stay a real Date — see this file's own header comment on server-only date handling.
   goodsReceipts: { id: string; date: Date; branchName: string; note: string; status: string; lines: { productName: string; quantity: number }[] }[];
+  // Passed into DeclarationPaymentsTable ("use client") — a "YYYY-MM-DD" string, never a Date,
+  // so the browser's own timezone can never shift which calendar day this displays (see
+  // lib/format.ts's fmtDate comment for the class of bug this avoids).
   payments: {
-    id: string; version: number; seq: number; date: Date; amountCdf: number; amountUsd: number;
+    id: string; version: number; seq: number; date: string; amountCdf: number; amountUsd: number;
     settlementDirection: string; exchangeRate: number | null;
     method: string; referenceNumber: string; notes: string; status: string; locked: boolean; createdByName: string;
   }[];
@@ -153,12 +159,12 @@ export async function getDeclarationDetail(id: string): Promise<DeclarationDetai
 
   return {
     id: d.id, version: d.version, seq: d.seq, declarationNumber: d.declarationNumber, supplierId: d.supplierId, supplierName: d.supplier.name,
-    date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, exchangeRate: d.exchangeRate, paid, outstanding,
+    date: fmtDateInput(d.date), reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, exchangeRate: d.exchangeRate, paid, outstanding,
     status: d.status, notes: d.notes, createdByName: d.createdBy?.name ?? "—",
     products: [...byProduct.entries()].map(([productName, quantity]) => ({ productName, quantity })),
     goodsReceipts: [...byReceipt.values()].sort((a, b) => b.date.getTime() - a.date.getTime()),
     payments: d.payments.map((p) => ({
-      id: p.id, version: p.version, seq: p.seq, date: p.date, amountCdf: p.amountCdf, amountUsd: p.amountUsd,
+      id: p.id, version: p.version, seq: p.seq, date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd,
       settlementDirection: p.settlementDirection, exchangeRate: p.exchangeRate,
       method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
       status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
@@ -167,7 +173,7 @@ export async function getDeclarationDetail(id: string): Promise<DeclarationDetai
 }
 
 export type OpenDeclarationOption = {
-  id: string; declarationNumber: string; date: Date; reference: string;
+  id: string; declarationNumber: string; date: string; reference: string;
   currency: string; totalAmount: number; paid: number; outstanding: number;
 };
 
@@ -186,6 +192,6 @@ export async function getOpenDeclarationsForSupplier(supplierId: string): Promis
   });
   return declarations.map((d) => {
     const { paid, outstanding } = foldDeclarationBalance(d.totalAmount, d.currency as "CDF" | "USD", d.payments);
-    return { id: d.id, declarationNumber: d.declarationNumber, date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, paid, outstanding };
+    return { id: d.id, declarationNumber: d.declarationNumber, date: fmtDateInput(d.date), reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, paid, outstanding };
   });
 }

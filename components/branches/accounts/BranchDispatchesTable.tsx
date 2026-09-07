@@ -23,12 +23,15 @@ const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submi
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approved", rejected: "blocked", cancelled: "blocked" } as const;
 
 const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
-const SORTERS = { date: (r: BranchDispatchRow) => new Date(r.date).getTime(), value: (r: BranchDispatchRow) => r.totalValue };
+// r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
+// zero-padded ISO dates is chronological order), never via `new Date(r.date)` (see
+// lib/format.ts's fmtDate comment for why that shifts by a day for some browser timezones).
+const SORTERS = { date: (r: BranchDispatchRow) => r.date, value: (r: BranchDispatchRow) => r.totalValue };
 
 export default function BranchDispatchesTable({
-  rows: initialRows, branches, warehouses, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
+  rows: initialRows, branches, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
 }: {
-  rows: BranchDispatchRow[]; branches: Branch[]; warehouses: Branch[];
+  rows: BranchDispatchRow[]; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
 }) {
@@ -44,8 +47,9 @@ export default function BranchDispatchesTable({
   const filtered = useMemo(() => rows.filter((r) => {
     if (status && r.status !== status) return false;
     if (q && !`${r.branchName} ${r.notes}`.toLowerCase().includes(q.toLowerCase())) return false;
-    if (from && new Date(r.date) < new Date(from + "T00:00:00")) return false;
-    if (to && new Date(r.date) > new Date(to + "T23:59:59")) return false;
+    // Plain string comparison — never round-tripped through Date (see SORTERS' comment above).
+    if (from && r.date < from) return false;
+    if (to && r.date > to) return false;
     return true;
   }), [rows, status, q, from, to]);
 
@@ -78,7 +82,7 @@ export default function BranchDispatchesTable({
     const equivalent = r.exchangeRate ? convertOneWay(r.totalValue, r.currency as "CDF" | "USD", r.exchangeRate) : null;
     const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
     return [
-      branchDispatchNumber(r.seq), fmtDate(new Date(r.date)), r.warehouseName || "—", r.branchName, r.totalValue, r.currency,
+      branchDispatchNumber(r.seq), fmtDate(r.date), r.warehouseName || "—", r.branchName, r.totalValue, r.currency,
       r.exchangeRate ?? "—", equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—",
       r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—",
     ];
@@ -139,7 +143,7 @@ export default function BranchDispatchesTable({
                 return (
                   <tr key={r.id}>
                     <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{branchDispatchNumber(r.seq)}</td>
-                    <td className="num">{fmtDate(new Date(r.date))}</td>
+                    <td className="num">{fmtDate(r.date)}</td>
                     <td className="t-sub">{r.warehouseName || "—"}</td>
                     <td className="t-sub">{r.branchName}</td>
                     <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
@@ -147,7 +151,7 @@ export default function BranchDispatchesTable({
                     <td className="num">{equivalent !== null ? `${otherCurrency} ${fmt(equivalent)}` : "—"}</td>
                     <td className="t-sub">{r.lines.length}</td>
                     <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                    <td><BranchDispatchRowActions row={r} branches={branches} warehouses={warehouses} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
+                    <td><BranchDispatchRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
                   </tr>
                 );
               })}

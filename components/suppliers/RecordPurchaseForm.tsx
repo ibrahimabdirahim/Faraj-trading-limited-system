@@ -202,8 +202,14 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
         <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Record purchase</button>
       )}
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 560 }}>
+        <div className="overlay overlay-lg" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          {/* Widened (2026-09-07) — this modal is a Purchase's only detail/edit view (there's no
+              separate read-only one), and its line-items table benefits from the extra room;
+              .modal-lg also caps it at 90vh with a fixed header/footer and a scrollable body, so
+              the form fits the viewport instead of pushing the footer buttons off-screen. Still
+              shrinks naturally on small viewports via .modal-lg's own responsive max-width.
+              Layout only — no field, validation, or save logic changed. */}
+          <div className="modal modal-lg">
             <div className="modal-head"><Icon name="finance" size={20} stroke={2} /><h3>{editing ? "Edit Purchase" : "Record Purchase"}</h3>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
@@ -340,17 +346,22 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
                 </div>
               )}
 
-              <label className="field-label" style={{ marginTop: 14 }}>Invoice image (optional)</label>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-                {attachment && <img src={attachment} alt="Invoice" style={{ width: 46, height: 46, objectFit: "cover", borderRadius: 8, border: "1px solid var(--border)" }} />}
-                <label className="btn" style={{ cursor: "pointer" }}>
-                  <Icon name="camera" className="ico" size={15} />{attachment ? "Change image" : "Upload image"}
-                  <input type="file" accept="image/*" hidden onChange={onFile} />
-                </label>
+              <div className="field-row" style={{ marginTop: 14, alignItems: "flex-start" }}>
+                <div className="fg" style={{ maxWidth: 220 }}>
+                  <label className="field-label">Invoice image (optional)</label>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    {attachment && <img src={attachment} alt="Invoice" style={{ width: 40, height: 40, objectFit: "cover", borderRadius: 8, border: "1px solid var(--border)" }} />}
+                    <label className="btn" style={{ cursor: "pointer" }}>
+                      <Icon name="camera" className="ico" size={15} />{attachment ? "Change image" : "Upload image"}
+                      <input type="file" accept="image/*" hidden onChange={onFile} />
+                    </label>
+                  </div>
+                </div>
+                <div className="fg">
+                  <label className="field-label">Notes</label>
+                  <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+                </div>
               </div>
-
-              <label className="field-label">Notes</label>
-              <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
             <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Record purchase"}</button></div>

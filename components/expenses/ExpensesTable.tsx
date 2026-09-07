@@ -15,7 +15,7 @@ type Category = { id: string; name: string };
 type Branch = { id: string; name: string };
 
 export type ExpenseListRow = {
-  id: string; seq: number; date: Date; categoryName: string; description: string;
+  id: string; seq: number; date: string; categoryName: string; description: string;
   vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
   paymentMethod: string; status: string; createdByName: string;
 };
@@ -24,8 +24,11 @@ const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submi
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approved", rejected: "blocked", cancelled: "blocked" } as const;
 
 const FILTER_DEFAULTS = { q: "", status: "", branch: "all", category: "all", method: "all", from: "", to: "" };
-// Module-level, not inline — useSortableRows depends on this staying stable across renders.
-const SORTERS = { date: (r: ExpenseListRow) => r.date.getTime(), amount: (r: ExpenseListRow) => r.amount };
+// r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
+// zero-padded ISO dates is chronological order), never via a Date object (see lib/format.ts's
+// fmtDate comment for why that shifts by a day for some browser timezones). Module-level, not
+// inline — useSortableRows depends on this staying stable across renders.
+const SORTERS = { date: (r: ExpenseListRow) => r.date, amount: (r: ExpenseListRow) => r.amount };
 const PAGE_SIZE_OPTIONS = [15, 30, 50];
 
 export default function ExpensesTable({
@@ -49,8 +52,9 @@ export default function ExpensesTable({
     if (category !== "all" && r.categoryName !== category) return false;
     if (method !== "all" && r.paymentMethod !== method) return false;
     if (q && !`${r.description} ${r.vendorName} ${r.categoryName}`.toLowerCase().includes(q.toLowerCase())) return false;
-    if (from && r.date < new Date(from + "T00:00:00")) return false;
-    if (to && r.date > new Date(to + "T23:59:59")) return false;
+    // Plain string comparison — never round-tripped through Date (see SORTERS' comment above).
+    if (from && r.date < from) return false;
+    if (to && r.date > to) return false;
     return true;
   }), [rows, status, branch, category, method, q, from, to]);
 

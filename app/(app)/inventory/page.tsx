@@ -71,15 +71,15 @@ export default async function InventoryPage() {
     <>
       <PageHeader
         title="Inventory"
-        subtitle="Warehouse & branch stock · valuations · movement history"
+        subtitle="Central & branch stock · valuations · movement history"
         actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateReport && <NewReportButton label="Receive Products" />}</>}
       />
 
       <div className="grid mini-stats">
         <SummaryCard icon={<Icon name="finance" size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Total inventory value" compact={false}>
-          <div className="kpi-val">{totalUsd ? "$" + compact(totalUsd) : "—"}<span className="unit">warehouse + branches</span></div>
+          <div className="kpi-val">{totalUsd ? "$" + compact(totalUsd) : "—"}<span className="unit">central + branches</span></div>
         </SummaryCard>
-        <SummaryCard icon={<Icon name="box" size={15} />} iconBg="var(--surface-2)" iconColor="var(--cdf)" label="Warehouse" compact={false}>
+        <SummaryCard icon={<Icon name="box" size={15} />} iconBg="var(--surface-2)" iconColor="var(--cdf)" label="Central Stock" compact={false}>
           <div className="kpi-val">{warehouse ? "$" + compact(warehouse) : "—"}<span className="unit">Head Office stock</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="branch" size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Branch stock" compact={false}>

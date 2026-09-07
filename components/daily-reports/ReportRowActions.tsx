@@ -4,15 +4,14 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { updateDailyReport, softDeleteReport, unlockReport } from "@/app/actions";
-import { fmt, fmtDate, fmtDateInput, reportNumber } from "@/lib/format";
+import { fmt, fmtDate, reportNumber } from "@/lib/format";
 import type { DailyReportRow } from "./DailyReportsTable";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
 function singleDayQuery(row: DailyReportRow): string {
-  const d = fmtDateInput(row.date);
-  const p = new URLSearchParams({ from: d, to: d, branchId: row.branchId });
+  const p = new URLSearchParams({ from: row.date, to: row.date, branchId: row.branchId });
   return p.toString();
 }
 

@@ -4,6 +4,7 @@
 // is a plain read of whatever an admin actually entered, mirroring lib/expenses.ts's style.
 import { cache } from "react";
 import { prisma } from "./db";
+import { fmtDateInput } from "./format";
 
 export type MonthlyBranchProfitRow = {
   id: string | null; branchId: string; branchName: string; branchColor: string;
@@ -78,9 +79,12 @@ export async function getMonthlyBranchProfitDetail(id: string): Promise<MonthlyB
   };
 }
 
+// effectiveDate is a "YYYY-MM-DD" string, never Date — this crosses into BranchOpeningBalanceForm
+// ("use client"), and a raw Date re-formatted in the viewer's own browser can shift by a day
+// depending on the browser's timezone (see lib/format.ts's fmtDate comment).
 export type BranchOpeningBalanceRow = {
   id: string | null; branchId: string; branchName: string; branchColor: string;
-  amountCdf: number; amountUsd: number; effectiveDate: Date | null; notes: string;
+  amountCdf: number; amountUsd: number; effectiveDate: string | null; notes: string;
   createdByName: string | null; createdAt: Date | null;
   updatedByName: string | null; updatedAt: Date | null;
 };
@@ -103,7 +107,7 @@ export const getBranchOpeningBalances = cache(async (branchIds?: string[]): Prom
     const r = byBranch.get(b.id);
     return {
       id: r?.id ?? null, branchId: b.id, branchName: b.name, branchColor: b.color,
-      amountCdf: r?.amountCdf ?? 0, amountUsd: r?.amountUsd ?? 0, effectiveDate: r?.effectiveDate ?? null, notes: r?.notes ?? "",
+      amountCdf: r?.amountCdf ?? 0, amountUsd: r?.amountUsd ?? 0, effectiveDate: r?.effectiveDate ? fmtDateInput(r.effectiveDate) : null, notes: r?.notes ?? "",
       createdByName: r?.createdBy?.name ?? null, createdAt: r?.createdAt ?? null,
       updatedByName: r?.updatedBy?.name ?? null, updatedAt: r?.updatedAt ?? null,
     };

@@ -28,7 +28,7 @@ import { fmt, fmtDate, reportNumber } from "@/lib/format";
 export type DailyReportRow = {
   id: string;
   version: number;
-  date: Date;
+  date: string;
   branchId: string;
   branchName: string;
   branchManager: string;
@@ -52,9 +52,12 @@ export type DailyReportRow = {
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "", branchId: "all", status: "all" };
 // Module-level, not inline — useSortableRows/useRowSelection depend on these staying stable
-// across renders (see their own comments for why).
+// across renders (see their own comments for why). r.date is a "YYYY-MM-DD" string — sorted/
+// compared as a STRING (lexicographic order on zero-padded ISO dates is chronological order),
+// never via a Date object (see lib/format.ts's fmtDate comment for why that shifts by a day for
+// some browser timezones).
 const SORTERS = {
-  date: (r: DailyReportRow) => r.date.getTime(),
+  date: (r: DailyReportRow) => r.date,
   cashCdf: (r: DailyReportRow) => r.cashCdf,
   cashUsd: (r: DailyReportRow) => r.cashUsd,
   expenses: (r: DailyReportRow) => r.expCdf,
@@ -97,8 +100,9 @@ export default function DailyReportsTable({
     if (q && !`${r.branchName} ${r.branchManager} ${r.createdByName}`.toLowerCase().includes(q.toLowerCase())) return false;
     if (branchId !== "all" && r.branchId !== branchId) return false;
     if (status !== "all" && r.status !== status) return false;
-    if (from && r.date < new Date(from + "T00:00:00")) return false;
-    if (to && r.date > new Date(to + "T23:59:59")) return false;
+    // Plain string comparison — never round-tripped through Date (see SORTERS' comment above).
+    if (from && r.date < from) return false;
+    if (to && r.date > to) return false;
     return true;
   }), [rows, q, branchId, status, from, to]);
 

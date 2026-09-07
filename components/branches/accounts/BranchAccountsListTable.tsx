@@ -14,7 +14,7 @@ export type BranchAccountRow = {
 };
 
 type Branch = { id: string; name: string };
-type ExistingOpeningRow = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: Date | null; notes: string };
+type ExistingOpeningRow = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string | null; notes: string };
 
 export default function BranchAccountsListTable({ rows, branches, openingRows, canEdit }: {
   rows: BranchAccountRow[]; branches: Branch[]; openingRows: ExistingOpeningRow[]; canEdit: boolean;

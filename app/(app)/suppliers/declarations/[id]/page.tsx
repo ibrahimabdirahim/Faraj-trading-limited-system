@@ -2,7 +2,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getDeclarationDetail } from "@/lib/declarations";
-import { fmtDate, fmtTime, fmtQty, money, fmt, fmtDateInput } from "@/lib/format";
+import { fmtDate, fmtTime, fmtQty, money, fmt } from "@/lib/format";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -63,7 +63,7 @@ export default async function DeclarationDetailPage({ params }: { params: Promis
           {canEdit && (
             <DeclarationForm
               suppliers={allSuppliers}
-              declaration={{ id: d.id, version: d.version, declarationNumber: d.declarationNumber, supplierId: d.supplierId, date: fmtDateInput(d.date), reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status }}
+              declaration={{ id: d.id, version: d.version, declarationNumber: d.declarationNumber, supplierId: d.supplierId, date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status }}
               trigger={<button className="btn"><Icon name="edit" className="ico" size={15} />Edit</button>}
             />
           )}

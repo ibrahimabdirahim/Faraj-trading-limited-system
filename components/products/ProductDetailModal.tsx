@@ -2,9 +2,13 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import Pagination from "@/components/shared/Pagination";
+import StatusBadge from "@/components/shared/StatusBadge";
 import { getProductStockStatsAction, getProductTransactionHistoryPageAction } from "@/app/actions";
 import { fmt, fmtDate, money } from "@/lib/format";
+import { computeStockStatus } from "@/lib/stockStatus";
 import type { ProductStockStats, ProductTransactionRow } from "@/lib/distribution";
+
+const STOCK_STATUS_TONE = { Normal: "approved", "Low Stock": "pending", "Out of Stock": "blocked" } as const;
 
 // Transaction history is fetched entirely client-side (unlike PurchasesTable/PaymentsTable, which
 // get their first page from a server-rendered parent page.tsx) — this modal opens dynamically for
@@ -53,13 +57,22 @@ export default function ProductDetailModal({ productId, productName, onClose }: 
             <>
               <div className="review-block">
                 <div className="review-line"><span className="rl">Opening Quantity</span><span className="rv num">{fmt(detail.openingQuantity)}</span></div>
-                <div className="review-line"><span className="rl">Total Warehouse Quantity</span><span className="rv num">{fmt(detail.totalWarehouseQty)}</span></div>
+                <div className="review-line"><span className="rl">Central Stock</span><span className="rv num">{fmt(detail.totalWarehouseQty)}</span></div>
+                <div className="review-line"><span className="rl">Minimum Stock</span><span className="rv num">{fmt(detail.minimumStock)}</span></div>
+                {/* Available to Dispatch IS Central Stock — everything currently at Head Office is,
+                    by definition, available to send to a branch. Purely informational: a dispatch
+                    is never blocked by this number (2026-09-07) and Central Stock is allowed to go
+                    negative once a dispatch exceeds it — see approveBranchGoodsDispatch. */}
+                <div className="review-line"><span className="rl">Available to Dispatch</span><span className="rv num">{fmt(detail.totalWarehouseQty)}</span></div>
+                <div className="review-line"><span className="rl">Status</span><span className="rv">
+                  {(() => { const s = computeStockStatus(detail.totalWarehouseQty, detail.minimumStock); return <StatusBadge status={s} tone={STOCK_STATUS_TONE[s]} label={s} />; })()}
+                </span></div>
                 <div className="review-line"><span className="rl">Total Movements</span><span className="rv num">{fmt(detail.totalMovements)}</span></div>
               </div>
 
-              <label className="field-label">Warehouse breakdown</label>
+              <label className="field-label">Central Stock breakdown</label>
               {detail.warehouseBreakdown.length === 0 ? (
-                <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No warehouse branch configured.</div>
+                <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No Central Stock location configured.</div>
               ) : (
                 <div className="review-block">
                   {detail.warehouseBreakdown.map((w) => (

@@ -69,9 +69,9 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function BranchDispatchRowActions({
-  row, branches, warehouses, canEdit, canApprove, canDelete, products, canCreateProduct,
+  row, branches, canEdit, canApprove, canDelete, products, canCreateProduct,
 }: {
-  row: BranchDispatchRow; branches: Branch[]; warehouses: Branch[];
+  row: BranchDispatchRow; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
 }) {
@@ -132,8 +132,8 @@ export default function BranchDispatchRowActions({
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordBranchDispatchForm
-          branches={branches} warehouses={warehouses} products={products} canCreateProduct={canCreateProduct}
-          dispatch={{ id: row.id, version: row.version, branchId: row.branchId, warehouseId: row.warehouseId ?? "", date: row.date, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes, lines: row.lines }}
+          branches={branches} products={products} canCreateProduct={canCreateProduct}
+          dispatch={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes, lines: row.lines }}
         />
       )}
       {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}

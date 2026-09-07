@@ -8,9 +8,10 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 const EMPTY = { name: "", company: "", contactPerson: "", phone: "", status: "Active", notes: "", openingBalanceCdf: "", openingBalanceUsd: "", openingBalanceEffectiveDate: "", openingBalanceNote: "" };
 
-// A supplier's outstanding balance can legitimately be negative (overpayment) — see
-// SuppliersTable's negColor() — so its opening balance may start negative too, same convention
-// as BranchOpeningBalanceForm's own parseNum.
+// A supplier's outstanding balance can legitimately be negative (Faraj owes the supplier — the
+// ordinary state after a purchase, not an overpayment; see SuppliersTable's negColor(), which
+// flags it red for exactly that reason) — so its opening balance may start negative too, same
+// convention as BranchOpeningBalanceForm's own parseNum.
 function parseNum(s: string): number {
   const str = String(s).trim();
   const negative = str.startsWith("-");

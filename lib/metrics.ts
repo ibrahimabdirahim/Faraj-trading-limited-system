@@ -5,6 +5,7 @@ import { getMonthlyBranchProfits } from "./branchProfit";
 import { getDistributionVsReceivedByBranch } from "./distribution";
 import { getConfiguredTimezone, startOfTodayInZone } from "./timezone";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
+import { fmtDateInput } from "./format";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
@@ -867,14 +868,29 @@ export function settleSupplierPayments(rows: { amountCdf: number; amountUsd: num
 
 export type SupplierOpeningBalanceRow = { amountCdf: number; amountUsd: number; effectiveDate: Date | null; notes: string };
 
-// THE canonical "opening + purchases − payments − goods settlements = outstanding" composition —
-// mirrors getBranchTotalPosition's own opening+delta pattern. Every supplier-balance function
-// below (getSuppliersWithBalances, getSupplierBalanceOnly, getSupplierPaymentSummary,
-// getSupplierDetail) calls this instead of re-deriving the formula, so they can never disagree.
+// THE canonical "opening − purchases + payments + goods settlements = outstanding" composition —
+// mirrors foldBranchGoodsBalance's own "opening − dispatched + paid" shape exactly (2026-09-07
+// sign fix — see this function's own history: it used to ADD purchased and SUBTRACT paid/settled,
+// which was backward under the confirmed convention below). Every supplier-balance function below
+// (getSuppliersWithBalances, getSupplierBalanceOnly, getSupplierPaymentSummary, getSupplierDetail)
+// calls this instead of re-deriving the formula, so they can never disagree.
+//
+// SIGN CONVENTION (confirmed 2026-09-07): NEGATIVE = NAMDAI = Faraj owes the supplier. POSITIVE =
+// ANANDAI = the supplier owes Faraj / credit in our favor. Zero = fully settled. A purchase/goods
+// receipt increases what we owe (moves the balance negative — SUBTRACTED here, exactly like a
+// Branch Dispatch deepens that branch's debt); a payment or goods settlement reduces what we owe,
+// so it moves the balance toward/through zero — ADDED here, regardless of the balance's current
+// sign (paying a supplier we're already in credit with pushes the balance further positive, which
+// is correct: more cash sent to them can only ever move the balance in their favor, never make us
+// owe more). This mirrors the already-correct, protected foldBranchGoodsBalance's own direction —
+// never re-derive a different formula for Supplier than the one proven correct for Branch.
+//
 // Purchases/payments/settlements dated BEFORE the opening balance's effectiveDate are excluded —
 // they're assumed already included in that opening figure (same convention as
 // BranchOpeningBalance; a supplier with no opening balance row has no such cutoff, so its full
-// history counts exactly as it always has — existing suppliers' balances are unaffected).
+// history counts exactly as it always has). The opening balance's OWN stored value is read as-is,
+// coefficient +1, unchanged by this fix — it is never reinterpreted or renegated; it already
+// carries whatever sign the person who entered it intended under this exact convention.
 // `settlements` must already be filtered to approved-only by the caller, same convention as
 // `payments` (only approved rows reduce the balance; draft/submitted/rejected/cancelled don't).
 export function foldOpeningBalance(
@@ -890,18 +906,22 @@ export function foldOpeningBalance(
   const paid = settleSupplierPayments(relevantPayments);
   const settled = sumByCurrency(relevantSettlements.map((s) => ({ totalAmount: s.totalValue, currency: s.currency })));
   return {
-    balanceCdf: (opening?.amountCdf ?? 0) + purchased.cdf - paid.cdf - settled.cdf,
-    balanceUsd: (opening?.amountUsd ?? 0) + purchased.usd - paid.usd - settled.usd,
+    balanceCdf: (opening?.amountCdf ?? 0) - purchased.cdf + paid.cdf + settled.cdf,
+    balanceUsd: (opening?.amountUsd ?? 0) - purchased.usd + paid.usd + settled.usd,
     paidCdf: paid.cdf, paidUsd: paid.usd,
     purchasedCdf: purchased.cdf, purchasedUsd: purchased.usd,
     settledCdf: settled.cdf, settledUsd: settled.usd,
   };
 }
 
+// lastPurchaseAt/openingEffectiveDate are "YYYY-MM-DD" strings, never Date — this crosses into
+// SuppliersTable/SupplierRowActions/SupplierDetailModal ("use client") via getSuppliersWithBalances,
+// and a raw Date re-formatted in the viewer's own browser can shift by a day depending on the
+// browser's timezone (see lib/format.ts's fmtDate comment).
 export type SupplierBalance = {
   id: string; name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
-  balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; lastPurchaseAt: Date | null;
-  openingCdf: number; openingUsd: number; openingEffectiveDate: Date | null; openingNote: string;
+  balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; lastPurchaseAt: string | null;
+  openingCdf: number; openingUsd: number; openingEffectiveDate: string | null; openingNote: string;
   // True lifetime purchase totals (never includes the opening balance) — needed by reports that
   // show Opening + Purchases − Payments − Goods Settlements = Outstanding as 5 distinct figures.
   // Do not reverse-derive "purchases" as balance + paid once an opening balance exists — that
@@ -930,9 +950,9 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
     return {
       id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
       balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd,
-      lastPurchaseAt: lastPurchase,
+      lastPurchaseAt: lastPurchase ? fmtDateInput(lastPurchase) : null,
       openingCdf: s.openingBalance?.amountCdf ?? 0, openingUsd: s.openingBalance?.amountUsd ?? 0,
-      openingEffectiveDate: s.openingBalance?.effectiveDate ?? null, openingNote: s.openingBalance?.notes ?? "",
+      openingEffectiveDate: s.openingBalance?.effectiveDate ? fmtDateInput(s.openingBalance.effectiveDate) : null, openingNote: s.openingBalance?.notes ?? "",
     };
   });
 }
@@ -959,9 +979,12 @@ export async function getSupplierBalancesAsOf(asOf: Date, supplierIds?: string[]
     return {
       id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
       balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd,
-      lastPurchaseAt: s.purchases.filter((p) => p.date < asOf).reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null),
+      lastPurchaseAt: (() => {
+        const d = s.purchases.filter((p) => p.date < asOf).reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null);
+        return d ? fmtDateInput(d) : null;
+      })(),
       openingCdf: s.openingBalance?.amountCdf ?? 0, openingUsd: s.openingBalance?.amountUsd ?? 0,
-      openingEffectiveDate: s.openingBalance?.effectiveDate ?? null, openingNote: s.openingBalance?.notes ?? "",
+      openingEffectiveDate: s.openingBalance?.effectiveDate ? fmtDateInput(s.openingBalance.effectiveDate) : null, openingNote: s.openingBalance?.notes ?? "",
     };
   });
 }
@@ -972,7 +995,9 @@ export async function getSupplierBalancesAsOf(asOf: Date, supplierIds?: string[]
 // display and by approveSupplierPayment's audit log (before/after figures, re-read inside its
 // advisory lock via the `client` param — see LOCK.SUPPLIER_BALANCE in lib/txRetry.ts). A payment
 // is never blocked or clamped for exceeding this balance — overpaying (or paying while already in
-// credit) is valid and simply produces a more negative balanceCdf/balanceUsd.
+// credit) is valid and simply produces a more positive balanceCdf/balanceUsd (negative = Faraj
+// owes the supplier, positive = the supplier owes Faraj — see foldOpeningBalance's own
+// sign-convention comment; a payment always ADDS, moving the balance toward/through/past zero).
 export async function getSupplierBalanceOnly(supplierId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
   const [purchases, payments, settlements, opening] = await Promise.all([
     client.supplierPurchase.findMany({ where: { supplierId, voidedAt: null }, select: { totalAmount: true, currency: true, date: true } }),
@@ -996,7 +1021,9 @@ export async function getSupplierBalanceOnly(supplierId: string, client: PrismaO
 export type SupplierPaymentStatus = "paid" | "partial" | "unpaid";
 
 export function supplierPaymentStatus(s: Pick<SupplierBalance, "balanceCdf" | "balanceUsd" | "paidCdf" | "paidUsd"> & Partial<Pick<SupplierBalance, "settledCdf" | "settledUsd">>): SupplierPaymentStatus {
-  if (s.balanceCdf <= 0 && s.balanceUsd <= 0) return "paid";
+  // "No outstanding balance" now means balance >= 0 in both currencies (zero, or a positive
+  // credit) — negative means we still owe (see foldOpeningBalance's own sign-convention comment).
+  if (s.balanceCdf >= 0 && s.balanceUsd >= 0) return "paid";
   if (s.paidCdf <= 0 && s.paidUsd <= 0 && (s.settledCdf ?? 0) <= 0 && (s.settledUsd ?? 0) <= 0) return "unpaid";
   return "partial";
 }
@@ -1074,13 +1101,18 @@ export async function getSupplierPaymentSummary(): Promise<SupplierPaymentSummar
     if (r.status === "paid") paidCount++;
     else if (r.status === "partial") partialCount++;
     else unpaidCount++;
-    if (r.balanceCdf > 0) totalOutstandingCdf += r.balanceCdf;
-    if (r.balanceUsd > 0) totalOutstandingUsd += r.balanceUsd;
+    // Outstanding (what we owe) is now the NEGATIVE side of the balance — accumulated as a
+    // positive magnitude here, same "Total Outstanding" figure the widget has always shown, just
+    // sourced from the correct sign (see foldOpeningBalance's own comment).
+    if (r.balanceCdf < 0) totalOutstandingCdf += -r.balanceCdf;
+    if (r.balanceUsd < 0) totalOutstandingUsd += -r.balanceUsd;
     totalPaidCdf += r.totalPaidCdf;
     totalPaidUsd += r.totalPaidUsd;
   }
 
-  const topOutstanding = [...rows].sort((a, b) => (b.balanceCdf - a.balanceCdf) || (b.balanceUsd - a.balanceUsd)).slice(0, 5);
+  // Ascending — the most NEGATIVE balance (what we owe the most) sorts first now that debt is
+  // negative (see foldOpeningBalance's own sign-convention comment).
+  const topOutstanding = [...rows].sort((a, b) => (a.balanceCdf - b.balanceCdf) || (a.balanceUsd - b.balanceUsd)).slice(0, 5);
 
   return { totalSuppliers: rows.length, paidCount, partialCount, unpaidCount, totalOutstandingCdf, totalOutstandingUsd, totalPaidCdf, totalPaidUsd, topOutstanding };
 }
@@ -1101,7 +1133,9 @@ export async function getSupplierPaymentSummary(): Promise<SupplierPaymentSummar
 export async function getSupplierIdsWithBalance(): Promise<Set<string>> {
   const balances = await getSuppliersWithBalances();
   const result = new Set<string>();
-  for (const b of balances) if (b.balanceCdf > 0 || b.balanceUsd > 0) result.add(b.id);
+  // "Has a balance" here means "we still owe them something" (negative — see foldOpeningBalance's
+  // own sign-convention comment), not a positive credit in our favor.
+  for (const b of balances) if (b.balanceCdf < 0 || b.balanceUsd < 0) result.add(b.id);
   return result;
 }
 
@@ -1207,15 +1241,35 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 // payment/dispatch form's own live preview, a statement report's running balance, and sign-based
 // color/badge logic, plus Faraj AI's own narration rules) are reverted alongside this in the same
 // change — see their own updated comments.
+//
+// 2026-09-07: a dispatch now reduces BOTH currency balances, not just its own native currency —
+// same "both" cross-conversion applyCurrencySettlementDirection already gives a "both"-direction
+// Branch/Supplier Payment (each currency's real amount ALSO converts into the other via the
+// transaction's OWN stored exchangeRate, so the two effects sum independently). A dispatch only
+// ever carries a single-currency totalValue (never two real amounts like a Payment), so it's
+// passed through as amountCdf OR amountUsd (whichever matches its own currency) with the other
+// forced to 0 — "both" then degrades to exactly this dispatch's native effect on its own currency
+// plus its converted equivalent on the other, using THIS dispatch's own snapshotted exchangeRate,
+// never today's rate (a dispatch with no stored rate simply has no cross-currency effect — same
+// "hasRate" guard the payment case already relies on). dispatchedCdf/dispatchedUsd below now mean
+// "the CDF/USD effect of every dispatch, cross-converted" — the exact same generalization
+// paidCdf/paidUsd already represents for payments — so balanceCdf/balanceUsd stay a pure
+// `opening − dispatched + paid` per currency, byte-for-byte the same formula shape as before.
 export function foldBranchGoodsBalance(
-  dispatches: { totalValue: number; currency: string; date: Date }[],
+  dispatches: { totalValue: number; currency: string; date: Date; exchangeRate?: number | null }[],
   payments: { amountCdf: number; amountUsd: number; date: Date; settlementDirection?: string | null; exchangeRate?: number | null }[],
   opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
 ): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number } {
   const relevantDispatches = opening ? dispatches.filter((d) => d.date >= opening.effectiveDate) : dispatches;
   const relevantPayments = opening ? payments.filter((p) => p.date >= opening.effectiveDate) : payments;
-  const dispatchedCdf = relevantDispatches.reduce((a, d) => a + (d.currency === "CDF" ? d.totalValue : 0), 0);
-  const dispatchedUsd = relevantDispatches.reduce((a, d) => a + (d.currency === "USD" ? d.totalValue : 0), 0);
+  let dispatchedCdf = 0, dispatchedUsd = 0;
+  for (const d of relevantDispatches) {
+    const amountCdf = d.currency === "CDF" ? d.totalValue : 0;
+    const amountUsd = d.currency === "USD" ? d.totalValue : 0;
+    const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", d.exchangeRate ?? null);
+    dispatchedCdf += applied.cdf;
+    dispatchedUsd += applied.usd;
+  }
   // Cross-currency settlement, mirroring settleSupplierPayments above — a payment with
   // settlementDirection set folds its whole amount (both legs) into ONE currency, never both, so
   // a settled payment can never reduce two balances for the same cash. "none" (the default for
@@ -1234,11 +1288,15 @@ export function foldBranchGoodsBalance(
   };
 }
 
+// openingEffectiveDate is a "YYYY-MM-DD" string, never Date — this crosses into
+// BranchGoodsOpeningBalanceForm ("use client") via the Branch Accounts list page, and a raw Date
+// re-formatted in the viewer's own browser can shift by a day depending on the browser's
+// timezone (see lib/format.ts's fmtDate comment).
 export type BranchGoodsBalance = {
   id: string; name: string; manager: string;
   balanceCdf: number; balanceUsd: number;
   dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number;
-  openingCdf: number; openingUsd: number; openingEffectiveDate: Date | null; openingNote: string;
+  openingCdf: number; openingUsd: number; openingEffectiveDate: string | null; openingNote: string;
 };
 
 // `range`, when given, scopes this to a period instead of the live all-time balance — Opening
@@ -1261,7 +1319,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
     where: { type: "branch", ...(includeInactive ? {} : { active: true }), ...(branchIds ? { id: { in: branchIds } } : {}) },
     orderBy: { sortOrder: "asc" },
     include: {
-      goodsDispatches: { where: { status: "approved" }, select: { totalValue: true, currency: true, date: true } },
+      goodsDispatches: { where: { status: "approved" }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
       payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } },
       goodsOpeningBalance: true,
     },
@@ -1273,7 +1331,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
         id: b.id, name: b.name, manager: b.manager,
         balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd,
         openingCdf: b.goodsOpeningBalance?.amountCdf ?? 0, openingUsd: b.goodsOpeningBalance?.amountUsd ?? 0,
-        openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ?? null, openingNote: b.goodsOpeningBalance?.notes ?? "",
+        openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ? fmtDateInput(b.goodsOpeningBalance.effectiveDate) : null, openingNote: b.goodsOpeningBalance?.notes ?? "",
       };
     }
     const opening = foldBranchGoodsBalance(
@@ -1292,7 +1350,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
       dispatchedCdf: closing.dispatchedCdf, dispatchedUsd: closing.dispatchedUsd,
       paidCdf: closing.paidCdf, paidUsd: closing.paidUsd,
       openingCdf: opening.balanceCdf, openingUsd: opening.balanceUsd,
-      openingEffectiveDate: range.from, openingNote: b.goodsOpeningBalance?.notes ?? "",
+      openingEffectiveDate: fmtDateInput(range.from), openingNote: b.goodsOpeningBalance?.notes ?? "",
     };
   });
 }
@@ -1302,7 +1360,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
 // LOCK.BRANCH_GOODS_BALANCE in lib/txRetry.ts).
 export async function getBranchGoodsBalanceOnly(branchId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
   const [dispatches, payments, opening] = await Promise.all([
-    client.branchGoodsDispatch.findMany({ where: { branchId, status: "approved" }, select: { totalValue: true, currency: true, date: true } }),
+    client.branchGoodsDispatch.findMany({ where: { branchId, status: "approved" }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } }),
     client.branchPayment.findMany({ where: { branchId, status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } }),
     client.branchGoodsOpeningBalance.findUnique({ where: { branchId } }),
   ]);
@@ -1310,16 +1368,21 @@ export async function getBranchGoodsBalanceOnly(branchId: string, client: Prisma
   return { balanceCdf, balanceUsd };
 }
 
+// Every date field here is a "YYYY-MM-DD" string, never a Date — this whole shape crosses into
+// BranchGoodsDetailModal ("use client") via getBranchGoodsDetailAction, and a raw Date object
+// re-formatted in the viewer's own browser can shift by a day depending on the browser's
+// timezone (see lib/format.ts's fmtDate comment). Converted once, here, via fmtDateInput —
+// itself safe because it always runs server-side, in the same process the Date was read from.
 export type BranchGoodsDetail = {
   id: string; name: string; manager: string;
   balanceCdf: number; balanceUsd: number;
-  openingCdf: number; openingUsd: number; openingEffectiveDate: Date | null; openingNote: string;
+  openingCdf: number; openingUsd: number; openingEffectiveDate: string | null; openingNote: string;
   dispatches: {
-    id: string; seq: number; date: Date; currency: string; totalValue: number; notes: string; status: string;
+    id: string; seq: number; date: string; currency: string; totalValue: number; notes: string; status: string;
     lines: { productName: string; quantity: number; lineTotal: number }[];
   }[];
   payments: {
-    id: string; seq: number; date: Date; amountCdf: number; amountUsd: number;
+    id: string; seq: number; date: string; amountCdf: number; amountUsd: number;
     settlementDirection: string; exchangeRate: number | null;
     method: string; referenceNumber: string; notes: string; status: string; locked: boolean; createdByName: string;
   }[];
@@ -1342,13 +1405,13 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
     id: b.id, name: b.name, manager: b.manager,
     balanceCdf, balanceUsd,
     openingCdf: b.goodsOpeningBalance?.amountCdf ?? 0, openingUsd: b.goodsOpeningBalance?.amountUsd ?? 0,
-    openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ?? null, openingNote: b.goodsOpeningBalance?.notes ?? "",
+    openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ? fmtDateInput(b.goodsOpeningBalance.effectiveDate) : null, openingNote: b.goodsOpeningBalance?.notes ?? "",
     dispatches: b.goodsDispatches.map((d) => ({
-      id: d.id, seq: d.seq, date: d.date, currency: d.currency, totalValue: d.totalValue, notes: d.notes, status: d.status,
+      id: d.id, seq: d.seq, date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, notes: d.notes, status: d.status,
       lines: d.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: l.lineTotal })),
     })),
     payments: b.payments.map((p) => ({
-      id: p.id, seq: p.seq, date: p.date, amountCdf: p.amountCdf, amountUsd: p.amountUsd,
+      id: p.id, seq: p.seq, date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd,
       settlementDirection: p.settlementDirection, exchangeRate: p.exchangeRate,
       method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
       status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
@@ -1369,7 +1432,7 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
   if (ids.length === 0) return { today: [0, 0], week: Array(7).fill(0), month: Array(30).fill(0) };
 
   const [dispatches, payments, openings] = await Promise.all([
-    prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, totalValue: true, currency: true, date: true } }),
+    prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, totalValue: true, currency: true, date: true, exchangeRate: true } }),
     prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } }),
     prisma.branchGoodsOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
   ]);
@@ -1560,8 +1623,12 @@ export async function getCurrencyConversionCashImpact(from?: Date, to?: Date): P
   };
 }
 
+// date is a "YYYY-MM-DD" string, never Date — this crosses into CurrencyConversionHistory/
+// EditConversionForm ("use client"), and a raw Date re-formatted in the viewer's own browser can
+// shift by a day depending on the browser's timezone (see lib/format.ts's fmtDate comment).
+// createdAt/updatedAt/approvedAt are genuine timestamps and stay as Date.
 export type CurrencyConversionRow = {
-  id: string; version: number; date: Date; type: ConversionType; amount: number; exchangeRate: number; convertedAmount: number; notes: string;
+  id: string; version: number; date: string; type: ConversionType; amount: number; exchangeRate: number; convertedAmount: number; notes: string;
   status: "pending" | "approved"; locked: boolean;
   createdByName: string; createdAt: Date;
   updatedByName: string | null; updatedAt: Date | null;
@@ -1575,7 +1642,7 @@ export type CurrencyConversionRow = {
 export const getCurrencyConversionHistory = cache(async (): Promise<CurrencyConversionRow[]> => {
   const rows = await prisma.currencyConversion.findMany({ where: { deletedAt: null }, orderBy: { date: "desc" }, include: { createdBy: true, updatedBy: true, approvedBy: true } });
   return rows.map((r) => ({
-    id: r.id, version: r.version, date: r.date, type: r.type as ConversionType, amount: r.amount, exchangeRate: r.exchangeRate, convertedAmount: r.convertedAmount, notes: r.notes,
+    id: r.id, version: r.version, date: fmtDateInput(r.date), type: r.type as ConversionType, amount: r.amount, exchangeRate: r.exchangeRate, convertedAmount: r.convertedAmount, notes: r.notes,
     status: r.status as "pending" | "approved", locked: r.locked,
     createdByName: r.createdBy?.name ?? "—", createdAt: r.createdAt,
     updatedByName: r.updatedBy?.name ?? null, updatedAt: r.updatedAt,

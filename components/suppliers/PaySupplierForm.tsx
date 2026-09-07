@@ -68,10 +68,10 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
   // correctly to a single-currency dual effect when either amount is 0.
   const applied = applyCurrencySettlementDirection(cdfVal, usdVal, "both", rateVal || null);
   // A payment always settles against the outstanding balance (foldOpeningBalance's
-  // opening + purchased − paid − settled) — never blocked or clamped for exceeding it, so this
-  // can and should go negative (a genuine overpayment/credit position).
-  const afterCdf = selectedSupplier ? selectedSupplier.balanceCdf - applied.cdf : null;
-  const afterUsd = selectedSupplier ? selectedSupplier.balanceUsd - applied.usd : null;
+  // opening − purchased + paid + settled) — never blocked or clamped for exceeding it, so this
+  // can and should go positive (a genuine overpayment/credit position — Anandai).
+  const afterCdf = selectedSupplier ? selectedSupplier.balanceCdf + applied.cdf : null;
+  const afterUsd = selectedSupplier ? selectedSupplier.balanceUsd + applied.usd : null;
 
   function reset() {
     setSupplierId(suppliers[0]?.id ?? ""); setDate(today()); setAmountUsd(""); setAmountCdf("");

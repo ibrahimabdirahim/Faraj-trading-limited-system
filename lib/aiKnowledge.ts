@@ -70,7 +70,7 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     purpose: "Manage suppliers and their purchases, goods received, and goods settlements.",
     commonQuestions: ["Do we have any supplier overpayments?", "Which suppliers are unpaid?", "What's our total outstanding to suppliers?"],
     actions: ["Add Supplier", "Record Purchase", "Record Goods Settlement", "Record Goods Received", "Edit/Delete/Export"],
-    businessRules: ["A negative supplier balance is a real overpayment/credit, never hidden or shown as an error", "Keep CDF and USD separate"],
+    businessRules: ["A negative supplier balance means Faraj owes the supplier (Namdai) — the ordinary state after a purchase, never hidden or shown as an error; a POSITIVE balance means the supplier owes Faraj (Anandai), a real overpayment/credit", "Keep CDF and USD separate"],
     relatedModules: ["finance", "expenses", "products"],
   },
   {
@@ -79,7 +79,7 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     purpose: "Record and track payments made to suppliers.",
     commonQuestions: ["How much have we paid supplier X?", "Do we have supplier payments pending?"],
     actions: ["Pay Supplier", "Approve/Edit/Delete payment", "Export"],
-    businessRules: ["A payment reduces the outstanding balance; overpaying produces a negative (credit) balance, reported as-is, never as an absolute value"],
+    businessRules: ["A payment ADDS to the outstanding balance (moving it toward/through zero, regardless of its current sign — see foldOpeningBalance's own sign convention: negative = Faraj owes the supplier, positive = the supplier owes Faraj); overpaying past zero produces a POSITIVE (credit) balance, reported as-is, never as an absolute value"],
     relatedModules: ["suppliers", "finance"],
   },
   {

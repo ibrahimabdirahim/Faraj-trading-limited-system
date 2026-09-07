@@ -86,7 +86,9 @@ export type BusinessContext = {
   suppliers: null | {
     totalSuppliers: number; paidCount: number; partialCount: number; unpaidCount: number;
     totalOutstandingCdf: number; totalOutstandingUsd: number;
-    // SIGNED — a negative value is a real overpayment/credit, never clamped or abs()'d.
+    // SIGNED, never clamped or abs()'d — negative = Faraj owes the supplier (Namdai, the ordinary
+    // state after a purchase), positive = the supplier owes Faraj (Anandai, a real overpayment/
+    // credit) — see foldOpeningBalance's own confirmed sign-convention comment in lib/metrics.ts.
     topBalances: { name: string; balanceCdf: number; balanceUsd: number; status: string }[];
     paymentsThisPeriodCdf: number; paymentsThisPeriodUsd: number; paymentsThisPeriodCount: number;
   };
@@ -287,9 +289,10 @@ async function buildSuppliers(from: Date, to: Date): Promise<NonNullable<Busines
     getSupplierPaymentSummary(),
     getPaymentsMadeInRange(from, to),
   ]);
-  // topOutstanding is sorted by balance descending, so it naturally surfaces the LARGEST real
-  // balance first — including a large negative (heavy overpayment) if that's genuinely the
-  // extreme in either direction is not reordered here; the signed values are passed through as-is.
+  // topOutstanding is sorted ascending (2026-09-07 — see getSupplierPaymentSummary's own comment),
+  // so it naturally surfaces the supplier Faraj owes the MOST first (most negative balance) — a
+  // large positive (heavy supplier credit) sorts last, not reordered here; the signed values are
+  // passed through as-is.
   return {
     totalSuppliers: summary.totalSuppliers, paidCount: summary.paidCount, partialCount: summary.partialCount, unpaidCount: summary.unpaidCount,
     totalOutstandingCdf: summary.totalOutstandingCdf, totalOutstandingUsd: summary.totalOutstandingUsd,

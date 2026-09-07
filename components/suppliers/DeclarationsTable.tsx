@@ -13,13 +13,13 @@ import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteDeclaration } from "@/app/actions";
-import { fmtDate, money, fmt, fmtDateInput } from "@/lib/format";
+import { fmtDate, money, fmt } from "@/lib/format";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import DeclarationForm from "./DeclarationForm";
 
 export type DeclarationRow = {
   id: string; version: number; declarationNumber: string; supplierId: string; supplierName: string;
-  date: Date; reference: string; currency: string; totalAmount: number; exchangeRate: number | null; paid: number; outstanding: number;
+  date: string; reference: string; currency: string; totalAmount: number; exchangeRate: number | null; paid: number; outstanding: number;
   status: string; goodsReceiptCount: number; notes: string;
   products: { productName: string; quantity: number }[];
 };
@@ -41,7 +41,7 @@ function RowActions({ row, suppliers, canEdit, canDelete, onDeleted }: {
       {canEdit && (
         <DeclarationForm
           suppliers={suppliers}
-          declaration={{ id: row.id, version: row.version, declarationNumber: row.declarationNumber, supplierId: row.supplierId, date: fmtDateInput(row.date), reference: row.reference, currency: row.currency, totalAmount: row.totalAmount, exchangeRate: row.exchangeRate, notes: row.notes, status: row.status }}
+          declaration={{ id: row.id, version: row.version, declarationNumber: row.declarationNumber, supplierId: row.supplierId, date: row.date, reference: row.reference, currency: row.currency, totalAmount: row.totalAmount, exchangeRate: row.exchangeRate, notes: row.notes, status: row.status }}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}
@@ -61,7 +61,10 @@ function RowActions({ row, suppliers, canEdit, canDelete, onDeleted }: {
   );
 }
 
-const SORTERS = { date: (r: DeclarationRow) => r.date.getTime(), total: (r: DeclarationRow) => r.totalAmount, outstanding: (r: DeclarationRow) => r.outstanding };
+// r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
+// zero-padded ISO dates is chronological order), never via a Date object (see lib/format.ts's
+// fmtDate comment for why that shifts by a day for some browser timezones).
+const SORTERS = { date: (r: DeclarationRow) => r.date, total: (r: DeclarationRow) => r.totalAmount, outstanding: (r: DeclarationRow) => r.outstanding };
 
 export default function DeclarationsTable({ rows: initialRows, suppliers, canEdit, canDelete, canExport, trashedCount = 0 }: {
   rows: DeclarationRow[]; suppliers: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean; canExport?: boolean; trashedCount?: number;

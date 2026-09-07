@@ -7,7 +7,7 @@ import { createOpeningCashBalance, updateOpeningCashBalance } from "@/app/action
 import { fmtDateInput } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
-type Existing = { id: string; amountUsd: number; amountCdf: number; effectiveDate: Date; notes: string } | null;
+type Existing = { id: string; amountUsd: number; amountCdf: number; effectiveDate: string; notes: string } | null;
 
 const today = () => fmtDateInput(new Date());
 // Unlike every other money input in the app, the opening balance may legitimately be negative
@@ -30,7 +30,7 @@ export default function OpeningBalanceForm({ existing }: { existing: Existing })
   const [error, setError] = useState<string | null>(null);
   const [amountUsd, setAmountUsd] = useState(existing?.amountUsd ? String(existing.amountUsd) : "");
   const [amountCdf, setAmountCdf] = useState(existing?.amountCdf ? String(existing.amountCdf) : "");
-  const [effectiveDate, setEffectiveDate] = useState(existing ? fmtDateInput(existing.effectiveDate) : today());
+  const [effectiveDate, setEffectiveDate] = useState(existing ? existing.effectiveDate : today());
   const [notes, setNotes] = useState(existing?.notes ?? "");
 
   async function save() {

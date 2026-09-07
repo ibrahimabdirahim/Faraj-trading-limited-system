@@ -15,7 +15,10 @@ export type StockAdjustmentRow = {
 };
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "" };
-const SORTERS = { date: (r: StockAdjustmentRow) => new Date(r.date).getTime(), qty: (r: StockAdjustmentRow) => r.quantity };
+// r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
+// zero-padded ISO dates is chronological order), never via `new Date(r.date)` (see
+// lib/format.ts's fmtDate comment for why that shifts by a day for some browser timezones).
+const SORTERS = { date: (r: StockAdjustmentRow) => r.date, qty: (r: StockAdjustmentRow) => r.quantity };
 
 // Read-only history of every Stock Adjustment (StockMovement type="adjustment") — this feature
 // had no list/report view anywhere before this page; StockAdjustmentForm is create-only. Mirrors
@@ -26,8 +29,9 @@ export default function StockAdjustmentsTable({ rows, canExport }: { rows: Stock
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !`${r.branchName} ${r.productName} ${r.note}`.toLowerCase().includes(q.toLowerCase())) return false;
-    if (from && new Date(r.date) < new Date(from + "T00:00:00")) return false;
-    if (to && new Date(r.date) > new Date(to + "T23:59:59")) return false;
+    // Plain string comparison — never round-tripped through Date (see SORTERS' comment above).
+    if (from && r.date < from) return false;
+    if (to && r.date > to) return false;
     return true;
   }), [rows, q, from, to]);
 
@@ -41,7 +45,7 @@ export default function StockAdjustmentsTable({ rows, canExport }: { rows: Stock
     const equivalent = r.value != null && r.currency && r.exchangeRate ? convertOneWay(r.value, r.currency as "CDF" | "USD", r.exchangeRate) : null;
     const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
     return [
-      fmtDate(new Date(r.date)), r.branchName, r.productName, r.quantity >= 0 ? "Increase" : "Decrease", r.quantity,
+      fmtDate(r.date), r.branchName, r.productName, r.quantity >= 0 ? "Increase" : "Decrease", r.quantity,
       r.value ?? "—", r.currency ?? "—", r.exchangeRate ?? "—",
       equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—", r.note || "—",
     ];
@@ -77,7 +81,7 @@ export default function StockAdjustmentsTable({ rows, canExport }: { rows: Stock
                 const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
                 return (
                   <tr key={r.id}>
-                    <td>{fmtDate(new Date(r.date))}</td>
+                    <td>{fmtDate(r.date)}</td>
                     <td>{r.branchName}</td>
                     <td className="t-name">{r.productName}</td>
                     <td>{r.quantity >= 0 ? "Increase" : "Decrease"}</td>

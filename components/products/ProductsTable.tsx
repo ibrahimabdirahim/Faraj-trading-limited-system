@@ -23,6 +23,8 @@ export type ProductRow = {
   // openingQuantity can still be edited (see EditProductForm.tsx) — true the moment any real
   // StockReceipt/StockMovement exists for this product, never reset back to false afterward.
   openingQuantity: number; hasInventoryActivity: boolean;
+  // Reorder level — see Product.minimumStock's own schema comment.
+  minimumStock: number;
 };
 
 const FILTER_DEFAULTS = { q: "", category: "all", status: "all" };

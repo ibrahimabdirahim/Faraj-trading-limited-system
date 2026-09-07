@@ -120,7 +120,12 @@ function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentR
   );
 }
 
-const SORTERS = { date: (r: BranchPaymentRow) => new Date(r.date).getTime(), cdf: (r: BranchPaymentRow) => r.amountCdf, usd: (r: BranchPaymentRow) => r.amountUsd };
+// r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
+// zero-padded ISO dates is chronological order), never via `new Date(r.date)`. A bare date-only
+// string parses as UTC midnight; re-deriving order/bounds from that in the browser's own
+// timezone is exactly the class of bug this file must never reintroduce (see lib/format.ts's
+// fmtDate comment).
+const SORTERS = { date: (r: BranchPaymentRow) => r.date, cdf: (r: BranchPaymentRow) => r.amountCdf, usd: (r: BranchPaymentRow) => r.amountUsd };
 
 // getBranchPaymentsPage returns settlementDirection as a plain string (the raw Prisma column) —
 // this table's own BranchPaymentRow type narrows it to the SettlementDirection union, same cast
@@ -142,8 +147,11 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !`${r.branchName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(q.toLowerCase())) return false;
     if (status !== "all" && r.status !== status) return false;
-    if (from && new Date(r.date) < new Date(from + "T00:00:00")) return false;
-    if (to && new Date(r.date) > new Date(to + "T23:59:59")) return false;
+    // Plain string comparison — r.date/from/to are all "YYYY-MM-DD"; never round-tripped
+    // through Date for this, so no timezone can ever shift which side of the boundary a row
+    // falls on.
+    if (from && r.date < from) return false;
+    if (to && r.date > to) return false;
     return true;
   }), [rows, q, status, from, to]);
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<BranchPaymentRow, "date" | "cdf" | "usd">(filtered, SORTERS, { key: "date", dir: "desc" });
@@ -174,14 +182,14 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
   const exportColumns = ["Payment #", "Date", "Branch", "CDF Paid", "USD Paid", "Rate", "USD Effect", "CDF Effect", "Method", "Reference", "Status", "User"];
   const exportRows = sorted.map((r) => {
     const eff = effectsOf(r);
-    return [branchPaymentNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, r.method, r.referenceNumber || "—", r.status, r.createdByName];
+    return [branchPaymentNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, r.method, r.referenceNumber || "—", r.status, r.createdByName];
   });
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching the Supplier tables' own established pattern.
   const fetchAllExportRows = () => getBranchPaymentsExportData({ q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined }).then((data) =>
     data.rows.map((r) => {
       const eff = effectsOf(r);
-      return [r.isReference ? "—" : branchPaymentNumber(r.seq), fmtDate(new Date(r.date)), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, r.method || "—", r.referenceNumber || "—", r.status, r.createdByName];
+      return [r.isReference ? "—" : branchPaymentNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, r.method || "—", r.referenceNumber || "—", r.status, r.createdByName];
     })
   );
 
@@ -234,7 +242,7 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
                 return (
                 <tr key={r.id} style={r.isReference ? { opacity: 0.85 } : undefined}>
                   <td className="t-sub">{r.isReference ? "—" : branchPaymentNumber(r.seq)}</td>
-                  <td className="num">{fmtDate(new Date(r.date))}</td>
+                  <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-name">{r.branchName}</td>
                   <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>
                   <td className="num">{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>

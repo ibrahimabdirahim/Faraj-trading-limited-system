@@ -232,6 +232,12 @@ model Product {
   // real StockReceipt/StockMovement row (see updateProduct in app/actions.ts) — editing it after
   // that would silently misstate history; use Stock Adjustment instead.
   openingQuantity Float  @default(0)
+  // Reorder level (2026-09-07) — a product is Low Stock when its live Central Stock (see
+  // lib/distribution.ts's getProductStockLevels/computeStockStatus) is at or below this value.
+  // 0 (the default, and every pre-existing product's implicit value) means "no threshold
+  // defined" — such a product is NEVER flagged Low Stock regardless of its actual Central Stock,
+  // rather than treating a real "must maintain zero units" business rule that doesn't exist here.
+  minimumStock Float @default(0)
   unit        String    @default("Unit")
   barcode     String?
   status      String    @default("Active") // Active | Inactive | Low

@@ -42,7 +42,7 @@ export default function NewExpenseForm({
         const d = await getCompanyExpenseDetailAction(expenseId!);
         if (cancelled || !d) return;
         setF({
-          date: fmtDateInput(d.date), categoryId: d.categoryId, description: d.description,
+          date: d.date, categoryId: d.categoryId, description: d.description,
           vendorName: d.vendorName, branchId: d.branchId ?? "", scope: d.branchId ? "branch" : "company",
           currency: d.currency, amount: String(d.amount),
           paymentMethod: d.paymentMethod, receiptImage: d.receiptImage ?? "", notes: d.notes,

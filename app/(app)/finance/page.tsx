@@ -5,7 +5,7 @@ import { getCurrentExchangeRate, getExchangeRateHistory } from "@/lib/currencySe
 import { getExpenseManagementDashboardSummary } from "@/lib/expenses";
 import { checkPageAccess, canManageOpeningBalance, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere } from "@/lib/branchAccess";
-import { compact, fmt, fmtDate } from "@/lib/format";
+import { compact, fmt, fmtDate, fmtDateInput } from "@/lib/format";
 import { AreaChart } from "@/components/shared/ChartPrimitives";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -108,7 +108,7 @@ export default async function FinancePage() {
           <div style={{ display: "flex", gap: 8 }}>
             {canAddConversion && <AddConvertedUsdForm />}
             {canManageOpening && (
-              <OpeningBalanceForm existing={opening ? { id: opening.id, amountUsd: opening.amountUsd, amountCdf: opening.amountCdf, effectiveDate: opening.effectiveDate, notes: opening.notes } : null} />
+              <OpeningBalanceForm existing={opening ? { id: opening.id, amountUsd: opening.amountUsd, amountCdf: opening.amountCdf, effectiveDate: fmtDateInput(opening.effectiveDate), notes: opening.notes } : null} />
             )}
           </div>
         </div>

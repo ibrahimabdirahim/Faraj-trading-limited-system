@@ -101,22 +101,23 @@ function checkBranches(branches: NonNullable<BusinessContext["branches"]>): Data
 
 // ---- CHECK 4 + 5 — negative balances / overpayments ----
 // Suppliers: topBalances.balanceCdf/Usd is already SIGNED (see lib/aiContext.ts's own comment —
-// never clamped or abs()'d). A negative supplier balance IS, by this app's own foldOpeningBalance
-// formula (opening + purchased - paid - settled), the exact condition "paid more than owed" —
-// there's no separate obligation/payment pair in BusinessContext to independently recompute
-// "overpayment" from, so this file treats the sign of the SAME canonical balance as the signal
-// for both checks, categorized differently depending on which entity carries it (never a second
-// calculation — see the category comments below for the disclosed reasoning).
+// never clamped or abs()'d). Sign convention (2026-09-07, see foldOpeningBalance's own comment in
+// lib/metrics.ts): NEGATIVE = NAMDAI = Faraj owes the supplier (a debt); POSITIVE = ANANDAI = the
+// supplier owes Faraj (an overpayment/credit). There's no separate obligation/payment pair in
+// BusinessContext to independently recompute "overpayment" from, so this file treats the sign of
+// the SAME canonical balance as the signal for both checks, categorized differently depending on
+// which entity carries it (never a second calculation — see the category comments below for the
+// disclosed reasoning).
 function checkSupplierBalances(suppliers: NonNullable<BusinessContext["suppliers"]>): DataQualityIssue[] {
   const out: DataQualityIssue[] = [];
   for (const s of suppliers.topBalances) {
-    if (s.balanceCdf < 0 || s.balanceUsd < 0) {
+    if (s.balanceCdf > 0 || s.balanceUsd > 0) {
       const parts: string[] = [];
-      if (s.balanceCdf < 0) parts.push(`${s.balanceCdf.toLocaleString()} CDF`);
-      if (s.balanceUsd < 0) parts.push(`${s.balanceUsd.toLocaleString()} USD`);
+      if (s.balanceCdf > 0) parts.push(`${s.balanceCdf.toLocaleString()} CDF`);
+      if (s.balanceUsd > 0) parts.push(`${s.balanceUsd.toLocaleString()} USD`);
       out.push(issue({
         severity: "warning", category: "overpayment", affectedModule: "suppliers", affectedEntity: s.name,
-        message: `${s.name} has a negative balance (${parts.join(", ")}) — this is an overpayment/credit, not a debt. Never report it as a positive amount owed.`,
+        message: `${s.name} has a positive balance (${parts.join(", ")}) — this means the supplier owes Faraj (an overpayment/credit), not that Faraj owes the supplier. Never report it as a debt we owe.`,
       }));
     }
     // CHECK 9 companion — a supplier's own `status` label ("paid") directly contradicting its

@@ -209,6 +209,17 @@ export function buildCrossCurrencyEntityLedgerRows(entityName: string, statement
   // (always unique per payment — see paymentNumber/branchPaymentNumber) rather than by amount, so
   // a same-day payment for a different, unrelated amount can never suppress the wrong row.
   const primaryPaymentRefs = new Set(primary.rows.filter((r) => r.kind === "payment").map((r) => r.reference));
+  // Same duplicate-suppression, generalized (2026-09-07) to Goods Dispatch — a dispatch now also
+  // gets a REAL native row in BOTH primary.rows and other.rows (see buildBranchStatement's
+  // dispatch loop / Entry.dualCurrency's own comment), same shape as a "both"-direction payment
+  // above. Matched via the `dualCurrency` flag rather than broadening the `kind === "payment"`
+  // check above to `"goods"` — a Goods Dispatch and a Supplier Purchase share `kind: "goods"`, and
+  // a Purchase's own `reference` (invoiceNumber, often blank/"—") is NOT guaranteed unique the way
+  // a payment's or a dispatch's (branchDispatchNumber) is; a bare kind+reference match could
+  // wrongly suppress an unrelated Purchase's real reference row. `dualCurrency` is only ever set
+  // on dispatch entries (never on Purchase/Settlement/plain-Payment entries), so this can't
+  // collide with that case regardless of reference uniqueness.
+  const primaryDualCurrencyRefs = new Set(primary.rows.filter((r) => r.dualCurrency).map((r) => r.reference));
 
   // Merge the primary currency's own real rows (buildDataRow — real balance, exactly as
   // buildEntityLedgerRows produces) with the other currency's rows shown as reference-only
@@ -221,6 +232,7 @@ export function buildCrossCurrencyEntityLedgerRows(entityName: string, statement
     ...other.rows
       .filter((r) => r.exchangeRate != null)
       .filter((r) => !(r.kind === "payment" && primaryPaymentRefs.has(r.reference)))
+      .filter((r) => !(r.dualCurrency && primaryDualCurrencyRefs.has(r.reference)))
       .map((r): Merged => ({ date: r.date, row: buildReferenceRow(entityName, primaryCurrency, other, r) })),
   ];
   merged.sort((a, b) => a.date.getTime() - b.date.getTime());

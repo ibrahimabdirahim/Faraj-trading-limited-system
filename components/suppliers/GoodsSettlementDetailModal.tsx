@@ -19,7 +19,7 @@ export default function GoodsSettlementDetailModal({ row, branchName, onClose }:
           <div className="review-block">
             <div className="review-line"><span className="rl">Supplier</span><span className="rv">{row.supplierName}</span></div>
             <div className="review-line"><span className="rl">Branch</span><span className="rv">{branchName}</span></div>
-            <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(new Date(row.date))}</span></div>
+            <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
             <div className="review-line"><span className="rl">Currency</span><span className="rv">{row.currency}</span></div>
             <div className="review-line"><span className="rl">Status</span><span className="rv">{STATUS_LABEL[row.status] ?? row.status}</span></div>
           </div>

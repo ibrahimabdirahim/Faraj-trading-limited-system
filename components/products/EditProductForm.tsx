@@ -27,6 +27,7 @@ export default function EditProductForm({ product, categories }: { product: Prod
     barcode: product.barcode ?? "",
     status: product.status,
     openingQuantity: String(product.openingQuantity),
+    minimumStock: String(product.minimumStock),
   });
   const set = (k: keyof typeof f, v: string) => setF((p) => ({ ...p, [k]: v }));
 
@@ -40,6 +41,7 @@ export default function EditProductForm({ product, categories }: { product: Prod
       const res = await updateProduct({
         id: product.id, name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status,
         openingQuantity: product.hasInventoryActivity ? product.openingQuantity : parseNum(f.openingQuantity),
+        minimumStock: parseNum(f.minimumStock),
       });
       if (res.ok) { setOpen(false); toast("Product updated", f.name); router.refresh(); }
       else setError(res.error ?? "Could not save changes.");
@@ -86,6 +88,11 @@ export default function EditProductForm({ product, categories }: { product: Prod
                     onChange={(e) => set("openingQuantity", e.target.value)} placeholder="0"
                   />
                 </div>
+                <div className="fg" style={{ maxWidth: 220 }}><label className="field-label">Minimum Stock / Reorder Level</label>
+                  <input className="field num" inputMode="decimal" value={f.minimumStock} onChange={(e) => set("minimumStock", e.target.value)} placeholder="0" /></div>
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "-6px 0 14px" }}>
+                Determines when this product appears on the Low Stock card — left at 0, it&apos;s never flagged for reorder.
               </div>
               {product.hasInventoryActivity && (
                 <div className="notice" style={{ background: "var(--surface-2)", borderColor: "var(--border)" }}>
