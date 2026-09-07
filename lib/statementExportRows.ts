@@ -199,6 +199,17 @@ export function buildCrossCurrencyEntityLedgerRows(entityName: string, statement
     rate: "—", rateValue: null, equivalent: "—", equivalentValue: null,
   });
 
+  // A "both"-direction payment (2026-09-06 — see applyCurrencySettlementDirection's own "both"
+  // comment) genuinely settles BOTH currencies at once, so it already has a REAL native row in
+  // BOTH primary.rows and other.rows for the exact same payment (same `reference`) — unlike a
+  // Goods Dispatch/Purchase or a legacy single-direction settlement, which only ever has a real
+  // row in ONE currency's array. Without this exclusion, that payment's other.rows entry would
+  // ALSO get turned into a "(converted)" reference row below, duplicating the native row already
+  // shown from primary.rows — the exact same transaction rendered twice. Matched by `reference`
+  // (always unique per payment — see paymentNumber/branchPaymentNumber) rather than by amount, so
+  // a same-day payment for a different, unrelated amount can never suppress the wrong row.
+  const primaryPaymentRefs = new Set(primary.rows.filter((r) => r.kind === "payment").map((r) => r.reference));
+
   // Merge the primary currency's own real rows (buildDataRow — real balance, exactly as
   // buildEntityLedgerRows produces) with the other currency's rows shown as reference-only
   // (buildReferenceRow — balance "—", never affects the running total), sorted chronologically
@@ -207,7 +218,10 @@ export function buildCrossCurrencyEntityLedgerRows(entityName: string, statement
   type Merged = { date: Date; row: LedgerRow };
   const merged: Merged[] = [
     ...primary.rows.map((r): Merged => ({ date: r.date, row: buildDataRow(entityName, primary, r) })),
-    ...other.rows.filter((r) => r.exchangeRate != null).map((r): Merged => ({ date: r.date, row: buildReferenceRow(entityName, primaryCurrency, other, r) })),
+    ...other.rows
+      .filter((r) => r.exchangeRate != null)
+      .filter((r) => !(r.kind === "payment" && primaryPaymentRefs.has(r.reference)))
+      .map((r): Merged => ({ date: r.date, row: buildReferenceRow(entityName, primaryCurrency, other, r) })),
   ];
   merged.sort((a, b) => a.date.getTime() - b.date.getTime());
   for (const m of merged) rows.push(m.row);

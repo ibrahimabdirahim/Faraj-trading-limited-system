@@ -208,8 +208,11 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
       // reuses the two existing booleans (see settleSupplierPayments' matching comment) rather
       // than a competing formula — same shared function every other kind here already calls.
       const applied = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "both", pay.exchangeRate);
-      const cdfDesc = pay.amountUsd > 0 ? `Payment Made (${pay.method}, incl. $${pay.amountUsd} @ ${pay.exchangeRate})` : `Payment Made (${pay.method})`;
-      const usdDesc = pay.amountCdf > 0 ? `Payment Made (${pay.method}, incl. ${pay.amountCdf} CDF @ ${pay.exchangeRate})` : `Payment Made (${pay.method})`;
+      // Rate is never repeated in the description text — the ledger's own dedicated Rate column
+      // (fed by the exchangeRate carried on each entry below) is the ONE authoritative place it's
+      // shown; the description only names the currency/amount that got converted.
+      const cdfDesc = pay.amountUsd > 0 ? `Payment Made (${pay.method}, incl. $${pay.amountUsd})` : `Payment Made (${pay.method})`;
+      const usdDesc = pay.amountCdf > 0 ? `Payment Made (${pay.method}, incl. ${pay.amountCdf} CDF)` : `Payment Made (${pay.method})`;
       if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: -applied.cdf, kind: "payment", exchangeRate: pay.exchangeRate });
       if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: -applied.usd, kind: "payment", exchangeRate: pay.exchangeRate });
     } else if (pay.usdSettlesCdf) {
@@ -217,7 +220,9 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
       // via its own stored exchangeRate) reduces Balance CDF only — Balance USD is untouched.
       const converted = pay.amountCdf + pay.amountUsd * (pay.exchangeRate ?? 0);
       if (converted !== 0) {
-        const desc = pay.amountUsd > 0 ? `Payment Made (${pay.method}, incl. $${pay.amountUsd} @ ${pay.exchangeRate})` : `Payment Made (${pay.method})`;
+        // Rate shown only via the dedicated Rate column (exchangeRate below) — never repeated in
+        // the description text.
+        const desc = pay.amountUsd > 0 ? `Payment Made (${pay.method}, incl. $${pay.amountUsd})` : `Payment Made (${pay.method})`;
         // exchangeRate carried through so the Rate/Equivalent ledger columns can show the rate
         // this payment actually converted at — same "purely informational, never fed into
         // delta/debit/credit" rule this file's header comment already establishes for Goods
@@ -230,7 +235,9 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
       // reduces Balance USD only — Balance CDF is untouched.
       const converted = pay.amountUsd + (pay.exchangeRate ? pay.amountCdf / pay.exchangeRate : 0);
       if (converted !== 0) {
-        const desc = pay.amountCdf > 0 ? `Payment Made (${pay.method}, incl. ${pay.amountCdf} CDF @ ${pay.exchangeRate})` : `Payment Made (${pay.method})`;
+        // Rate shown only via the dedicated Rate column (exchangeRate below) — never repeated in
+        // the description text.
+        const desc = pay.amountCdf > 0 ? `Payment Made (${pay.method}, incl. ${pay.amountCdf} CDF)` : `Payment Made (${pay.method})`;
         usdEntries.push({ date: pay.date, reference: ref, description: desc, debit: 0, credit: converted, delta: -converted, kind: "payment", exchangeRate: pay.exchangeRate });
       }
     } else {
@@ -323,8 +330,10 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     // payment's description names the portion that got converted, instead of looking like a
     // plain same-currency payment.
     const isBoth = p.settlementDirection === "both";
-    const cdfDesc = (isBoth && p.amountUsd > 0) || (p.settlementDirection === "usd_to_cdf" && p.amountUsd > 0) ? `Payment Received (${p.method}, incl. $${p.amountUsd} @ ${p.exchangeRate})` : `Payment Received (${p.method})`;
-    const usdDesc = (isBoth && p.amountCdf > 0) || (p.settlementDirection === "cdf_to_usd" && p.amountCdf > 0) ? `Payment Received (${p.method}, incl. ${p.amountCdf} CDF @ ${p.exchangeRate})` : `Payment Received (${p.method})`;
+    // Rate is never repeated in the description text — the ledger's own dedicated Rate column
+    // (fed by exchangeRate on each entry below) is the ONE authoritative place it's shown.
+    const cdfDesc = (isBoth && p.amountUsd > 0) || (p.settlementDirection === "usd_to_cdf" && p.amountUsd > 0) ? `Payment Received (${p.method}, incl. $${p.amountUsd})` : `Payment Received (${p.method})`;
+    const usdDesc = (isBoth && p.amountCdf > 0) || (p.settlementDirection === "cdf_to_usd" && p.amountCdf > 0) ? `Payment Received (${p.method}, incl. ${p.amountCdf} CDF)` : `Payment Received (${p.method})`;
     // Shown under "Credit" and ADDS to the balance — see foldBranchGoodsBalance (a payment
     // reduces the debt, moving the balance back toward/through zero). exchangeRate carried
     // through (null for a plain, non-settling payment — see createBranchPayment) so the Rate/
