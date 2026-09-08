@@ -6,7 +6,7 @@ import { fmt, fmtDate, fmtDateInput, money, reportNumber, companyExpenseNumber, 
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
-import { convertOneWay } from "./currencySettlementMath";
+import { convertOneWay, applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 
 // Shared "Exchange Rate" / "Equivalent" cell pair for a report row whose transaction has its own
 // snapshotted, optional exchangeRate (SupplierPurchase/Declaration/BranchGoodsDispatch — see each
@@ -668,6 +668,15 @@ async function profitAnnualTable(filters: ReportFilters): Promise<ReportTableBas
 // Purchase/Payment rows are each in a single currency (not a CDF+USD pair per row), so they
 // don't fit applyCurrencyFilter's column-substring convention — narrow by currency at the
 // query level instead, which is the correct shape for this kind of raw transaction ledger.
+//
+// 2026-09-08 fix: previously a single "Amount"/"Currency" pair plus a string "Equivalent" column
+// ("CDF 55,100,000") — a reader had to already know a purchase's native currency to find its own
+// figure, and the converted side was a formatted string, not a real number a spreadsheet could
+// sum/pivot. Now explicit numeric USD/CDF columns, one ALWAYS the purchase's own real native
+// amount, the other its equivalent via THIS purchase's own stored exchangeRate (never today's
+// rate — convertOneWay, same as everywhere else; "—" when no rate was recorded) — still exactly
+// ONE row per purchase, never two, and totals stay per-currency-native-only (see below), so an
+// equivalent figure is still never summed as if it were real money received in that currency.
 async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { from, to, defaulted } = resolveUnboundedRange(filters);
   const purchases = await prisma.supplierPurchase.findMany({
@@ -679,22 +688,24 @@ async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
     include: { supplier: true, createdBy: true },
     orderBy: { date: "desc" },
   });
-  const columns = ["Date", "Supplier", "Invoice #", "Due Date", "Amount", "Currency", "Exchange Rate", "Equivalent", "Linked Delivery", "Attachment", "Recorded By"];
+  const columns = ["Date", "Supplier", "Invoice #", "Due Date", "USD", "CDF", "Exchange Rate", "Linked Delivery", "Attachment", "Recorded By"];
   const rows = purchases.map((p) => {
-    const [rate, equivalent] = rateAndEquivalent(p.totalAmount, p.currency, p.exchangeRate);
+    const equivalent = p.exchangeRate ? convertOneWay(p.totalAmount, p.currency as "CDF" | "USD", p.exchangeRate) : null;
+    const usd = p.currency === "USD" ? p.totalAmount : equivalent;
+    const cdf = p.currency === "CDF" ? p.totalAmount : equivalent;
     return [
       fmtDate(p.date), p.supplier.name, p.invoiceNumber || "—", p.dueDate ? fmtDate(p.dueDate) : "—",
-      p.totalAmount, p.currency, rate, equivalent, p.goodsReceiptId ? "Yes" : "—", p.attachment ? "Yes" : "—", p.createdBy?.name ?? "—",
+      usd ?? "—", cdf ?? "—", p.exchangeRate ?? "—", p.goodsReceiptId ? "Yes" : "—", p.attachment ? "Yes" : "—", p.createdBy?.name ?? "—",
     ];
   });
-  // Per-currency only — never summed across CDF/USD (see this file's Equivalent column, which is
-  // purely informational per row and never rolled into a total for the same reason).
-  const totalsByCurrency: Record<string, number> = {};
-  for (const p of purchases) totalsByCurrency[p.currency] = (totalsByCurrency[p.currency] ?? 0) + p.totalAmount;
-  const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
+  // Per-currency-NATIVE-only — same rule paymentTable's own totalCdf/totalUsd already follows:
+  // a purchase's converted-equivalent figure is informational per row, never rolled into a total
+  // (that would silently double-count the same money once as real and once as converted).
+  const totalUsdNative = purchases.filter((p) => p.currency === "USD").reduce((a, p) => a + p.totalAmount, 0);
+  const totalCdfNative = purchases.filter((p) => p.currency === "CDF").reduce((a, p) => a + p.totalAmount, 0);
   return {
     slug: "purchase", title: "Purchase Report", subtitle: unboundedSubtitle("Supplier invoices", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, totals: ["Total", "", "", "", totalsLabel, "", "", "", "", "", ""], numericCols: [4],
+    generatedAt: new Date(), columns, rows, totals: ["Total", "", "", "", totalUsdNative, totalCdfNative, "", "", "", ""], numericCols: [4, 5, 6],
     resolvedFrom: from, resolvedTo: to,
   };
 }
@@ -712,20 +723,25 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
     orderBy: { date: "desc" },
   });
   // A payment can carry both currencies at once, so "only USD"/"only CDF" narrows to payments
-  // that actually affect that currency's balance — the same rule buildSupplierStatement
-  // (lib/statementReport.ts) uses to bucket a payment into cdfEntries/usdEntries, reused here
-  // rather than re-derived. A cross-currency settlement (usdSettlesCdf/cdfSettlesUsd) converts
-  // the WHOLE payment into settling only ONE side's balance, so it must be judged by which flag
-  // is set, never by amountCdf/amountUsd alone — filtering on the raw amount field previously
-  // silently dropped a cdfSettlesUsd payment (paid entirely in CDF, amountUsd === 0) from the
-  // USD report even though it genuinely reduces the supplier's USD balance, and likewise for a
-  // usdSettlesCdf payment in the CDF report. A plain (non-settlement) payment still filters on
-  // its own per-currency amount, which can be nonzero in both at once — the row still shows both
-  // amounts either way, never just the one that matched.
+  // that actually affect that currency's balance — the exact same applied.cdf/applied.usd
+  // foldOpeningBalance itself folds a payment by (via applyCurrencySettlementDirection), reused
+  // here rather than re-derived, so this can never disagree with the real balance math.
+  //
+  // Fixed 2026-09-08: the previous version was a sequential if/if that assumed usdSettlesCdf and
+  // cdfSettlesUsd were mutually exclusive (true for a LEGACY single-direction settlement, created
+  // before the 2026-09-06 "both" redesign) — `if (p.usdSettlesCdf) return currency === "CDF"`
+  // returned BEFORE ever checking cdfSettlesUsd, so for every payment created since that redesign
+  // (createSupplierPayment/updateSupplierPayment now set BOTH booleans true unconditionally — see
+  // their own comments), filtering by "USD" always evaluated `"USD" === "CDF"` and excluded it,
+  // even though the payment carries a real amountUsd and genuinely reduces the USD balance. Every
+  // current-model payment now correctly derives its real direction ("both" when both booleans are
+  // set) and is judged by whether ITS ACTUAL computed effect on that currency is nonzero — a plain
+  // (non-settlement, both false) payment still degrades to "affects whichever currency it has a
+  // nonzero raw amount in," exactly as before.
   const paymentAffectsCurrency = (p: (typeof payments)[number], currency: "CDF" | "USD"): boolean => {
-    if (p.usdSettlesCdf) return currency === "CDF";
-    if (p.cdfSettlesUsd) return currency === "USD";
-    return currency === "USD" ? p.amountUsd > 0 : p.amountCdf > 0;
+    const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, direction, p.exchangeRate);
+    return currency === "USD" ? applied.usd !== 0 : applied.cdf !== 0;
   };
   if (filters.currency) payments = payments.filter((p) => paymentAffectsCurrency(p, filters.currency!));
 

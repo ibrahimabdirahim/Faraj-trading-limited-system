@@ -48,14 +48,18 @@ export default function BranchDispatchDetailModal({ row, onClose }: { row: Branc
                   <tr key={i}>
                     <td className="t-name">{l.productName}</td>
                     <td className="num">{fmtQty(l.quantity)}</td>
-                    <td className="num">{fmt(l.unitPrice)}</td>
-                    <td className="num">{fmt(l.lineTotal)}</td>
+                    {/* Same "0 decimals if whole, up to 2 if fractional" rule fmtQty already
+                        applies to Qty (lib/format.ts) — Unit Price/Total default fmt() to 0
+                        decimals, which silently rounded away a decimal unit price entirely
+                        (2.50 -> "3") instead of just hiding a trailing ".00" (2026-09-08 fix). */}
+                    <td className="num">{fmt(l.unitPrice, l.unitPrice % 1 === 0 ? 0 : 2)}</td>
+                    <td className="num">{fmt(l.lineTotal, l.lineTotal % 1 === 0 ? 0 : 2)}</td>
                   </tr>
                 ))}
               </tbody>
               <tfoot><tr className="report-totals-row">
                 <td colSpan={3}>TOTAL</td>
-                <td className="num">{fmt(row.totalValue)} {row.currency}</td>
+                <td className="num">{fmt(row.totalValue, row.totalValue % 1 === 0 ? 0 : 2)} {row.currency}</td>
               </tr></tfoot>
             </table>
           </div>

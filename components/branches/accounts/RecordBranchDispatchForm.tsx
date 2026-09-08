@@ -40,10 +40,6 @@ const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // Preserves a leading "-" (unlike parseNum above, which strips signs — right for currency
 // amounts, wrong for quantity, which must fail validation rather than silently become positive).
 const parseQty = (s: string) => { const n = Number(s.replace(/[^0-9.-]/g, "")); return Number.isFinite(n) ? n : 0; };
-const formatTyped = (raw: string): string => {
-  const digits = raw.replace(/[^0-9]/g, "");
-  return digits ? Number(digits).toLocaleString("en-US") : "";
-};
 const EMPTY_LINE: DispatchLine = { productId: null, productName: "", quantity: "", unitPrice: "", autoFilled: false };
 
 // Goods sent from Central (Head Office) Stock to a branch — a financial commitment the branch
@@ -73,7 +69,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
     // Editing an existing dispatch seeds its own already-saved historical prices — never shown
     // as "auto-filled" (that hint only means "this session just pulled it from the product's
     // current saved price", not "this is what the product happens to cost today").
-    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitPrice: formatTyped(String(l.unitPrice)), autoFilled: false })) : [{ ...EMPTY_LINE }]
+    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitPrice: String(l.unitPrice), autoFilled: false })) : [{ ...EMPTY_LINE }]
   );
   // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
   // created in one line row is immediately selectable in every other row without a page refetch.
@@ -250,7 +246,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
                             const hasSavedPrice = !!savedPrice && savedPrice > 0 && savedCurrency === effectiveCurrency;
                             setLines(lines.map((x, j) => j === i ? {
                               ...x, productId: v.productId, productName: v.productName,
-                              unitPrice: hasSavedPrice ? formatTyped(String(savedPrice)) : "",
+                              unitPrice: hasSavedPrice ? String(savedPrice) : "",
                               autoFilled: hasSavedPrice,
                             } : x));
                             setError(null);
@@ -266,10 +262,16 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
                             {/* User can always override — typing here immediately clears the
                                 "auto-filled" hint below, since the price is no longer just the
                                 product's saved one. The saved product price itself is never
-                                touched by this; only this dispatch line's own value changes. */}
+                                touched by this; only this dispatch line's own value changes.
+                                Raw passthrough, no live-formatting (2026-09-08 fix — matches
+                                RecordPurchaseForm's own unitCost field exactly): a unit price is
+                                a per-unit decimal value (0.50, 12.75, ...), unlike a thousands-
+                                grouped whole total, so it must never route through a digit-only
+                                stripping formatter — parseNum (which keeps the decimal point)
+                                reads this string on every calculation/submit. */}
                             <input
                               className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.unitPrice}
-                              onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, unitPrice: formatTyped(e.target.value), autoFilled: false } : x)); setError(null); }}
+                              onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, unitPrice: e.target.value, autoFilled: false } : x)); setError(null); }}
                               placeholder="Enter price manually"
                             />
                           </div>

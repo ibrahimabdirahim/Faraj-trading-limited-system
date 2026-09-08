@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { getSupplierDetailAction } from "@/app/actions";
 import { fmt, fmtDate, paymentNumber, goodsSettlementNumber } from "@/lib/format";
+import { convertOneWay } from "@/lib/currencySettlementMath";
 import type { SupplierDetail } from "@/lib/metrics";
 
 // A due date has passed and the supplier still carries any balance — payments aren't allocated
@@ -73,6 +74,18 @@ export default function SupplierDetailModal({ supplierId, onClose }: { supplierI
                         <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 2, display: "flex", flexWrap: "wrap", gap: 10 }}>
                           {p.dueDate && <span>Due {fmtDate(p.dueDate)}</span>}
                           {p.linkedGoodsReceipt && <span>Linked to delivery {fmtDate(p.linkedGoodsReceipt.date)} · {p.linkedGoodsReceipt.branchName}</span>}
+                          {/* Both currencies visible at once (2026-09-08) — the OTHER currency's
+                              equivalent via THIS purchase's own stored exchangeRate, never
+                              today's rate (convertOneWay, lib/currencySettlementMath.ts). Never
+                              a second transaction, never rolled into the supplier's balance —
+                              purely a reference figure next to the real native amount above. */}
+                          {p.exchangeRate && (() => {
+                            const otherCurrency = p.currency === "USD" ? "CDF" : "USD";
+                            const equivalent = convertOneWay(p.totalAmount, p.currency as "CDF" | "USD", p.exchangeRate);
+                            return equivalent !== null ? (
+                              <span>{otherCurrency === "USD" ? "$" : ""}{fmt(equivalent, otherCurrency === "USD" ? 2 : 0)}{otherCurrency === "CDF" ? " FC" : ""} @ {fmt(p.exchangeRate)}</span>
+                            ) : null;
+                          })()}
                         </div>
                         {p.lines.length > 0 && (
                           <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>

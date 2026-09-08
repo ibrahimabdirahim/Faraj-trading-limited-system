@@ -10,7 +10,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useLoadMore } from "@/lib/useLoadMore";
 import { getBranchGoodsDispatchesPage, getBranchGoodsDispatchesExportData } from "@/app/actions";
-import { fmtDate, fmt, branchDispatchNumber } from "@/lib/format";
+import { fmtDate, fmt, money, branchDispatchNumber } from "@/lib/format";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import BranchDispatchRowActions, { type BranchDispatchRow } from "./BranchDispatchRowActions";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
@@ -146,9 +146,14 @@ export default function BranchDispatchesTable({
                     <td className="num">{fmtDate(r.date)}</td>
                     <td className="t-sub">{r.warehouseName || "—"}</td>
                     <td className="t-sub">{r.branchName}</td>
-                    <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
+                    {/* money() (2026-09-08 fix, replacing a hand-rolled $/FC concatenation that
+                        always rounded to 0 decimals) shows USD's real cents when the decimal
+                        unit price behind this total isn't a whole number — CDF still rounds to a
+                        whole FC exactly as before, same established convention as everywhere
+                        else in the app. */}
+                    <td className="num" style={{ fontWeight: 600 }}>{money(r.totalValue, r.currency as "CDF" | "USD")}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
-                    <td className="num">{equivalent !== null ? `${otherCurrency} ${fmt(equivalent)}` : "—"}</td>
+                    <td className="num">{equivalent !== null ? `${otherCurrency} ${fmt(equivalent, equivalent % 1 === 0 ? 0 : 2)}` : "—"}</td>
                     <td className="t-sub">{r.lines.length}</td>
                     <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
                     <td><BranchDispatchRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} /></td>
@@ -158,7 +163,7 @@ export default function BranchDispatchesTable({
             </tbody>
             <tfoot><tr className="report-totals-row">
               <td colSpan={4}>TOTAL DISPATCH VALUE</td>
-              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
+              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd, totalUsd % 1 === 0 ? 0 : 2)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
               <td colSpan={2}></td>
               <td colSpan={3}></td>
             </tr></tfoot>

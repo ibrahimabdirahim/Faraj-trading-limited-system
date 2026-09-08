@@ -1146,6 +1146,12 @@ export type SupplierDetail = {
   purchases: {
     id: string; date: Date; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
     dueDate: Date | null; hasAttachment: boolean;
+    // Purely informational (2026-09-03, exposed here 2026-09-08) — the purchase's own snapshotted
+    // rate, never today's current rate. Never touches totalAmount/currency or Supplier
+    // Outstanding, which stay derived from those two exactly as before; only lets the UI show the
+    // OTHER currency's equivalent via convertOneWay (lib/currencySettlementMath.ts), same as
+    // PurchasesTable's own equivalent column already does.
+    exchangeRate: number | null;
     linkedGoodsReceipt: { id: string; date: Date; branchName: string } | null;
     lines: { productName: string; quantity: number; unitCost: number; lineTotal: number }[];
     voided: boolean; voidReason: string;
@@ -1188,7 +1194,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
     openingEffectiveDate: s.openingBalance?.effectiveDate ?? null, openingNote: s.openingBalance?.notes ?? "",
     purchases: s.purchases.map((p) => ({
       id: p.id, date: p.date, invoiceNumber: p.invoiceNumber, totalAmount: p.totalAmount, currency: p.currency, notes: p.notes,
-      dueDate: p.dueDate, hasAttachment: !!p.attachment,
+      dueDate: p.dueDate, hasAttachment: !!p.attachment, exchangeRate: p.exchangeRate,
       linkedGoodsReceipt: p.goodsReceipt ? { id: p.goodsReceipt.id, date: p.goodsReceipt.date, branchName: p.goodsReceipt.branch.name } : null,
       lines: p.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
       voided: !!p.voidedAt, voidReason: p.voidReason,
