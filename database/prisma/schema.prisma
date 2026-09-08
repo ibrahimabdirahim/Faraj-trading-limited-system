@@ -519,7 +519,9 @@ model SupplierOpeningBalance {
 // financial record: this feature deliberately never checks or touches inventory/stock — draft/
 // submitted/approved/rejected/cancelled lifecycle (same as CompanyExpense) governs only the
 // balance effect. Never a fake SupplierPurchase/SupplierPayment — this is its own dedicated
-// ledger entry. One currency per settlement (like SupplierPurchase), never blended CDF/USD.
+// ledger entry. Dual-currency (2026-09-08, see amountUsd/amountCdf below) — mirrors
+// SupplierPayment/BranchPayment exactly: a single settlement can genuinely reduce BOTH CDF and
+// USD at once, each a real amount, never one converted into the other.
 // Display reference: goodsSettlementNumber(seq) in lib/format.ts.
 model SupplierGoodsSettlement {
   id         String   @id @default(cuid())
@@ -531,9 +533,31 @@ model SupplierGoodsSettlement {
   branchId   String
   branch     Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
   date       DateTime
+  // currency/totalValue/lines describe the goods themselves — which currency the physical goods
+  // are itemized/priced in, and the resulting Quantity × Unit Value breakdown (see
+  // SupplierGoodsSettlementLine below) — kept exactly as before this field existed, purely for
+  // that itemized "what goods were taken" record.
   currency   String   @default("CDF") // CDF | USD
   totalValue Float
   notes      String   @default("")
+  // amountCdf/amountUsd (2026-09-08) are the ACTUAL settlement effect applied to Supplier
+  // Outstanding — mirrors SupplierPayment.amountUsd/amountCdf exactly: a single settlement can
+  // genuinely reduce BOTH currencies at once (e.g. $350 + 1,450,000 CDF in one settlement,
+  // neither one a converted equivalent of the other), either can be zero but not both. New
+  // create/updateSupplierGoodsSettlement calls default these to the goods' own totalValue/
+  // currency above (so a plain single-currency settlement needs no extra input) but the user can
+  // independently edit either — same "USD Paid + CDF Paid, both real, always both visible" model
+  // Branch/Supplier Payment already redesigned to (2026-09-06). Every settlement created before
+  // this field existed has both at their default 0 — foldOpeningBalance's own fold falls back to
+  // deriving them from currency/totalValue for exactly those legacy rows, so no historical row is
+  // rewritten.
+  amountUsd Float @default(0)
+  amountCdf Float @default(0)
+  // Purely informational (2026-09-08, same convention as SupplierPurchase.exchangeRate/
+  // BranchGoodsDispatch.exchangeRate) — never recalculated from a later current rate. Required
+  // (validated) whenever both amountCdf and amountUsd are nonzero, since applying "both" needs a
+  // rate to cross-convert; optional for a single-currency settlement, matching Purchase/Dispatch.
+  exchangeRate Float?
 
   status             String    @default("draft") // draft | submitted | approved | rejected | cancelled
   createdById        String?

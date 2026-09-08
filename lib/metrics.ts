@@ -684,19 +684,25 @@ export async function getPaymentsMadeInRange(from: Date, to: Date): Promise<{ cd
 
 // Range-scoped Goods Settlement aggregate — no such reader existed before (only per-supplier
 // balance folding in getSuppliersWithBalances/getSupplierPaymentSummary). Sums the settlement's
-// own `totalValue` field (already computed at create/update time from quantity × unit value per
-// line — see the SupplierGoodsSettlement actions in app/actions.ts) rather than re-deriving that
-// math here, per the "never duplicate financial calculation logic" rule. Approved only, CDF and
-// USD kept separate (a settlement is one currency or the other, never split across both).
+// own real amountCdf/amountUsd (2026-09-08 dual-currency redesign — each is the actual amount
+// paid in that currency, not a converted equivalent), falling back to the legacy totalValue/
+// currency reading for pre-redesign rows (amountCdf === amountUsd === 0, their column default).
+// Approved only. Deliberately NOT cross-converted via exchangeRate here — this is a raw "how much
+// was actually settled in each currency" total for Faraj AI context, not a balance-impact figure.
 export async function getGoodsSettlementsSummary(from: Date, to: Date): Promise<{ count: number; totalCdf: number; totalUsd: number; supplierNames: string[] }> {
   const rows = await prisma.supplierGoodsSettlement.findMany({
     where: { status: "approved", date: { gte: from, lt: to } },
-    select: { totalValue: true, currency: true, supplier: { select: { name: true } } },
+    select: { totalValue: true, currency: true, amountCdf: true, amountUsd: true, supplier: { select: { name: true } } },
   });
   let totalCdf = 0, totalUsd = 0;
   const suppliers = new Set<string>();
   for (const r of rows) {
-    if (r.currency === "USD") totalUsd += r.totalValue; else totalCdf += r.totalValue;
+    if (r.amountCdf === 0 && r.amountUsd === 0) {
+      if (r.currency === "USD") totalUsd += r.totalValue; else totalCdf += r.totalValue;
+    } else {
+      totalCdf += r.amountCdf;
+      totalUsd += r.amountUsd;
+    }
     suppliers.add(r.supplier.name);
   }
   return { count: rows.length, totalCdf, totalUsd, supplierNames: [...suppliers] };
@@ -893,10 +899,35 @@ export type SupplierOpeningBalanceRow = { amountCdf: number; amountUsd: number; 
 // carries whatever sign the person who entered it intended under this exact convention.
 // `settlements` must already be filtered to approved-only by the caller, same convention as
 // `payments` (only approved rows reduce the balance; draft/submitted/rejected/cancelled don't).
+// Goods Settlement's dual-currency reduction (2026-09-08 redesign — mirrors
+// settleSupplierPayments' own "both" treatment of amountCdf/amountUsd exactly, not a second
+// formula). amountCdf/amountUsd are the settlement's REAL, independently-entered amounts (a
+// settlement can genuinely carry both at once, e.g. $350 + 1,450,000 CDF, neither a converted
+// equivalent of the other) — always folded via "both", so each also cross-converts into the
+// other currency through the shared rate. Every settlement created BEFORE this redesign has
+// amountCdf/amountUsd at their column default of 0 (see the schema's own migration comment) —
+// for exactly those legacy rows this falls back to the ORIGINAL single-currency+totalValue
+// reading (passed through the same "both" formula as amountCdf OR amountUsd, whichever matches
+// the settlement's own currency, with the other forced to 0), so no historical row needs
+// rewriting and its balance effect never changes. Degrades to single-currency-only whenever
+// exchangeRate is null (never fabricates one).
+function settleGoodsSettlements(rows: { totalValue: number; currency: string; amountCdf: number; amountUsd: number; exchangeRate: number | null }[]): { cdf: number; usd: number } {
+  let cdf = 0, usd = 0;
+  for (const s of rows) {
+    const isLegacyRow = s.amountCdf === 0 && s.amountUsd === 0;
+    const amountCdf = isLegacyRow ? (s.currency === "CDF" ? s.totalValue : 0) : s.amountCdf;
+    const amountUsd = isLegacyRow ? (s.currency === "USD" ? s.totalValue : 0) : s.amountUsd;
+    const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", s.exchangeRate);
+    cdf += applied.cdf;
+    usd += applied.usd;
+  }
+  return { cdf, usd };
+}
+
 export function foldOpeningBalance(
   purchases: { totalAmount: number; currency: string; date: Date }[],
   payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; date: Date }[],
-  settlements: { totalValue: number; currency: string; date: Date }[],
+  settlements: { totalValue: number; currency: string; amountCdf?: number; amountUsd?: number; exchangeRate?: number | null; date: Date }[],
   opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
 ): { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; purchasedCdf: number; purchasedUsd: number; settledCdf: number; settledUsd: number } {
   const relevantPurchases = opening ? purchases.filter((p) => p.date >= opening.effectiveDate) : purchases;
@@ -904,7 +935,7 @@ export function foldOpeningBalance(
   const relevantSettlements = opening ? settlements.filter((s) => s.date >= opening.effectiveDate) : settlements;
   const purchased = sumByCurrency(relevantPurchases);
   const paid = settleSupplierPayments(relevantPayments);
-  const settled = sumByCurrency(relevantSettlements.map((s) => ({ totalAmount: s.totalValue, currency: s.currency })));
+  const settled = settleGoodsSettlements(relevantSettlements.map((s) => ({ totalValue: s.totalValue, currency: s.currency, amountCdf: s.amountCdf ?? 0, amountUsd: s.amountUsd ?? 0, exchangeRate: s.exchangeRate ?? null })));
   return {
     balanceCdf: (opening?.amountCdf ?? 0) - purchased.cdf + paid.cdf + settled.cdf,
     balanceUsd: (opening?.amountUsd ?? 0) - purchased.usd + paid.usd + settled.usd,
@@ -1002,7 +1033,7 @@ export async function getSupplierBalanceOnly(supplierId: string, client: PrismaO
   const [purchases, payments, settlements, opening] = await Promise.all([
     client.supplierPurchase.findMany({ where: { supplierId, voidedAt: null }, select: { totalAmount: true, currency: true, date: true } }),
     client.supplierPayment.findMany({ where: { supplierId, status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } }),
-    client.supplierGoodsSettlement.findMany({ where: { supplierId, status: "approved" }, select: { totalValue: true, currency: true, date: true } }),
+    client.supplierGoodsSettlement.findMany({ where: { supplierId, status: "approved" }, select: { totalValue: true, currency: true, amountCdf: true, amountUsd: true, exchangeRate: true, date: true } }),
     client.supplierOpeningBalance.findUnique({ where: { supplierId } }),
   ]);
   const { balanceCdf, balanceUsd } = foldOpeningBalance(purchases, payments, settlements, opening);
@@ -1159,6 +1190,12 @@ export type SupplierDetail = {
   payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
   goodsSettlements: {
     id: string; seq: number; date: Date; branchName: string; currency: string; totalValue: number; notes: string; status: string;
+    // amountCdf/amountUsd (2026-09-08 dual-currency redesign) are the settlement's REAL,
+    // independently-entered effect — mirrors payments.amountUsd/amountCdf above exactly. Legacy
+    // rows (created before this redesign) carry 0/0 here; UI falls back to currency/totalValue.
+    amountCdf: number; amountUsd: number;
+    // Purely informational — never today's current rate. Used for the "both" cross-conversion.
+    exchangeRate: number | null;
     lines: { productName: string; quantity: number; unitValue: number; lineTotal: number }[];
   }[];
   goodsReceipts: {
@@ -1202,6 +1239,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
     payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
     goodsSettlements: s.goodsSettlements.map((g) => ({
       id: g.id, seq: g.seq, date: g.date, branchName: g.branch.name, currency: g.currency, totalValue: g.totalValue, notes: g.notes, status: g.status,
+      amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate,
       lines: g.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitValue: l.unitValue, lineTotal: l.lineTotal })),
     })),
     goodsReceipts: s.goodsReceipts.map((g) => ({

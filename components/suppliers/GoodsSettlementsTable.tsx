@@ -26,7 +26,17 @@ const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
 // r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
 // zero-padded ISO dates is chronological order), never via `new Date(r.date)` (see
 // lib/format.ts's fmtDate comment for why that shifts by a day for some browser timezones).
-const SORTERS = { date: (r: GoodsSettlementRow) => r.date, value: (r: GoodsSettlementRow) => r.totalValue };
+const SORTERS = { date: (r: GoodsSettlementRow) => r.date, cdf: (r: GoodsSettlementRow) => r.amountCdf, usd: (r: GoodsSettlementRow) => r.amountUsd };
+
+// A settlement's REAL actual paid amounts (2026-09-08 dual-currency redesign — mirrors
+// PaymentsTable's own r.amountCdf/r.amountUsd exactly, never a converted equivalent). Legacy rows
+// created before the redesign carry amountCdf===amountUsd===0 (the column default), so those fall
+// back to the old single-currency totalValue/currency reading — same fallback the server's own
+// settleGoodsSettlements (lib/metrics.ts) and getGoodsSettlementsExportData (app/actions.ts) use.
+function settledAmountsOf(r: { totalValue: number; currency: string; amountCdf: number; amountUsd: number }): { cdf: number; usd: number } {
+  if (r.amountCdf === 0 && r.amountUsd === 0) return { cdf: r.currency === "CDF" ? r.totalValue : 0, usd: r.currency === "USD" ? r.totalValue : 0 };
+  return { cdf: r.amountCdf, usd: r.amountUsd };
+}
 
 export default function GoodsSettlementsTable({
   rows: initialRows, suppliers, branches, branchNames, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
@@ -59,14 +69,14 @@ export default function GoodsSettlementsTable({
     return true;
   }), [rows, status, q, branchNames, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<GoodsSettlementRow, "date" | "value">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<GoodsSettlementRow, "date" | "cdf" | "usd">(filtered, SORTERS, { key: "date", dir: "desc" });
 
   // Totals over the currently visible (filtered/sorted) rows — an instant fallback while the
   // accurate server-verified total (below) is in flight. Now that this table paginates
   // (useLoadMore), "sum of what's loaded so far" is no longer necessarily the true full-dataset
   // total, exactly like PurchasesTable/PaymentsTable/GoodsReceivedTable.
-  const clientTotalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.totalValue, 0), [sorted]);
-  const clientTotalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.totalValue, 0), [sorted]);
+  const clientTotalCdf = useMemo(() => sorted.reduce((a, r) => a + settledAmountsOf(r).cdf, 0), [sorted]);
+  const clientTotalUsd = useMemo(() => sorted.reduce((a, r) => a + settledAmountsOf(r).usd, 0), [sorted]);
 
   const [serverTotals, setServerTotals] = useState<{ totalCdf: number; totalUsd: number } | null>(null);
   useEffect(() => {
@@ -80,12 +90,15 @@ export default function GoodsSettlementsTable({
   const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
   const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
-  const exportColumns = ["Reference", "Date", "Supplier", "Branch", "Value", "Currency", "Line Items", "Status", "Notes"];
-  const exportRows = sorted.map((r) => [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, branchNames[r.branchId] ?? "—", r.totalValue, r.currency, r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]);
+  // CDF Paid/USD Paid/Rate as explicit real-amount columns (2026-09-08 dual-currency redesign) —
+  // both are the settlement's OWN actual amounts (never one converted into the other), mirroring
+  // PaymentsTable's own export shape exactly.
+  const exportColumns = ["Reference", "Date", "Supplier", "Branch", "CDF Paid", "USD Paid", "Rate", "Line Items", "Status", "Notes"];
+  const exportRows = sorted.map((r) => { const { cdf, usd } = settledAmountsOf(r); return [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, branchNames[r.branchId] ?? "—", cdf || "—", usd || "—", r.exchangeRate ?? "—", r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]; });
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching AuditLogTable/PurchasesTable/PaymentsTable.
   const fetchAllExportRows = () => getGoodsSettlementsExportData({ q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined }).then((data) =>
-    data.rows.map((r) => [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, r.branchName, r.totalValue, r.currency, r.lineCount, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"])
+    data.rows.map((r) => [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, r.branchName, r.amountCdf || "—", r.amountUsd || "—", r.exchangeRate ?? "—", r.lineCount, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"])
   );
 
   if (rows.length === 0) {
@@ -115,27 +128,35 @@ export default function GoodsSettlementsTable({
               <th>Reference</th>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Supplier</th><th>Branch</th>
-              <SortableHeader label="Value" sortKey="value" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Rate</th>
               <th>Line Items</th><th>Status</th><th></th>
             </tr></thead>
             <tbody>
-              {sorted.map((r) => (
+              {sorted.map((r) => {
+                const { cdf, usd } = settledAmountsOf(r);
+                return (
                 <tr key={r.id}>
                   <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{goodsSettlementNumber(r.seq)}</td>
                   <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-sub">{r.supplierName}</td>
                   <td className="t-sub">{branchNames[r.branchId] ?? "—"}</td>
-                  <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? "$" : ""}{fmt(r.totalValue)}{r.currency === "CDF" ? " FC" : ""}</td>
+                  <td className="num" style={{ fontWeight: 600 }}>{cdf > 0 ? `${fmt(cdf)} FC` : "—"}</td>
+                  <td className="num" style={{ fontWeight: 600 }}>{usd > 0 ? `$${fmt(usd, 2)}` : "—"}</td>
+                  <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                   <td className="t-sub">{r.lines.length}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
                   <td><GoodsSettlementRowActions row={r} suppliers={suppliers} branches={branches} branchName={branchNames[r.branchId] ?? "—"} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
             <tfoot><tr className="report-totals-row">
-              <td colSpan={4}>TOTAL SETTLEMENT VALUE</td>
-              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
-              <td colSpan={3}></td>
+              <td colSpan={4}>TOTAL SETTLED</td>
+              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : "—"}</td>
+              <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
+              <td colSpan={4}></td>
             </tr></tfoot>
           </table>
         </div>

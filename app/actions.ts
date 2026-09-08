@@ -2180,8 +2180,12 @@ export async function unapproveSupplierPayment(id: string) {
 
 // ---- Supplier Goods Settlements ----
 // A supplier takes physical goods instead of a cash payment, reducing their outstanding balance
-// by the goods' value AND deducting those goods from branch inventory — but only once approved
-// (see approveSupplierGoodsSettlement). Draft/Submitted/Approved/Rejected/Cancelled, mirroring
+// by the goods' value — but only once approved (see approveSupplierGoodsSettlement), and NEVER
+// touching branch/central inventory (Central Stock, Branch Stock, Product quantity, Goods
+// Dispatch/Received) — this is a purely financial record, same as a cash Supplier Payment; the
+// goods "taken" here were already accounted for by whatever dispatch/purchase originally moved
+// them, so this settlement only ever affects the Supplier's own outstanding balance ledger.
+// Draft/Submitted/Approved/Rejected/Cancelled, mirroring
 // CompanyExpense's exact lifecycle (not the simpler Pending/Approved-only shape used by
 // SupplierPayment/GoodsReceipt) specifically because it needs distinct Reject and Cancel
 // terminal states. Scoped to regular branches only, never warehouses — the business scenario is
@@ -2197,6 +2201,18 @@ export async function unapproveSupplierPayment(id: string) {
 export type SupplierGoodsSettlementLineInput = { productId?: string; productName: string; quantity: number; value: number };
 export type SupplierGoodsSettlementInput = {
   supplierId: string; branchId: string; date: string; currency: string; notes: string;
+  // The ACTUAL settlement effect applied to Supplier Outstanding (2026-09-08) — mirrors
+  // SupplierPayment's own amountCdf/amountUsd exactly: both real, independently entered, either
+  // can be 0 but not both (validated below). exchangeRate cross-converts each into the OTHER
+  // currency too (applyCurrencySettlementDirection's "both" formula, same as Branch/Supplier
+  // Payment) — required whenever this settlement is meant to affect Supplier Outstanding at all,
+  // same as Payment's own form. Never today's current rate — always this settlement's own.
+  amountCdf: number; amountUsd: number; exchangeRate?: number;
+  // Optional (2026-09-08 — previously required): itemizes what physical goods this settlement
+  // corresponds to, in ONE currency (see settlementLineData/totalValue below) — a descriptive
+  // record only; it no longer determines the settlement's financial effect (amountCdf/amountUsd
+  // above do). A settlement can be saved with no line items at all, exactly like a plain cash
+  // Supplier Payment.
   lines: SupplierGoodsSettlementLineInput[];
 };
 
@@ -2211,19 +2227,33 @@ async function validateGoodsSettlementInput(input: SupplierGoodsSettlementInput)
   if (!input.branchId) return { error: "Branch is required." };
   if (!input.date) return { error: "Date is required." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
+  const amountCdf = Number.isFinite(input.amountCdf) ? input.amountCdf : 0;
+  const amountUsd = Number.isFinite(input.amountUsd) ? input.amountUsd : 0;
+  if (amountCdf < 0 || amountUsd < 0) return { error: "Amount paid can't be negative." };
+  if (amountCdf === 0 && amountUsd === 0) return { error: "Enter a CDF amount, a USD amount, or both." };
+  // Same rule PaySupplierForm/RecordBranchPaymentForm already enforce for their own "both" model
+  // — the settlement's cross-currency effect always needs a rate, even when only one side is
+  // nonzero (the other side's cross-term is simply 0 in that case, never blocked on the rate).
+  if (!input.exchangeRate || input.exchangeRate <= 0) return { error: "Enter the exchange rate." };
+  const rateError = validateOptionalExchangeRate(input.exchangeRate);
+  if (rateError) return { error: rateError };
   const lines = (input.lines ?? []).filter((l) => l.productName?.trim());
-  if (lines.length === 0) return { error: "Add at least one product with a settlement value." };
   for (const l of lines) {
     if (!Number.isFinite(l.quantity) || l.quantity <= 0) return { error: "Quantity must be greater than zero for every product." };
     if (!Number.isFinite(l.value) || l.value <= 0) return { error: "Each product's unit value must be greater than zero." };
   }
-  const totalValue = lines.reduce((a, l) => a + calculateLineTotal(l.quantity, l.value), 0);
+  // totalValue/currency describe the itemized goods (see the type's own comment) — summed from
+  // real line items when given; otherwise derived from whichever amount is actually being paid,
+  // so these still-required legacy-shaped columns are always populated without asking the user
+  // for anything beyond the amounts they already entered.
+  const totalValue = lines.length > 0 ? lines.reduce((a, l) => a + calculateLineTotal(l.quantity, l.value), 0) : (amountCdf > 0 ? amountCdf : amountUsd);
+  const currency = lines.length > 0 ? input.currency : (amountCdf > 0 ? "CDF" : "USD");
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { error: "Supplier not found." };
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { error: "Branch not found." };
   if (branch.type !== "branch") return { error: "Goods settlements can only be recorded against a regular branch, not a warehouse." };
-  return { date: new Date(input.date + "T00:00:00"), lines, totalValue, supplier, branch };
+  return { date: new Date(input.date + "T00:00:00"), lines, totalValue, currency, amountCdf, amountUsd, supplier, branch };
 }
 
 function describeSettlementLines(lines: unknown[]): string {
@@ -2235,7 +2265,11 @@ function describeSettlementLines(lines: unknown[]): string {
 // screen reads (getSupplierBalanceOnly), never a separate calculation.
 export async function getSupplierBalanceForSettlement(supplierId: string) {
   await requirePermission("suppliers", "view");
-  return getSupplierBalanceOnly(supplierId);
+  // currentRate is a convenience default for this form's own Exchange Rate field (editable,
+  // never forced) — same company-wide ExchangeRate timeline getBranchGoodsBalanceForForm's own
+  // currentRate already uses (2026-09-08).
+  const [balance, rate] = await Promise.all([getSupplierBalanceOnly(supplierId), getCurrentExchangeRate()]);
+  return { ...balance, currentRate: rate?.rate ?? null };
 }
 
 export async function createSupplierGoodsSettlement(input: SupplierGoodsSettlementInput) {
@@ -2248,12 +2282,13 @@ export async function createSupplierGoodsSettlement(input: SupplierGoodsSettleme
   try {
     s = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
       const dup = await tx.supplierGoodsSettlement.findFirst({
-        where: { supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, createdAt: { gte: recentSubmitWindow() } },
+        where: { supplierId: input.supplierId, branchId: input.branchId, date: v.date, amountCdf: v.amountCdf, amountUsd: v.amountUsd, createdAt: { gte: recentSubmitWindow() } },
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       return tx.supplierGoodsSettlement.create({
         data: {
-          supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: v.currency, totalValue: v.totalValue, notes: input.notes || "",
+          amountCdf: v.amountCdf, amountUsd: v.amountUsd, exchangeRate: input.exchangeRate ?? null,
           createdById: user.id,
           lines: { create: v.lines.map(settlementLineData) },
         },
@@ -2263,7 +2298,7 @@ export async function createSupplierGoodsSettlement(input: SupplierGoodsSettleme
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "SupplierGoodsSettlement", `${goodsSettlementNumber(s.seq)}: ${v.supplier.name} · ${money(v.totalValue, input.currency as "CDF" | "USD")} (draft) · ${describeSettlementLines(v.lines)}`);
+  await audit(user.id, "create", "SupplierGoodsSettlement", `${goodsSettlementNumber(s.seq)}: ${v.supplier.name} · ${describePaymentAmounts(v.amountUsd, v.amountCdf, true, input.exchangeRate ?? null, true)} (draft)${v.lines.length ? ` · ${describeSettlementLines(v.lines)}` : ""}`);
   revalidateSuppliers();
   return { ok: true, id: s.id };
 }
@@ -2289,7 +2324,8 @@ export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettleme
       const claim = await tx.supplierGoodsSettlement.updateMany({
         where: { id: input.id, version: input.version },
         data: {
-          supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
+          supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: v.currency, totalValue: v.totalValue, notes: input.notes || "",
+          amountCdf: v.amountCdf, amountUsd: v.amountUsd, exchangeRate: input.exchangeRate ?? null,
           // Editing a rejected settlement resets it to draft, same rule as CompanyExpense.
           status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
           version: { increment: 1 },
@@ -2297,14 +2333,14 @@ export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettleme
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
       await tx.supplierGoodsSettlementLine.deleteMany({ where: { settlementId: input.id } });
-      await tx.supplierGoodsSettlementLine.createMany({ data: v.lines.map((l) => ({ settlementId: input.id, ...settlementLineData(l) })) });
+      if (v.lines.length > 0) await tx.supplierGoodsSettlementLine.createMany({ data: v.lines.map((l) => ({ settlementId: input.id, ...settlementLineData(l) })) });
       return tx.supplierGoodsSettlement.findUniqueOrThrow({ where: { id: input.id } });
     });
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "update", "SupplierGoodsSettlement", `${goodsSettlementNumber(s.seq)}: ${v.supplier.name} · ${money(v.totalValue, input.currency as "CDF" | "USD")} · ${describeSettlementLines(v.lines)}`);
+  await audit(user.id, "update", "SupplierGoodsSettlement", `${goodsSettlementNumber(s.seq)}: ${v.supplier.name} · ${describePaymentAmounts(v.amountUsd, v.amountCdf, true, input.exchangeRate ?? null, true)}${v.lines.length ? ` · ${describeSettlementLines(v.lines)}` : ""}`);
   revalidateSuppliers();
   return { ok: true, id: s.id };
 }
@@ -2354,12 +2390,9 @@ export async function approveSupplierGoodsSettlement(id: string) {
   }
 
   const balanceAfter = await getSupplierBalanceOnly(existing.supplierId);
-  const cur = existing.currency as "CDF" | "USD";
-  const beforeInCurrency = cur === "USD" ? balanceBefore.balanceUsd : balanceBefore.balanceCdf;
-  const afterInCurrency = cur === "USD" ? balanceAfter.balanceUsd : balanceAfter.balanceCdf;
   await audit(
     user.id, "approve", "SupplierGoodsSettlement",
-    `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} · ${money(existing.totalValue, cur)} · ${describeSettlementLines(existing.lines)} · Outstanding ${cur}: ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`,
+    `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)}${existing.lines.length ? ` · ${describeSettlementLines(existing.lines)}` : ""} · Outstanding CDF: ${money(balanceBefore.balanceCdf, "CDF")} → ${money(balanceAfter.balanceCdf, "CDF")} · Outstanding USD: ${money(balanceBefore.balanceUsd, "USD")} → ${money(balanceAfter.balanceUsd, "USD")}`,
   );
   revalidateSuppliers();
   return { ok: true };
@@ -2534,6 +2567,7 @@ export async function getGoodsSettlementsPage(offset: number) {
   const items = settlements.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((s) => ({
     id: s.id, version: s.version, seq: s.seq, supplierId: s.supplierId, supplierName: s.supplier.name, branchId: s.branchId,
     date: fmtDateInput(s.date), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
+    amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, value: l.unitValue, lineTotal: l.lineTotal })),
   }));
   return { items, hasMore };
@@ -2547,7 +2581,7 @@ export type GoodsSettlementsExportFilters = { q?: string; status?: string; from?
 // the browser so far. Filter semantics mirror the table's own client-side filter exactly.
 export async function getGoodsSettlementsExportData(filters: GoodsSettlementsExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
-  rows: { seq: number; date: Date; supplierName: string; branchName: string; totalValue: number; currency: string; lineCount: number; status: string; notes: string }[];
+  rows: { seq: number; date: Date; supplierName: string; branchName: string; totalValue: number; currency: string; amountCdf: number; amountUsd: number; exchangeRate: number | null; lineCount: number; status: string; notes: string }[];
 }> {
   const user = await requirePermission("suppliers", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -2560,8 +2594,15 @@ export async function getGoodsSettlementsExportData(filters: GoodsSettlementsExp
   const settlements = await prisma.supplierGoodsSettlement.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = settlements.map((s) => {
-    if (s.currency === "CDF") totalCdf += s.totalValue; else totalUsd += s.totalValue;
-    return { seq: s.seq, date: s.date, supplierName: s.supplier.name, branchName: s.branch.name, totalValue: s.totalValue, currency: s.currency, lineCount: s.lines.length, status: s.status, notes: s.notes };
+    // Legacy rows (amountCdf===amountUsd===0, the column default before the 2026-09-08
+    // dual-currency redesign) fall back to the old single-currency totalValue/currency reading —
+    // same fallback settleGoodsSettlements (lib/metrics.ts) uses for the balance math.
+    const isLegacy = s.amountCdf === 0 && s.amountUsd === 0;
+    const rowCdf = isLegacy ? (s.currency === "CDF" ? s.totalValue : 0) : s.amountCdf;
+    const rowUsd = isLegacy ? (s.currency === "USD" ? s.totalValue : 0) : s.amountUsd;
+    totalCdf += rowCdf;
+    totalUsd += rowUsd;
+    return { seq: s.seq, date: s.date, supplierName: s.supplier.name, branchName: s.branch.name, totalValue: s.totalValue, currency: s.currency, amountCdf: rowCdf, amountUsd: rowUsd, exchangeRate: s.exchangeRate, lineCount: s.lines.length, status: s.status, notes: s.notes };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -4258,7 +4299,7 @@ export async function getSupplierPaymentBalanceContext(paymentId: string): Promi
     include: {
       purchases: { where: { voidedAt: null, date: { lte: payment.date } }, select: { totalAmount: true, currency: true, date: true } },
       payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
-      goodsSettlements: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, date: true } },
+      goodsSettlements: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, amountCdf: true, amountUsd: true, exchangeRate: true, date: true } },
       openingBalance: true,
     },
   });

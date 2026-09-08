@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "SupplierGoodsSettlement" ADD COLUMN     "amountCdf" DOUBLE PRECISION NOT NULL DEFAULT 0,
+ADD COLUMN     "amountUsd" DOUBLE PRECISION NOT NULL DEFAULT 0;

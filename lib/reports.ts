@@ -1006,6 +1006,16 @@ function shortRef(prefix: string, id: string): string {
 // standing — the same balanceCdf/balanceUsd/paidCdf/paidUsd figures the Suppliers module
 // itself shows — not a per-invoice allocation, since purchases and payments aren't linked
 // to one another anywhere in the schema.
+// A Goods Settlement's REAL actual paid amounts (2026-09-08 dual-currency redesign — mirrors
+// SupplierPayment's own amountCdf/amountUsd, never a converted equivalent). Legacy rows created
+// before the redesign carry amountCdf===amountUsd===0 (the column default), so those fall back to
+// the old single-currency totalValue/currency reading — same fallback settleGoodsSettlements
+// (lib/metrics.ts) already uses for the balance math, kept in sync here for report display.
+function settlementActualAmounts(s: { totalValue: number; currency: string; amountCdf: number; amountUsd: number }): { cdf: number; usd: number } {
+  if (s.amountCdf === 0 && s.amountUsd === 0) return { cdf: s.currency === "CDF" ? s.totalValue : 0, usd: s.currency === "USD" ? s.totalValue : 0 };
+  return { cdf: s.amountCdf, usd: s.amountUsd };
+}
+
 function supplierStatus(bal: { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number }): string {
   if (bal.paidCdf <= 0 && bal.paidUsd <= 0) return "Unpaid";
   // "Paid" = balance is zero or positive credit — negative means we still owe (see
@@ -1073,9 +1083,10 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
   for (const s of settlements) {
     suppliersIncluded.add(s.supplierId);
     const bal = balanceBySupplier.get(s.supplierId) ?? zeroBal;
+    const { cdf: settledCdf, usd: settledUsd } = settlementActualAmounts(s);
     rows.push([
       s.supplier.name, goodsSettlementNumber(s.seq), "—", "—", 0, 0, "—", "—",
-      s.currency === "CDF" ? s.totalValue : 0, s.currency === "USD" ? s.totalValue : 0,
+      settledCdf, settledUsd,
       bal.balanceCdf, bal.balanceUsd, "Goods Settlement", fmtDate(s.date), supplierStatus(bal), s.notes || "—",
     ]);
   }
@@ -1086,8 +1097,8 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
   const totalPaidCdf = payments.reduce((a, p) => a + p.amountCdf, 0);
   const totalConvertedCdf = payments.reduce((a, p) => a + (p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0), 0);
   const totalConvertedUsd = payments.reduce((a, p) => a + (p.cdfSettlesUsd && p.exchangeRate ? p.amountCdf / p.exchangeRate : 0), 0);
-  const totalSettledCdf = settlements.reduce((a, s) => a + (s.currency === "CDF" ? s.totalValue : 0), 0);
-  const totalSettledUsd = settlements.reduce((a, s) => a + (s.currency === "USD" ? s.totalValue : 0), 0);
+  const totalSettledCdf = settlements.reduce((a, s) => a + settlementActualAmounts(s).cdf, 0);
+  const totalSettledUsd = settlements.reduce((a, s) => a + settlementActualAmounts(s).usd, 0);
   let totalOutstandingUsd = 0, totalOutstandingCdf = 0;
   for (const id of suppliersIncluded) {
     const bal = balanceBySupplier.get(id);

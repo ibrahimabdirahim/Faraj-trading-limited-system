@@ -16,7 +16,13 @@ type Branch = { id: string; name: string };
 
 export type GoodsSettlementRow = {
   id: string; version: number; seq: number; supplierId: string; supplierName: string; branchId: string; date: string;
+  // currency/totalValue describe the itemized goods lines only (see the schema's own comment on
+  // SupplierGoodsSettlement) — never the settlement's own financial effect, which is always
+  // amountCdf/amountUsd below (2026-09-08 — mirrors SupplierPayment exactly).
   currency: string; totalValue: number; notes: string; status: string;
+  amountCdf: number; amountUsd: number;
+  // Purely informational (2026-09-08) — never today's current rate.
+  exchangeRate: number | null;
   lines: { productId: string | null; productName: string; quantity: number; value: number; lineTotal: number }[];
 };
 
@@ -135,7 +141,7 @@ export default function GoodsSettlementRowActions({
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordGoodsSettlementForm
           suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct}
-          settlement={{ id: row.id, version: row.version, supplierId: row.supplierId, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, lines: row.lines }}
+          settlement={{ id: row.id, version: row.version, supplierId: row.supplierId, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, lines: row.lines }}
         />
       )}
       {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}

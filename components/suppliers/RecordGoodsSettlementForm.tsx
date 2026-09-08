@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { createSupplierGoodsSettlement, updateSupplierGoodsSettlement, getSupplierBalanceForSettlement } from "@/app/actions";
 import { fmt, fmtDateInput } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
+import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -19,10 +20,13 @@ type Branch = { id: string; name: string };
 // productName is always the source of truth, typed or picked — never required to match the
 // Products table. productId is an optional link to a registered product, set only via
 // ProductQuickEntry (search/select/quick-create); it never causes an inventory record to be
-// created beyond that link.
+// created beyond that link. Optional (2026-09-08) — a settlement no longer needs any line items
+// at all; when present, they're purely a descriptive "what goods was this" record and no longer
+// determine the settlement's own financial effect (amountCdf/amountUsd below do that).
 type SettlementLine = { productId: string | null; productName: string; quantity: string; value: string };
 type Settlement = {
   id: string; version: number; supplierId: string; branchId: string; date: string; currency: string; notes: string;
+  amountCdf: number; amountUsd: number; exchangeRate: number | null;
   lines: { productId: string | null; productName: string; quantity: number; value: number }[];
 };
 
@@ -31,22 +35,17 @@ const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // Preserves a leading "-" (unlike parseNum above, which strips signs — right for currency
 // amounts, wrong for quantity, which must fail validation rather than silently become positive).
 const parseQty = (s: string) => { const n = Number(s.replace(/[^0-9.-]/g, "")); return Number.isFinite(n) ? n : 0; };
-// Reformats the raw typed digits with thousands separators on every keystroke (e.g. "5000000"
-// -> "5,000,000") so the full amount is always visible, never truncated behind the currency
-// prefix — parseNum above already strips commas back out again at save time.
-const formatTyped = (raw: string): string => {
-  const digits = raw.replace(/[^0-9]/g, "");
-  return digits ? Number(digits).toLocaleString("en-US") : "";
-};
 const EMPTY_LINE: SettlementLine = { productId: null, productName: "", quantity: "", value: "" };
 
-// A supplier takes physical goods instead of a cash payment — the agreed value of those goods
-// (Quantity × Unit Value per product) reduces their outstanding balance directly (see
-// app/actions.ts's approveSupplierGoodsSettlement). The form's whole point is to make that
-// financial effect obvious before saving: pick a supplier, see their live outstanding balance
-// immediately (from the same canonical balance function every other Supplier screen uses —
-// never a second formula), enter each product's quantity and unit value, and see the resulting
-// line/grand totals and balance after settlement update live.
+// A supplier takes physical goods instead of a cash payment — the actual settlement effect
+// (2026-09-08 redesign) works exactly like Branch/Supplier Payment's own dual-currency model:
+// Amount Paid CDF and Amount Paid USD are BOTH always-visible, always-real portions of the SAME
+// single settlement (never a currency toggle, never one representing the other), each ALSO
+// cross-converting into the other currency via the shared Rate — see
+// applyCurrencySettlementDirection's "both" comment. The optional "Goods Taken" line-item section
+// below is a separate, purely descriptive record of which physical products this corresponds to
+// — it can auto-fill one of the two amount fields as a convenience, but never determines the
+// settlement's own financial effect on its own; the user can always override either amount.
 export default function RecordGoodsSettlementForm({ suppliers, branches, settlement, products = [], canCreateProduct = false }: {
   suppliers: Supplier[]; branches: Branch[]; settlement?: Settlement; products?: ProductOption[]; canCreateProduct?: boolean;
 }) {
@@ -58,11 +57,17 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
   const [supplierId, setSupplierId] = useState(settlement?.supplierId ?? suppliers[0]?.id ?? "");
   const [branchId, setBranchId] = useState(settlement?.branchId ?? branches[0]?.id ?? "");
   const [date, setDate] = useState(settlement?.date ?? today());
-  const [currency, setCurrency] = useState(settlement?.currency ?? "CDF");
+  const [amountCdf, setAmountCdf] = useState(settlement ? String(settlement.amountCdf) : "");
+  const [amountUsd, setAmountUsd] = useState(settlement ? String(settlement.amountUsd) : "");
+  const [exchangeRate, setExchangeRate] = useState(settlement?.exchangeRate ? String(settlement.exchangeRate) : "");
   const [notes, setNotes] = useState(settlement?.notes ?? "");
+  // Goods-itemization currency — independent of amountCdf/amountUsd above; only used to label the
+  // "Unit Value" column and to auto-fill the matching amount-paid field when lines are entered.
+  const [lineCurrency, setLineCurrency] = useState(settlement?.currency ?? "CDF");
   const [lines, setLines] = useState<SettlementLine[]>(
-    settlement?.lines.length ? settlement.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), value: formatTyped(String(l.value)) })) : [{ ...EMPTY_LINE }]
+    settlement?.lines.length ? settlement.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), value: String(l.value) })) : [{ ...EMPTY_LINE }]
   );
+  const [linesOpen, setLinesOpen] = useState(!!settlement?.lines.length);
   // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
   // created in one line row is immediately selectable in every other row without a page refetch.
   const [productList, setProductList] = useState<ProductOption[]>(products);
@@ -70,33 +75,49 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
   // user has already switched to a different supplier (the derived `balance`/`balanceLoading`
   // below discard it instead of a dedicated loading flag — same idiom as NewExpenseForm's
   // `loading` derivation, to avoid setting state synchronously inside the effect body).
-  const [balanceData, setBalanceData] = useState<{ supplierId: string; balanceCdf: number; balanceUsd: number } | null>(null);
+  const [balanceData, setBalanceData] = useState<{ supplierId: string; balanceCdf: number; balanceUsd: number; currentRate: number | null } | null>(null);
 
   useEffect(() => {
     if (!open || !supplierId) return;
     let cancelled = false;
     getSupplierBalanceForSettlement(supplierId)
-      .then((b) => { if (!cancelled) setBalanceData({ supplierId, ...b }); })
+      .then((b) => {
+        if (cancelled) return;
+        setBalanceData({ supplierId, ...b });
+        // Prefill only — a convenience default from the company-wide exchange rate timeline,
+        // never forced. Only applies once, when no rate has been typed/loaded yet (editing an
+        // existing settlement keeps ITS OWN snapshotted rate, never silently replaced) — same
+        // rule RecordBranchPaymentForm's own rate prefill follows.
+        if (!editing && !exchangeRate && b.currentRate) setExchangeRate(String(b.currentRate));
+      })
       .catch((err) => { if (isNextRedirectError(err)) throw err; });
     return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, supplierId]);
 
   const balance = balanceData?.supplierId === supplierId ? balanceData : null;
   const balanceLoading = open && !!supplierId && !balance;
+  const cdfVal = parseNum(amountCdf), usdVal = parseNum(amountUsd), rateVal = parseNum(exchangeRate);
 
   const validLines = lines.filter((l) => l.productName.trim() && parseQty(l.quantity) > 0 && parseNum(l.value) > 0);
-  // Total Goods Taken = SUM(quantity × unit value) — live preview only; the server independently
-  // recomputes and stores the authoritative total, never trusting this value.
-  const totalValue = validLines.reduce((a, l) => a + calculateLineTotal(parseQty(l.quantity), parseNum(l.value)), 0);
-  // A settlement greater than the outstanding balance is always allowed (see
-  // approveSupplierGoodsSettlement in app/actions.ts) — balanceAfter can and should go positive
-  // (a settlement reduces what we owe, moving the balance toward/through zero — see
-  // foldOpeningBalance's own sign-convention comment).
-  const currentBalanceInCurrency = balance ? (currency === "USD" ? balance.balanceUsd : balance.balanceCdf) : null;
-  const balanceAfter = currentBalanceInCurrency !== null ? currentBalanceInCurrency + totalValue : null;
+  // Goods Taken total = SUM(quantity × unit value) — live preview only, purely descriptive; the
+  // server independently recomputes and stores it the same way, but it's never what settles the
+  // balance (amountCdf/amountUsd below are, exactly like Supplier/Branch Payment).
+  const linesTotal = validLines.reduce((a, l) => a + calculateLineTotal(parseQty(l.quantity), parseNum(l.value)), 0);
+
+  // Both amounts are real portions of the SAME settlement, each also converting into the other
+  // currency via the shared rate — see applyCurrencySettlementDirection's "both" comment.
+  // Degrades correctly to a single-currency dual effect when either amount is 0.
+  const applied = applyCurrencySettlementDirection(cdfVal, usdVal, "both", rateVal || null);
+  // A settlement reduces what we owe — negative = owed, so this ADDS (moves the balance back
+  // toward/through zero). The current outstanding balance is informational only; a settlement is
+  // never capped by it, so settling more than what's owed simply produces a positive new balance.
+  const afterCdf = balance ? balance.balanceCdf + applied.cdf : null;
+  const afterUsd = balance ? balance.balanceUsd + applied.usd : null;
 
   function reset() {
-    setSupplierId(suppliers[0]?.id ?? ""); setBranchId(branches[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setNotes(""); setLines([{ ...EMPTY_LINE }]);
+    setSupplierId(suppliers[0]?.id ?? ""); setBranchId(branches[0]?.id ?? ""); setDate(today()); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
+    setNotes(""); setLineCurrency("CDF"); setLines([{ ...EMPTY_LINE }]); setLinesOpen(false);
     setError(null);
   }
 
@@ -116,16 +137,26 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
     return null;
   }
 
+  // Auto-fills the matching amount-paid field from the goods lines' own total, purely a
+  // convenience — never overrides a value the user already typed themselves into that field.
+  function applyLinesTotalToAmount(total: number, currency: string) {
+    if (total <= 0) return;
+    if (currency === "CDF" && !amountCdf) setAmountCdf(String(total));
+    if (currency === "USD" && !amountUsd) setAmountUsd(String(total));
+  }
+
   async function save() {
     setError(null);
     if (!supplierId || !branchId) { setError("Supplier and branch are required."); return; }
     const lineError = validateLines();
     if (lineError) { setError(lineError); return; }
-    if (validLines.length === 0) { setError("Add at least one product with a settlement value."); return; }
+    if (cdfVal <= 0 && usdVal <= 0) { setError("Enter a CDF amount, a USD amount, or both."); return; }
+    if (rateVal <= 0) { setError("Enter the exchange rate."); return; }
     setSaving(true);
     try {
       const input = {
-        supplierId, branchId, date, currency, notes,
+        supplierId, branchId, date, currency: lineCurrency, notes,
+        amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal,
         lines: validLines.map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseQty(l.quantity), value: parseNum(l.value) })),
       };
       const res = editing ? await updateSupplierGoodsSettlement({ id: settlement.id, version: settlement.version, ...input }) : await createSupplierGoodsSettlement(input);
@@ -187,46 +218,86 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
                 </div>
                 <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Date</label>
                   <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
-                <div className="fg" style={{ maxWidth: 110 }}><label className="field-label">Currency</label>
-                  <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value)}><option>CDF</option><option>USD</option></select></div>
               </div>
 
-              <label className="field-label" style={{ marginTop: 10 }}>Goods Taken</label>
-              <div style={{ marginTop: 4 }}>
-                <div className="gs-line-row gs-line-head">
-                  <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>UNIT VALUE ({currency})</div><div>TOTAL</div><div />
+              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginTop: 14, marginBottom: 6, letterSpacing: ".04em" }}>
+                AMOUNT SETTLED — enter CDF, USD, or both in the same settlement
+              </div>
+              <div className="field-row" style={{ marginBottom: 10 }}>
+                <div className="fg"><label className="field-label">Amount Settled (CDF)</label>
+                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => { setAmountCdf(e.target.value); setError(null); }} placeholder="0" /></div></div>
+                <div className="fg"><label className="field-label">Amount Settled (USD)</label>
+                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => { setAmountUsd(e.target.value); setError(null); }} placeholder="0" /></div></div>
+              </div>
+              <div className="field-row" style={{ marginBottom: 16 }}>
+                <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
+                  <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => { setExchangeRate(e.target.value); setError(null); }} placeholder="e.g. 2900" /></div></div>
+                <div />
+              </div>
+
+              {/* Both currencies' effects are shown live, always — never hidden, never combined
+                  into a single blended number. A settlement greater than the outstanding balance
+                  is always allowed — the projected balance can and should go positive to show
+                  that clearly (see foldOpeningBalance's own sign-convention comment). */}
+              {balance && (cdfVal > 0 || usdVal > 0) && rateVal > 0 && (
+                <div className="review-block" style={{ margin: "0 0 16px" }}>
+                  <div className="review-line"><span className="rl">New Outstanding Balance (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
+                  <div className="review-line"><span className="rl">New Outstanding Balance (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
                 </div>
-                <div className="gs-line-rows-scroll">
-                  {lines.map((l, i) => {
-                    const rowTotal = calculateLineTotal(parseQty(l.quantity), parseNum(l.value));
-                    return (
-                    <div key={i} className="gs-line-row">
-                      <ProductQuickEntry
-                        products={productList}
-                        value={{ productId: l.productId, productName: l.productName }}
-                        onChange={(v) => { setLines(lines.map((x, j) => j === i ? { ...x, productId: v.productId, productName: v.productName } : x)); setError(null); }}
-                        onProductCreated={(p) => setProductList((prev) => [...prev, p])}
-                        canCreateProduct={canCreateProduct}
-                        placeholder="e.g. Bunga, Cement, Diesel…"
-                      />
-                      <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} />
-                      <div className="cur-input">
-                        <span className="pre">{currency === "USD" ? "$" : "FC"}</span>
-                        <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.value} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, value: formatTyped(e.target.value) } : x)); setError(null); }} placeholder="0" />
-                      </div>
-                      <div className="num gs-line-total" title="Quantity × Unit Value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
-                      <button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button>
+              )}
+
+              <button type="button" className="btn" style={{ marginBottom: 10 }} onClick={() => setLinesOpen((v) => !v)}>
+                <Icon name="chevronDown" className="ico" size={14} style={{ transform: linesOpen ? "rotate(180deg)" : undefined }} />
+                {linesOpen ? "Hide" : "Itemize"} goods taken (optional)
+              </button>
+
+              {linesOpen && (
+                <>
+                  <div className="field-row">
+                    <div className="fg" style={{ maxWidth: 130 }}><label className="field-label">Goods Currency</label>
+                      <select className="field" value={lineCurrency} onChange={(e) => setLineCurrency(e.target.value)}><option>CDF</option><option>USD</option></select></div>
+                  </div>
+                  <label className="field-label" style={{ marginTop: 4 }}>Goods Taken</label>
+                  <div style={{ marginTop: 4 }}>
+                    <div className="gs-line-row gs-line-head">
+                      <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>UNIT VALUE ({lineCurrency})</div><div>TOTAL</div><div />
                     </div>
-                    );
-                  })}
-                </div>
-                <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add Product</button>
-              </div>
-
-              <div className="review-block" style={{ marginTop: 14 }}>
-                <div className="review-line"><span className="rl">Total Goods Taken</span><span className="rv num">{fmt(totalValue)} {currency}</span></div>
-                <div className="review-line"><span className="rl">Balance After Settlement</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfter !== null ? `${fmt(balanceAfter)} ${currency}` : "—"}</span></div>
-              </div>
+                    <div className="gs-line-rows-scroll">
+                      {lines.map((l, i) => {
+                        const rowTotal = calculateLineTotal(parseQty(l.quantity), parseNum(l.value));
+                        return (
+                        <div key={i} className="gs-line-row">
+                          <ProductQuickEntry
+                            products={productList}
+                            value={{ productId: l.productId, productName: l.productName }}
+                            onChange={(v) => { setLines(lines.map((x, j) => j === i ? { ...x, productId: v.productId, productName: v.productName } : x)); setError(null); }}
+                            onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+                            canCreateProduct={canCreateProduct}
+                            placeholder="e.g. Bunga, Cement, Diesel…"
+                          />
+                          <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} />
+                          <div className="cur-input">
+                            <span className="pre">{lineCurrency === "USD" ? "$" : "FC"}</span>
+                            <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.value} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, value: e.target.value } : x)); setError(null); }} placeholder="0" />
+                          </div>
+                          <div className="num gs-line-total" title="Quantity × Unit Value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
+                          <button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button>
+                        </div>
+                        );
+                      })}
+                    </div>
+                    <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add Product</button>
+                    {linesTotal > 0 && (
+                      <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "6px 0 0", display: "flex", alignItems: "center", gap: 8, justifyContent: "space-between" }}>
+                        <span>Goods Taken total: {fmt(linesTotal)} {lineCurrency} — purely descriptive, doesn&apos;t affect the balance on its own.</span>
+                        <button type="button" className="btn" style={{ padding: "3px 8px", fontSize: 11.5 }} onClick={() => applyLinesTotalToAmount(linesTotal, lineCurrency)}>
+                          Use as Amount Settled ({lineCurrency})
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
 
               <label className="field-label" style={{ marginTop: 14 }}>Notes</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />

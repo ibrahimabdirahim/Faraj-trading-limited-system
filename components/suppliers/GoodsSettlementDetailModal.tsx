@@ -5,11 +5,22 @@ import type { GoodsSettlementRow } from "./GoodsSettlementRowActions";
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 
+// A settlement's REAL actual paid amounts (2026-09-08 dual-currency redesign — mirrors
+// SupplierPaymentDetailModal's own row.amountCdf/row.amountUsd exactly, never a converted
+// equivalent). Legacy rows (created before the redesign) carry amountCdf===amountUsd===0, so fall
+// back to the old single-currency totalValue/currency reading — same fallback used everywhere
+// else this pair appears (GoodsSettlementsTable, lib/reports.ts, lib/metrics.ts).
+function settledAmountsOf(r: { totalValue: number; currency: string; amountCdf: number; amountUsd: number }): { cdf: number; usd: number } {
+  if (r.amountCdf === 0 && r.amountUsd === 0) return { cdf: r.currency === "CDF" ? r.totalValue : 0, usd: r.currency === "USD" ? r.totalValue : 0 };
+  return { cdf: r.amountCdf, usd: r.amountUsd };
+}
+
 // Read-only detail view for a single Goods Settlement — the one place a settlement's full
 // line-item breakdown (Product / Qty / Unit Value / Total) is visible for any status, without
 // needing an editable form (only available for draft/rejected) or approving/rejecting it just
 // to look. Always available regardless of status.
 export default function GoodsSettlementDetailModal({ row, branchName, onClose }: { row: GoodsSettlementRow; branchName: string; onClose: () => void }) {
+  const { cdf, usd } = settledAmountsOf(row);
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" style={{ maxWidth: 640 }}>
@@ -20,30 +31,36 @@ export default function GoodsSettlementDetailModal({ row, branchName, onClose }:
             <div className="review-line"><span className="rl">Supplier</span><span className="rv">{row.supplierName}</span></div>
             <div className="review-line"><span className="rl">Branch</span><span className="rv">{branchName}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
-            <div className="review-line"><span className="rl">Currency</span><span className="rv">{row.currency}</span></div>
+            <div className="review-line"><span className="rl">Amount Settled (CDF)</span><span className="rv num">{cdf > 0 ? `${fmt(cdf)} FC` : "—"}</span></div>
+            <div className="review-line"><span className="rl">Amount Settled (USD)</span><span className="rv num">{usd > 0 ? `$${fmt(usd, 2)}` : "—"}</span></div>
+            <div className="review-line"><span className="rl">Rate</span><span className="rv num">{row.exchangeRate ? `1 USD = ${fmt(row.exchangeRate)} CDF` : "—"}</span></div>
             <div className="review-line"><span className="rl">Status</span><span className="rv">{STATUS_LABEL[row.status] ?? row.status}</span></div>
           </div>
 
-          <label className="field-label" style={{ marginTop: 14 }}>Goods Taken</label>
-          <div className="table-wrap" style={{ marginTop: 4 }}>
-            <table>
-              <thead><tr><th>Product / Description</th><th>Qty</th><th>Unit Value</th><th>Total</th></tr></thead>
-              <tbody>
-                {row.lines.map((l, i) => (
-                  <tr key={i}>
-                    <td className="t-name">{l.productName}</td>
-                    <td className="num">{fmtQty(l.quantity)}</td>
-                    <td className="num">{fmt(l.value)}</td>
-                    <td className="num">{fmt(l.lineTotal)}</td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot><tr className="report-totals-row">
-                <td colSpan={3}>TOTAL</td>
-                <td className="num">{fmt(row.totalValue)} {row.currency}</td>
-              </tr></tfoot>
-            </table>
-          </div>
+          {row.lines.length > 0 && (
+            <>
+              <label className="field-label" style={{ marginTop: 14 }}>Goods Taken (itemized reference only)</label>
+              <div className="table-wrap" style={{ marginTop: 4 }}>
+                <table>
+                  <thead><tr><th>Product / Description</th><th>Qty</th><th>Unit Value</th><th>Total</th></tr></thead>
+                  <tbody>
+                    {row.lines.map((l, i) => (
+                      <tr key={i}>
+                        <td className="t-name">{l.productName}</td>
+                        <td className="num">{fmtQty(l.quantity)}</td>
+                        <td className="num">{fmt(l.value)}</td>
+                        <td className="num">{fmt(l.lineTotal)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot><tr className="report-totals-row">
+                    <td colSpan={3}>TOTAL</td>
+                    <td className="num">{fmt(row.totalValue)} {row.currency}</td>
+                  </tr></tfoot>
+                </table>
+              </div>
+            </>
+          )}
 
           {row.notes && (<><label className="field-label" style={{ marginTop: 14 }}>Notes</label><p style={{ fontSize: 13 }}>{row.notes}</p></>)}
         </div>

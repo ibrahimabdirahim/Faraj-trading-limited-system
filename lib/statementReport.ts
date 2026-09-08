@@ -187,7 +187,10 @@ const SUPPLIER_INCLUDE = {
   // balance; the underlying row and its void reason stay visible on the Supplier Detail page.
   purchases: { where: { voidedAt: null }, orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitCost: true } } } },
   payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
-  goodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitValue: true } } } },
+  // No `lines` include — 2026-09-08 dual-currency redesign made goods settlement line items
+  // purely optional/informational (never the statement's balance-affecting amount, which is
+  // always amountCdf/amountUsd below), so the ledger no longer splits by product line here.
+  goodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
   openingBalance: true,
 } as const;
 type SupplierWithLedger = Prisma.SupplierGetPayload<{ include: typeof SUPPLIER_INCLUDE }>;
@@ -272,12 +275,26 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
     if (s.date < from || s.date >= to) continue;
     // Shown under "Credit" and ADDS to the balance, exactly like a cash payment — see
     // foldOpeningBalance (a goods settlement also reduces what we owe).
-    const entries = splitEntriesByLines(s.lines, s.totalValue, {
-      // SupplierGoodsSettlement has no exchangeRate column at all (schema) — always null, never
-      // a cross-currency settlement in the Payment sense.
-      date: s.date, reference: goodsSettlementNumber(s.seq), description: "Goods Settlement", kind: "settlement", column: "credit", deltaSign: 1, exchangeRate: null,
-    });
-    (s.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
+    //
+    // 2026-09-08 dual-currency redesign: mirrors the Payment "both" loop above exactly (never a
+    // second formula) — amountCdf/amountUsd are the settlement's REAL, independently-entered
+    // amounts (never one converted into the other), each folded via applyCurrencySettlementDirection's
+    // "both" formula so it also cross-converts into the other currency through the shared rate.
+    // Both rows below reference the SAME goodsSettlementNumber — no double counting, and the two
+    // currencies' entries stay linked to one settlement, exactly like a "both" payment's own
+    // cdfEntries/usdEntries pair. Legacy rows (created before this redesign) carry
+    // amountCdf===amountUsd===0 (the column default) and fall back to the original single-
+    // currency totalValue/currency reading — same fallback settleGoodsSettlements (lib/metrics.ts)
+    // uses for the balance math, so this can never disagree with it.
+    const ref = goodsSettlementNumber(s.seq);
+    const isLegacyRow = s.amountCdf === 0 && s.amountUsd === 0;
+    const amountCdf = isLegacyRow ? (s.currency === "CDF" ? s.totalValue : 0) : s.amountCdf;
+    const amountUsd = isLegacyRow ? (s.currency === "USD" ? s.totalValue : 0) : s.amountUsd;
+    const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", s.exchangeRate);
+    const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
+    const desc = "Goods Settlement";
+    if (applied.cdf !== 0) cdfEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
+    if (applied.usd !== 0) usdEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
   }
 
   return {

@@ -214,9 +214,22 @@ export function buildChartSpecs(table: ReportTable): ChartSeries[] {
       if (g1) specs.push(g1);
       break;
     }
+    // Fixed 2026-09-08: purchaseTable (lib/reports.ts) used to have one currency-blind "Amount"
+    // column (whatever currency each row happened to be in); this chart summed that raw number
+    // straight across suppliers regardless of currency, silently adding CDF and USD figures
+    // together. purchaseTable now has explicit, currency-separated USD/CDF columns (each row's
+    // own native amount, plus that purchase's own stored-rate equivalent in the other column —
+    // never today's rate) — charted here as two separate per-currency breakdowns instead, same
+    // "always CDF, USD only when real USD activity exists" pattern the outstanding-balance case
+    // below already uses, so CDF and USD are never combined into one bar/number.
     case "purchase": {
-      const b1 = groupSumTop(table.rows, col("Supplier"), col("Amount"), "Purchases by Supplier");
+      const b1 = groupSumTop(table.rows, col("Supplier"), col("CDF"), "Purchases by Supplier (CDF)");
       if (b1) specs.push(b1);
+      const usdIdx = col("USD");
+      if (usdIdx !== -1 && table.rows.some((r) => Number(r[usdIdx]) > 0)) {
+        const b2 = groupSumTop(table.rows, col("Supplier"), usdIdx, "Purchases by Supplier (USD)");
+        if (b2) specs.push(b2);
+      }
       break;
     }
     case "payment": {
