@@ -17,13 +17,28 @@ const PAYMENT_METHODS = ["Cash", "Bank", "Mobile Money"];
 const EMPTY = { date: today(), categoryId: "", description: "", vendorName: "", branchId: "", scope: "company", currency: "CDF", amount: "", paymentMethod: "Cash", receiptImage: "", notes: "" };
 
 export default function NewExpenseForm({
-  categories, branches, expenseId, trigger,
+  categories, branches, expenseId, trigger, open: controlledOpen, onOpenChange,
 }: {
   categories: Category[]; branches: Branch[]; expenseId?: string; trigger?: React.ReactNode;
+  // Optional controlled-open mode (2026-09-09) — for a caller whose own trigger element lives
+  // inside something that unmounts as part of the SAME click that's supposed to open this modal
+  // (e.g. ExpenseRowActions' "More" dropdown, which closes itself via router-state the instant an
+  // item inside it is clicked). Rendering this form's trigger there meant its own `open` state —
+  // local to THIS component — was discarded before it ever committed, since the dropdown's own
+  // conditional render removed this component from the tree in the very same batch: the click
+  // handler ran, but the component holding the result was already gone. Passing `open`/
+  // `onOpenChange` instead lets the PARENT (which never unmounts) hold the boolean, exactly like
+  // ExpenseRowActions' own showReject/showCancel/showDelete already do for its other modals — the
+  // uncontrolled/trigger-click path below is untouched and still exactly how the page's own
+  // "+ New Expense" button works.
+  open?: boolean; onOpenChange?: (open: boolean) => void;
 }) {
   const router = useRouter();
   const editing = !!expenseId;
-  const [open, setOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = isControlled ? controlledOpen : internalOpen;
+  const setOpen = (v: boolean) => { if (isControlled) onOpenChange?.(v); else setInternalOpen(v); };
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +47,14 @@ export default function NewExpenseForm({
   const [loadError, setLoadError] = useState<string | null>(null);
   const set = (k: keyof typeof EMPTY, v: string) => setF((p) => ({ ...p, [k]: v }));
   const loading = editing && open && !loaded && !loadError;
+
+  // Resets to a blank slate every time the modal opens (both trigger-click and controlled-prop
+  // paths) — runs before the load effect below within the same commit (declaration order), so an
+  // edit's fresh load() never has a stale previous edit's values to flash before overwriting them.
+  useEffect(() => {
+    if (open) reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(() => {
     if (!open || !expenseId) return;
@@ -101,10 +124,10 @@ export default function NewExpenseForm({
   return (
     <>
       {trigger ? (
-        <span onClick={() => { reset(); setOpen(true); }}>{trigger}</span>
-      ) : (
-        <button className="btn btn-primary" onClick={() => { reset(); setOpen(true); }}><Icon name="plus" className="ico" size={16} />New Expense</button>
-      )}
+        <span onClick={() => setOpen(true)}>{trigger}</span>
+      ) : !isControlled ? (
+        <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />New Expense</button>
+      ) : null}
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal" style={{ maxWidth: 600 }}>

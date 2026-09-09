@@ -2,6 +2,7 @@ import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getDeclarationsWithBalances } from "./declarations";
+import { getExpenseCategoryBalances } from "./expenses";
 import { fmt, fmtDate, fmtDateInput, fmtQty, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
@@ -230,6 +231,8 @@ export type ReportTable = {
   missingReportsPanel?: SupplierSection;
   // Branch Settlement Report only (2026-09-09) — see buildBranchGoodsSection's own comment.
   branchGoodsSection?: SupplierSection;
+  // Expenses Report only (2026-09-09) — see buildExpenseBalanceSection's own comment.
+  expenseBalanceSection?: SupplierSection;
 };
 
 // What each individual builder returns — documentNo/reportingPeriod/summary are attached once,
@@ -960,6 +963,42 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
   };
 }
 
+// Expenses Report's own balance-oriented companion section (2026-09-09) — the transaction table
+// above stays exactly as it was (every row a real CompanyExpense, "Total (approved)" a plain sum
+// of them) since it's intentionally transaction-only; an Opening Balance is never folded into it
+// as a fake extra row. This section is added ALONGSIDE it instead, same "summary table + itemized
+// detail section" pattern the Daily Report's own supplierSection and the Branch Settlement
+// Report's own branchGoodsSection already use — reusing the SAME generic SupplierSection shape
+// and the SAME PDF/Excel/on-screen renderers, no new UI component needed. One row per
+// (category, branch, currency) that has an opening balance and/or period activity — see
+// getExpenseCategoryBalances (lib/expenses.ts), the one canonical fold this reads rather than
+// re-deriving. Never affects the Expenses page's own Dashboard KPIs (Total Expenses/Expense
+// Count/Average Expense), which stay purely transaction-based — this section is additive/
+// informational only, read here for display, not fed back into any transaction total.
+async function buildExpenseBalanceSection(filters: ReportFilters): Promise<SupplierSection> {
+  const { from, to } = resolveUnboundedRange(filters);
+  const balances = await getExpenseCategoryBalances(from, to, { branchId: filters.branchId, branchIds: filters.branchIds });
+  const columns = ["Category", "Branch", "Currency", "Opening Balance", "Period Expenses", "Ending Balance", "Effective Date"];
+  const rows = balances.map((b) => [
+    b.categoryName, b.branchName, b.currency, b.openingBalance, b.periodActivity, b.endingBalance, b.effectiveDate ?? "—",
+  ]);
+  const totalsByCurrency = new Map<string, { opening: number; activity: number; ending: number }>();
+  for (const b of balances) {
+    const t = totalsByCurrency.get(b.currency) ?? { opening: 0, activity: 0, ending: 0 };
+    t.opening += b.openingBalance; t.activity += b.periodActivity; t.ending += b.endingBalance;
+    totalsByCurrency.set(b.currency, t);
+  }
+  // Never a single blended number — CDF and USD totals stay separate, same rule every other
+  // report in this app follows (see purchaseTable's own totals comment).
+  const fmtTotals = (pick: "opening" | "activity" | "ending") =>
+    [...totalsByCurrency.entries()].map(([cur, t]) => `${cur} ${t[pick].toLocaleString()}`).join(" · ") || "—";
+  const totals = ["Total", "", "", fmtTotals("opening"), fmtTotals("activity"), fmtTotals("ending"), ""];
+  return {
+    title: "Expense Category Balances (Opening + Period Activity = Ending)",
+    columns, rows, totals, numericCols: [3, 4, 5],
+  };
+}
+
 async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
   const resolved = resolveUnboundedRange(filters);
   const { to, defaulted } = resolved;
@@ -1589,8 +1628,10 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
   // since buildBranchGoodsSection resolves its own default range internally exactly like
   // purchaseTable/goodsSettlementTable already do.
   const branchGoodsSection = slug === "branch-settlement" ? await buildBranchGoodsSection(filters) : undefined;
+  // Expenses Report only — same "resolves its own default range internally" convention.
+  const expenseBalanceSection = slug === "company-expense" ? await buildExpenseBalanceSection(filters) : undefined;
 
-  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary: summaryWithCounts, supplierSection, branchStatement, missingReportsPanel, branchPerformance, branchGoodsSection };
+  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary: summaryWithCounts, supplierSection, branchStatement, missingReportsPanel, branchPerformance, branchGoodsSection, expenseBalanceSection };
   // Purchase/Payment already narrow by currency themselves (see the comment above
   // purchaseTable/paymentTable) — running them through applyCurrencyFilter too would strip a
   // "Paid USD"/"Paid CDF"-style column purely because its header contains the currency code,

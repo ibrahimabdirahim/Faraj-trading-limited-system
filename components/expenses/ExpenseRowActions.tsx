@@ -70,6 +70,7 @@ export default function ExpenseRowActions({
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [showEdit, setShowEdit] = useState(false);
   const [showReject, setShowReject] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
@@ -151,12 +152,18 @@ export default function ExpenseRowActions({
           <button className="icon-btn" title="More" aria-label="More actions" onClick={() => setMenuOpen((v) => !v)}><Icon name="more" size={15} /></button>
           {menuOpen && (
             <div className="search-results" style={{ top: "calc(100% + 4px)", right: 0, left: "auto", width: 190, padding: 4 }}>
-              {canShowEdit && (
-                <NewExpenseForm
-                  categories={categories} branches={branches} expenseId={row.id}
-                  trigger={<span className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }} onClick={() => setMenuOpen(false)}><Icon name="edit" size={14} />Edit</span>}
-                />
-              )}
+              {/* Edit's own modal is rendered OUTSIDE this dropdown (below, alongside
+                  Reject/Cancel/Delete's modals) — controlled via showEdit rather than
+                  NewExpenseForm's own `trigger`-click-opens pattern. Rendering NewExpenseForm
+                  (and the "open" state that lives inside it) as a CHILD of this dropdown meant
+                  closing the menu — which must happen the instant an item inside it is clicked —
+                  unmounted the form before its own `setOpen(true)` from the same click ever
+                  committed: both state updates land in the same React batch, so the parent's
+                  `menuOpen: false` (removing this whole subtree) always won over the child's own
+                  `open: true`, and the modal never appeared. Lifting the boolean up here (like
+                  showReject/showCancel/showDelete already do) fixes that, since this component
+                  itself never unmounts when the menu closes. */}
+              {canShowEdit && <button className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }} onClick={() => { setMenuOpen(false); setShowEdit(true); }}><Icon name="edit" size={14} />Edit</button>}
               {canShowSubmit && <button className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }} disabled={busy} onClick={() => { setMenuOpen(false); doSubmit(); }}><Icon name="check" size={14} />Submit for approval</button>}
               {canShowApprove && <button className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }} disabled={busy} onClick={() => { setMenuOpen(false); doApprove(); }}><Icon name="check" size={14} />Approve</button>}
               {canShowReject && <button className="search-result-item" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }} onClick={() => { setMenuOpen(false); setShowReject(true); }}><Icon name="x" size={14} />Reject</button>}
@@ -166,6 +173,13 @@ export default function ExpenseRowActions({
             </div>
           )}
         </div>
+      )}
+
+      {canShowEdit && (
+        <NewExpenseForm
+          categories={categories} branches={branches} expenseId={row.id}
+          open={showEdit} onOpenChange={setShowEdit}
+        />
       )}
 
       {showReject && (

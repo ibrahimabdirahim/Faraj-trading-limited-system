@@ -25,86 +25,88 @@ model User {
   auditLogs    AuditLog[] @relation("AuditActor")
   targetOfLogs AuditLog[] @relation("AuditTarget")
 
-  roleId                         String
-  roleRef                        Role                      @relation(fields: [roleId], references: [id])
-  allBranches                    Boolean                   @default(false)
-  branches                       UserBranch[]
-  permissions                    UserPermission[]
-  locked                         Boolean                   @default(false)
-  lockedAt                       DateTime?
-  lockReason                     String                    @default("")
-  failedLoginAttempts            Int                       @default(0)
-  lastLoginAt                    DateTime?
-  loginAttempts                  LoginAttempt[]
-  reportsCreated                 DailyReport[]             @relation("ReportCreatedBy")
-  reportsApproved                DailyReport[]             @relation("ReportApprovedBy")
-  reportsDeleted                 DailyReport[]             @relation("ReportDeletedBy")
-  goodsReceiptsCreated           GoodsReceipt[]            @relation("GoodsReceiptCreatedBy")
-  goodsReceiptsApproved          GoodsReceipt[]            @relation("GoodsReceiptApprovedBy")
-  declarationsCreated            Declaration[]             @relation("DeclarationCreatedBy")
-  declarationsUpdated            Declaration[]             @relation("DeclarationUpdatedBy")
-  declarationsDeleted            Declaration[]             @relation("DeclarationDeletedBy")
-  declarationPaymentsCreated     DeclarationPayment[]      @relation("DeclarationPaymentCreatedBy")
-  declarationPaymentsApproved    DeclarationPayment[]      @relation("DeclarationPaymentApprovedBy")
-  purchasesCreated               SupplierPurchase[]        @relation("SupplierPurchaseCreatedBy")
-  purchasesVoided                SupplierPurchase[]        @relation("SupplierPurchaseVoidedBy")
-  paymentsCreated                SupplierPayment[]
-  openingBalancesCreated         OpeningCashBalance[]      @relation("OpeningBalanceCreatedBy")
-  openingBalancesUpdated         OpeningCashBalance[]      @relation("OpeningBalanceUpdatedBy")
-  productsUpdated                Product[]                 @relation("ProductUpdatedBy")
-  currencyConversionsCreated     CurrencyConversion[]      @relation("ConversionCreatedBy")
-  currencyConversionsUpdated     CurrencyConversion[]      @relation("ConversionUpdatedBy")
-  currencyConversionsDeleted     CurrencyConversion[]      @relation("ConversionDeletedBy")
-  currencyConversionsApproved    CurrencyConversion[]      @relation("ConversionApprovedBy")
-  generatedReports               GeneratedReport[]         @relation("GeneratedReportGeneratedBy")
-  generatedReportsDeleted        GeneratedReport[]         @relation("GeneratedReportDeletedBy")
-  savedStatements                SavedStatement[]          @relation("SavedStatementGeneratedBy")
-  savedStatementsDeleted         SavedStatement[]          @relation("SavedStatementDeletedBy")
-  distributionsCreated           Distribution[]            @relation("DistributionCreatedBy")
-  distributionsApproved          Distribution[]            @relation("DistributionApprovedBy")
-  distributionsCancelled         Distribution[]            @relation("DistributionCancelledBy")
-  distributionLinesConfirmed     DistributionLine[]        @relation("DistributionLineConfirmedBy")
-  notifications                  Notification[]
-  expenseCategoriesCreated       ExpenseCategory[]         @relation("ExpenseCategoryCreatedBy")
-  expenseCategoriesUpdated       ExpenseCategory[]         @relation("ExpenseCategoryUpdatedBy")
-  companyExpensesCreated         CompanyExpense[]          @relation("CompanyExpenseCreatedBy")
-  companyExpensesApproved        CompanyExpense[]          @relation("CompanyExpenseApprovedBy")
-  companyExpensesRejected        CompanyExpense[]          @relation("CompanyExpenseRejectedBy")
-  companyExpensesCancelled       CompanyExpense[]          @relation("CompanyExpenseCancelledBy")
-  monthlyProfitsCreated          MonthlyBranchProfit[]     @relation("MonthlyProfitCreatedBy")
-  monthlyProfitsUpdated          MonthlyBranchProfit[]     @relation("MonthlyProfitUpdatedBy")
-  monthlyProfitsDeleted          MonthlyBranchProfit[]     @relation("MonthlyProfitDeletedBy")
-  branchOpeningBalancesCreated   BranchOpeningBalance[]    @relation("BranchOpeningBalanceCreatedBy")
-  branchOpeningBalancesUpdated   BranchOpeningBalance[]    @relation("BranchOpeningBalanceUpdatedBy")
-  supplierOpeningBalancesCreated SupplierOpeningBalance[]  @relation("SupplierOpeningBalanceCreatedBy")
-  supplierOpeningBalancesUpdated SupplierOpeningBalance[]  @relation("SupplierOpeningBalanceUpdatedBy")
-  goodsSettlementsCreated        SupplierGoodsSettlement[] @relation("GoodsSettlementCreatedBy")
-  goodsSettlementsApproved       SupplierGoodsSettlement[] @relation("GoodsSettlementApprovedBy")
-  goodsSettlementsRejected       SupplierGoodsSettlement[] @relation("GoodsSettlementRejectedBy")
-  goodsSettlementsCancelled      SupplierGoodsSettlement[] @relation("GoodsSettlementCancelledBy")
+  roleId                            String
+  roleRef                           Role                        @relation(fields: [roleId], references: [id])
+  allBranches                       Boolean                     @default(false)
+  branches                          UserBranch[]
+  permissions                       UserPermission[]
+  locked                            Boolean                     @default(false)
+  lockedAt                          DateTime?
+  lockReason                        String                      @default("")
+  failedLoginAttempts               Int                         @default(0)
+  lastLoginAt                       DateTime?
+  loginAttempts                     LoginAttempt[]
+  reportsCreated                    DailyReport[]               @relation("ReportCreatedBy")
+  reportsApproved                   DailyReport[]               @relation("ReportApprovedBy")
+  reportsDeleted                    DailyReport[]               @relation("ReportDeletedBy")
+  goodsReceiptsCreated              GoodsReceipt[]              @relation("GoodsReceiptCreatedBy")
+  goodsReceiptsApproved             GoodsReceipt[]              @relation("GoodsReceiptApprovedBy")
+  declarationsCreated               Declaration[]               @relation("DeclarationCreatedBy")
+  declarationsUpdated               Declaration[]               @relation("DeclarationUpdatedBy")
+  declarationsDeleted               Declaration[]               @relation("DeclarationDeletedBy")
+  declarationPaymentsCreated        DeclarationPayment[]        @relation("DeclarationPaymentCreatedBy")
+  declarationPaymentsApproved       DeclarationPayment[]        @relation("DeclarationPaymentApprovedBy")
+  purchasesCreated                  SupplierPurchase[]          @relation("SupplierPurchaseCreatedBy")
+  purchasesVoided                   SupplierPurchase[]          @relation("SupplierPurchaseVoidedBy")
+  paymentsCreated                   SupplierPayment[]
+  openingBalancesCreated            OpeningCashBalance[]        @relation("OpeningBalanceCreatedBy")
+  openingBalancesUpdated            OpeningCashBalance[]        @relation("OpeningBalanceUpdatedBy")
+  productsUpdated                   Product[]                   @relation("ProductUpdatedBy")
+  currencyConversionsCreated        CurrencyConversion[]        @relation("ConversionCreatedBy")
+  currencyConversionsUpdated        CurrencyConversion[]        @relation("ConversionUpdatedBy")
+  currencyConversionsDeleted        CurrencyConversion[]        @relation("ConversionDeletedBy")
+  currencyConversionsApproved       CurrencyConversion[]        @relation("ConversionApprovedBy")
+  generatedReports                  GeneratedReport[]           @relation("GeneratedReportGeneratedBy")
+  generatedReportsDeleted           GeneratedReport[]           @relation("GeneratedReportDeletedBy")
+  savedStatements                   SavedStatement[]            @relation("SavedStatementGeneratedBy")
+  savedStatementsDeleted            SavedStatement[]            @relation("SavedStatementDeletedBy")
+  distributionsCreated              Distribution[]              @relation("DistributionCreatedBy")
+  distributionsApproved             Distribution[]              @relation("DistributionApprovedBy")
+  distributionsCancelled            Distribution[]              @relation("DistributionCancelledBy")
+  distributionLinesConfirmed        DistributionLine[]          @relation("DistributionLineConfirmedBy")
+  notifications                     Notification[]
+  expenseCategoriesCreated          ExpenseCategory[]           @relation("ExpenseCategoryCreatedBy")
+  expenseCategoriesUpdated          ExpenseCategory[]           @relation("ExpenseCategoryUpdatedBy")
+  companyExpensesCreated            CompanyExpense[]            @relation("CompanyExpenseCreatedBy")
+  companyExpensesApproved           CompanyExpense[]            @relation("CompanyExpenseApprovedBy")
+  companyExpensesRejected           CompanyExpense[]            @relation("CompanyExpenseRejectedBy")
+  companyExpensesCancelled          CompanyExpense[]            @relation("CompanyExpenseCancelledBy")
+  expenseOpeningBalancesCreated     ExpenseOpeningBalance[]     @relation("ExpenseOpeningBalanceCreatedBy")
+  expenseOpeningBalancesUpdated     ExpenseOpeningBalance[]     @relation("ExpenseOpeningBalanceUpdatedBy")
+  monthlyProfitsCreated             MonthlyBranchProfit[]       @relation("MonthlyProfitCreatedBy")
+  monthlyProfitsUpdated             MonthlyBranchProfit[]       @relation("MonthlyProfitUpdatedBy")
+  monthlyProfitsDeleted             MonthlyBranchProfit[]       @relation("MonthlyProfitDeletedBy")
+  branchOpeningBalancesCreated      BranchOpeningBalance[]      @relation("BranchOpeningBalanceCreatedBy")
+  branchOpeningBalancesUpdated      BranchOpeningBalance[]      @relation("BranchOpeningBalanceUpdatedBy")
+  supplierOpeningBalancesCreated    SupplierOpeningBalance[]    @relation("SupplierOpeningBalanceCreatedBy")
+  supplierOpeningBalancesUpdated    SupplierOpeningBalance[]    @relation("SupplierOpeningBalanceUpdatedBy")
+  goodsSettlementsCreated           SupplierGoodsSettlement[]   @relation("GoodsSettlementCreatedBy")
+  goodsSettlementsApproved          SupplierGoodsSettlement[]   @relation("GoodsSettlementApprovedBy")
+  goodsSettlementsRejected          SupplierGoodsSettlement[]   @relation("GoodsSettlementRejectedBy")
+  goodsSettlementsCancelled         SupplierGoodsSettlement[]   @relation("GoodsSettlementCancelledBy")
   branchGoodsOpeningBalancesCreated BranchGoodsOpeningBalance[] @relation("BranchGoodsOpeningBalanceCreatedBy")
   branchGoodsOpeningBalancesUpdated BranchGoodsOpeningBalance[] @relation("BranchGoodsOpeningBalanceUpdatedBy")
-  branchDispatchesCreated        BranchGoodsDispatch[]     @relation("BranchDispatchCreatedBy")
-  branchDispatchesApproved       BranchGoodsDispatch[]     @relation("BranchDispatchApprovedBy")
-  branchDispatchesRejected       BranchGoodsDispatch[]     @relation("BranchDispatchRejectedBy")
-  branchDispatchesCancelled      BranchGoodsDispatch[]     @relation("BranchDispatchCancelledBy")
-  branchPaymentsCreated          BranchPayment[]           @relation("BranchPaymentCreatedBy")
-  branchPaymentsApproved         BranchPayment[]           @relation("BranchPaymentApprovedBy")
-  exchangeRatesCreated           ExchangeRate[]            @relation("ExchangeRateCreatedBy")
-  settlementsCreated             CurrencySettlement[]      @relation("SettlementCreatedBy")
-  settlementsApproved            CurrencySettlement[]      @relation("SettlementApprovedBy")
-  settlementsRejected            CurrencySettlement[]      @relation("SettlementRejectedBy")
-  tasksCreated                   Task[]                    @relation("TaskCreatedBy")
-  tasksAssigned                  Task[]                    @relation("TaskAssignedTo")
-  tasksCompleted                 Task[]                    @relation("TaskCompletedBy")
-  tasksCancelled                 Task[]                    @relation("TaskCancelledBy")
-  goalsResponsible               Goal[]                    @relation("GoalResponsible")
-  goalsCreated                   Goal[]                    @relation("GoalCreatedBy")
-  goalActivityLogs               GoalActivityLog[]          @relation("GoalActivityActor")
-  taskActivityLogs               TaskActivityLog[]          @relation("TaskActivityActor")
-  dismissedAttentionItems        DismissedAttentionItem[]
-  aiFeedback                     AiFeedback[]               @relation("AiFeedbackUser")
-  aiUsageLogs                    AiUsageLog[]               @relation("AiUsageUser")
+  branchDispatchesCreated           BranchGoodsDispatch[]       @relation("BranchDispatchCreatedBy")
+  branchDispatchesApproved          BranchGoodsDispatch[]       @relation("BranchDispatchApprovedBy")
+  branchDispatchesRejected          BranchGoodsDispatch[]       @relation("BranchDispatchRejectedBy")
+  branchDispatchesCancelled         BranchGoodsDispatch[]       @relation("BranchDispatchCancelledBy")
+  branchPaymentsCreated             BranchPayment[]             @relation("BranchPaymentCreatedBy")
+  branchPaymentsApproved            BranchPayment[]             @relation("BranchPaymentApprovedBy")
+  exchangeRatesCreated              ExchangeRate[]              @relation("ExchangeRateCreatedBy")
+  settlementsCreated                CurrencySettlement[]        @relation("SettlementCreatedBy")
+  settlementsApproved               CurrencySettlement[]        @relation("SettlementApprovedBy")
+  settlementsRejected               CurrencySettlement[]        @relation("SettlementRejectedBy")
+  tasksCreated                      Task[]                      @relation("TaskCreatedBy")
+  tasksAssigned                     Task[]                      @relation("TaskAssignedTo")
+  tasksCompleted                    Task[]                      @relation("TaskCompletedBy")
+  tasksCancelled                    Task[]                      @relation("TaskCancelledBy")
+  goalsResponsible                  Goal[]                      @relation("GoalResponsible")
+  goalsCreated                      Goal[]                      @relation("GoalCreatedBy")
+  goalActivityLogs                  GoalActivityLog[]           @relation("GoalActivityActor")
+  taskActivityLogs                  TaskActivityLog[]           @relation("TaskActivityActor")
+  dismissedAttentionItems           DismissedAttentionItem[]
+  aiFeedback                        AiFeedback[]                @relation("AiFeedbackUser")
+  aiUsageLogs                       AiUsageLog[]                @relation("AiUsageUser")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -187,27 +189,28 @@ model Branch {
   notes     String   @default("")
   createdAt DateTime @default(now())
 
-  userBranches      UserBranch[]
-  prices            BranchPrice[]
-  reports           DailyReport[]
-  receipts          StockReceipt[]
-  valuations        InventoryValuation[]
-  movements         StockMovement[]
-  goodsReceipts     GoodsReceipt[]
-  supplierPayments  SupplierPayment[]
-  distributionsFrom Distribution[]            @relation("DistributionFromWarehouse")
-  distributionLines DistributionLine[]        @relation("DistributionLineToBranch")
-  companyExpenses   CompanyExpense[]
-  monthlyProfits    MonthlyBranchProfit[]
-  openingBalance    BranchOpeningBalance?
-  goodsSettlements  SupplierGoodsSettlement[]
-  goodsOpeningBalance BranchGoodsOpeningBalance?
-  goodsDispatches   BranchGoodsDispatch[]
-  dispatchesAsWarehouse BranchGoodsDispatch[] @relation("BranchDispatchWarehouse")
-  payments          BranchPayment[]
-  tasks             Task[]
-  goals             Goal[]
-  currencySettlements CurrencySettlement[]
+  userBranches           UserBranch[]
+  prices                 BranchPrice[]
+  reports                DailyReport[]
+  receipts               StockReceipt[]
+  valuations             InventoryValuation[]
+  movements              StockMovement[]
+  goodsReceipts          GoodsReceipt[]
+  supplierPayments       SupplierPayment[]
+  distributionsFrom      Distribution[]             @relation("DistributionFromWarehouse")
+  distributionLines      DistributionLine[]         @relation("DistributionLineToBranch")
+  companyExpenses        CompanyExpense[]
+  expenseOpeningBalances ExpenseOpeningBalance[]
+  monthlyProfits         MonthlyBranchProfit[]
+  openingBalance         BranchOpeningBalance?
+  goodsSettlements       SupplierGoodsSettlement[]
+  goodsOpeningBalance    BranchGoodsOpeningBalance?
+  goodsDispatches        BranchGoodsDispatch[]
+  dispatchesAsWarehouse  BranchGoodsDispatch[]      @relation("BranchDispatchWarehouse")
+  payments               BranchPayment[]
+  tasks                  Task[]
+  goals                  Goal[]
+  currencySettlements    CurrencySettlement[]
 }
 
 model Category {
@@ -217,12 +220,12 @@ model Category {
 }
 
 model Product {
-  id          String    @id @default(cuid())
-  name        String
-  categoryId  String?
-  category    Category? @relation(fields: [categoryId], references: [id])
-  baseCost    Float     @default(0)
-  currency    String    @default("CDF") // currency of the base cost
+  id              String    @id @default(cuid())
+  name            String
+  categoryId      String?
+  category        Category? @relation(fields: [categoryId], references: [id])
+  baseCost        Float     @default(0)
+  currency        String    @default("CDF") // currency of the base cost
   // The product's starting quantity before any real inventory transaction exists for it
   // (2026-09-04) — set once, at creation. Deliberately NOT attributed to any specific
   // branch/warehouse (this app's stock is otherwise always location-scoped, computed live from
@@ -231,28 +234,28 @@ model Product {
   // warehouse's own breakdown row or into branch-level stock. Read-only once the product has any
   // real StockReceipt/StockMovement row (see updateProduct in app/actions.ts) — editing it after
   // that would silently misstate history; use Stock Adjustment instead.
-  openingQuantity Float  @default(0)
+  openingQuantity Float     @default(0)
   // Reorder level (2026-09-07) — a product is Low Stock when its live Central Stock (see
   // lib/distribution.ts's getProductStockLevels/computeStockStatus) is at or below this value.
   // 0 (the default, and every pre-existing product's implicit value) means "no threshold
   // defined" — such a product is NEVER flagged Low Stock regardless of its actual Central Stock,
   // rather than treating a real "must maintain zero units" business rule that doesn't exist here.
-  minimumStock Float @default(0)
-  unit        String    @default("Unit")
-  barcode     String?
-  status      String    @default("Active") // Active | Inactive | Low
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime?
-  updatedById String?
-  updatedBy   User?     @relation("ProductUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  minimumStock    Float     @default(0)
+  unit            String    @default("Unit")
+  barcode         String?
+  status          String    @default("Active") // Active | Inactive | Low
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime?
+  updatedById     String?
+  updatedBy       User?     @relation("ProductUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
 
-  prices               BranchPrice[]
-  receipts             StockReceipt[]
-  movements            StockMovement[]
-  distributionLines    DistributionLine[]
-  purchaseLines        SupplierPurchaseLine[]
-  goodsSettlementLines SupplierGoodsSettlementLine[]
-  branchDispatchLines  BranchGoodsDispatchLine[]
+  prices                  BranchPrice[]
+  receipts                StockReceipt[]
+  movements               StockMovement[]
+  distributionLines       DistributionLine[]
+  purchaseLines           SupplierPurchaseLine[]
+  goodsSettlementLines    SupplierGoodsSettlementLine[]
+  branchDispatchLines     BranchGoodsDispatchLine[]
   dailyReportReceiptLines DailyReportReceiptLine[]
 }
 
@@ -298,18 +301,18 @@ model DailyReport {
   deletedById  String?
   deletedBy    User?     @relation("ReportDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
 
-  receipts     StockReceipt[]
-  receiptLines DailyReportReceiptLine[]
-  expenses     Expense[]
+  receipts            StockReceipt[]
+  receiptLines        DailyReportReceiptLine[]
+  expenses            Expense[]
   // Branch Payments that rolled their amount into THIS report's cashCdf/cashUsd instead of
   // creating a second, competing daily-activity record for the same branchId+date — see
   // BranchPayment.dailyReportId's own comment for the full linking design. One report can have
   // several (a branch can legitimately make more than one payment in a day); a report with none
   // is either a genuine manually-typed report or one whose only payment was later deleted.
-  branchPayments BranchPayment[]
+  branchPayments      BranchPayment[]
   // Cross-currency settlements sourced FROM this report (see CurrencySettlement's own comment) —
   // separate from branchPayments above, which is the same-currency rollup relationship.
-  settlementsAsSource CurrencySettlement[] @relation("SettlementSourceReport")
+  settlementsAsSource CurrencySettlement[]     @relation("SettlementSourceReport")
 
   @@unique([branchId, date])
   // getOverallCashCollected/getAllTimeApprovedExpenses aggregate over exactly this pair;
@@ -376,8 +379,8 @@ model StockReceipt {
   // under." Purely a traceability reference, same non-propagating design as
   // GoodsReceipt.declarationId: never derives or changes Declaration.totalAmount.
   // onDelete: SetNull — deleting a Declaration must never delete or corrupt real stock history.
-  declarationId      String?
-  declaration        Declaration?      @relation("StockReceiptDeclaration", fields: [declarationId], references: [id], onDelete: SetNull)
+  declarationId String?
+  declaration   Declaration? @relation("StockReceiptDeclaration", fields: [declarationId], references: [id], onDelete: SetNull)
 
   @@index([branchId])
   @@index([reportId])
@@ -524,22 +527,22 @@ model SupplierOpeningBalance {
 // USD at once, each a real amount, never one converted into the other.
 // Display reference: goodsSettlementNumber(seq) in lib/format.ts.
 model SupplierGoodsSettlement {
-  id         String   @id @default(cuid())
-  seq        Int      @default(autoincrement())
+  id           String   @id @default(cuid())
+  seq          Int      @default(autoincrement())
   // Optimistic-concurrency token — see SupplierPayment.version's comment.
-  version    Int      @default(1)
-  supplierId String
-  supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
-  branchId   String
-  branch     Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  date       DateTime
+  version      Int      @default(1)
+  supplierId   String
+  supplier     Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  branchId     String
+  branch       Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  date         DateTime
   // currency/totalValue/lines describe the goods themselves — which currency the physical goods
   // are itemized/priced in, and the resulting Quantity × Unit Value breakdown (see
   // SupplierGoodsSettlementLine below) — kept exactly as before this field existed, purely for
   // that itemized "what goods were taken" record.
-  currency   String   @default("CDF") // CDF | USD
-  totalValue Float
-  notes      String   @default("")
+  currency     String   @default("CDF") // CDF | USD
+  totalValue   Float
+  notes        String   @default("")
   // amountCdf/amountUsd (2026-09-08) are the ACTUAL settlement effect applied to Supplier
   // Outstanding — mirrors SupplierPayment.amountUsd/amountCdf exactly: a single settlement can
   // genuinely reduce BOTH currencies at once (e.g. $350 + 1,450,000 CDF in one settlement,
@@ -551,8 +554,8 @@ model SupplierGoodsSettlement {
   // this field existed has both at their default 0 — foldOpeningBalance's own fold falls back to
   // deriving them from currency/totalValue for exactly those legacy rows, so no historical row is
   // rewritten.
-  amountUsd Float @default(0)
-  amountCdf Float @default(0)
+  amountUsd    Float    @default(0)
+  amountCdf    Float    @default(0)
   // Purely informational (2026-09-08, same convention as SupplierPurchase.exchangeRate/
   // BranchGoodsDispatch.exchangeRate) — never recalculated from a later current rate. Required
   // (validated) whenever both amountCdf and amountUsd are nonzero, since applying "both" needs a
@@ -677,13 +680,13 @@ model GoodsReceipt {
 // changes totalAmount and never double-counts against Supplier Outstanding, which stays entirely
 // derived from SupplierPurchase/SupplierPayment/SupplierGoodsSettlement as it always has.
 model Declaration {
-  id     String @id @default(cuid())
+  id      String @id @default(cuid())
   // Optimistic-concurrency token — see SupplierPayment.version's comment.
-  version Int   @default(1)
+  version Int    @default(1)
   // A real, stable, sequential display number, same convention as SupplierPayment.seq —
   // separate from the user-facing declarationNumber below (a business/customs reference the
   // user types in, not guaranteed sequential or globally unique the way this internal seq is).
-  seq    Int    @default(autoincrement())
+  seq     Int    @default(autoincrement())
 
   declarationNumber String   @unique
   supplierId        String
@@ -740,33 +743,33 @@ model Declaration {
 // here mirrors BranchPayment's own single 3-state field (cleaner for a single-target-currency
 // balance than Supplier's two-boolean pattern) rather than usdSettlesCdf/cdfSettlesUsd.
 model DeclarationPayment {
-  id            String      @id @default(cuid())
-  version       Int         @default(1)
-  seq           Int         @default(autoincrement())
-  declarationId String
-  declaration   Declaration @relation(fields: [declarationId], references: [id], onDelete: Cascade)
-  date          DateTime
-  amountCdf     Float       @default(0)
-  amountUsd     Float       @default(0)
+  id                  String      @id @default(cuid())
+  version             Int         @default(1)
+  seq                 Int         @default(autoincrement())
+  declarationId       String
+  declaration         Declaration @relation(fields: [declarationId], references: [id], onDelete: Cascade)
+  date                DateTime
+  amountCdf           Float       @default(0)
+  amountUsd           Float       @default(0)
   // Cross-currency settlement toward the Declaration's own single-currency balance — see
   // applyCurrencySettlementDirection in lib/currencySettlementMath.ts (the exact same shared
   // math BranchPayment/SupplierPayment already use). "none" (default): amountCdf/amountUsd each
   // settle their own currency directly (only the leg matching Declaration.currency actually
   // reduces its Outstanding — the other leg, if paid by mistake, is stored but not counted,
   // matching every other payment model in this app's own established behavior).
-  settlementDirection String  @default("none") // none | usd_to_cdf | cdf_to_usd
-  exchangeRate         Float?
-  method          String    @default("Cash")
-  referenceNumber String    @default("")
-  notes           String    @default("")
-  status          String    @default("pending") // pending | approved
-  locked          Boolean   @default(false)
-  approvedAt      DateTime?
-  approvedById    String?
-  approvedBy      User?     @relation("DeclarationPaymentApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
-  createdById     String?
-  createdBy       User?     @relation("DeclarationPaymentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt       DateTime  @default(now())
+  settlementDirection String      @default("none") // none | usd_to_cdf | cdf_to_usd
+  exchangeRate        Float?
+  method              String      @default("Cash")
+  referenceNumber     String      @default("")
+  notes               String      @default("")
+  status              String      @default("pending") // pending | approved
+  locked              Boolean     @default(false)
+  approvedAt          DateTime?
+  approvedById        String?
+  approvedBy          User?       @relation("DeclarationPaymentApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  createdById         String?
+  createdBy           User?       @relation("DeclarationPaymentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt           DateTime    @default(now())
 
   @@index([declarationId])
   @@index([status])
@@ -903,7 +906,8 @@ model ExpenseCategory {
   updatedBy   User?     @relation("ExpenseCategoryUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   updatedAt   DateTime?
 
-  expenses CompanyExpense[]
+  expenses        CompanyExpense[]
+  openingBalances ExpenseOpeningBalance[]
 
   @@index([status])
 }
@@ -957,6 +961,53 @@ model CompanyExpense {
   @@index([categoryId])
   @@index([branchId])
   @@index([date])
+}
+
+// A category+scope's own starting expense balance — the Expense Management counterpart to
+// BranchOpeningBalance/SupplierOpeningBalance/OpeningCashBalance below, for the same reason:
+// this system's CompanyExpense history for a category doesn't necessarily start from zero (real
+// expense activity existed before Faraj OS did). Deliberately its OWN model, never a fake
+// CompanyExpense row — see createExpenseOpeningBalance's own comment (app/actions.ts) for how the
+// balance-oriented report folds this in as a separate "Opening Balance" line rather than an
+// invented transaction, so Expense Count/Total Expenses (transaction-only KPIs) never include it.
+// One row per (categoryId, branchId, currency) — unlike BranchOpeningBalance's one-row-per-branch
+// singleton, an opening balance here is scoped THREE ways (a category can have a real starting
+// figure per branch, and CDF/USD are always two independent rows, never combined into one like
+// BranchOpeningBalance's own amountCdf+amountUsd pair — see the schema's own currency comment
+// below for why). branchId null = Head Office / company-wide, same convention as
+// CompanyExpense.branchId. No exchangeRate field and no soft-delete/void flag — Expenses are
+// intentionally single-currency (never auto-converted, matching CompanyExpense.currency's own
+// comment), and createExpenseOpeningBalance/deleteExpenseOpeningBalance (app/actions.ts) use a
+// real hard delete instead, since (unlike a per-branch singleton with nothing to "delete" back
+// to) a stale category/branch/currency combination should be removable outright, not left behind
+// as a zeroed row.
+model ExpenseOpeningBalance {
+  id            String          @id @default(cuid())
+  categoryId    String
+  // Restrict (not Cascade/SetNull) — same reasoning as CompanyExpense.category's own comment:
+  // delete the category only once nothing (including its own opening balance) still points at it.
+  category      ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  branchId      String?
+  branch        Branch?         @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  // Currency is why this is its own row per currency rather than an amountCdf+amountUsd pair —
+  // an opening balance here affects ONE currency's expense account only (never converted into
+  // the other, never blended), so "5,000,000 CDF" and "$2,000" for the exact same category+branch
+  // are two independent ExpenseOpeningBalance rows, not two fields on one row.
+  currency      String // CDF | USD
+  // May legitimately be negative (a category could start already over-committed) — same
+  // reasoning as BranchOpeningBalance/OpeningCashBalance's own amounts, never clamped to >= 0.
+  amount        Float           @default(0)
+  effectiveDate DateTime
+  notes         String          @default("")
+  createdById   String?
+  createdBy     User?           @relation("ExpenseOpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById   String?
+  updatedBy     User?           @relation("ExpenseOpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  @@index([categoryId])
+  @@index([branchId])
 }
 
 // The OFFICIAL monthly branch profit figure, reported by each branch to Head Office outside
@@ -1067,24 +1118,24 @@ model BranchGoodsOpeningBalance {
 // outstanding balance. One currency per dispatch (like SupplierPurchase/SupplierGoodsSettlement),
 // never blended CDF/USD. Display reference: branchDispatchNumber(seq) in lib/format.ts.
 model BranchGoodsDispatch {
-  id         String   @id @default(cuid())
-  seq        Int      @default(autoincrement())
+  id           String   @id @default(cuid())
+  seq          Int      @default(autoincrement())
   // Optimistic-concurrency token — see SupplierPayment.version's comment.
-  version    Int      @default(1)
-  branchId   String
-  branch     Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  version      Int      @default(1)
+  branchId     String
+  branch       Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
   // The SOURCE warehouse goods physically leave (destination is `branch` above) — nullable at the
   // DB level (existing rows predate this field, backfilled to the app's one real warehouse rather
   // than forced NOT NULL on a live table) but required at the application layer for every new
   // dispatch (see validateBranchDispatchInput in app/actions.ts). Feeds the StockMovement
   // "dispatch" rows this dispatch creates (see StockMovement.dispatchId) — the actual warehouse
   // stock-out effect, once approved, mirrors GoodsReceipt's own approved-only counting rule.
-  warehouseId String?
-  warehouse   Branch?  @relation("BranchDispatchWarehouse", fields: [warehouseId], references: [id], onDelete: SetNull)
-  date       DateTime
-  currency   String   @default("CDF") // CDF | USD
-  totalValue Float
-  notes      String   @default("")
+  warehouseId  String?
+  warehouse    Branch?  @relation("BranchDispatchWarehouse", fields: [warehouseId], references: [id], onDelete: SetNull)
+  date         DateTime
+  currency     String   @default("CDF") // CDF | USD
+  totalValue   Float
+  notes        String   @default("")
   // Purely informational (2026-09-03) — never blended into totalValue, never touches
   // foldBranchGoodsBalance/Branch Goods Outstanding, which stay derived from totalValue/currency
   // exactly as before. Snapshotted at entry time (same convention as BranchPayment.exchangeRate);
@@ -1109,7 +1160,7 @@ model BranchGoodsDispatch {
   cancelledAt        DateTime?
   cancellationReason String    @default("")
 
-  lines BranchGoodsDispatchLine[]
+  lines          BranchGoodsDispatchLine[]
   // The warehouse stock-out StockMovement rows this dispatch created — one per line, `type:
   // "dispatch"`, negative quantity, created at dispatch-creation time but only counted toward
   // warehouse stock once this dispatch's own `status` is "approved" (see getWarehouseStockMaps in
@@ -1156,15 +1207,15 @@ model BranchGoodsDispatchLine {
 // usdSettlesCdf/cdfSettlesUsd pair, generalized to a single 3-state field since it needed the
 // same two directions from the start.
 model BranchPayment {
-  id              String   @id @default(cuid())
+  id                  String   @id @default(cuid())
   // Optimistic-concurrency token — see SupplierPayment.version's comment.
-  version         Int      @default(1)
-  seq             Int      @default(autoincrement())
-  branchId        String
-  branch          Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  date            DateTime
-  amountCdf       Float    @default(0)
-  amountUsd       Float    @default(0)
+  version             Int      @default(1)
+  seq                 Int      @default(autoincrement())
+  branchId            String
+  branch              Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  date                DateTime
+  amountCdf           Float    @default(0)
+  amountUsd           Float    @default(0)
   // Cross-currency settlement, mirroring SupplierPayment.usdSettlesCdf/exchangeRate — generalized
   // to a string direction since Branch Payment supports both USD->CDF and CDF->USD (Supplier
   // Payment only ever needed one direction). "none" (legacy default) means amountCdf/amountUsd
@@ -1175,11 +1226,11 @@ model BranchPayment {
   // String column, so this 4th value needed no migration. See applyCurrencySettlementDirection in
   // lib/currencySettlementMath.ts for the exact math, and foldBranchGoodsBalance in lib/metrics.ts
   // for how it folds into Outstanding Balance.
-  settlementDirection String @default("none") // none | usd_to_cdf | cdf_to_usd | both
-  exchangeRate    Float?
-  method          String   @default("Cash")
-  referenceNumber String   @default("")
-  notes           String   @default("")
+  settlementDirection String   @default("none") // none | usd_to_cdf | cdf_to_usd | both
+  exchangeRate        Float?
+  method              String   @default("Cash")
+  referenceNumber     String   @default("")
+  notes               String   @default("")
 
   status       String    @default("pending") // pending | approved
   locked       Boolean   @default(false)
@@ -1266,10 +1317,10 @@ model SupplierPurchase {
   // CurrencyConversion's soft-delete convention (never hard-removed, excluded from balance/
   // statement calculations going forward) rather than a full status-enum lifecycle, since a
   // purchase only ever needs this one terminal state, not a multi-step approval flow.
-  voidedAt    DateTime?
-  voidedById  String?
-  voidedBy    User?     @relation("SupplierPurchaseVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
-  voidReason  String    @default("")
+  voidedAt   DateTime?
+  voidedById String?
+  voidedBy   User?     @relation("SupplierPurchaseVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+  voidReason String    @default("")
 
   lines SupplierPurchaseLine[]
 
@@ -1525,18 +1576,18 @@ model CurrencySettlement {
   resultingBranchPaymentId String?        @unique
   resultingBranchPayment   BranchPayment? @relation("SettlementResultPayment", fields: [resultingBranchPaymentId], references: [id], onDelete: SetNull)
 
-  status       String    @default("pending") // pending | approved | rejected
-  notes        String    @default("")
-  createdById  String?
-  createdBy    User?     @relation("SettlementCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt    DateTime  @default(now())
-  approvedById String?
-  approvedBy   User?     @relation("SettlementApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
-  approvedAt   DateTime?
-  rejectedById String?
-  rejectedBy   User?     @relation("SettlementRejectedBy", fields: [rejectedById], references: [id], onDelete: SetNull)
-  rejectedAt   DateTime?
-  rejectionReason String @default("")
+  status          String    @default("pending") // pending | approved | rejected
+  notes           String    @default("")
+  createdById     String?
+  createdBy       User?     @relation("SettlementCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime  @default(now())
+  approvedById    String?
+  approvedBy      User?     @relation("SettlementApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedAt      DateTime?
+  rejectedById    String?
+  rejectedBy      User?     @relation("SettlementRejectedBy", fields: [rejectedById], references: [id], onDelete: SetNull)
+  rejectedAt      DateTime?
+  rejectionReason String    @default("")
 
   @@index([branchId])
   @@index([dailyReportId])
@@ -1592,7 +1643,7 @@ model AiFeedback {
   question       String
   response       String
   feedbackType   String   @default("helpful") // helpful | not_helpful
-  feedbackReason String?  // incorrect_information | did_not_understand | too_much_detail | not_enough_detail | not_relevant | other
+  feedbackReason String? // incorrect_information | did_not_understand | too_much_detail | not_enough_detail | not_relevant | other
   createdAt      DateTime @default(now())
 
   @@index([userId])
@@ -1608,7 +1659,7 @@ model AiUsageLog {
   id            String   @id @default(cuid())
   userId        String?
   user          User?    @relation("AiUsageUser", fields: [userId], references: [id], onDelete: SetNull)
-  intent        String   // GREETING | GENERAL_CONVERSATION | SYSTEM_HELP | BUSINESS_SUMMARY | FOLLOW_UP | FINANCIAL_QUESTION | BRANCH_QUESTION | SUPPLIER_QUESTION | INVENTORY_QUESTION | TASK_QUESTION | GOAL_QUESTION | BUSINESS_QUESTION | UNKNOWN
+  intent        String // GREETING | GENERAL_CONVERSATION | SYSTEM_HELP | BUSINESS_SUMMARY | FOLLOW_UP | FINANCIAL_QUESTION | BRANCH_QUESTION | SUPPLIER_QUESTION | INVENTORY_QUESTION | TASK_QUESTION | GOAL_QUESTION | BUSINESS_QUESTION | UNKNOWN
   module        String?
   inputMethod   String   @default("text") // text | voice
   usedLocalOnly Boolean  @default(false)
@@ -1719,10 +1770,10 @@ model Task {
   assignedToId String?
   assignedTo   User?   @relation("TaskAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
 
-  dueDate      DateTime?
-  dueTime      String    @default("") // free-text "HH:MM", optional
-  reminderDate DateTime?
-  reminderTime String    @default("")
+  dueDate            DateTime?
+  dueTime            String    @default("") // free-text "HH:MM", optional
+  reminderDate       DateTime?
+  reminderTime       String    @default("")
   // Set the instant each notification actually fires, so a re-run of the reminder/due-today
   // sweep (see checkTaskNotifications in app/actions.ts) can skip a task it already notified for
   // — the one guard against duplicate notifications this feature needs, mirroring how the rest
@@ -1757,13 +1808,13 @@ model Task {
   amount   Float?
   currency String? // "CDF" | "USD" — never combined, same rule as every other financial figure
 
-  completedAt   DateTime?
-  completedById String?
-  completedBy   User?     @relation("TaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
-  cancelledAt   DateTime?
-  cancelledById String?
-  cancelledBy   User?     @relation("TaskCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
-  cancellationReason String @default("")
+  completedAt        DateTime?
+  completedById      String?
+  completedBy        User?     @relation("TaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
+  cancelledAt        DateTime?
+  cancelledById      String?
+  cancelledBy        User?     @relation("TaskCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancellationReason String    @default("")
 
   // A task can optionally support a Goal (e.g. "Prepare the August supplier payment plan" under
   // a Monthly Cash Collection goal) — purely organizational, never affects the goal's own
@@ -1799,7 +1850,7 @@ model TaskActivityLog {
   task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
   userId    String?
   user      User?    @relation("TaskActivityActor", fields: [userId], references: [id], onDelete: SetNull)
-  kind      String   // created | updated | assigned | status_changed | comment | reminder_sent | completed | cancelled | reopened
+  kind      String // created | updated | assigned | status_changed | comment | reminder_sent | completed | cancelled | reopened
   note      String   @default("")
   createdAt DateTime @default(now())
 
@@ -1868,7 +1919,7 @@ model Goal {
   achievedAt DateTime?
   closedAt   DateTime?
 
-  tasks Task[]
+  tasks       Task[]
   activityLog GoalActivityLog[]
 
   version   Int      @default(1)
@@ -1893,7 +1944,7 @@ model GoalActivityLog {
   goal          Goal     @relation(fields: [goalId], references: [id], onDelete: Cascade)
   userId        String?
   user          User?    @relation("GoalActivityActor", fields: [userId], references: [id], onDelete: SetNull)
-  kind          String   // created | progress_updated | synced_from_live_data | status_changed | achieved | closed
+  kind          String // created | progress_updated | synced_from_live_data | status_changed | achieved | closed
   previousValue Float?
   newValue      Float?
   note          String   @default("")

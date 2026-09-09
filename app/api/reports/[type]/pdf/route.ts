@@ -217,7 +217,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   // its own `landscape` decision), so a report whose main table is narrow but whose Supplier/
   // Branch-Performance/Missing-Reports section is wide doesn't stay squeezed in PDF while
   // Excel correctly goes landscape for the very same document.
-  const pdfColCount = Math.max(table.columns.length, table.supplierSection?.columns.length ?? 0, table.branchPerformance?.columns.length ?? 0, table.missingReportsPanel?.columns.length ?? 0, table.branchGoodsSection?.columns.length ?? 0);
+  const pdfColCount = Math.max(table.columns.length, table.supplierSection?.columns.length ?? 0, table.branchPerformance?.columns.length ?? 0, table.missingReportsPanel?.columns.length ?? 0, table.branchGoodsSection?.columns.length ?? 0, table.expenseBalanceSection?.columns.length ?? 0);
   const orientation: "portrait" | "landscape" = !bs && pdfColCount >= 7 ? "landscape" : "portrait";
 
   await audit(user.id, "export", "Report", `Exported ${meta.title} as PDF`);
@@ -282,7 +282,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
 
     let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
 
-    for (const sec of [table.supplierSection, table.branchPerformance, table.missingReportsPanel, table.branchGoodsSection]) {
+    for (const sec of [table.supplierSection, table.branchPerformance, table.missingReportsPanel, table.branchGoodsSection, table.expenseBalanceSection]) {
       if (!sec) continue;
       const sectionHeadHeight = 20;
       if (y + sectionHeadHeight > pageHeight - FOOTER_RESERVE) {

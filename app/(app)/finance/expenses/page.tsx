@@ -2,6 +2,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getCompanyExpenses, getExpenseCategories, getCompanyExpenseBreakdown, getCompanyExpensePaymentTypeBreakdown, getExpenseManagementDashboardSummary } from "@/lib/expenses";
+import { getExpenseOpeningBalances } from "@/app/actions";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import { fmt } from "@/lib/format";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -11,6 +12,7 @@ import SummaryCard from "@/components/shared/SummaryCard";
 import NewExpenseForm from "@/components/expenses/NewExpenseForm";
 import ExpensesTable from "@/components/expenses/ExpensesTable";
 import ExpenseSummaryPanel from "@/components/expenses/ExpenseSummaryPanel";
+import ExpenseOpeningBalancesButton from "@/components/expenses/ExpenseOpeningBalancesButton";
 
 export const dynamic = "force-dynamic";
 
@@ -30,7 +32,7 @@ export default async function ExpensesPage() {
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
-  const [rows, categories, branches, summary, categoryBreakdown, paymentTypeBreakdown] = await Promise.all([
+  const [rows, categories, branches, summary, categoryBreakdown, paymentTypeBreakdown, openingBalances] = await Promise.all([
     getCompanyExpenses(access.allBranches ? {} : { branchIds: access.branchIds }),
     getExpenseCategories(false),
     // Real branches only, scoped to the caller's own branch access — the same "select a branch to
@@ -42,6 +44,7 @@ export default async function ExpensesPage() {
     getExpenseManagementDashboardSummary(),
     getCompanyExpenseBreakdown(monthStart, monthEnd),
     getCompanyExpensePaymentTypeBreakdown(monthStart, monthEnd),
+    getExpenseOpeningBalances(),
   ]);
 
   // "Average Expense" — derived from the same monthCdf/monthCount the KPI card above it shows,
@@ -56,6 +59,7 @@ export default async function ExpensesPage() {
         subtitle="All company and branch expenses in one place"
         actions={<>
           <Link href="/finance/expenses/categories" className="btn"><Icon name="coins" className="ico" size={15} />Manage Categories</Link>
+          <ExpenseOpeningBalancesButton rows={openingBalances} categories={categories} branches={branches} canCreate={canCreate} canEdit={canEdit} canDelete={canDelete} />
           {canCreate && <NewExpenseForm categories={categories} branches={branches} />}
         </>}
       />

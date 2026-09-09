@@ -187,3 +187,71 @@ export const getExpenseManagementDashboardSummary = cache(async (): Promise<Expe
     pendingApprovalCount,
   };
 });
+
+// ---- Expense Opening Balances (balance-oriented view, separate from the transaction-only KPIs
+// above) ----
+export type ExpenseCategoryBalanceRow = {
+  categoryId: string; categoryName: string;
+  branchId: string | null; branchName: string;
+  currency: "CDF" | "USD";
+  openingBalance: number; effectiveDate: string | null;
+  periodActivity: number;
+  endingBalance: number;
+};
+
+// THE canonical Expense Category balance formula — Opening Balance (a real, admin-entered
+// starting figure, see ExpenseOpeningBalance's own schema comment) + this PERIOD's own approved
+// expense activity = Ending Balance, CDF and USD always independent rows, never combined or
+// converted into each other (no exchange rate exists on this model at all). Only APPROVED
+// CompanyExpense rows count as "period activity" — the exact same status filter
+// getApprovedCompanyExpensesTotal/getExpenseManagementDashboardSummary already use everywhere
+// else, so a draft/submitted/rejected/cancelled expense can never silently move this balance.
+// Deliberately the SIMPLEST correct model (opening + this period's own activity, full stop) —
+// effectiveDate is shown for context but is NOT a roll-forward cutoff the way
+// BranchOpeningBalance/branchRunningBalanceBefore's more elaborate "before this month" folding
+// is; nothing in this feature's own spec asked for that extra complexity, and inventing it here
+// would risk disagreeing with the plain, direct "Opening + Activity = Ending" example this
+// feature was built against.
+export async function getExpenseCategoryBalances(
+  from: Date, to: Date,
+  filters: { categoryId?: string; branchId?: string; branchIds?: string[] } = {},
+): Promise<ExpenseCategoryBalanceRow[]> {
+  const branchFilter = filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {};
+  const [openings, expenses] = await Promise.all([
+    prisma.expenseOpeningBalance.findMany({
+      where: { ...(filters.categoryId ? { categoryId: filters.categoryId } : {}), ...branchFilter },
+      include: { category: true, branch: true },
+    }),
+    prisma.companyExpense.findMany({
+      where: {
+        status: "approved", date: { gte: from, lt: to },
+        ...(filters.categoryId ? { categoryId: filters.categoryId } : {}), ...branchFilter,
+      },
+      include: { category: true, branch: true },
+    }),
+  ]);
+
+  type Row = ExpenseCategoryBalanceRow;
+  const byKey = new Map<string, Row>();
+  const keyOf = (categoryId: string, branchId: string | null, currency: string) => `${categoryId}|${branchId ?? ""}|${currency}`;
+
+  for (const o of openings) {
+    const key = keyOf(o.categoryId, o.branchId, o.currency);
+    byKey.set(key, {
+      categoryId: o.categoryId, categoryName: o.category.name, branchId: o.branchId, branchName: o.branch?.name ?? "Head Office",
+      currency: o.currency as "CDF" | "USD", openingBalance: o.amount, effectiveDate: fmtDateInput(o.effectiveDate),
+      periodActivity: 0, endingBalance: o.amount,
+    });
+  }
+  for (const e of expenses) {
+    const key = keyOf(e.categoryId, e.branchId, e.currency);
+    const existing = byKey.get(key);
+    if (existing) { existing.periodActivity += e.amount; existing.endingBalance += e.amount; continue; }
+    byKey.set(key, {
+      categoryId: e.categoryId, categoryName: e.category.name, branchId: e.branchId, branchName: e.branch?.name ?? "Head Office",
+      currency: e.currency as "CDF" | "USD", openingBalance: 0, effectiveDate: null,
+      periodActivity: e.amount, endingBalance: e.amount,
+    });
+  }
+  return [...byKey.values()].sort((a, b) => a.categoryName.localeCompare(b.categoryName) || a.branchName.localeCompare(b.branchName) || a.currency.localeCompare(b.currency));
+}

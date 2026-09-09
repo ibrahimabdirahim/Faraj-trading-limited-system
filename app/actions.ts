@@ -3982,6 +3982,144 @@ export async function getCompanyExpenseDetailAction(id: string) {
   return detail;
 }
 
+// ---- Expense Opening Balances ----
+// A category+scope's own starting expense balance — see the ExpenseOpeningBalance model's own
+// schema comment for the full architecture (never a fake CompanyExpense row; folded in
+// separately by getExpenseCategoryBalances in lib/expenses.ts, which is the ONLY place this
+// combines with real expense activity — Expense Count/Total Expenses on the Expenses page and
+// Dashboard stay purely transaction-based, exactly as before this feature). Same RBAC as every
+// other Expense Management action (requirePermission("expense-management", ...) — no new
+// hardcoded admin-tier-only restriction), and the same branch-access check createCompanyExpense
+// already uses (a branchId=null / Head Office balance requires allBranches access).
+
+export type ExpenseOpeningBalanceInput = {
+  id?: string; categoryId: string; branchId: string; currency: string; amount: number; effectiveDate: string; notes: string;
+};
+
+function expenseOpeningBalanceSnapshot(row: { categoryId: string; branchId: string | null; currency: string; amount: number; effectiveDate: Date; notes: string }) {
+  return { categoryId: row.categoryId, branchId: row.branchId, currency: row.currency, amount: row.amount, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
+}
+
+// Pure shape/field validation — mirrors validateOpeningBalanceAmounts' own permissive rule
+// (Number.isFinite only, negative and zero both allowed — a category can legitimately start
+// already over-committed) rather than CompanyExpense's own stricter ">0" rule, since this is an
+// opening BALANCE, not a transaction amount.
+async function validateExpenseOpeningBalanceInput(input: ExpenseOpeningBalanceInput) {
+  if (!input.categoryId) return { error: "Category is required." };
+  if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
+  const amount = Number(input.amount);
+  if (!Number.isFinite(amount)) return { error: "Enter a valid amount." };
+  if (!input.effectiveDate) return { error: "Effective date is required." };
+  const category = await prisma.expenseCategory.findUnique({ where: { id: input.categoryId } });
+  if (!category) return { error: "Category not found." };
+  let branch: { id: string; name: string } | null = null;
+  if (input.branchId) {
+    branch = await prisma.branch.findUnique({ where: { id: input.branchId }, select: { id: true, name: true } });
+    if (!branch) return { error: "Branch not found." };
+  }
+  // Local midnight, never bare `new Date(input.effectiveDate)` — the exact same convention every
+  // other date-only field in this app uses (see setBranchOpeningBalance), so "01 Sep 2026"
+  // entered in the form can never shift to "31 Aug 2026" in a negative-UTC-offset timezone.
+  return { amount, effectiveDate: new Date(input.effectiveDate + "T00:00:00"), category, branch };
+}
+
+// Scoped to the caller's own branch access, EXACTLY the same rule getCompanyExpenses already
+// applies — `{ in: access.branchIds }` doesn't match a null branchId, so a branch-restricted
+// caller never sees a Head-Office-scoped opening balance either (same intended exclusion
+// getCompanyExpenses' own comment documents), not a new/different visibility rule invented here.
+export async function getExpenseOpeningBalances() {
+  const user = await requirePermission("expense-management", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const rows = await prisma.expenseOpeningBalance.findMany({
+    where: access.allBranches ? {} : { branchId: { in: access.branchIds } },
+    include: { category: true, branch: true },
+    orderBy: [{ category: { name: "asc" } }, { currency: "asc" }],
+  });
+  return rows.map((r) => ({
+    id: r.id, categoryId: r.categoryId, categoryName: r.category.name, branchId: r.branchId, branchName: r.branch?.name ?? "Head Office",
+    currency: r.currency, amount: r.amount, effectiveDate: fmtDateInput(r.effectiveDate), notes: r.notes,
+  }));
+}
+
+// Create (no id) or update (id present) — the SAME action either way, so the UI doesn't need a
+// separate code path per mode (mirrors NewExpenseForm's own create/edit split, just combined into
+// one server action here since there's no draft/submit lifecycle to gate). A create is rejected
+// (never silently merged) when a row for the exact same (category, branch, currency) already
+// exists — "edit it instead" — so re-saving the SAME combination can never produce two rows for
+// what the UI/report would otherwise treat as the same opening balance; an edit is free to change
+// category/branch/currency as long as the NEW combination doesn't collide with a DIFFERENT
+// existing row. The dedup check runs under the same advisory-lock pattern every other
+// create-dedup check in this app uses (LOCK.CREATE_DEDUP) — a plain findFirst-then-write is a
+// check-then-act race between two truly concurrent saves for the same combination.
+export async function saveExpenseOpeningBalance(input: ExpenseOpeningBalanceInput) {
+  const editing = !!input.id;
+  const user = await requirePermission("expense-management", editing ? "edit" : "create");
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
+  if (branchError) return branchError;
+  const v = await validateExpenseOpeningBalanceInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+
+  const dedupKey = `expense-opening-balance:${input.categoryId}|${input.branchId || "hq"}|${input.currency}`;
+  try {
+    const result = await withAdvisoryLock(LOCK.CREATE_DEDUP, dedupKey, async (tx) => {
+      const clash = await tx.expenseOpeningBalance.findFirst({
+        where: {
+          categoryId: input.categoryId, branchId: input.branchId || null, currency: input.currency,
+          ...(editing ? { id: { not: input.id } } : {}),
+        },
+      });
+      if (clash) throw new RejectedError("An opening balance for this category, branch, and currency already exists — edit it instead of creating a new one.");
+      if (editing) {
+        const existing = await tx.expenseOpeningBalance.findUnique({ where: { id: input.id } });
+        if (!existing) throw new RejectedError("Opening balance not found.");
+        const row = await tx.expenseOpeningBalance.update({
+          where: { id: input.id },
+          data: {
+            categoryId: input.categoryId, branchId: input.branchId || null, currency: input.currency,
+            amount: v.amount, effectiveDate: v.effectiveDate, notes: input.notes || "", updatedById: user.id,
+          },
+        });
+        return { row, existing };
+      }
+      const row = await tx.expenseOpeningBalance.create({
+        data: {
+          categoryId: input.categoryId, branchId: input.branchId || null, currency: input.currency,
+          amount: v.amount, effectiveDate: v.effectiveDate, notes: input.notes || "", createdById: user.id,
+        },
+      });
+      return { row, existing: null };
+    });
+    await auditChange(
+      user.id, editing ? "update" : "create", "ExpenseOpeningBalance",
+      `${v.category.name} · ${v.branch?.name ?? "Head Office"} · ${money(v.amount, input.currency as "CDF" | "USD")} · effective ${input.effectiveDate}`,
+      result.existing ? expenseOpeningBalanceSnapshot(result.existing) : null,
+      expenseOpeningBalanceSnapshot(result.row),
+    );
+    revalidateExpenseManagement();
+    return { ok: true, id: result.row.id };
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+}
+
+// Hard delete — no soft-delete/void flag on this model (see its own schema comment for why): a
+// stale category/branch/currency combination should be removable outright, not left behind as a
+// zeroed row a reader has to mentally filter out. Password-confirmed, same pattern
+// deleteCompanyExpense/deleteSupplierPurchase already use for a real, unrecoverable delete.
+export async function deleteExpenseOpeningBalance(id: string, password: string) {
+  const user = await requirePermission("expense-management", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.expenseOpeningBalance.findUnique({ where: { id }, include: { category: true, branch: true } });
+  if (!existing) return { ok: false, error: "Opening balance not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.expenseOpeningBalance.delete({ where: { id } });
+  await audit(user.id, "delete", "ExpenseOpeningBalance", `${existing.category.name} · ${existing.branch?.name ?? "Head Office"} · ${money(existing.amount, existing.currency as "CDF" | "USD")} deleted`);
+  revalidateExpenseManagement();
+  return { ok: true };
+}
+
 // ---- Monthly Branch Profit (Administrator-recorded, official figure — never computed from
 // Daily Reports/inventory; see MonthlyBranchProfit's schema comment). Every action below checks
 // canManageMonthlyProfit() IN ADDITION to the normal requirePermission() call — a hard rule
