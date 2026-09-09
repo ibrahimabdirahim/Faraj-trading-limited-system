@@ -158,8 +158,8 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
           <div style={{ display: "flex", flexDirection: "column", gap: 8, maxWidth: 340 }}>
             <label className="field-label">Type <code>{CONFIRM_PHRASE}</code> to confirm</label>
             <input className="field" value={phrase} onChange={(e) => setPhrase(e.target.value)} placeholder={CONFIRM_PHRASE} />
-            <label className="field-label">Re-enter your password</label>
-            <input className="field" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            <label className="field-label" htmlFor="cash-reset-password">Re-enter your password</label>
+            <input id="cash-reset-password" name="cash-reset-confirm-password" className="field" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
             <label className="field-label">Reason (optional)</label>
             <textarea className="field" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why is this reset being performed?" />
             {error && <p style={{ color: "var(--crit)", fontSize: 12.5, margin: 0 }}>{error}</p>}

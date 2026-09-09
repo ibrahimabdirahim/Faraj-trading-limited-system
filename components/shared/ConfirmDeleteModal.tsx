@@ -46,9 +46,10 @@ export default function ConfirmDeleteModal({
         <div className="modal-body">
           <p style={{ fontSize: 13 }}>{description}</p>
           <div style={{ marginTop: 12 }}>
-            <label className="field-label">Confirm your password to proceed</label>
+            <label className="field-label" htmlFor="confirm-delete-password">Confirm your password to proceed</label>
             <input
-              className="field" type="password" autoComplete="current-password" value={password}
+              id="confirm-delete-password" name="delete-confirm-password"
+              className="field" type="password" autoComplete="new-password" value={password}
               onChange={(e) => setPassword(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && password && !busy) confirm(); }}
               autoFocus
