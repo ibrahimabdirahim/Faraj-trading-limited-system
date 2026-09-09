@@ -56,8 +56,10 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
   const [invoiceNumber, setInvoiceNumber] = useState(purchase?.invoiceNumber ?? "");
   const [amount, setAmount] = useState(purchase ? String(purchase.totalAmount) : "");
   const [currency, setCurrency] = useState(purchase?.currency ?? "CDF");
-  // Purely informational (2026-09-03) — never affects totalAmount/currency or Supplier
-  // Outstanding, which stay derived from those two exactly as before.
+  // Never affects the entered totalAmount/currency themselves (2026-09-03) — but as of
+  // 2026-09-09, this rate DOES drive Supplier Outstanding's cross-currency effect: the purchase
+  // now also reduces the OTHER currency via this exact stored rate (see settlePurchases in
+  // lib/metrics.ts), never today's current rate, and never fabricated when left blank.
   const [exchangeRate, setExchangeRate] = useState(purchase?.exchangeRate ? String(purchase.exchangeRate) : "");
   const [notes, setNotes] = useState(purchase?.notes ?? "");
   const [dueDate, setDueDate] = useState(purchase?.dueDate ?? "");

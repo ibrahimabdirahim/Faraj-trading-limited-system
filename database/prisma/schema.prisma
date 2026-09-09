@@ -1237,10 +1237,13 @@ model SupplierPurchase {
   totalAmount    Float
   currency       String        @default("CDF")
   notes          String        @default("")
-  // Purely informational (2026-09-03) — never blended into totalAmount, never touches Supplier
-  // Outstanding, which stays derived from totalAmount/currency exactly as before. Snapshotted at
-  // entry time (same convention as BranchPayment.exchangeRate); the equivalent-currency figure is
-  // always derived live via convertOneWay (lib/currencySettlementMath.ts), never stored.
+  // Never blended into totalAmount/currency themselves — those stay exactly what was entered.
+  // Snapshotted at entry time (same convention as BranchPayment.exchangeRate), never recalculated
+  // from a later current rate. As of 2026-09-09 this DOES drive Supplier Outstanding's
+  // cross-currency effect (see settlePurchases in lib/metrics.ts): a purchase now also reduces
+  // the OTHER currency via this stored rate, mirroring how Payment/GoodsSettlement/Branch Goods
+  // Dispatch already convert via their own rate — degrades to the original single-currency-only
+  // effect whenever this is left null (never fabricated).
   exchangeRate   Float?
   // Payments are never allocated to a specific invoice (outstanding balance stays one running
   // total per supplier — see lib/metrics.ts) — so "overdue" can only ever mean "this due date has

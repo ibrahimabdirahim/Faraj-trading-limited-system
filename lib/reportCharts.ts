@@ -214,20 +214,29 @@ export function buildChartSpecs(table: ReportTable): ChartSeries[] {
       if (g1) specs.push(g1);
       break;
     }
-    // Fixed 2026-09-08: purchaseTable (lib/reports.ts) used to have one currency-blind "Amount"
-    // column (whatever currency each row happened to be in); this chart summed that raw number
-    // straight across suppliers regardless of currency, silently adding CDF and USD figures
-    // together. purchaseTable now has explicit, currency-separated USD/CDF columns (each row's
-    // own native amount, plus that purchase's own stored-rate equivalent in the other column —
-    // never today's rate) — charted here as two separate per-currency breakdowns instead, same
-    // "always CDF, USD only when real USD activity exists" pattern the outstanding-balance case
-    // below already uses, so CDF and USD are never combined into one bar/number.
+    // Fixed 2026-09-08, updated 2026-09-09: purchaseTable (lib/reports.ts) used to have one
+    // currency-blind "Amount" column (whatever currency each row happened to be in); this chart
+    // summed that raw number straight across suppliers regardless of currency, silently adding
+    // CDF and USD figures together. purchaseTable now has explicit "USD Amount"/"CDF Amount"
+    // columns (each purchase's REAL dual-currency effect via its own stored rate, never today's)
+    // — charted here as two separate per-currency breakdowns, same "always CDF, USD only when
+    // real USD activity exists" pattern the outstanding-balance case below already uses, so CDF
+    // and USD are never combined into one bar/number.
+    //
+    // 2026-09-09: purchaseTable is now one row per PRODUCT LINE, not one row per purchase — USD
+    // Amount/CDF Amount are deliberately repeated on every product row of the same purchase (see
+    // that function's own header comment), so summing table.rows directly here would count a
+    // multi-product purchase's amount once per product line instead of once. Deduplicated by
+    // Purchase Reference (col 1) first — any single row's USD/CDF Amount is representative of the
+    // whole purchase, since they're identical across every one of its own rows.
     case "purchase": {
-      const b1 = groupSumTop(table.rows, col("Supplier"), col("CDF"), "Purchases by Supplier (CDF)");
+      const refIdx = col("Purchase Reference");
+      const uniqueRows = refIdx === -1 ? table.rows : [...new Map(table.rows.map((r) => [r[refIdx], r])).values()];
+      const b1 = groupSumTop(uniqueRows, col("Supplier"), col("CDF Amount"), "Purchases by Supplier (CDF)");
       if (b1) specs.push(b1);
-      const usdIdx = col("USD");
-      if (usdIdx !== -1 && table.rows.some((r) => Number(r[usdIdx]) > 0)) {
-        const b2 = groupSumTop(table.rows, col("Supplier"), usdIdx, "Purchases by Supplier (USD)");
+      const usdIdx = col("USD Amount");
+      if (usdIdx !== -1 && uniqueRows.some((r) => Number(r[usdIdx]) > 0)) {
+        const b2 = groupSumTop(uniqueRows, col("Supplier"), usdIdx, "Purchases by Supplier (USD)");
         if (b2) specs.push(b2);
       }
       break;

@@ -822,8 +822,11 @@ export async function getBranchDetail(branchId: string): Promise<BranchDetail | 
 
 // ---- Suppliers ----
 
-// Outstanding balance is never stored — always the live difference between everything
-// purchased and everything paid, kept per-currency like every other money figure here.
+// A plain per-currency sum with NO cross-currency conversion — correct only for domains that are
+// genuinely single-currency-only by design (Expense/CompanyExpense totals). Supplier Purchases
+// used to fold through here too, which was the root cause of a purchase never touching Supplier
+// Outstanding's OTHER currency — see settlePurchases below, the dedicated cross-currency fold
+// Purchases use instead now.
 export function sumByCurrency(rows: { amount?: number; totalAmount?: number; currency: string }[]): { cdf: number; usd: number } {
   let cdf = 0, usd = 0;
   for (const r of rows) {
@@ -924,8 +927,31 @@ function settleGoodsSettlements(rows: { totalValue: number; currency: string; am
   return { cdf, usd };
 }
 
+// Purchase's cross-currency reduction (2026-09-09) — mirrors settleGoodsSettlements'/
+// settleSupplierPayments' own "both" treatment exactly, never a second formula. A purchase
+// carries ONE real native amount (totalAmount/currency — SupplierPurchase has no separate
+// amountCdf/amountUsd fields, unlike Payment/GoodsSettlement), so it's passed through
+// applyCurrencySettlementDirection's "both" formula as amountCdf OR amountUsd (whichever matches
+// its own currency) with the other forced to 0 — the exact same treatment foldBranchGoodsBalance
+// already gives a Branch Goods Dispatch's own single-currency totalValue. Degrades to the
+// original single-currency-only behavior whenever exchangeRate is null (every historical
+// purchase recorded with no rate, and any new one where none was entered) — never fabricates one.
+// Previously this used the generic sumByCurrency helper (still used for Expense/CompanyExpense
+// totals, which genuinely stay single-currency by design) — that silently dropped a purchase's
+// cross-currency effect entirely, the root cause of a USD purchase never touching Supplier
+// Outstanding CDF (and vice versa).
+function settlePurchases(rows: { totalAmount: number; currency: string; exchangeRate: number | null }[]): { cdf: number; usd: number } {
+  let cdf = 0, usd = 0;
+  for (const p of rows) {
+    const applied = applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate);
+    cdf += applied.cdf;
+    usd += applied.usd;
+  }
+  return { cdf, usd };
+}
+
 export function foldOpeningBalance(
-  purchases: { totalAmount: number; currency: string; date: Date }[],
+  purchases: { totalAmount: number; currency: string; exchangeRate?: number | null; date: Date }[],
   payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; date: Date }[],
   settlements: { totalValue: number; currency: string; amountCdf?: number; amountUsd?: number; exchangeRate?: number | null; date: Date }[],
   opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
@@ -933,7 +959,7 @@ export function foldOpeningBalance(
   const relevantPurchases = opening ? purchases.filter((p) => p.date >= opening.effectiveDate) : purchases;
   const relevantPayments = opening ? payments.filter((p) => p.date >= opening.effectiveDate) : payments;
   const relevantSettlements = opening ? settlements.filter((s) => s.date >= opening.effectiveDate) : settlements;
-  const purchased = sumByCurrency(relevantPurchases);
+  const purchased = settlePurchases(relevantPurchases.map((p) => ({ totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate ?? null })));
   const paid = settleSupplierPayments(relevantPayments);
   const settled = settleGoodsSettlements(relevantSettlements.map((s) => ({ totalValue: s.totalValue, currency: s.currency, amountCdf: s.amountCdf ?? 0, amountUsd: s.amountUsd ?? 0, exchangeRate: s.exchangeRate ?? null })));
   return {
@@ -1031,7 +1057,7 @@ export async function getSupplierBalancesAsOf(asOf: Date, supplierIds?: string[]
 // sign-convention comment; a payment always ADDS, moving the balance toward/through/past zero).
 export async function getSupplierBalanceOnly(supplierId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
   const [purchases, payments, settlements, opening] = await Promise.all([
-    client.supplierPurchase.findMany({ where: { supplierId, voidedAt: null }, select: { totalAmount: true, currency: true, date: true } }),
+    client.supplierPurchase.findMany({ where: { supplierId, voidedAt: null }, select: { totalAmount: true, currency: true, exchangeRate: true, date: true } }),
     client.supplierPayment.findMany({ where: { supplierId, status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } }),
     client.supplierGoodsSettlement.findMany({ where: { supplierId, status: "approved" }, select: { totalValue: true, currency: true, amountCdf: true, amountUsd: true, exchangeRate: true, date: true } }),
     client.supplierOpeningBalance.findUnique({ where: { supplierId } }),

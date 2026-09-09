@@ -187,10 +187,13 @@ const SUPPLIER_INCLUDE = {
   // balance; the underlying row and its void reason stay visible on the Supplier Detail page.
   purchases: { where: { voidedAt: null }, orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitCost: true } } } },
   payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
-  // No `lines` include — 2026-09-08 dual-currency redesign made goods settlement line items
-  // purely optional/informational (never the statement's balance-affecting amount, which is
-  // always amountCdf/amountUsd below), so the ledger no longer splits by product line here.
-  goodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
+  // `lines` (2026-09-09) — the goods a settlement covers, with their real Qty/Unit Value, must
+  // still be VISIBLE on the statement (Description/Goods, Qty, Unit Value columns), even though
+  // they never drive the balance-affecting amount anymore (that's always the real
+  // amountCdf/amountUsd below, per the 2026-09-08 dual-currency redesign). See the settlement
+  // loop below for how these are rendered without ever letting an unreconciled line total be
+  // mistaken for the real payment.
+  goodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { productName: true, quantity: true, unitValue: true } } } },
   openingBalance: true,
 } as const;
 type SupplierWithLedger = Prisma.SupplierGetPayload<{ include: typeof SUPPLIER_INCLUDE }>;
@@ -211,14 +214,53 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
 
   for (const p of supplier.purchases) {
     if (p.date < from || p.date >= to) continue;
+    // 2026-09-09: a purchase now also reduces the OTHER currency via its own stored exchangeRate
+    // (never today's rate) — mirrors the exact "both" treatment Branch Goods Dispatch already
+    // gives its own single-currency totalValue (see buildBranchStatement's dispatch loop, same
+    // shared applyCurrencySettlementDirection "both" formula, never a second one). A purchase
+    // carries ONE real native amount (totalAmount/currency — SupplierPurchase has no separate
+    // amountCdf/amountUsd fields), so it's passed through as amountCdf OR amountUsd (whichever
+    // matches p.currency) with the other forced to 0. Degrades to the original
+    // single-currency-only behavior whenever no rate is stored (every historical purchase
+    // recorded with none, and any new one where none was entered) — never fabricates one.
+    const applied = applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate);
+    const otherAmount = p.currency === "USD" ? applied.cdf : applied.usd;
+    // dualCurrency flags BOTH this purchase's rows (native split lines below AND the equivalent
+    // row, when one exists) so statementExportRows.ts's combined cross-currency ledger recognizes
+    // it already has a real row in BOTH currencies and skips synthesizing a duplicate "(converted)"
+    // reference row — see Entry.dualCurrency's own comment. False whenever there's no stored rate
+    // (otherAmount === 0, no equivalent row pushed at all) — native rows then behave exactly as
+    // before this change, single-currency only.
+    const dualCurrency = otherAmount !== 0;
+    // A purchase's own invoiceNumber is often blank ("—") and NOT guaranteed unique across
+    // different purchases — falling back to a short, genuinely unique id-based tag (same
+    // convention lib/reports.ts's Daily Report Supplier Section already uses via its own
+    // shortRef("PR", p.id) for exactly this case) so dualCurrency's reference-based matching in
+    // statementExportRows.ts can never accidentally pair two unrelated blank-invoice purchases.
+    const ref = p.invoiceNumber || `PR-${p.id.slice(-8).toUpperCase()}`;
     // Shown under "Debit" (goods received) but SUBTRACTS from the balance — see
     // foldOpeningBalance (negative = we owe; a purchase deepens that debt), mirroring
-    // foldBranchGoodsBalance's own dispatch-subtracts convention exactly.
+    // foldBranchGoodsBalance's own dispatch-subtracts convention exactly. Native currency keeps
+    // its full per-product split, unchanged.
     const entries = splitEntriesByLines(p.lines.map((l) => ({ ...l, unitValue: l.unitCost })), p.totalAmount, {
-      date: p.date, reference: p.invoiceNumber || "—", description: "Goods Received", kind: "goods", column: "debit", deltaSign: -1,
-      exchangeRate: p.exchangeRate,
+      date: p.date, reference: ref, description: "Goods Received", kind: "goods", column: "debit", deltaSign: -1,
+      exchangeRate: p.exchangeRate, dualCurrency,
     });
     (p.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
+    // Cross-currency equivalent — a single reference row (never split by product line; the
+    // native split above already makes the real per-product detail visible in the purchase's own
+    // currency), pushed as a REAL row into the OTHER currency's own entries array so that
+    // currency's running balance genuinely reflects this purchase too, exactly like a "both"
+    // payment's own second real row.
+    if (otherAmount !== 0) {
+      const otherEntry: Entry = {
+        date: p.date, reference: ref,
+        description: `Goods Received (${p.currency === "USD" ? "CDF" : "USD"} equivalent)`,
+        debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods",
+        exchangeRate: p.exchangeRate, dualCurrency,
+      };
+      (p.currency === "USD" ? cdfEntries : usdEntries).push(otherEntry);
+    }
   }
   for (const pay of supplier.payments) {
     if (pay.date < from || pay.date >= to) continue;
@@ -292,9 +334,49 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
     const amountUsd = isLegacyRow ? (s.currency === "USD" ? s.totalValue : 0) : s.amountUsd;
     const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", s.exchangeRate);
     const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
-    const desc = "Goods Settlement";
-    if (applied.cdf !== 0) cdfEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
-    if (applied.usd !== 0) usdEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
+    const paymentDesc = "Goods Settlement";
+    const pushPaymentRows = (desc: string) => {
+      if (applied.cdf !== 0) cdfEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
+      if (applied.usd !== 0) usdEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
+    };
+    if (s.lines.length === 0) {
+      pushPaymentRows(paymentDesc);
+    } else if (s.lines.length === 1) {
+      // One product: real Qty/Unit Value stay on the SAME row as the real credit — there's no
+      // allocation ambiguity when there's only one line, unlike the multi-product case below.
+      // Unit Value is only ever shown in the goods' OWN pricing currency (s.currency, never the
+      // other side's array) — buildDataRow renders unitValue using the STATEMENT's currency, so
+      // putting a USD-priced unitValue into a CDF row would silently mislabel it as CDF.
+      const l = s.lines[0];
+      const desc = `${paymentDesc} — ${l.productName || "—"}`;
+      if (applied.cdf !== 0) cdfEntries.push({
+        date: s.date, reference: ref, description: desc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency,
+        ...(s.currency === "CDF" ? { productName: l.productName, quantity: l.quantity, unitValue: l.unitValue } : {}),
+      });
+      if (applied.usd !== 0) usdEntries.push({
+        date: s.date, reference: ref, description: desc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency,
+        ...(s.currency === "USD" ? { productName: l.productName, quantity: l.quantity, unitValue: l.unitValue } : {}),
+      });
+    } else {
+      // Multiple products (2026-09-09): a settlement's real amountCdf/amountUsd doesn't
+      // necessarily reconcile with any per-line split (lines are optional/informational since
+      // the 2026-09-08 redesign, never the source of the real payment) — so the real credit can
+      // never be divided across product rows the way splitEntriesByLines does for Purchase. Each
+      // product instead gets its own zero-delta, zero-credit informational row (real Qty/Unit
+      // Value, no balance impact) pushed ONLY into the goods' own pricing currency's array
+      // (s.currency — never mislabeled into the other currency, same rule as the single-product
+      // case above), followed by ONE separate row per affected currency carrying the real
+      // credit — so the running balance only ever moves by the real payment, never by a
+      // fabricated per-product allocation of it.
+      const goodsEntries = s.currency === "USD" ? usdEntries : cdfEntries;
+      for (const l of s.lines) {
+        goodsEntries.push({
+          date: s.date, reference: ref, description: `${paymentDesc} — ${l.productName || "—"}`, debit: 0, credit: 0, delta: 0, kind: "settlement",
+          exchangeRate: s.exchangeRate, dualCurrency, productName: l.productName, quantity: l.quantity, unitValue: l.unitValue,
+        });
+      }
+      pushPaymentRows(paymentDesc);
+    }
   }
 
   return {

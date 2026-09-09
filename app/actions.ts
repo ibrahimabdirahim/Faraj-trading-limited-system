@@ -27,7 +27,7 @@ import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccess
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, getNotificationHistoryPage, markRead, markAllRead } from "@/lib/notifications";
-import { fmt, fmtDate, fmtDateInput, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, declarationPaymentNumber, reportNumber } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, declarationPaymentNumber, reportNumber } from "@/lib/format";
 import { getDeclarationsWithBalances, getDeclarationDetail, getOpenDeclarationsForSupplier, getDeclarationBalanceOnly } from "@/lib/declarations";
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
@@ -2581,7 +2581,7 @@ export type GoodsSettlementsExportFilters = { q?: string; status?: string; from?
 // the browser so far. Filter semantics mirror the table's own client-side filter exactly.
 export async function getGoodsSettlementsExportData(filters: GoodsSettlementsExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
-  rows: { seq: number; date: Date; supplierName: string; branchName: string; totalValue: number; currency: string; amountCdf: number; amountUsd: number; exchangeRate: number | null; lineCount: number; status: string; notes: string }[];
+  rows: { seq: number; date: Date; supplierName: string; branchName: string; totalValue: number; currency: string; amountCdf: number; amountUsd: number; exchangeRate: number | null; lineCount: number; goodsSummary: string; status: string; notes: string }[];
 }> {
   const user = await requirePermission("suppliers", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -2602,7 +2602,12 @@ export async function getGoodsSettlementsExportData(filters: GoodsSettlementsExp
     const rowUsd = isLegacy ? (s.currency === "USD" ? s.totalValue : 0) : s.amountUsd;
     totalCdf += rowCdf;
     totalUsd += rowUsd;
-    return { seq: s.seq, date: s.date, supplierName: s.supplier.name, branchName: s.branch.name, totalValue: s.totalValue, currency: s.currency, amountCdf: rowCdf, amountUsd: rowUsd, exchangeRate: s.exchangeRate, lineCount: s.lines.length, status: s.status, notes: s.notes };
+    // Compact "Product ×Qty" summary (2026-09-09) — the goods a settlement actually covers were
+    // previously invisible from this export (only lineCount, a bare number, was exposed) even
+    // though `lines` was already being fetched above; this was a missing field in the returned
+    // row, never a missing relationship or query.
+    const goodsSummary = s.lines.length > 0 ? s.lines.map((l) => `${l.productName} ×${fmtQty(l.quantity)}`).join(", ") : "—";
+    return { seq: s.seq, date: s.date, supplierName: s.supplier.name, branchName: s.branch.name, totalValue: s.totalValue, currency: s.currency, amountCdf: rowCdf, amountUsd: rowUsd, exchangeRate: s.exchangeRate, lineCount: s.lines.length, goodsSummary, status: s.status, notes: s.notes };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -2636,7 +2641,7 @@ export type BranchGoodsDispatchExportFilters = { q?: string; status?: string; fr
 // paginated list itself. Filter semantics mirror the table's own client-side filter exactly.
 export async function getBranchGoodsDispatchesExportData(filters: BranchGoodsDispatchExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
-  rows: { seq: number; date: Date; branchName: string; warehouseName: string | null; totalValue: number; currency: string; exchangeRate: number | null; lineCount: number; status: string; notes: string }[];
+  rows: { seq: number; date: Date; branchName: string; warehouseName: string | null; totalValue: number; currency: string; exchangeRate: number | null; usdAmount: number; cdfAmount: number; lineCount: number; goodsSummary: string; status: string; notes: string }[];
 }> {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -2649,8 +2654,15 @@ export async function getBranchGoodsDispatchesExportData(filters: BranchGoodsDis
   const dispatches = await prisma.branchGoodsDispatch.findMany({ where, orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = dispatches.map((d) => {
-    if (d.currency === "CDF") totalCdf += d.totalValue; else totalUsd += d.totalValue;
-    return { seq: d.seq, date: d.date, branchName: d.branch.name, warehouseName: d.warehouse?.name ?? null, totalValue: d.totalValue, currency: d.currency, exchangeRate: d.exchangeRate, lineCount: d.lines.length, status: d.status, notes: d.notes };
+    // usdAmount/cdfAmount (2026-09-09) — the dispatch's REAL dual-currency effect via its own
+    // stored exchangeRate (never today's), the exact same shared applyCurrencySettlementDirection
+    // "both" formula foldBranchGoodsBalance uses for the balance math — never a second formula.
+    // Replaces the old native-amount + informational "Equivalent" string pair with two real
+    // numeric columns, matching PurchasesTable/PaymentsTable/GoodsSettlementsTable's own shape.
+    const applied = applyCurrencySettlementDirection(d.currency === "CDF" ? d.totalValue : 0, d.currency === "USD" ? d.totalValue : 0, "both", d.exchangeRate);
+    totalCdf += applied.cdf; totalUsd += applied.usd;
+    const goodsSummary = d.lines.length > 0 ? d.lines.map((l) => `${l.productName} ×${l.quantity}`).join(", ") : "—";
+    return { seq: d.seq, date: d.date, branchName: d.branch.name, warehouseName: d.warehouse?.name ?? null, totalValue: d.totalValue, currency: d.currency, exchangeRate: d.exchangeRate, usdAmount: applied.usd, cdfAmount: applied.cdf, lineCount: d.lines.length, goodsSummary, status: d.status, notes: d.notes };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -2760,7 +2772,7 @@ export type SupplierPurchasesExportFilters = { q?: string; from?: string; to?: s
 
 export async function getSupplierPurchasesExportData(filters: SupplierPurchasesExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
-  rows: { date: string; supplierName: string; invoiceNumber: string; dueDate: string | null; totalAmount: number; currency: string; exchangeRate: number | null; createdByName: string; voided: boolean }[];
+  rows: { date: string; supplierName: string; invoiceNumber: string; dueDate: string | null; totalAmount: number; currency: string; exchangeRate: number | null; usdAmount: number; cdfAmount: number; createdByName: string; voided: boolean }[];
 }> {
   await requirePermission("suppliers", "view");
   const where: Prisma.SupplierPurchaseWhereInput = {
@@ -2770,8 +2782,15 @@ export async function getSupplierPurchasesExportData(filters: SupplierPurchasesE
   const purchases = await prisma.supplierPurchase.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, createdBy: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = purchases.map((p) => {
-    if (!p.voidedAt) { if (p.currency === "CDF") totalCdf += p.totalAmount; else totalUsd += p.totalAmount; }
-    return { date: fmtDateInput(p.date), supplierName: p.supplier.name, invoiceNumber: p.invoiceNumber, dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, createdByName: p.createdBy?.name ?? "—", voided: !!p.voidedAt };
+    // usdAmount/cdfAmount (2026-09-09) — the purchase's REAL dual-currency effect via its own
+    // stored exchangeRate (never today's), the exact same shared applyCurrencySettlementDirection
+    // "both" formula settlePurchases (lib/metrics.ts) and the Statement of Account use — never a
+    // second formula. Replaces the old native-amount + informational "Equivalent" string pair
+    // (both purely display) with two real numeric columns, matching PaymentsTable/
+    // GoodsSettlementsTable's own dual-currency shape.
+    const applied = applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate);
+    if (!p.voidedAt) { totalCdf += applied.cdf; totalUsd += applied.usd; }
+    return { date: fmtDateInput(p.date), supplierName: p.supplier.name, invoiceNumber: p.invoiceNumber, dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, usdAmount: applied.usd, cdfAmount: applied.cdf, createdByName: p.createdBy?.name ?? "—", voided: !!p.voidedAt };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -4297,7 +4316,7 @@ export async function getSupplierPaymentBalanceContext(paymentId: string): Promi
   const supplier = await prisma.supplier.findUnique({
     where: { id: payment.supplierId },
     include: {
-      purchases: { where: { voidedAt: null, date: { lte: payment.date } }, select: { totalAmount: true, currency: true, date: true } },
+      purchases: { where: { voidedAt: null, date: { lte: payment.date } }, select: { totalAmount: true, currency: true, exchangeRate: true, date: true } },
       payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
       goodsSettlements: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, amountCdf: true, amountUsd: true, exchangeRate: true, date: true } },
       openingBalance: true,

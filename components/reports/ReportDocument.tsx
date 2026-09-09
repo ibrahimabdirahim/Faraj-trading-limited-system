@@ -203,6 +203,7 @@ export default function ReportDocument({ table, settings, meta, userName, filter
           {table.supplierSection && <SectionTable section={table.supplierSection} brand={brand} />}
           {table.branchPerformance && <SectionTable section={table.branchPerformance} brand={brand} />}
           {table.missingReportsPanel && <SectionTable section={table.missingReportsPanel} brand={brand} />}
+          {table.branchGoodsSection && <SectionTable section={table.branchGoodsSection} brand={brand} />}
         </>
       )}
 

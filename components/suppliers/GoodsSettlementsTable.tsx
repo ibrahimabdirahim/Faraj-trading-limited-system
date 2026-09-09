@@ -10,7 +10,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useLoadMore } from "@/lib/useLoadMore";
 import { getGoodsSettlementsPage, getGoodsSettlementsExportData } from "@/app/actions";
-import { fmtDate, fmt, goodsSettlementNumber } from "@/lib/format";
+import { fmtDate, fmt, fmtQty, goodsSettlementNumber } from "@/lib/format";
 import GoodsSettlementRowActions, { type GoodsSettlementRow } from "./GoodsSettlementRowActions";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 
@@ -36,6 +36,16 @@ const SORTERS = { date: (r: GoodsSettlementRow) => r.date, cdf: (r: GoodsSettlem
 function settledAmountsOf(r: { totalValue: number; currency: string; amountCdf: number; amountUsd: number }): { cdf: number; usd: number } {
   if (r.amountCdf === 0 && r.amountUsd === 0) return { cdf: r.currency === "CDF" ? r.totalValue : 0, usd: r.currency === "USD" ? r.totalValue : 0 };
   return { cdf: r.amountCdf, usd: r.amountUsd };
+}
+
+// Compact "Product ×Qty" summary of what a settlement actually covers (2026-09-09) — this list's
+// own "Line Items" column previously showed only a bare count, so the goods themselves never
+// appeared anywhere a user could see/export/print from this page, even though r.lines already
+// carried the real productName/quantity for every row (used by GoodsSettlementDetailModal and
+// the edit form already). Mirrors getGoodsSettlementsExportData's own goodsSummary field
+// (app/actions.ts) so the on-screen table and its "export everything" path always agree.
+function goodsSummaryOf(r: { lines: { productName: string; quantity: number }[] }): string {
+  return r.lines.length > 0 ? r.lines.map((l) => `${l.productName} ×${fmtQty(l.quantity)}`).join(", ") : "—";
 }
 
 export default function GoodsSettlementsTable({
@@ -93,12 +103,12 @@ export default function GoodsSettlementsTable({
   // CDF Paid/USD Paid/Rate as explicit real-amount columns (2026-09-08 dual-currency redesign) —
   // both are the settlement's OWN actual amounts (never one converted into the other), mirroring
   // PaymentsTable's own export shape exactly.
-  const exportColumns = ["Reference", "Date", "Supplier", "Branch", "CDF Paid", "USD Paid", "Rate", "Line Items", "Status", "Notes"];
-  const exportRows = sorted.map((r) => { const { cdf, usd } = settledAmountsOf(r); return [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, branchNames[r.branchId] ?? "—", cdf || "—", usd || "—", r.exchangeRate ?? "—", r.lines.length, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]; });
+  const exportColumns = ["Reference", "Date", "Supplier", "Branch", "Goods / Products", "CDF Paid", "USD Paid", "Rate", "Status", "Notes"];
+  const exportRows = sorted.map((r) => { const { cdf, usd } = settledAmountsOf(r); return [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, branchNames[r.branchId] ?? "—", goodsSummaryOf(r), cdf || "—", usd || "—", r.exchangeRate ?? "—", STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]; });
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching AuditLogTable/PurchasesTable/PaymentsTable.
   const fetchAllExportRows = () => getGoodsSettlementsExportData({ q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined }).then((data) =>
-    data.rows.map((r) => [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, r.branchName, r.amountCdf || "—", r.amountUsd || "—", r.exchangeRate ?? "—", r.lineCount, STATUS_LABEL[r.status] ?? r.status, r.notes || "—"])
+    data.rows.map((r) => [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, r.branchName, r.goodsSummary, r.amountCdf || "—", r.amountUsd || "—", r.exchangeRate ?? "—", STATUS_LABEL[r.status] ?? r.status, r.notes || "—"])
   );
 
   if (rows.length === 0) {
@@ -127,11 +137,11 @@ export default function GoodsSettlementsTable({
             <thead><tr>
               <th>Reference</th>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Supplier</th><th>Branch</th>
+              <th>Supplier</th><th>Branch</th><th>Goods / Products</th>
               <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Rate</th>
-              <th>Line Items</th><th>Status</th><th></th>
+              <th>Status</th><th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {
@@ -142,10 +152,10 @@ export default function GoodsSettlementsTable({
                   <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-sub">{r.supplierName}</td>
                   <td className="t-sub">{branchNames[r.branchId] ?? "—"}</td>
+                  <td className="t-sub" style={{ maxWidth: 220, whiteSpace: "normal" }}>{goodsSummaryOf(r)}</td>
                   <td className="num" style={{ fontWeight: 600 }}>{cdf > 0 ? `${fmt(cdf)} FC` : "—"}</td>
                   <td className="num" style={{ fontWeight: 600 }}>{usd > 0 ? `$${fmt(usd, 2)}` : "—"}</td>
                   <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
-                  <td className="t-sub">{r.lines.length}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
                   <td><GoodsSettlementRowActions row={r} suppliers={suppliers} branches={branches} branchName={branchNames[r.branchId] ?? "—"} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
                 </tr>
@@ -153,10 +163,10 @@ export default function GoodsSettlementsTable({
               })}
             </tbody>
             <tfoot><tr className="report-totals-row">
-              <td colSpan={4}>TOTAL SETTLED</td>
+              <td colSpan={5}>TOTAL SETTLED</td>
               <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : "—"}</td>
               <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
-              <td colSpan={4}></td>
+              <td colSpan={3}></td>
             </tr></tfoot>
           </table>
         </div>

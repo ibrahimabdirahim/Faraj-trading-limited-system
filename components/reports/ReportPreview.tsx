@@ -292,6 +292,7 @@ export default function ReportPreview({ data, filterLabel }: { data: ReportPrevi
             {table.supplierSection && <SectionBlock section={table.supplierSection} />}
             {table.branchPerformance && <SectionBlock section={table.branchPerformance} />}
             {table.missingReportsPanel && <SectionBlock section={table.missingReportsPanel} />}
+            {table.branchGoodsSection && <SectionBlock section={table.branchGoodsSection} />}
           </>
         )}
 

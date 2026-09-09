@@ -13,7 +13,7 @@ import { useSortableRows } from "@/lib/useSortableRows";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteSupplierPurchase, voidSupplierPurchase, getSupplierPurchasesPage, getSupplierPurchasesExportData } from "@/app/actions";
 import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
-import { convertOneWay } from "@/lib/currencySettlementMath";
+import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import RecordPurchaseForm from "./RecordPurchaseForm";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 
@@ -37,6 +37,15 @@ const PAGE_SIZE = 300;
 // fmtDate comment for why that shifts by a day for some browser timezones). Module-level, not
 // inline — useSortableRows depends on this staying stable across renders.
 const SORTERS = { date: (r: PurchaseRow) => r.date, amount: (r: PurchaseRow) => r.totalAmount };
+
+// A purchase's REAL dual-currency effect (2026-09-09) — via its own stored exchangeRate (never
+// today's), the exact same shared applyCurrencySettlementDirection "both" formula
+// settlePurchases (lib/metrics.ts) and the Statement of Account now use, never a second formula.
+// Replaces the old "native amount + informational Equivalent string" pair — both real numeric
+// columns now, matching PaymentsTable/GoodsSettlementsTable's own dual-currency shape.
+function purchaseEffectOf(r: { totalAmount: number; currency: string; exchangeRate: number | null }): { usd: number; cdf: number } {
+  return applyCurrencySettlementDirection(r.currency === "CDF" ? r.totalAmount : 0, r.currency === "USD" ? r.totalAmount : 0, "both", r.exchangeRate);
+}
 
 function isOverdue(row: PurchaseRow): boolean {
   // "Today" here is a genuine live/current-moment comparison (is this due date overdue AS OF
@@ -149,35 +158,21 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
     }, 250);
     return () => { cancelled = true; clearTimeout(t); };
   }, [q, from, to]);
-  const clientTotalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF" && !r.voided).reduce((a, r) => a + r.totalAmount, 0), [sorted]);
-  const clientTotalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD" && !r.voided).reduce((a, r) => a + r.totalAmount, 0), [sorted]);
+  const clientTotalCdf = useMemo(() => sorted.filter((r) => !r.voided).reduce((a, r) => a + purchaseEffectOf(r).cdf, 0), [sorted]);
+  const clientTotalUsd = useMemo(() => sorted.filter((r) => !r.voided).reduce((a, r) => a + purchaseEffectOf(r).usd, 0), [sorted]);
   const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
   const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
-  // Exchange Rate/Equivalent are purely informational — the transaction's own snapshotted rate
-  // (never today's current rate), "—" when none was recorded. Never rolled into totalCdf/totalUsd
-  // above, which stay currency-separated exactly as before this column existed.
-  const exportColumns = ["Date", "Supplier", "Invoice #", "Due Date", "Amount", "Currency", "Exchange Rate", "Equivalent", "Recorded By"];
+  const exportColumns = ["Date", "Supplier", "Invoice #", "Due Date", "USD Amount", "CDF Amount", "Exchange Rate", "Recorded By"];
   const exportRows = sorted.map((r) => {
-    const equivalent = r.exchangeRate ? convertOneWay(r.totalAmount, r.currency as "CDF" | "USD", r.exchangeRate) : null;
-    const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
-    return [
-      fmtDate(r.date), r.supplierName, r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", r.totalAmount, r.currency,
-      r.exchangeRate ?? "—", equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—", r.createdByName,
-    ];
+    const eff = purchaseEffectOf(r);
+    return [fmtDate(r.date), r.supplierName, r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", eff.usd, eff.cdf, r.exchangeRate ?? "—", r.createdByName];
   });
   // Never exports just `sorted` (whatever's currently loaded) — fetches the complete filtered
   // dataset fresh, on every export click, so CSV/Excel/PDF always match the real total.
   const fetchAllExportRows = async () => {
     const data = await getSupplierPurchasesExportData({ q: q || undefined, from: from || undefined, to: to || undefined });
-    return data.rows.map((r) => {
-      const equivalent = r.exchangeRate ? convertOneWay(r.totalAmount, r.currency as "CDF" | "USD", r.exchangeRate) : null;
-      const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
-      return [
-        fmtDate(r.date), r.supplierName, r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", r.totalAmount, r.currency,
-        r.exchangeRate ?? "—", equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—", r.createdByName,
-      ];
-    });
+    return data.rows.map((r) => [fmtDate(r.date), r.supplierName, r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", r.usdAmount, r.cdfAmount, r.exchangeRate ?? "—", r.createdByName]);
   };
 
   if (rows.length === 0) {
@@ -212,15 +207,12 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
             <thead><tr>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Supplier</th><th>Invoice #</th><th>Due Date</th>
-              <SortableHeader label="Amount" sortKey="amount" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Currency</th><th>Rate</th><th>Equivalent</th><th>Recorded By</th><th></th>
+              <SortableHeader label="USD Amount" sortKey="amount" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>CDF Amount</th><th>Rate</th><th>Recorded By</th><th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {
-                // Purely informational — the transaction's own snapshotted rate (never today's
-                // current rate), "—" when none was recorded.
-                const equivalent = r.exchangeRate ? convertOneWay(r.totalAmount, r.currency as "CDF" | "USD", r.exchangeRate) : null;
-                const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
+                const eff = purchaseEffectOf(r);
                 return (
                   <tr key={r.id}>
                     <td className="num">{fmtDate(r.date)}</td>
@@ -240,10 +232,9 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
                     </td>
                     <td className="t-sub">{r.invoiceNumber || "—"}</td>
                     <td className="t-sub">{r.dueDate ? fmtDate(r.dueDate) : "—"}</td>
-                    <td className="num">{fmt(r.totalAmount)}</td>
-                    <td className="t-sub">{r.currency}</td>
+                    <td className="num">{eff.usd > 0 ? `$${fmt(eff.usd, 2)}` : "—"}</td>
+                    <td className="num">{eff.cdf > 0 ? `${fmt(eff.cdf)} FC` : "—"}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
-                    <td className="num">{equivalent !== null ? `${otherCurrency} ${fmt(equivalent)}` : "—"}</td>
                     <td className="t-sub">{r.createdByName}</td>
                     <td><RowActions row={r} suppliers={suppliers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
                   </tr>
@@ -252,8 +243,8 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
             </tbody>
             <tfoot><tr className="report-totals-row">
               <td colSpan={4}>TOTAL PURCHASE VALUE</td>
-              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `$${fmt(totalUsd)}` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
-              <td colSpan={2}></td>
+              <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
+              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : "—"}</td>
               <td colSpan={3}></td>
             </tr></tfoot>
           </table>

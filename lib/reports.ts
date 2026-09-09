@@ -2,7 +2,7 @@ import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getDeclarationsWithBalances } from "./declarations";
-import { fmt, fmtDate, fmtDateInput, money, reportNumber, companyExpenseNumber, goodsSettlementNumber } from "./format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -41,6 +41,7 @@ export const REPORTS: ReportMeta[] = [
   { slug: "purchase", title: "Purchase report", subtitle: "Supplier invoices", color: "var(--warn)" },
   { slug: "payment", title: "Payment report", subtitle: "Supplier payment history", color: "var(--good)" },
   { slug: "goods-received", title: "Goods received report", subtitle: "Stock received from suppliers", color: "var(--cdf)" },
+  { slug: "goods-settlement", title: "Goods Settlement Report", subtitle: "Goods settled per supplier, with payment detail", color: "var(--cdf)" },
   { slug: "outstanding-balance", title: "Outstanding balance report", subtitle: "What's owed, per supplier", color: "var(--brand)" },
   { slug: "declaration", title: "Declaration report", subtitle: "Declarations, linked products & payment history", color: "var(--warn)" },
   { slug: "branch-settlement", title: "Branch Settlement Report", subtitle: "Goods dispatched, payments & outstanding balance, per branch", color: "var(--cdf)" },
@@ -58,7 +59,7 @@ export function reportMeta(slug: string): ReportMeta {
 // everything else lives behind /reports (gated on "reports" view). Shared here so the
 // PDF/Excel export routes can require the same permission as whichever page linked to them,
 // regardless of which page the request actually came from.
-export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "outstanding-balance", "declaration"];
+export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "goods-settlement", "outstanding-balance", "declaration"];
 
 // "branch-settlement" lives behind /branches/accounts/report (gated on "branches" view) — same
 // carve-out pattern as SUPPLIER_REPORT_SLUGS above, just for the Branch Accounts module instead.
@@ -227,6 +228,8 @@ export type ReportTable = {
   // branchStatement already do.
   branchPerformance?: SupplierSection;
   missingReportsPanel?: SupplierSection;
+  // Branch Settlement Report only (2026-09-09) — see buildBranchGoodsSection's own comment.
+  branchGoodsSection?: SupplierSection;
 };
 
 // What each individual builder returns — documentNo/reportingPeriod/summary are attached once,
@@ -669,14 +672,23 @@ async function profitAnnualTable(filters: ReportFilters): Promise<ReportTableBas
 // don't fit applyCurrencyFilter's column-substring convention — narrow by currency at the
 // query level instead, which is the correct shape for this kind of raw transaction ledger.
 //
-// 2026-09-08 fix: previously a single "Amount"/"Currency" pair plus a string "Equivalent" column
-// ("CDF 55,100,000") — a reader had to already know a purchase's native currency to find its own
-// figure, and the converted side was a formatted string, not a real number a spreadsheet could
-// sum/pivot. Now explicit numeric USD/CDF columns, one ALWAYS the purchase's own real native
-// amount, the other its equivalent via THIS purchase's own stored exchangeRate (never today's
-// rate — convertOneWay, same as everywhere else; "—" when no rate was recorded) — still exactly
-// ONE row per purchase, never two, and totals stay per-currency-native-only (see below), so an
-// equivalent figure is still never summed as if it were real money received in that currency.
+// 2026-09-09 rewrite — one row per PRODUCT LINE (same convention goodsSettlementTable/
+// goodsReceivedTable already use), not one row per purchase, so the actual goods (Product/
+// Quantity/Unit/Unit Price/Goods Amount) are finally visible here, not just the header total.
+// USD Amount/CDF Amount/Exchange Rate are the purchase's own REAL effect on Supplier Outstanding
+// — via applyCurrencySettlementDirection's shared "both" formula (the SAME canonical function
+// settlePurchases in lib/metrics.ts and the Statement of Account now use, never a second one) —
+// so a USD-native purchase's CDF Amount is a genuine converted effect via ITS OWN stored rate
+// (never today's), not a merely-informational figure, and vice versa for a CDF-native purchase.
+// Deliberately repeated on every product row of the same purchase (never a new/duplicated
+// financial transaction — exactly one SupplierPurchase row still exists, all its product rows
+// share the same Purchase Reference). Goods Amount/Unit Price are shown in the purchase's own
+// native currency (money()-formatted so the currency is self-evident per cell), which can differ
+// from the row's own USD/CDF Amount columns by design — those are two different figures (the
+// goods' catalog value vs. the transaction's real accounting effect), never conflated.
+function purchaseRef(p: { invoiceNumber: string; id: string }): string {
+  return p.invoiceNumber || shortRef("PR", p.id);
+}
 async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { from, to, defaulted } = resolveUnboundedRange(filters);
   const purchases = await prisma.supplierPurchase.findMany({
@@ -685,27 +697,51 @@ async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
       ...(filters.supplierId ? { supplierId: filters.supplierId } : {}),
       ...(filters.currency ? { currency: filters.currency } : {}),
     },
-    include: { supplier: true, createdBy: true },
+    include: { supplier: true, createdBy: true, lines: { include: { product: { select: { unit: true } } } } },
     orderBy: { date: "desc" },
   });
-  const columns = ["Date", "Supplier", "Invoice #", "Due Date", "USD", "CDF", "Exchange Rate", "Linked Delivery", "Attachment", "Recorded By"];
-  const rows = purchases.map((p) => {
-    const equivalent = p.exchangeRate ? convertOneWay(p.totalAmount, p.currency as "CDF" | "USD", p.exchangeRate) : null;
-    const usd = p.currency === "USD" ? p.totalAmount : equivalent;
-    const cdf = p.currency === "CDF" ? p.totalAmount : equivalent;
-    return [
-      fmtDate(p.date), p.supplier.name, p.invoiceNumber || "—", p.dueDate ? fmtDate(p.dueDate) : "—",
-      usd ?? "—", cdf ?? "—", p.exchangeRate ?? "—", p.goodsReceiptId ? "Yes" : "—", p.attachment ? "Yes" : "—", p.createdBy?.name ?? "—",
+  const columns = ["Date", "Purchase Reference", "Supplier", "Goods / Products", "Quantity", "Unit", "Unit Price", "Goods Amount", "USD Amount", "CDF Amount", "Exchange Rate", "Status", "Due Date", "Linked Delivery", "Attachment", "Recorded By"];
+  const rows: (string | number)[][] = [];
+  for (const p of purchases) {
+    const applied = applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate);
+    const ref = purchaseRef(p);
+    const status = p.voidedAt ? "Voided" : "Active";
+    const shared: (string | number)[] = [
+      fmtDate(p.date), ref, p.supplier.name,
     ];
-  });
-  // Per-currency-NATIVE-only — same rule paymentTable's own totalCdf/totalUsd already follows:
-  // a purchase's converted-equivalent figure is informational per row, never rolled into a total
-  // (that would silently double-count the same money once as real and once as converted).
-  const totalUsdNative = purchases.filter((p) => p.currency === "USD").reduce((a, p) => a + p.totalAmount, 0);
-  const totalCdfNative = purchases.filter((p) => p.currency === "CDF").reduce((a, p) => a + p.totalAmount, 0);
+    const tail: (string | number)[] = [
+      applied.usd, applied.cdf, p.exchangeRate ?? "—", status,
+      p.dueDate ? fmtDate(p.dueDate) : "—", p.goodsReceiptId ? "Yes" : "—", p.attachment ? "Yes" : "—", p.createdBy?.name ?? "—",
+    ];
+    // Purchase always requires at least one product line (see validatePurchaseInput's own "Add
+    // at least one product" rule) — the no-lines fallback below only guards genuinely legacy/
+    // malformed rows, so a purchase can never silently vanish from the report.
+    if (p.lines.length === 0) {
+      rows.push([...shared, "—", "—", "—", "—", "—", ...tail]);
+      continue;
+    }
+    for (const l of p.lines) {
+      rows.push([
+        ...shared, l.productName, l.quantity, l.product?.unit ?? "Unit",
+        money(l.unitCost, p.currency as "CDF" | "USD"), money(l.lineTotal, p.currency as "CDF" | "USD"),
+        ...tail,
+      ]);
+    }
+  }
+  // Every row now carries the purchase's REAL dual-currency effect (see this function's own
+  // header comment) — summing the full USD Amount / CDF Amount columns across every non-voided
+  // purchase is therefore a true total of real accounting effect in each currency, not a
+  // native-only approximation; each purchase contributes exactly once to each sum (never twice —
+  // a multi-product purchase's USD/CDF Amount is identical on every one of its own rows, so
+  // summing per-PURCHASE, not per-row, avoids counting the same purchase's effect once per line).
+  const nonVoided = purchases.filter((p) => !p.voidedAt);
+  const totalUsd = nonVoided.reduce((a, p) => a + applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate).usd, 0);
+  const totalCdf = nonVoided.reduce((a, p) => a + applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate).cdf, 0);
   return {
     slug: "purchase", title: "Purchase Report", subtitle: unboundedSubtitle("Supplier invoices", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, totals: ["Total", "", "", "", totalUsdNative, totalCdfNative, "", "", "", ""], numericCols: [4, 5, 6],
+    generatedAt: new Date(), columns, rows,
+    totals: ["Total (active)", "", "", "", "", "", "", "", totalUsd, totalCdf, "", "", "", "", "", ""],
+    numericCols: [4, 6, 7, 8, 9, 10],
     resolvedFrom: from, resolvedTo: to,
   };
 }
@@ -797,6 +833,87 @@ async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBa
   return {
     slug: "goods-received", title: "Goods Received Report", subtitle: unboundedSubtitle("Stock received from suppliers", from, to, defaulted),
     generatedAt: new Date(), columns, rows, totals, numericCols: [4],
+    resolvedFrom: from, resolvedTo: to,
+  };
+}
+
+// Goods Settlement Report (2026-09-09) — one row per PRODUCT LINE (same "itemize the goods"
+// convention goodsReceivedTable above already uses), not one row per settlement — a settlement's
+// actual goods were previously invisible from every export/report surface (only its payment
+// amount ever showed), even though SupplierGoodsSettlementLine has always carried real
+// productName/quantity/unitValue; this was a missing SELECT/read, never a missing relationship —
+// the line items already exist and are already linked via settlementId, they just weren't being
+// loaded/rendered here. Amount Paid USD/Amount Paid CDF/Rate/Status are the settlement's own
+// real, settlement-level fields (2026-09-08 dual-currency redesign — see
+// SupplierGoodsSettlement's own schema comment) and are deliberately REPEATED on every product
+// row of that settlement so the payment context travels with each line — a display convenience
+// only, never a new payment record: exactly one SupplierGoodsSettlement row still exists per
+// settlement, every one of its product rows sharing that same goodsSettlementNumber reference.
+// Unit Price/Goods Amount are the line's own catalog value, in whichever currency the goods are
+// itemized in (settlement.currency — goods lines are priced in ONE currency, independent of the
+// settlement's real dual amountCdf/amountUsd payment, per the schema's own comment) — formatted
+// via money() so the currency is self-evident per cell, and NEVER blended with or substituted by
+// Amount Paid USD/CDF, which is a completely different number (what was actually paid, not what
+// the goods are worth). A settlement with no itemized lines (optional since the 2026-09-08
+// redesign) still gets exactly one row, with the goods columns blank — never silently dropped.
+async function goodsSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  // Same 3-way status mapping companyExpenseTable already uses — SupplierGoodsSettlement has the
+  // same richer draft/submitted/approved/rejected/cancelled lifecycle as CompanyExpense, not the
+  // simple approved/pending binary the shared toolbar's Status filter assumes.
+  const statusWhere = filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {};
+  const settlements = await prisma.supplierGoodsSettlement.findMany({
+    where: {
+      date: { gte: from, lt: to },
+      ...(filters.supplierId ? { supplierId: filters.supplierId } : {}),
+      ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
+      ...statusWhere,
+    },
+    include: { supplier: true, lines: { include: { product: { select: { unit: true } } } } },
+    orderBy: { date: "desc" },
+  });
+  // A settlement can carry both currencies at once (2026-09-08 redesign) — "CDF only"/"USD only"
+  // narrows to settlements that actually paid something in that currency, same
+  // paymentTable/filters.currency convention — never a real currency TOGGLE on the row shape
+  // itself; both Amount Paid columns always stay on every row regardless of this filter (see
+  // this report's own exemption from applyCurrencyFilter in getReportTable below).
+  const filtered = filters.currency
+    ? settlements.filter((s) => { const a = settlementActualAmounts(s); return filters.currency === "USD" ? a.usd !== 0 : a.cdf !== 0; })
+    : settlements;
+
+  const columns = ["Date", "Settlement Reference", "Supplier", "Goods / Products Settled", "Quantity", "Unit", "Unit Price", "Goods Amount", "Amount Paid USD", "Amount Paid CDF", "Exchange Rate", "Status"];
+  const rows: (string | number)[][] = [];
+  for (const s of filtered) {
+    const ref = goodsSettlementNumber(s.seq);
+    const { cdf: paidCdf, usd: paidUsd } = settlementActualAmounts(s);
+    const dateStr = fmtDate(s.date);
+    const rate = s.exchangeRate ?? "—";
+    if (s.lines.length === 0) {
+      rows.push([dateStr, ref, s.supplier.name, "—", "—", "—", "—", "—", paidUsd, paidCdf, rate, s.status]);
+      continue;
+    }
+    for (const l of s.lines) {
+      rows.push([
+        dateStr, ref, s.supplier.name, l.productName, l.quantity, l.product?.unit ?? "Unit",
+        money(l.unitValue, s.currency as "CDF" | "USD"), money(l.lineTotal, s.currency as "CDF" | "USD"),
+        paidUsd, paidCdf, rate, s.status,
+      ]);
+    }
+  }
+  // "Total (approved)" mirrors paymentTable/companyExpenseTable's own convention — always
+  // approved-only regardless of which status filter is currently narrowing the visible rows, so
+  // it agrees with the real Supplier Outstanding balance math instead of blending in
+  // draft/submitted/rejected/cancelled amounts. Goods Amount/Unit Price have no total — a line's
+  // own money() string is already currency-specific per row, and a naive sum across rows would
+  // risk silently combining CDF-itemized and USD-itemized goods into one meaningless number
+  // (the exact "never combine CDF and USD" rule this app's health check enforces elsewhere).
+  const approved = filtered.filter((s) => s.status === "approved");
+  const totalPaidUsd = approved.reduce((a, s) => a + settlementActualAmounts(s).usd, 0);
+  const totalPaidCdf = approved.reduce((a, s) => a + settlementActualAmounts(s).cdf, 0);
+  const totals = ["Total (approved)", "", "", "", "", "", "", "", totalPaidUsd, totalPaidCdf, "", ""];
+  return {
+    slug: "goods-settlement", title: "Goods Settlement Report", subtitle: unboundedSubtitle("Goods settled per supplier, with payment detail", from, to, defaulted),
+    generatedAt: new Date(), columns, rows, totals, numericCols: [4, 6, 7, 8, 9],
     resolvedFrom: from, resolvedTo: to,
   };
 }
@@ -995,6 +1112,61 @@ async function branchSettlementTable(filters: ReportFilters): Promise<ReportTabl
   };
 }
 
+// Branch Settlement Report's own goods-detail companion section (2026-09-09) — the balance
+// table above intentionally stays a per-branch SUMMARY (Opening/Dispatched/Payments/Outstanding
+// totals only, same shape as Suppliers' own outstandingBalanceTable), so this is added
+// ALONGSIDE it rather than replacing it, exactly the same "summary table + itemized detail
+// section" pattern the Daily Report already uses for its own supplierSection (see
+// buildSupplierSection below and getReportTable's own wiring) — reusing the same generic
+// SupplierSection shape (title/columns/rows/totals/numericCols) and the SAME
+// PDF/Excel/on-screen renderers, no new UI component needed.
+//
+// One row per PRODUCT LINE (same convention purchaseTable/goodsSettlementTable already use), not
+// one row per dispatch — the actual goods a dispatch moved were previously invisible from this
+// report entirely. USD Amount/CDF Amount are the dispatch's own REAL dual-currency effect via
+// applyCurrencySettlementDirection's shared "both" formula (the same one foldBranchGoodsBalance
+// uses for the balance math) — deliberately named "Amount", not "Paid": there is no schema link
+// from a BranchPayment to a specific BranchGoodsDispatch (payments aren't allocated to a specific
+// dispatch, mirroring how Supplier Payments aren't allocated to a specific Purchase either — see
+// SupplierPurchase's own schema comment), so this shows what the dispatch is actually WORTH, not
+// a fabricated per-dispatch payment match. The branch's real Payments/Outstanding total is
+// already shown correctly in the balance-summary table above; this section only adds the goods
+// that balance is derived from.
+async function buildBranchGoodsSection(filters: ReportFilters): Promise<SupplierSection> {
+  const { from, to } = resolveUnboundedRange(filters);
+  const dispatches = await prisma.branchGoodsDispatch.findMany({
+    where: {
+      date: { gte: from, lt: to }, status: "approved",
+      ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
+    },
+    include: { branch: true, lines: { include: { product: { select: { unit: true } } } } },
+    orderBy: { date: "desc" },
+  });
+  const columns = ["Date", "Reference", "Branch", "Goods / Products", "Quantity", "Unit", "Unit Price", "Goods Amount", "USD Amount", "CDF Amount", "Rate", "Status"];
+  const rows: (string | number)[][] = [];
+  for (const d of dispatches) {
+    const applied = applyCurrencySettlementDirection(d.currency === "CDF" ? d.totalValue : 0, d.currency === "USD" ? d.totalValue : 0, "both", d.exchangeRate);
+    const shared = [fmtDate(d.date), branchDispatchNumber(d.seq), d.branch.name] as (string | number)[];
+    const tail = [applied.usd, applied.cdf, d.exchangeRate ?? "—", d.status] as (string | number)[];
+    if (d.lines.length === 0) {
+      rows.push([...shared, "—", "—", "—", "—", "—", ...tail]);
+      continue;
+    }
+    for (const l of d.lines) {
+      rows.push([...shared, l.productName, l.quantity, l.product?.unit ?? "Unit", money(l.unitPrice, d.currency as "CDF" | "USD"), money(l.lineTotal, d.currency as "CDF" | "USD"), ...tail]);
+    }
+  }
+  const approved = dispatches; // already filtered to status: "approved" in the query
+  const totalUsd = approved.reduce((a, d) => a + applyCurrencySettlementDirection(d.currency === "CDF" ? d.totalValue : 0, d.currency === "USD" ? d.totalValue : 0, "both", d.exchangeRate).usd, 0);
+  const totalCdf = approved.reduce((a, d) => a + applyCurrencySettlementDirection(d.currency === "CDF" ? d.totalValue : 0, d.currency === "USD" ? d.totalValue : 0, "both", d.exchangeRate).cdf, 0);
+  return {
+    title: "Goods Dispatched (detail)",
+    columns, rows,
+    totals: ["Total", "", "", "", "", "", "", "", totalUsd, totalCdf, "", ""],
+    numericCols: [4, 6, 7, 8, 9, 10],
+  };
+}
+
 // Short, readable internal reference for records that don't carry a dedicated reference field
 // of their own (SupplierPurchase and GoodsReceipt) — derived from the record's own id, not a
 // new persisted number, matching this file's existing "compute, don't store" convention.
@@ -1032,7 +1204,9 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
   const [purchases, payments, settlements, goodsReceipts, balances] = await Promise.all([
     prisma.supplierPurchase.findMany({
       where: { date: { gte: from, lt: to }, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
-      include: { supplier: true },
+      // `lines` (2026-09-09) — same reason as goodsSettlements' own include below: without this,
+      // a purchase's actual goods never appeared here at all.
+      include: { supplier: true, lines: true },
       orderBy: { date: "asc" },
     }),
     prisma.supplierPayment.findMany({
@@ -1042,7 +1216,10 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     }),
     prisma.supplierGoodsSettlement.findMany({
       where: { date: { gte: from, lt: to }, status: "approved", ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
-      include: { supplier: true },
+      // `lines` (2026-09-09) — previously omitted here, which is exactly why a settlement's own
+      // goods never appeared in the Daily Report: the query simply never loaded them, even though
+      // SupplierGoodsSettlementLine has always carried real productName/quantity per settlement.
+      include: { supplier: true, lines: true },
       orderBy: { date: "asc" },
     }),
     prisma.goodsReceipt.findMany({
@@ -1060,7 +1237,7 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     if (!grnBySupplierDay.has(key)) grnBySupplierDay.set(key, shortRef("GR", g.id));
   }
 
-  const columns = ["Supplier Name", "Invoice Number", "Purchase Reference", "Goods Received Reference", "Amount Paid (CDF)", "Amount Paid (USD)", "USD Converted to CDF", "CDF Converted to USD", "Settlement Value (CDF)", "Settlement Value (USD)", "Outstanding Balance (CDF)", "Outstanding Balance (USD)", "Payment Method", "Payment Date", "Status", "Notes"];
+  const columns = ["Supplier Name", "Invoice Number", "Purchase Reference", "Goods Received Reference", "Amount Paid (CDF)", "Amount Paid (USD)", "USD Converted to CDF", "CDF Converted to USD", "Purchase Value (CDF)", "Purchase Value (USD)", "Settlement Value (CDF)", "Settlement Value (USD)", "Rate", "Goods / Products", "Outstanding Balance (CDF)", "Outstanding Balance (USD)", "Payment Method", "Payment Date", "Status", "Notes"];
   const rows: (string | number)[][] = [];
   const suppliersIncluded = new Set<string>();
   const zeroBal = { balanceCdf: 0, balanceUsd: 0, paidCdf: 0, paidUsd: 0 };
@@ -1069,14 +1246,29 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     suppliersIncluded.add(p.supplierId);
     const bal = balanceBySupplier.get(p.supplierId) ?? zeroBal;
     const grn = grnBySupplierDay.get(`${p.supplierId}-${p.date.toDateString()}`) ?? "—";
-    rows.push([p.supplier.name, p.invoiceNumber || "—", shortRef("PR", p.id), grn, 0, 0, "—", "—", 0, 0, bal.balanceCdf, bal.balanceUsd, "—", "—", supplierStatus(bal), p.notes || "—"]);
+    // Purchase Value (CDF)/(USD) — 2026-09-09: a purchase's REAL dual-currency effect via its own
+    // stored exchangeRate (never today's), the exact same shared applyCurrencySettlementDirection
+    // "both" formula settlePurchases (lib/metrics.ts) and the Statement of Account now use — never
+    // a second formula. Previously this section showed 0/0 for every purchase, the same "Purchase
+    // accounting only ever reflected its own native currency" gap the whole Purchase fix closes.
+    const applied = applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate);
+    const goodsSummary = p.lines.length > 0 ? p.lines.map((l) => `${l.productName} ×${fmtQty(l.quantity)}`).join(", ") : "—";
+    rows.push([
+      p.supplier.name, p.invoiceNumber || "—", shortRef("PR", p.id), grn, 0, 0, "—", "—",
+      applied.cdf, applied.usd, 0, 0, p.exchangeRate ?? "—", goodsSummary,
+      bal.balanceCdf, bal.balanceUsd, "—", "—", supplierStatus(bal), p.notes || "—",
+    ]);
   }
   for (const pay of payments) {
     suppliersIncluded.add(pay.supplierId);
     const bal = balanceBySupplier.get(pay.supplierId) ?? zeroBal;
     const convertedCdf = pay.usdSettlesCdf ? pay.amountUsd * (pay.exchangeRate ?? 0) : 0;
     const convertedUsd = pay.cdfSettlesUsd && pay.exchangeRate ? pay.amountCdf / pay.exchangeRate : 0;
-    rows.push([pay.supplier.name, "—", "—", "—", pay.amountCdf, pay.amountUsd, pay.usdSettlesCdf ? convertedCdf : "—", pay.cdfSettlesUsd ? convertedUsd : "—", 0, 0, bal.balanceCdf, bal.balanceUsd, pay.method, fmtDate(pay.date), supplierStatus(bal), pay.notes || "—"]);
+    rows.push([
+      pay.supplier.name, "—", "—", "—", pay.amountCdf, pay.amountUsd, pay.usdSettlesCdf ? convertedCdf : "—", pay.cdfSettlesUsd ? convertedUsd : "—",
+      0, 0, 0, 0, "—", "—",
+      bal.balanceCdf, bal.balanceUsd, pay.method, fmtDate(pay.date), supplierStatus(bal), pay.notes || "—",
+    ]);
   }
   // Distinguished from a cash payment by its "Goods Settlement" Payment Method value and its own
   // GS-#### reference in the Invoice Number slot (a settlement has no invoice of its own).
@@ -1084,15 +1276,29 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     suppliersIncluded.add(s.supplierId);
     const bal = balanceBySupplier.get(s.supplierId) ?? zeroBal;
     const { cdf: settledCdf, usd: settledUsd } = settlementActualAmounts(s);
+    // Compact "Product ×Qty" summary (2026-09-09) — the goods a settlement actually covers were
+    // previously invisible here (this section's own query never loaded `lines` at all — see the
+    // include above); multiple products stay on this ONE row (never split into per-product rows,
+    // which would duplicate the settlement's Amount Paid/Outstanding figures across rows and
+    // break this section's existing one-row-per-transaction shape — the full per-product
+    // breakdown with Quantity/Unit/Unit Price as their own columns lives in the dedicated Goods
+    // Settlement Report instead, see goodsSettlementTable above). Same treatment as Purchase above.
+    const goodsSummary = s.lines.length > 0 ? s.lines.map((l) => `${l.productName} ×${fmtQty(l.quantity)}`).join(", ") : "—";
     rows.push([
       s.supplier.name, goodsSettlementNumber(s.seq), "—", "—", 0, 0, "—", "—",
-      settledCdf, settledUsd,
+      0, 0, settledCdf, settledUsd, s.exchangeRate ?? "—", goodsSummary,
       bal.balanceCdf, bal.balanceUsd, "Goods Settlement", fmtDate(s.date), supplierStatus(bal), s.notes || "—",
     ]);
   }
   // Purchases were pushed before payments before settlements — stable sort keeps that sub-order within each supplier.
   rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
 
+  // Purchase Value totals exclude voided purchases — same "active-only" convention purchaseTable
+  // itself uses for its own totals; a voided purchase's row above still shows its real historical
+  // amount (existing behavior, unchanged), just never counted here.
+  const activePurchases = purchases.filter((p) => !p.voidedAt);
+  const totalPurchaseCdf = activePurchases.reduce((a, p) => a + applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate).cdf, 0);
+  const totalPurchaseUsd = activePurchases.reduce((a, p) => a + applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate).usd, 0);
   const totalPaidUsd = payments.reduce((a, p) => a + p.amountUsd, 0);
   const totalPaidCdf = payments.reduce((a, p) => a + p.amountCdf, 0);
   const totalConvertedCdf = payments.reduce((a, p) => a + (p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0), 0);
@@ -1109,8 +1315,8 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     title: "Supplier Report",
     columns,
     rows,
-    totals: ["Total", "", "", "", totalPaidCdf, totalPaidUsd, totalConvertedCdf, totalConvertedUsd, totalSettledCdf, totalSettledUsd, totalOutstandingCdf, totalOutstandingUsd, "", "", "", ""],
-    numericCols: [4, 5, 6, 7, 8, 9, 10, 11],
+    totals: ["Total", "", "", "", totalPaidCdf, totalPaidUsd, totalConvertedCdf, totalConvertedUsd, totalPurchaseCdf, totalPurchaseUsd, totalSettledCdf, totalSettledUsd, "", "", totalOutstandingCdf, totalOutstandingUsd, "", "", "", ""],
+    numericCols: [4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15],
   };
 }
 
@@ -1335,6 +1541,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     case "purchase": table = await purchaseTable(filters); break;
     case "payment": table = await paymentTable(filters); break;
     case "goods-received": table = await goodsReceivedTable(filters); break;
+    case "goods-settlement": table = await goodsSettlementTable(filters); break;
     case "outstanding-balance": table = await outstandingBalanceTable(filters); break;
     case "declaration": table = await declarationTable(filters); break;
     case "branch-settlement": table = await branchSettlementTable(filters); break;
@@ -1377,15 +1584,23 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
   const branchPerformance = reportShowsBranchPerformance(slug) && !branchStatement && !filters.branchId && summaryFilters.from && summaryFilters.to
     ? buildBranchPerformanceSection(await getBranchComparison(summaryFilters.from, summaryFilters.to, filters.branchIds))
     : undefined;
+  // Branch Settlement Report only — not gated behind any date filter (same "always attached,
+  // never conditional on a picked range" rule the Daily Report's own supplierSection follows),
+  // since buildBranchGoodsSection resolves its own default range internally exactly like
+  // purchaseTable/goodsSettlementTable already do.
+  const branchGoodsSection = slug === "branch-settlement" ? await buildBranchGoodsSection(filters) : undefined;
 
-  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary: summaryWithCounts, supplierSection, branchStatement, missingReportsPanel, branchPerformance };
+  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary: summaryWithCounts, supplierSection, branchStatement, missingReportsPanel, branchPerformance, branchGoodsSection };
   // Purchase/Payment already narrow by currency themselves (see the comment above
   // purchaseTable/paymentTable) — running them through applyCurrencyFilter too would strip a
   // "Paid USD"/"Paid CDF"-style column purely because its header contains the currency code,
   // even though paymentTable deliberately keeps both amounts on a row that has either.
   // Same reasoning as purchase/payment above — profit-monthly/profit-branch already narrow by
   // currency themselves (single-currency-per-row data), and profit-annual has no CDF/USD column
-  // pair to strip in the first place (it's CDF-only by design).
-  if (slug === "purchase" || slug === "payment" || MONTHLY_PROFIT_REPORT_SLUGS.includes(slug)) return full;
+  // pair to strip in the first place (it's CDF-only by design). goods-settlement narrows by
+  // currency itself too (see goodsSettlementTable's own filters.currency handling) and must keep
+  // BOTH "Amount Paid USD"/"Amount Paid CDF" columns simultaneously regardless — stripping one
+  // would recreate exactly the currency-toggle behavior this feature explicitly must not have.
+  if (slug === "purchase" || slug === "payment" || slug === "goods-settlement" || MONTHLY_PROFIT_REPORT_SLUGS.includes(slug)) return full;
   return applyCurrencyFilter(full, filters.currency);
 }

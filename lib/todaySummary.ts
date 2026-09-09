@@ -21,12 +21,19 @@ import { resolveDateRange } from "./metrics";
 import { type BusinessContext } from "./aiContext";
 import { type BranchAccess } from "./branchAccess";
 import { applyCurrencySettlementDirection } from "./currencySettlementMath";
+import { getCurrentExchangeRate } from "./currencySettlement";
 import { getProductStockLevels } from "./distribution";
 import { fmt, money, fmtQty } from "./format";
 
 export type TodaySummaryData = {
   dateLabel: string;
   context: BusinessContext;
+  // Today's company-wide rate (lib/currencySettlement.ts) — used ONLY to rank "largest"/"top"
+  // items below when both CDF and USD figures are present (never to recalculate a stored
+  // historical amount, and never shown as a blended total — every printed figure stays
+  // currency-separated). null when no rate has ever been recorded; ranking then degrades to
+  // comparing CDF alone (see formatTodaySummary's own comment) rather than fabricating one.
+  currentRate: number | null;
   // null = caller isn't authorized for this section at all (never rendered) — distinct from an
   // authorized section with genuinely zero activity today (rendered as "none today").
   purchases: null | {
@@ -65,6 +72,18 @@ export type TodaySummaryData = {
 
 function isCdf(currency: string): currency is "CDF" { return currency === "CDF"; }
 
+// Ranking-only CDF-equivalent (2026-09-09) — never adds raw CDF+USD numbers together (that
+// silently treats 1 CDF as worth the same as $1, producing a nonsensical order). Converts USD
+// into CDF via the rate passed in (today's own rate, appropriate here — this only ever ranks
+// "today"'s own live figures against each other, never recalculates a stored historical
+// transaction) purely to order a list; every printed figure stays currency-separated, never
+// blended into a total. Degrades to ranking by CDF alone when no rate has ever been recorded
+// (applyCurrencySettlementDirection's own "both" formula already does this — no cross term
+// without a rate — never fabricates one).
+function cdfMagnitude(cdf: number, usd: number, rate: number | null): number {
+  return applyCurrencySettlementDirection(cdf, usd, "both", rate).cdf;
+}
+
 export async function getTodaySummaryData(context: BusinessContext, access: BranchAccess, canViewProducts: boolean): Promise<TodaySummaryData> {
   const { from, to } = resolveDateRange("today");
   const dateLabel = from.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -74,7 +93,7 @@ export async function getTodaySummaryData(context: BusinessContext, access: Bran
   const canViewFinance = context.branches !== null;
   const canViewInventory = context.inventory !== null;
 
-  const [purchases, goodsReceived, dispatchRows, branchPaymentRows, declarations, adjustments, stockLevels] = await Promise.all([
+  const [purchases, goodsReceived, dispatchRows, branchPaymentRows, declarations, adjustments, stockLevels, currentRate] = await Promise.all([
     canViewSuppliers
       ? prisma.supplierPurchase.findMany({
           where: { date: { gte: from, lt: to }, voidedAt: null },
@@ -119,13 +138,17 @@ export async function getTodaySummaryData(context: BusinessContext, access: Bran
         })
       : Promise.resolve([]),
     canViewInventory && canViewProducts ? getProductStockLevels() : Promise.resolve(null),
+    canViewFinance ? getCurrentExchangeRate().then((r) => r?.rate ?? null) : Promise.resolve(null),
   ]);
 
   const purchasesOut = canViewSuppliers ? (() => {
     const totalCdf = purchases.filter((p) => p.currency === "CDF").reduce((a, p) => a + p.totalAmount, 0);
     const totalUsd = purchases.filter((p) => p.currency === "USD").reduce((a, p) => a + p.totalAmount, 0);
     const supplierNames = [...new Set(purchases.map((p) => p.supplier.name))];
-    const largest = [...purchases].sort((a, b) => b.totalAmount - a.totalAmount).slice(0, 3)
+    // Ranks by CDF-equivalent (cdfMagnitude), never by raw totalAmount — a purchase can be
+    // either currency, and comparing raw numbers across currencies is exactly the "add CDF and
+    // USD together" mistake this file's own cdfMagnitude helper exists to avoid.
+    const largest = [...purchases].sort((a, b) => cdfMagnitude(isCdf(b.currency) ? b.totalAmount : 0, isCdf(b.currency) ? 0 : b.totalAmount, currentRate) - cdfMagnitude(isCdf(a.currency) ? a.totalAmount : 0, isCdf(a.currency) ? 0 : a.totalAmount, currentRate)).slice(0, 3)
       .map((p) => ({ supplierName: p.supplier.name, amount: p.totalAmount, currency: (isCdf(p.currency) ? "CDF" : "USD") as "CDF" | "USD", productNames: p.lines.map((l) => l.productName) }));
     return { count: purchases.length, totalCdf, totalUsd, supplierNames, largest };
   })() : null;
@@ -161,7 +184,7 @@ export async function getTodaySummaryData(context: BusinessContext, access: Bran
     count: branchPaymentRows.length,
     totalCdf: branchPaymentRows.reduce((a, p) => a + p.amountCdf, 0),
     totalUsd: branchPaymentRows.reduce((a, p) => a + p.amountUsd, 0),
-    largest: [...branchPaymentRows].sort((a, b) => (b.amountCdf + b.amountUsd) - (a.amountCdf + a.amountUsd)).slice(0, 3)
+    largest: [...branchPaymentRows].sort((a, b) => cdfMagnitude(b.amountCdf, b.amountUsd, currentRate) - cdfMagnitude(a.amountCdf, a.amountUsd, currentRate)).slice(0, 3)
       .map((p) => ({ branchName: p.branch.name, cdf: p.amountCdf, usd: p.amountUsd })),
   } : null;
 
@@ -186,6 +209,7 @@ export async function getTodaySummaryData(context: BusinessContext, access: Bran
   return {
     dateLabel,
     context,
+    currentRate,
     purchases: purchasesOut,
     goodsReceived: goodsReceivedOut,
     dispatches: dispatchesOut ? { count: dispatchesOut.count, totalCdf: dispatchesOut.totalCdf, totalUsd: dispatchesOut.totalUsd, branchNames: dispatchesOut.branchNames, items: dispatchesOut.items } : null,
@@ -219,8 +243,8 @@ export function formatTodaySummary(data: TodaySummaryData): string {
       const submitted = context.branches.rows.filter((r) => r.reportsSubmitted > 0);
       const missing = context.branches.rows.filter((r) => r.reportsSubmitted === 0).map((r) => r.name);
       if (submitted.length) {
-        const top = [...submitted].sort((a, b) => (b.revenueCdf + b.revenueUsd) - (a.revenueCdf + a.revenueUsd))[0];
-        const bottom = submitted.length > 1 ? [...submitted].sort((a, b) => (a.revenueCdf + a.revenueUsd) - (b.revenueCdf + b.revenueUsd))[0] : null;
+        const top = [...submitted].sort((a, b) => cdfMagnitude(b.revenueCdf, b.revenueUsd, data.currentRate) - cdfMagnitude(a.revenueCdf, a.revenueUsd, data.currentRate))[0];
+        const bottom = submitted.length > 1 ? [...submitted].sort((a, b) => cdfMagnitude(a.revenueCdf, a.revenueUsd, data.currentRate) - cdfMagnitude(b.revenueCdf, b.revenueUsd, data.currentRate))[0] : null;
         out.push(line("Highest collecting branch", `${top.name} (${fmt(top.revenueCdf)} CDF / $${fmt(top.revenueUsd, 2)})`));
         if (bottom && bottom.name !== top.name) out.push(line("Lowest collecting branch", `${bottom.name} (${fmt(bottom.revenueCdf)} CDF / $${fmt(bottom.revenueUsd, 2)})`));
       }

@@ -141,7 +141,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   // Wide, many-column reports (payments, company expenses, monthly profit-annual, etc.) get
   // landscape so columns aren't squeezed; the branch statement is a vertical document (cards +
   // section tables), not one wide table, so it always stays portrait.
-  const colCount = Math.max(table.columns.length, sec?.columns.length ?? 0, table.branchPerformance?.columns.length ?? 0, table.missingReportsPanel?.columns.length ?? 0, bs?.expenses.columns.length ?? 0, bs?.supplierReport.columns.length ?? 0, bs?.conversions.columns.length ?? 0, 3);
+  const colCount = Math.max(table.columns.length, sec?.columns.length ?? 0, table.branchPerformance?.columns.length ?? 0, table.missingReportsPanel?.columns.length ?? 0, table.branchGoodsSection?.columns.length ?? 0, bs?.expenses.columns.length ?? 0, bs?.supplierReport.columns.length ?? 0, bs?.conversions.columns.length ?? 0, 3);
   const landscape = !bs && colCount >= 7;
 
   await audit(user.id, "export", "Report", `Exported ${meta.title} as Excel`);
@@ -311,14 +311,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     cursor += 1;
   }
 
-  for (const section of [sec, table.branchPerformance, table.missingReportsPanel]) {
+  for (const section of [sec, table.branchPerformance, table.missingReportsPanel, table.branchGoodsSection]) {
     if (!section) continue;
     cursor += 1;
     cursor = writeSection(ws, cursor, section, brand, colCount);
   }
 
   for (let i = 0; i < colCount; i++) {
-    const header = table.columns[i] ?? sec?.columns[i] ?? table.branchPerformance?.columns[i] ?? table.missingReportsPanel?.columns[i] ?? "";
+    const header = table.columns[i] ?? sec?.columns[i] ?? table.branchPerformance?.columns[i] ?? table.missingReportsPanel?.columns[i] ?? table.branchGoodsSection?.columns[i] ?? "";
     const widestMain = table.rows.map((r) => String(r[i] ?? "").length);
     const widestSec = sec?.rows.map((r) => String(r[i] ?? "").length) ?? [];
     const widest = Math.max(header.length, 0, ...widestMain, ...widestSec);
