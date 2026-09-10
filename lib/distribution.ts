@@ -193,16 +193,27 @@ export type WarehouseStockRow = { productId: string; productName: string; unit: 
 
 // Joined with Product — powers the Inventory page's per-warehouse breakdown, one product fetch
 // and one getWarehouseStockMaps call shared across every warehouse.
+//
+// Product.openingQuantity is folded in here too (2026-09-10), same one-time, central-branch-only
+// addition getProductStockStats.totalWarehouseQty already makes — see that field's own schema
+// comment ("never into any specific warehouse's own breakdown row"). getWarehouseStockMaps itself
+// deliberately stays pure (no opening quantity in its own per-warehouse map, since
+// checkPurchaseStockReduction and other callers read that directly), so the addition happens only
+// here, attributed to whichever row is the ONE canonical Central Branch (getCentralBranch) —
+// never to a second/legacy warehouse-type branch, and never more than once regardless of how many
+// warehouse branches are requested.
 export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: string[]): Promise<Map<string, WarehouseStockRow[]>> {
-  const [stockMaps, products] = await Promise.all([
+  const [stockMaps, products, centralBranch] = await Promise.all([
     getWarehouseStockMaps(warehouseBranchIds),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true } }),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true, openingQuantity: true } }),
+    getCentralBranch(),
   ]);
   const result = new Map<string, WarehouseStockRow[]>();
   for (const id of warehouseBranchIds) {
     const stockMap = stockMaps.get(id) ?? new Map();
+    const isCentral = centralBranch?.id === id;
     result.set(id, products.map((p) => {
-      const available = stockMap.get(p.id) ?? 0;
+      const available = (stockMap.get(p.id) ?? 0) + (isCentral ? p.openingQuantity : 0);
       return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost: p.baseCost, costCurrency: p.currency, stockValue: available * p.baseCost };
     }));
   }
@@ -469,11 +480,18 @@ export async function getProductStockLevels(): Promise<ProductStockLevel[]> {
 
 // Point-in-time total stock across every warehouse branch — the Dashboard's Warehouse Stock KPI,
 // deliberately NOT date-filtered (see this file's own top-of-file "compute, don't store" comment;
-// there's no historical stock-level tracking to range-query even if it were).
+// there's no historical stock-level tracking to range-query even if it were). Plus every product's
+// openingQuantity, summed once across the whole catalogue — same addition
+// getWarehouseStockRowsForWarehouses makes for the Inventory page's own Central Stock table, so
+// this KPI never disagrees with that table for the same underlying stock.
 export const getWarehouseStockTotal = cache(async (): Promise<number> => {
-  const warehouses = await getWarehouseBranches();
+  const [warehouses, openingTotal] = await Promise.all([
+    getWarehouseBranches(),
+    prisma.product.aggregate({ _sum: { openingQuantity: true } }),
+  ]);
   const warehouseMaps = await getWarehouseStockMaps(warehouses.map((w) => w.id));
-  return [...warehouseMaps.values()].reduce((sum, m) => sum + [...m.values()].reduce((a, v) => a + v, 0), 0);
+  const breakdownTotal = [...warehouseMaps.values()].reduce((sum, m) => sum + [...m.values()].reduce((a, v) => a + v, 0), 0);
+  return breakdownTotal + (openingTotal._sum.openingQuantity ?? 0);
 });
 
 export type DistributionVsReceivedRow = { branchId: string; branchName: string; distributedQty: number; receivedQty: number };

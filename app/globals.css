@@ -161,6 +161,20 @@ input,select,textarea{font-family:inherit}
 .search-result-sub{display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .search-result-status{flex:none;font-size:10.5px;font-weight:600;color:var(--brand-2);background:var(--brand-soft);border-radius:5px;padding:1px 6px}
 .search-result-time{flex:none;margin-left:auto;font-size:11px;color:var(--faint)}
+/* ---- Notification bell dropdown — header/scrollable-body/pinned-footer ----
+   .search-results (above) is a single flat overflow-y:auto box — fine for GlobalSearch's own
+   flat result list, but the bell needs its "View all notifications" footer to stay visible no
+   matter how many grouped notification categories exist, never scrolled away with the content.
+   Compound selector (.search-results.notif-panel, not .notif-panel alone) so this reliably wins
+   over .search-results' own padding/overflow regardless of source order — same specificity-tie
+   reasoning as .dash-table.branch-table-desktop elsewhere in this file. */
+.search-results.notif-panel{padding:0;display:flex;flex-direction:column;max-height:min(75vh,520px);overflow:hidden}
+.notif-panel-body{flex:1;min-height:0;overflow-y:auto;padding-bottom:6px}
+.notif-panel-footer{
+  flex:none;width:100%;text-align:center;background:none;border:none;border-top:1px solid var(--border);
+  padding:9px 10px;font-size:12px;font-weight:650;color:var(--brand);cursor:pointer;
+}
+.notif-panel-footer:hover{background:var(--surface-2)}
 .fx-pill{display:flex;align-items:center;gap:9px;background:var(--surface);border:1px solid var(--border);
   border-radius:10px;padding:6px 12px;font-size:12.5px}
 .fx-pill b{font-weight:650}
@@ -1657,6 +1671,10 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 .sa-alert:hover{background:var(--surface-2)}
 .sa-alert-urgent{border-left:3px solid var(--crit)}
 .sa-alert-attention{border-left:3px solid var(--warn)}
+/* Neutral tier — normal recent activity (e.g. Stock Received), never red/orange since nothing
+   about it is urgent; a plain border keeps it visually calm relative to the two alert tiers
+   above, per "neutral styling for normal activity". Used by the notification bell only so far. */
+.sa-alert-neutral{border-left:3px solid var(--border)}
 .sa-alert-head{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:var(--text)}
 .sa-alert-detail{font-size:11px;color:var(--text-2)}
 .sa-alert-amounts{display:flex;gap:10px;font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}

@@ -5,19 +5,27 @@ import Icon from "@/components/shared/Icon";
 import ThemeToggle from "@/components/layout/ThemeToggle";
 import NewReportButton from "@/components/daily-reports/NewReportButton";
 import FarajAIPanel from "@/components/layout/FarajAIPanel";
-import { getNotificationsAction, markNotificationRead, markAllNotificationsRead } from "@/app/actions";
+import { getNotificationsAction, markAllNotificationsRead } from "@/app/actions";
+import type { RequiresActionItem, RecentGroup } from "@/lib/notifications";
 import { timeAgo } from "@/lib/format";
 import type { SearchResult } from "@/lib/search";
 
 const POLL_MS = 60_000;
 
-type NotificationItem = { id: string; type: string; title: string; body: string; href: string | null; readAt: Date | string | null; createdAt: Date | string };
-
+// Grouped, action-focused bell — "Requires Action" (live counts) above "Recent" (today's
+// notification log grouped by type), replacing the old flat list that repeated the same event
+// ("Stock arrived — ami" x N) once per row. See getNotificationsAction (app/actions.ts) and
+// lib/notifications.ts's getRequiresActionItems/getRecentNotificationTypeCounts for where this
+// data actually comes from — this component only renders it. Rows are plain navigation links now
+// (no more per-row markNotificationRead — a grouped row doesn't map to one notification id
+// anymore); "Mark all read" still marks every unread notification read, unchanged, and the full,
+// ungrouped history remains at /notifications for anyone who wants the raw log.
 function NotificationBell({ initialUnread }: { initialUnread: number }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [unread, setUnread] = useState(initialUnread);
-  const [items, setItems] = useState<NotificationItem[]>([]);
+  const [requiresAction, setRequiresAction] = useState<RequiresActionItem[]>([]);
+  const [recent, setRecent] = useState<RecentGroup[]>([]);
   const boxRef = useRef<HTMLDivElement>(null);
 
   // refresh() is for event handlers (below) only — never called directly from a useEffect body.
@@ -26,14 +34,15 @@ function NotificationBell({ initialUnread }: { initialUnread: number }) {
   const refresh = useCallback(async () => {
     const res = await getNotificationsAction();
     setUnread(res.unread);
-    setItems(res.items);
+    setRequiresAction(res.requiresAction);
+    setRecent(res.recent);
   }, []);
 
   useEffect(() => {
     let cancelled = false;
     async function poll() {
       const res = await getNotificationsAction();
-      if (!cancelled) { setUnread(res.unread); setItems(res.items); }
+      if (!cancelled) { setUnread(res.unread); setRequiresAction(res.requiresAction); setRecent(res.recent); }
     }
     poll();
     const t = setInterval(poll, POLL_MS);
@@ -48,17 +57,12 @@ function NotificationBell({ initialUnread }: { initialUnread: number }) {
     return () => document.removeEventListener("mousedown", onClickOutside);
   }, []);
 
-  async function onItemClick(n: NotificationItem) {
-    setOpen(false);
-    if (!n.readAt) await markNotificationRead(n.id);
-    if (n.href) router.push(n.href);
-    refresh();
-  }
-
   async function onMarkAllRead() {
     await markAllNotificationsRead();
     refresh();
   }
+
+  const isEmpty = requiresAction.length === 0 && recent.length === 0;
 
   return (
     <div ref={boxRef} style={{ position: "relative" }}>
@@ -67,27 +71,56 @@ function NotificationBell({ initialUnread }: { initialUnread: number }) {
         <Icon name="bell" size={18} />
       </button>
       {open && (
-        <div className="search-results" style={{ right: 0, left: "auto", width: "min(340px, 90vw)" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", borderBottom: "1px solid var(--border)" }}>
+        <div className="search-results notif-panel" style={{ right: 0, left: "auto", width: "min(360px, 90vw)" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", borderBottom: "1px solid var(--border)", flex: "none" }}>
             <span style={{ fontSize: 12.5, fontWeight: 650 }}>Notifications</span>
             {unread > 0 && <button className="btn" style={{ padding: "3px 8px", fontSize: 11 }} onClick={onMarkAllRead}>Mark all read</button>}
           </div>
-          {items.length === 0 ? (
-            <div className="search-results-empty">No notifications yet</div>
-          ) : (
-            items.map((n) => (
-              <button key={n.id} className="search-result-item" onClick={() => onItemClick(n)} style={{ opacity: n.readAt ? 0.65 : 1 }}>
-                <div className="search-result-title" style={{ fontWeight: n.readAt ? 500 : 700 }}>{n.title}</div>
-                <div className="search-result-sub">{n.body}<span className="search-result-time">{timeAgo(new Date(n.createdAt))}</span></div>
-              </button>
-            ))
-          )}
+
+          <div className="notif-panel-body">
+            {isEmpty ? (
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, padding: "22px 12px" }}>
+                <div style={{ fontSize: 12.5, fontWeight: 650, color: "var(--good)" }}>🟢 You&apos;re all caught up</div>
+                <div style={{ fontSize: 11, color: "var(--muted)" }}>No new notifications.</div>
+              </div>
+            ) : (
+              <>
+                {requiresAction.length > 0 && (
+                  <div className="sa-section" style={{ padding: "8px 8px 0" }}>
+                    <div className="sa-section-label">Requires Action</div>
+                    {requiresAction.map((a) => (
+                      <a key={a.key} href={a.href} className="sa-alert sa-alert-urgent" onClick={() => setOpen(false)}>
+                        <div className="sa-alert-head"><span aria-hidden>🔴</span><span className="sa-alert-title">{a.title}</span></div>
+                        <div className="sa-alert-detail">{a.detail}</div>
+                        <span className="sa-alert-link">{a.linkLabel} →</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+                {recent.length > 0 && (
+                  <div className="sa-section" style={{ padding: "8px 8px 0" }}>
+                    <div className="sa-section-label">Recent</div>
+                    {recent.map((g) => (
+                      <a
+                        key={g.key} href={g.href} onClick={() => setOpen(false)}
+                        className={`sa-alert ${g.tier === "attention" ? "sa-alert-attention" : "sa-alert-neutral"}`}
+                      >
+                        <div className="sa-alert-head"><span aria-hidden>{g.icon}</span><span className="sa-alert-title">{g.title}</span></div>
+                        <div className="sa-alert-detail">{g.detail}</div>
+                        <span className="sa-alert-link">{g.linkLabel} →</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
           <button
-            className="search-result-item"
-            style={{ textAlign: "center", fontSize: 12, fontWeight: 600, color: "var(--brand)", borderTop: "1px solid var(--border)" }}
+            className="notif-panel-footer"
             onClick={() => { setOpen(false); router.push("/notifications"); }}
           >
-            View all notifications
+            View all notifications →
           </button>
         </div>
       )}

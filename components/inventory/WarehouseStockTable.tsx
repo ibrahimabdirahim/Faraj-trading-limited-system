@@ -3,21 +3,37 @@ import { useMemo, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import SearchInput from "@/components/shared/SearchInput";
 import EmptyState from "@/components/shared/EmptyState";
+import StatusBadge from "@/components/shared/StatusBadge";
+import EditProductForm from "@/components/products/EditProductForm";
+import ProductDetailModal from "@/components/products/ProductDetailModal";
+import type { ProductRow } from "@/components/products/ProductsTable";
 import { fmt } from "@/lib/format";
 
 type Option = { id: string; name: string };
 type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
 
-// Central Stock (Head Office) view — Product/Available/Unit Cost/Stock Value ONLY. No selling
-// price anywhere on this component, deliberately (see the module comment on setBranchPrice in
-// app/actions.ts) — this is the cost side of inventory, not the branch's pricing decision.
-// "warehouses" here is the underlying Branch.type==="warehouse" record(s) (see getCentralBranch's
-// own comment in lib/distribution.ts) — surfaced to the user only as "Central Stock", never as a
-// warehouse concept they need to manage. Normally there is exactly one; the selector below only
-// appears if more than one such record exists.
-export default function WarehouseStockTable({ warehouses, stockByWarehouse }: { warehouses: Option[]; stockByWarehouse: Record<string, StockRow[]> }) {
+// Central Stock (Head Office) view — Product/Category/Available/Unit Cost/Stock Value/Status/
+// Actions. No selling price anywhere on this component, deliberately (see the module comment on
+// setBranchPrice in app/actions.ts) — this is the cost side of inventory, not the branch's pricing
+// decision. "warehouses" here is the underlying Branch.type==="warehouse" record(s) (see
+// getCentralBranch's own comment in lib/distribution.ts) — surfaced to the user only as "Central
+// Stock", never as a warehouse concept they need to manage. Normally there is exactly one; the
+// selector below only appears if more than one such record exists.
+//
+// View/Edit reuse Products' own ProductDetailModal/EditProductForm verbatim (productCatalog is
+// the same ProductRow shape app/(app)/products/page.tsx builds) — one canonical product
+// view/edit implementation, never a second Inventory-specific one. There is deliberately no
+// delete action here — see the Products page for why (product deletion was removed entirely).
+export default function WarehouseStockTable({
+  warehouses, stockByWarehouse, productCatalog, categories, canEdit,
+}: {
+  warehouses: Option[]; stockByWarehouse: Record<string, StockRow[]>;
+  productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean;
+}) {
   const [warehouseId, setWarehouseId] = useState(warehouses[0]?.id ?? "");
   const [q, setQ] = useState("");
+  const [viewing, setViewing] = useState<ProductRow | null>(null);
+  const productById = useMemo(() => new Map(productCatalog.map((p) => [p.id, p])), [productCatalog]);
 
   const rows = useMemo(() => {
     const all = stockByWarehouse[warehouseId] ?? [];
@@ -57,16 +73,25 @@ export default function WarehouseStockTable({ warehouses, stockByWarehouse }: { 
       ) : (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Product</th><th className="num">Quantity</th><th className="num">Unit Cost</th><th className="num">Stock Value</th></tr></thead>
+            <thead><tr><th>Product</th><th>Category</th><th className="num">Quantity</th><th className="num">Unit Cost</th><th className="num">Stock Value</th><th>Status</th><th></th></tr></thead>
             <tbody>
-              {rows.map((r) => (
-                <tr key={r.productId}>
-                  <td className="t-name">{r.productName}</td>
-                  <td className="num">{fmt(r.available)} {r.unit}</td>
-                  <td className="num t-sub">{fmt(r.unitCost)} {r.costCurrency}</td>
-                  <td className="num" style={{ fontWeight: 640 }}>{fmt(r.stockValue)} {r.costCurrency}</td>
-                </tr>
-              ))}
+              {rows.map((r) => {
+                const product = productById.get(r.productId);
+                return (
+                  <tr key={r.productId}>
+                    <td className="t-name">{r.productName}</td>
+                    <td><span className="prod-cat">{product?.categoryName ?? "—"}</span></td>
+                    <td className="num">{fmt(r.available)} {r.unit}</td>
+                    <td className="num t-sub">{fmt(r.unitCost)} {r.costCurrency}</td>
+                    <td className="num" style={{ fontWeight: 640 }}>{fmt(r.stockValue)} {r.costCurrency}</td>
+                    <td>{product && <StatusBadge status={product.status} tone={product.status === "Active" ? "approved" : product.status === "Low" ? "pending" : "missing"} />}</td>
+                    <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
+                      {product && <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewing(product)}><Icon name="eye" size={15} /></button>}
+                      {canEdit && product && <EditProductForm product={product} categories={categories} />}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -74,6 +99,7 @@ export default function WarehouseStockTable({ warehouses, stockByWarehouse }: { 
       <div style={{ padding: "6px 18px 14px", fontSize: 11, color: "var(--muted)", display: "flex", alignItems: "center", gap: 5 }}>
         <Icon name="info" size={12} />Branch selling prices are set by each branch separately and never shown here.
       </div>
+      {viewing && <ProductDetailModal key={viewing.id} productId={viewing.id} productName={viewing.name} onClose={() => setViewing(null)} />}
     </div>
   );
 }

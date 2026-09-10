@@ -26,7 +26,10 @@ import { getProductStockStats, getProductTransactionHistoryPage, getCentralBranc
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
 import { checkRateLimit } from "@/lib/rateLimit";
-import { notifyUsers, resolveAdminTierUserIds, getUnreadCount, getRecentNotifications, getNotificationHistoryPage, markRead, markAllRead } from "@/lib/notifications";
+import {
+  notifyUsers, resolveAdminTierUserIds, getUnreadCount, getNotificationHistoryPage, markRead, markAllRead,
+  getRequiresActionItems, getRecentNotificationTypeCounts,
+} from "@/lib/notifications";
 import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, declarationPaymentNumber, reportNumber } from "@/lib/format";
 import { getDeclarationsWithBalances, getDeclarationDetail, getOpenDeclarationsForSupplier, getDeclarationBalanceOnly } from "@/lib/declarations";
 import { calculateLineTotal } from "@/lib/calc";
@@ -525,102 +528,6 @@ export async function updateProduct(input: ProductUpdateInput) {
   revalidatePath("/products");
   revalidatePath("/inventory");
   return { ok: true };
-}
-
-// ---- Delete Product (admin-tier only, permanent) — same shape as deleteBranch above ----
-//
-// A product is never actually deleted while ANY inventory/transaction record still references
-// it — every relation on the Product model is checked, not just the obvious ones, because
-// BranchPrice, StockReceipt, and DistributionLine are all configured `onDelete: Cascade` at the
-// database level (a raw prisma.product.delete() would silently cascade-wipe real branch pricing
-// and inventory-receipt/distribution history through those). The other five relations
-// (StockMovement, DailyReportReceiptLine, SupplierGoodsSettlementLine, BranchGoodsDispatchLine,
-// SupplierPurchaseLine) are already `SetNull` — never Cascade — precisely so a deleted product
-// can never take a real transaction record down with it, but this check still refuses deletion
-// whenever any of them reference the product too: a real transaction line losing its product
-// link entirely (name, cost, unit — gone) is exactly the kind of silent history-corruption this
-// feature exists to prevent, even where the schema itself wouldn't stop it.
-type ProductDependencyCounts = {
-  prices: number; receipts: number; movements: number; distributionLines: number;
-  purchaseLines: number; goodsSettlementLines: number; branchDispatchLines: number; dailyReportReceiptLines: number;
-};
-
-const PRODUCT_DEPENDENCY_LABELS: { key: keyof ProductDependencyCounts; label: string }[] = [
-  { key: "receipts", label: "Stock Receipts" },
-  { key: "movements", label: "Stock Movements/Adjustments" },
-  { key: "distributionLines", label: "Warehouse Distributions" },
-  { key: "prices", label: "Branch-specific prices" },
-  { key: "purchaseLines", label: "Supplier Purchase lines" },
-  { key: "goodsSettlementLines", label: "Supplier Goods Settlement lines" },
-  { key: "branchDispatchLines", label: "Branch Goods Dispatch lines" },
-  { key: "dailyReportReceiptLines", label: "Daily Report receipt lines" },
-];
-
-async function getProductDependencyCounts(productId: string, client: typeof prisma | Prisma.TransactionClient = prisma): Promise<{ name: string; status: string; counts: ProductDependencyCounts } | null> {
-  const product = await client.product.findUnique({
-    where: { id: productId },
-    select: {
-      name: true, status: true,
-      _count: {
-        select: {
-          prices: true, receipts: true, movements: true, distributionLines: true,
-          purchaseLines: true, goodsSettlementLines: true, branchDispatchLines: true, dailyReportReceiptLines: true,
-        },
-      },
-    },
-  });
-  if (!product) return null;
-  return { name: product.name, status: product.status, counts: product._count };
-}
-
-export type ProductDependencyPreview = {
-  productName: string; productStatus: string; hasDependents: boolean;
-  dependents: { label: string; count: number }[];
-};
-
-export async function getProductDeletionPreview(productId: string): Promise<{ ok: true; preview: ProductDependencyPreview } | { ok: false; error: string }> {
-  const user = await requirePermission("products", "delete");
-  if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) return { ok: false, error: "Only Administrators can delete a product." };
-  const product = await getProductDependencyCounts(productId);
-  if (!product) return { ok: false, error: "Product not found." };
-  const dependents = PRODUCT_DEPENDENCY_LABELS
-    .map(({ key, label }) => ({ label, count: product.counts[key] }))
-    .filter((d) => d.count > 0);
-  return { ok: true, preview: { productName: product.name, productStatus: product.status, hasDependents: dependents.length > 0, dependents } };
-}
-
-const DELETE_PRODUCT_CONFIRM_PHRASE = "DELETE PRODUCT";
-
-export async function deleteProduct(productId: string, confirmPhrase: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  const user = await requirePermission("products", "delete");
-  if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) return { ok: false, error: "Only Administrators can delete a product." };
-  if (confirmPhrase !== DELETE_PRODUCT_CONFIRM_PHRASE) return { ok: false, error: `Type "${DELETE_PRODUCT_CONFIRM_PHRASE}" exactly to confirm.` };
-
-  try {
-    const productName = await prisma.$transaction(async (tx) => {
-      // Re-read and re-check INSIDE the transaction, immediately before deleting — never trust a
-      // dependency check made before this call started (a receipt/movement/dispatch line could
-      // have been created in between); this is what makes the check-then-delete pair atomic and
-      // race-safe.
-      const product = await getProductDependencyCounts(productId, tx);
-      if (!product) throw new Error("NOT_FOUND");
-      const hasDependents = Object.values(product.counts).some((n) => n > 0);
-      if (hasDependents) throw new Error("HAS_DEPENDENTS");
-      await tx.product.delete({ where: { id: productId } });
-      return product.name;
-    });
-    await audit(user.id, "delete", "Product", `${productName} permanently deleted`);
-    revalidatePath("/products");
-    revalidatePath("/inventory");
-    return { ok: true };
-  } catch (err) {
-    if (err instanceof Error && err.message === "NOT_FOUND") return { ok: false, error: "Product not found." };
-    if (err instanceof Error && err.message === "HAS_DEPENDENTS") {
-      return { ok: false, error: "This product cannot be deleted because it has recorded inventory or transaction history. Mark it Inactive instead." };
-    }
-    console.error("deleteProduct failed:", err);
-    return { ok: false, error: "Unable to delete product. Please try again." };
-  }
 }
 
 export async function updateSettings(input: Record<string, string>) {
@@ -3267,8 +3174,8 @@ export async function resetFinancialData(input: {
     // one path that genuinely erases a conversion's CDF impact too, since resetting is meant
     // to zero everything out, not just reverse the USD side.
     if (resettingConversions) await tx.currencyConversion.deleteMany({});
-    // Unlike the single-product deleteProduct() action, this does NOT check for dependents
-    // first — it's a deliberate full wipe, not a safe catalog cleanup. Product's own relations
+    // Unlike a single-product deletion, this does NOT check for dependents first — it's a
+    // deliberate full wipe, not a safe catalog cleanup. Product's own relations
     // (see schema.prisma) mean this cascades at the database level: every StockReceipt and
     // DistributionLine row for a deleted product is deleted right along with it (their
     // product relation is onDelete: Cascade), while StockMovement/SupplierPurchaseLine/
@@ -3664,10 +3571,18 @@ export async function setBranchPrice(input: BranchPriceInput) {
 
 // ---- Notifications (thin wrappers — the Topbar bell is a client component) ----
 
+// Grouped, action-focused bell content — "Requires Action" (live counts, see
+// getRequiresActionItems' own comment on why these are never derived from the notification log
+// itself) + "Recent" (last 50 notification rows grouped by type, see
+// getRecentNotificationTypeCounts). Polled by the Topbar bell every 60s.
 export async function getNotificationsAction() {
   const user = await requireUser();
-  const [unread, items] = await Promise.all([getUnreadCount(user.id), getRecentNotifications(user.id)]);
-  return { unread, items };
+  const [unread, requiresAction, recent] = await Promise.all([
+    getUnreadCount(user.id),
+    getRequiresActionItems(user.id),
+    getRecentNotificationTypeCounts(user.id),
+  ]);
+  return { unread, requiresAction, recent };
 }
 
 export async function markNotificationRead(id: string) {

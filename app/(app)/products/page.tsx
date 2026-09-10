@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { checkPageAccess, hasPermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
+import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getProductStockLevels } from "@/lib/distribution";
 import ToastButton from "@/components/shared/ToastButton";
 import PageHeader from "@/components/shared/PageHeader";
@@ -15,13 +15,11 @@ export const dynamic = "force-dynamic";
 export default async function ProductsPage() {
   const { user, allowed } = await checkPageAccess("products", "view");
   if (!allowed) return <AccessDenied module="Products" />;
-  const [canCreateProduct, canEditProduct, canDeleteProduct, canExport] = await Promise.all([
+  const [canCreateProduct, canEditProduct, canExport] = await Promise.all([
     hasPermission(user.id, "products", "create"),
     hasPermission(user.id, "products", "edit"),
-    hasPermission(user.id, "products", "delete"),
     hasPermission(user.id, "products", "export"),
   ]);
-  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
 
   const products = await prisma.product.findMany({ orderBy: { createdAt: "desc" }, include: { category: true, updatedBy: true } });
   const categories = await prisma.category.findMany({ orderBy: { name: "asc" } });
@@ -81,7 +79,6 @@ export default async function ProductsPage() {
         }))}
         categories={categories.map((c) => ({ id: c.id, name: c.name }))}
         canEdit={canEditProduct}
-        canDelete={canDeleteProduct && isAdminTier}
         canExport={canExport}
       />
     </>

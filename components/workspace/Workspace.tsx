@@ -17,8 +17,10 @@ type WorkspaceUser = { name: string; roleRef: { name: string }; active: boolean;
 // regardless of scope (Daily Reports, Branches) keep their plain label.
 const WORKSPACE_ACTIONS: { module: Module; href: string; label: string; sub: string; icon: string; color: string; singleBranchLabel?: string; singleBranchSub?: string }[] = [
   { module: "daily-reports", href: "/reports-daily", label: "Daily Reports", sub: "Create or view today's report", icon: "report", color: "var(--info)" },
+  // Products deliberately has no tile here either (2026-09-10) — same reasoning as
+  // components/layout/Sidebar.tsx's NAV, which this list otherwise mirrors: it's an internal
+  // Inventory entity now, reached via Inventory's own "+ Add Product"/View/Edit.
   { module: "inventory", href: "/inventory", label: "Inventory", sub: "View authorized inventory", icon: "inventory", color: "var(--warn)", singleBranchLabel: "My Branch Inventory", singleBranchSub: "View your branch's stock" },
-  { module: "products", href: "/products", label: "Products", sub: "Browse the product catalog", icon: "box", color: "var(--cdf)" },
   { module: "suppliers", href: "/suppliers", label: "Suppliers", sub: "View authorized supplier info", icon: "coins", color: "var(--good)" },
   { module: "branches", href: "/branches", label: "Branches", sub: "View branch information", icon: "branch", color: "var(--info)" },
   { module: "finance", href: "/finance", label: "Finance", sub: "View authorized finance data", icon: "finance", color: "var(--good)" },

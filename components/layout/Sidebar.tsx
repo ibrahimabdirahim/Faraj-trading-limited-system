@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  LayoutDashboard, ClipboardList, Package, Boxes, Building2, Handshake,
+  LayoutDashboard, ClipboardList, Boxes, Building2, Handshake,
   Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon, Target,
   type LucideIcon,
 } from "lucide-react";
@@ -53,7 +53,11 @@ const NAV: { group: string; items: { href: string; label: string; icon?: LucideI
     { href: "/reports-daily", label: "Daily Reports", icon: ClipboardList, color: "var(--info)", module: "daily-reports", badgeKey: "pending" },
   ] },
   { group: "Operations", items: [
-    { href: "/products", label: "Products", icon: Package, color: "var(--cdf)", module: "products" },
+    // Products deliberately has NO sidebar item (2026-09-10) — it's now an internal Inventory
+    // entity, not a standalone top-level feature (see Inventory's own "+ Add Product"/View/Edit,
+    // which reuse the exact same Product components/actions this page used to link to). The
+    // /products route and every Product component/action still exist and work exactly as
+    // before — only this navigation entry is gone.
     { href: "/inventory", label: "Inventory", icon: Boxes, color: "var(--warn)", module: "inventory" },
     { href: "/branches", label: "Branches", icon: Building2, color: "var(--info)", module: "branches" },
     { href: "/suppliers", label: "Suppliers", icon: Handshake, color: "var(--good)", module: "suppliers" },

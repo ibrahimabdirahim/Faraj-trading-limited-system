@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { getBranchMetrics } from "@/lib/metrics";
 import { getWarehouseBranches, getWarehouseStockRowsForWarehouses, getBranchStockRowsForBranches } from "@/lib/distribution";
@@ -6,10 +5,11 @@ import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import { compact, fmt, timeAgo } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
-import NewReportButton from "@/components/daily-reports/NewReportButton";
+import Link from "next/link";
 import StockAdjustmentForm from "@/components/inventory/StockAdjustmentForm";
 import WarehouseStockTable from "@/components/inventory/WarehouseStockTable";
 import BranchStockTable from "@/components/inventory/BranchStockTable";
+import AddProductForm from "@/components/products/AddProductForm";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import SummaryCard from "@/components/shared/SummaryCard";
@@ -19,9 +19,12 @@ export const dynamic = "force-dynamic";
 export default async function InventoryPage() {
   const { user, allowed } = await checkPageAccess("inventory", "view");
   if (!allowed) return <AccessDenied module="Inventory" />;
-  const canCreateReport = await hasPermission(user.id, "daily-reports", "create");
   const canAdjustStock = await hasPermission(user.id, "inventory", "edit");
   const canCreateProduct = await hasPermission(user.id, "products", "create");
+  // Same permission Products → Edit Product already requires — the Inventory table's own Edit
+  // action reuses that exact component/action (EditProductForm/updateProduct), never a second
+  // Inventory-specific edit permission.
+  const canEditProduct = await hasPermission(user.id, "products", "edit");
   // Selling price is a strictly separate permission from inventory itself — see the module
   // comment on setBranchPrice in app/actions.ts. canViewBranchPricing gates the column entirely
   // (e.g. the Warehouse Manager role has no grant on this module at all); canEditBranchPricing
@@ -37,17 +40,33 @@ export default async function InventoryPage() {
   // branch-scoped module (see lib/branchAccess.ts).
   const access = await getBranchAccess(user.id, user.roleRef?.key);
 
-  const [metrics, valuations, movements, allBranches, allProducts, warehouses, regularBranches] = await Promise.all([
+  const [metrics, valuations, movements, allBranches, allProducts, warehouses, regularBranches, categories, receiptProductIds, movementProductIds] = await Promise.all([
     getBranchMetrics(access.allBranches ? undefined : access.branchIds),
     // A null branchId is the warehouse's own valuation (see inventoryTable's `v.branchId ?? "wh"`
     // convention in lib/reports.ts) — always visible, same as every other warehouse figure.
     prisma.inventoryValuation.findMany({ where: access.allBranches ? {} : { OR: [{ branchId: null }, { branchId: { in: access.branchIds } }] }, orderBy: { periodEnding: "desc" } }),
     prisma.stockMovement.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, take: 12, include: { product: true, branch: true } }),
     prisma.branch.findMany({ where: { active: true, OR: [{ type: "warehouse" }, branchIdWhere(access)] }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
+    prisma.product.findMany({
+      orderBy: { name: "asc" },
+      select: {
+        id: true, name: true, unit: true, barcode: true, status: true, baseCost: true, currency: true,
+        openingQuantity: true, minimumStock: true, categoryId: true, category: { select: { name: true } },
+        updatedAt: true, updatedBy: { select: { name: true } },
+      },
+    }),
     getWarehouseBranches(),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    // For the Central Stock table's own Edit action (EditProductForm) and the header's Add
+    // Product form — the exact same category list Products already uses.
+    prisma.category.findMany({ orderBy: { name: "asc" } }),
+    // Same "does this product already have real inventory history" gate Products uses to lock
+    // Opening Quantity once it's no longer just a starting baseline — see
+    // Product.openingQuantity's own schema comment.
+    prisma.stockReceipt.groupBy({ by: ["productId"] }),
+    prisma.stockMovement.groupBy({ by: ["productId"], where: { productId: { not: null } } }),
   ]);
+  const productsWithActivity = new Set([...receiptProductIds.map((r) => r.productId), ...movementProductIds.map((m) => m.productId)]);
 
   const [warehouseStockMap, branchStockMap] = await Promise.all([
     getWarehouseStockRowsForWarehouses(warehouses.map((w) => w.id)),
@@ -55,6 +74,16 @@ export default async function InventoryPage() {
   ]);
   const warehouseStockByWarehouse = Object.fromEntries(warehouses.map((w) => [w.id, warehouseStockMap.get(w.id) ?? []]));
   const branchStockByBranch = Object.fromEntries(regularBranches.map((b) => [b.id, branchStockMap.get(b.id) ?? []]));
+
+  // Full Product rows for the Central Stock table's own View/Edit actions — same shape Products'
+  // own table builds, so EditProductForm/ProductDetailModal (reused as-is, no second
+  // implementation) work identically here.
+  const productCatalog = allProducts.map((p) => ({
+    id: p.id, name: p.name, categoryId: p.categoryId, categoryName: p.category?.name ?? null,
+    baseCost: p.baseCost, currency: p.currency as "CDF" | "USD", unit: p.unit, barcode: p.barcode, status: p.status,
+    updatedAt: p.updatedAt, updatedByName: p.updatedBy?.name ?? null,
+    openingQuantity: p.openingQuantity, minimumStock: p.minimumStock, hasInventoryActivity: productsWithActivity.has(p.id),
+  }));
 
   // Same branch-access rule as everywhere else — an admin-tier role or allBranches can edit
   // any branch's prices; everyone else, only branches they're individually assigned to.
@@ -72,7 +101,7 @@ export default async function InventoryPage() {
       <PageHeader
         title="Inventory"
         subtitle="Central & branch stock · valuations · movement history"
-        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateReport && <NewReportButton label="Receive Products" />}</>}
+        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}</>}
       />
 
       <div className="grid mini-stats">
@@ -90,7 +119,12 @@ export default async function InventoryPage() {
         </SummaryCard>
       </div>
 
-      <div style={{ marginTop: 16 }}><WarehouseStockTable warehouses={warehouses} stockByWarehouse={warehouseStockByWarehouse} /></div>
+      <div style={{ marginTop: 16 }}>
+        <WarehouseStockTable
+          warehouses={warehouses} stockByWarehouse={warehouseStockByWarehouse}
+          productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct}
+        />
+      </div>
       <div style={{ marginTop: 16 }}>
         <BranchStockTable branches={regularBranches} stockByBranch={branchStockByBranch} canViewPricing={canViewBranchPricing} editableBranchIds={editableBranchIds} />
       </div>

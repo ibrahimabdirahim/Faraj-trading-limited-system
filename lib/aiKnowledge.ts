@@ -87,7 +87,7 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     aliases: ["inventory", "stock", "low stock"],
     purpose: "Warehouse and branch stock levels, stock adjustments, and low-stock alerts.",
     commonQuestions: ["Which products are low in stock?", "What's our warehouse stock total?"],
-    actions: ["Adjust Stock", "Receive Products", "View Warehouse Stock table", "View Branch Stock table"],
+    actions: ["Adjust Stock", "Add Product", "View Warehouse Stock table", "View Branch Stock table"],
     businessRules: ["Stock counts are canonical — never estimated", "Branch selling prices are a separate permission (branch-pricing), not implied by inventory access"],
     relatedModules: ["products", "branch-pricing"],
   },

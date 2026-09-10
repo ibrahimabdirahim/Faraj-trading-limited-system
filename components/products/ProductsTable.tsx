@@ -12,7 +12,6 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import AddProductForm from "@/components/products/AddProductForm";
 import EditProductForm from "@/components/products/EditProductForm";
-import DeleteProductButton from "@/components/products/DeleteProductButton";
 import ProductDetailModal from "@/components/products/ProductDetailModal";
 
 export type ProductRow = {
@@ -33,12 +32,11 @@ const FILTER_DEFAULTS = { q: "", category: "all", status: "all" };
 const SORTERS = { name: (p: ProductRow) => p.name, baseCost: (p: ProductRow) => p.baseCost };
 
 export default function ProductsTable({
-  products, categories, canEdit, canDelete, canExport,
+  products, categories, canEdit, canExport,
 }: {
   products: ProductRow[];
   categories: { id: string; name: string }[];
   canEdit: boolean;
-  canDelete: boolean;
   canExport?: boolean;
 }) {
   const [{ q, category, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
@@ -110,7 +108,6 @@ export default function ProductsTable({
                   <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                     <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewing(p)}><Icon name="eye" size={15} /></button>
                     {canEdit && <EditProductForm product={p} categories={categories} />}
-                    <DeleteProductButton product={{ id: p.id, name: p.name, categoryId: p.categoryId, baseCost: p.baseCost, currency: p.currency, unit: p.unit, barcode: p.barcode, status: p.status }} visible={canDelete} />
                   </td>
                 </tr>
               ))}
