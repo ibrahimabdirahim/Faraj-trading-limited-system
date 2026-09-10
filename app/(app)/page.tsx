@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import {
   resolveDateRange, getOverallCashCollected, getAvailableCash,
-  getSubmittedTodayCount, getActiveBranchCount, getLowStockProducts,
+  getSubmittedTodayCount, getActiveBranchCount, getLowStockProducts, getProductsHaveReorderLevels,
   getSupplierPaymentSummary, getAllTimeBranchPerformance, withPctDiffVsTop, maskRevenue,
 } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
@@ -11,6 +11,7 @@ import { getBranchAccess } from "@/lib/branchAccess";
 import { getDashboardTaskPanel } from "@/lib/tasks";
 import { getWarehouseStockTotal } from "@/lib/distribution";
 import { getDashboardFilteredData } from "@/lib/dashboardData";
+import { getSmartAlerts } from "@/lib/smartAlerts";
 import { getWorkspaceData } from "@/lib/workspace";
 import DashboardHero from "@/components/dashboard/DashboardHero";
 import DashboardFilteredSection from "@/components/dashboard/DashboardFilteredSection";
@@ -30,11 +31,12 @@ export const dynamic = "force-dynamic";
 // direct children of .dash-fit — required for their flex/grid sizing to apply (see globals.css).
 async function FilteredDashboardSection({ userId }: { userId: string }) {
   const { from, to, label } = resolveDateRange("today");
-  const [data, overallCash, warehouseStockTotal, lowStockProducts, canViewFinance, canViewSuppliers] = await Promise.all([
+  const [data, overallCash, warehouseStockTotal, lowStockProducts, hasReorderLevels, canViewFinance, canViewSuppliers] = await Promise.all([
     getDashboardFilteredData(userId, from, to, label),
     getOverallCashCollected(),
     getWarehouseStockTotal(),
     getLowStockProducts(),
+    getProductsHaveReorderLevels(),
     hasPermission(userId, "finance", "view"),
     hasPermission(userId, "suppliers", "view"),
   ]);
@@ -48,7 +50,7 @@ async function FilteredDashboardSection({ userId }: { userId: string }) {
     <DashboardFilteredSection
       initialData={data} initialPreset="today"
       availableCash={availableCash} warehouseStockTotal={warehouseStockTotal}
-      lowStockCount={lowStockProducts.length}
+      lowStockCount={lowStockProducts.length} hasReorderLevels={hasReorderLevels}
       supplierPaymentSummary={supplierPaymentSummary} supplierMasked={!canViewSuppliers}
     />
   );
@@ -79,20 +81,27 @@ async function TopBranchesSection({ userId }: { userId: string }) {
 }
 
 // Lives in the Dashboard's dedicated RIGHT-side column (see the .dash-2col-right wrapper in
-// DashboardPage below), fetched independently from FilteredDashboardSection — Tasks & Reminders
-// is "what needs attention right now," not tied to the CENTER column's own date-range filter or
-// any of its other data, so there's no reason to couple their fetches or their Suspense
-// boundaries. Point-in-time, same as Available Cash/Warehouse Stock.
-async function TasksRemindersSection({ userId, roleKey }: { userId: string; roleKey: string | null | undefined }) {
+// DashboardPage below), fetched independently from FilteredDashboardSection — Smart Alerts &
+// Tasks is "what needs attention right now," not tied to the CENTER column's own date-range
+// filter or any of its other data, so there's no reason to couple their fetches or their
+// Suspense boundaries. Point-in-time, same as Available Cash/Warehouse Stock. `submitted`/
+// `totalBranches` are passed in from DashboardPage's own top-level fetch (already computed for
+// the "Reports Today" KPI card) rather than refetched — see getSmartAlerts' own comment on why.
+async function TasksRemindersSection({
+  userId, roleKey, submitted, totalBranches,
+}: { userId: string; roleKey: string | null | undefined; submitted: number; totalBranches: number }) {
   const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
   const [canViewTasks, branchAccess] = await Promise.all([
     hasPermission(userId, "tasks", "view"),
     getBranchAccess(userId, roleKey),
   ]);
-  const taskPanel = canViewTasks
-    ? await getDashboardTaskPanel(userId, isAdminTier, branchAccess)
-    : { overdueCount: 0, dueTodayCount: 0, upcomingCount: 0, rows: [] };
-  return <TasksRemindersColumn summary={taskPanel} masked={!canViewTasks} />;
+  const [taskPanel, smartAlerts] = await Promise.all([
+    canViewTasks
+      ? getDashboardTaskPanel(userId, isAdminTier, branchAccess)
+      : Promise.resolve({ overdueCount: 0, dueTodayCount: 0, upcomingCount: 0, rows: [] }),
+    getSmartAlerts(userId, branchAccess, submitted, totalBranches),
+  ]);
+  return <TasksRemindersColumn summary={taskPanel} masked={!canViewTasks} smartAlerts={smartAlerts} />;
 }
 
 // Mirrors DashboardFilteredSection's own top-level structure (filter bar + 6 KPIs + 3 charts)
@@ -153,7 +162,7 @@ export default async function DashboardPage() {
 
         <aside className="dash-2col-right">
           <Suspense fallback={null}>
-            <TasksRemindersSection userId={user.id} roleKey={user.roleRef?.key} />
+            <TasksRemindersSection userId={user.id} roleKey={user.roleRef?.key} submitted={submitted} totalBranches={totalBranches} />
           </Suspense>
         </aside>
       </div>

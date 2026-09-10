@@ -39,7 +39,18 @@ export default function BranchCashChart({ rows, masked }: { rows: Row[]; masked:
   }
   return (
     <div className="report-chart-card compact">
-      <div className="report-section-title"><Icon name="chart" size={13} />Branch Cash Collection</div>
+      {/* Explicitly labeled CDF — this chart has only ever plotted revenueCdf (Cash Collected
+          USD is shown separately in the "Overall Cash Collected" KPI card above), so the title
+          says so rather than leaving it ambiguous whether the bars might be a blended figure.
+          "(CDF)" is nested inside the SAME text span as the title, not a separate flex-item
+          sibling — .report-section-title is display:flex, and this card's own narrow column
+          wraps "Branch Cash Collection" onto two lines; a sibling flex item never joins that
+          wrap, it just floats vertically centered beside the whole wrapped block instead of
+          reading as part of the title. Nested inline text wraps together, in the normal place. */}
+      <div className="report-section-title">
+        <Icon name="chart" size={13} />
+        <span>Branch Cash Collection <span style={{ fontWeight: 500, color: "var(--muted)" }}>(CDF)</span></span>
+      </div>
       <div style={{ flex: 1, minHeight: 0 }}>
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={rows} margin={{ top: 16, right: 6, left: -22, bottom: 0 }} barCategoryGap="22%">

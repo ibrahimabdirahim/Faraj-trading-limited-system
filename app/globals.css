@@ -780,14 +780,23 @@ tbody tr:hover td{background:var(--surface-2)}
 .report-perf-cell{display:flex;align-items:center;gap:7px;min-width:110px}
 .report-perf-cell .rank-row-progress{flex:1}
 
-/* ---- Dual-currency KPI cards (Available Cash / Today's Expenses) — plain white, no background
-   color: each currency is just a bold value with a small muted unit tag, stacked vertically.
-   Cash Collected itself is split into two separate single-currency KpiCard instances instead
-   (see DashboardFilteredSection) rather than living here. */
+/* ---- Dual-currency KPI cards (Available Cash) — plain white, no background color: each
+   currency is just a bold value with a small muted unit tag, stacked vertically. Cash Collected
+   and Total Expenses use the side-by-side variant below instead (DualCurrencyKpiCard) — each
+   currency there carries its own independent delta%, which doesn't fit this stacked shape. */
 .dual-plain{display:flex;flex-direction:column;gap:2px;margin-top:5px}
 .dual-plain-val{font-size:14px;font-weight:750;color:var(--text);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 .dual-plain-val .unit{font-size:9px;font-weight:650;color:var(--muted);margin-left:5px;letter-spacing:.03em}
 .dual-plain-val.negative{color:var(--crit)}
+
+/* ---- Dual-currency KPI cards, side-by-side (Overall Cash Collected / Total Expenses) — see
+   DualCurrencyKpiCard.tsx. Two columns, each with its own value + KpiTrendRow (delta% +
+   sparkline), so CDF and USD each show their own independent trend rather than one shared
+   number that would only ever really reflect one of the two currencies. */
+.dual-side{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:6px}
+.dual-side-col{min-width:0}
+.dual-side-val{font-size:14px;font-weight:750;color:var(--text);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+.dual-side-val .unit{font-size:9px;font-weight:650;color:var(--muted);margin-left:5px;letter-spacing:.03em}
 
 /* ---- KPI compact variant (Dashboard's viewport-fit layout only — every other kpi-v2 caller is
    untouched) — tighter padding/type so 7 cards + trend row still read clearly at a third of the
@@ -844,6 +853,15 @@ tbody tr:hover td{background:var(--surface-2)}
    fixed-height-with-internal-scroll behavior exactly as before. */
 @media (min-width:1081px){ .dash-branches-section .dash-panel-scroll{flex:none; min-height:auto; overflow-y:visible} }
 .dash-panel-scroll{flex:1; min-height:0; overflow-y:auto}
+/* Row height ~32-38px, scoped to THIS table only (not the shared .dash-table base rule other
+   dashboard tables also use — Supplier Payment Summary, etc.) — a touch more breathing room than
+   .dash-table's own default padding without touching any other table on the page. Specificity
+   note: `.dash-table tbody td` and a plain `.branch-table-desktop tbody td` tie at (0,1,2) each,
+   so source order alone would decide the winner (fragile) — combining both classes on the same
+   selector (matching the table's actual className="dash-table branch-table-desktop") raises this
+   to (0,2,2), safely overriding regardless of where either rule sits in the file. */
+.dash-table.branch-table-desktop tbody td{padding:9px 10px}
+.dash-table.branch-table-desktop thead th{padding:6px 10px}
 .dash-table thead th{padding:4px 10px; font-size:9px; position:sticky; top:0; z-index:1; background:var(--surface-2)}
 .dash-table tbody td{padding:4px 10px; font-size:11px}
 .dash-table .t-sub{font-size:9.5px}
@@ -881,28 +899,22 @@ tbody tr:hover td{background:var(--surface-2)}
    page's table is affected (see this file's own "do not modify unrelated pages" constraint
    upheld by every other :has()-scoped rule around this one). */
 .wide-page table td.num, .wide-page table th.num{white-space:nowrap}
-/* Desktop viewport fit — the SAME mechanism this file already trusts for mobile (see
-   `.content{height:calc(...); overflow-y:auto}` under the ≤768px mobile shell further down: a
-   capped box height with internal auto-scroll, never a hard clip), extended to desktop and
-   scoped to the Dashboard alone via :has(.dash-fit). .dash-fit's own min-height budget above is
-   completely untouched — still just a floor inside this box — so if it genuinely needs more
-   room than fits (many branches, a tall chart legend, etc.), THIS box scrolls internally; the
-   page/sidebar/topbar never do. This is deliberately not the hard
-   height+overflow:hidden .dash-fit's own comment describes trying once and reverting (it
-   silently clipped the Top Branches table to zero height) — overflow-y:auto here can only ever
-   add a scrollbar, never hide content. display:flex + margin-top:auto on .dash-footer is what
-   pins the footer to the bottom of this box exactly (not just after the content) whenever the
-   content is shorter than the available height. */
-.content:has(.dash-fit){height:calc(100vh - 130px); overflow-y:auto; display:flex; flex-direction:column}
-.dash-footer{margin-top:auto; flex:none; padding:10px 0 2px; border-top:1px solid var(--border);
+/* Dashboard content — plain, normal document flow (no capped-height box, no internal scroll,
+   no auto-margin footer pin). An earlier version capped .content to calc(100vh - 130px) with
+   overflow-y:auto and used display:flex + margin-top:auto on .dash-footer to pin the footer to
+   the bottom of that box when content was short. That combination has a real bug once content
+   can genuinely exceed the capped height (e.g. Top Performing Branches' own "View All" expanded
+   to 7+ rows): margin-top:auto is computed against the box's own (capped) height, not its
+   scrolled content height, so instead of gracefully falling below the last row the footer
+   rendered pinned mid-scroll, overlapping whatever content happened to be at the box's bottom
+   edge — confirmed by scrolling the box to the bottom and screenshotting it, not just checking
+   bounding rects (those reported no overlap; the rendered pixels told a different story). Plain
+   flow sidesteps the whole class of bug: the footer is simply the next element after
+   .dash-branches-section, at whatever height that turns out to be, and the PAGE (not a nested
+   box) scrolls if the content is taller than the viewport — same as every other page in this
+   app already works, and the same fallback this rule already used below 1080px. */
+.dash-footer{padding:10px 0 2px; margin-top:10px; border-top:1px solid var(--border);
   text-align:center; font-size:11px; color:var(--faint)}
-@media (max-width:1080px){
-  /* Same call as .dash-fit{min-height:0} right below — mobile/tablet already accepts natural
-     page scroll (see that rule's own comment); the ≤768px block further down replaces this
-     entirely anyway with its own fixed-topbar version, so this only matters for the 769–1080px
-     tablet band, where the viewport-fit attempt is dropped the same way .dash-fit's own is. */
-  .content:has(.dash-fit){height:auto; overflow-y:visible}
-}
 
 /* Dashboard's top-level LEFT (sidebar, unchanged) / CENTER (.dash-fit) / RIGHT (Tasks &
    Reminders) structure — .dash-2col is the CENTER+RIGHT pair, rendered by app/(app)/page.tsx as
@@ -1174,6 +1186,18 @@ tbody tr:hover td{background:var(--surface-2)}
 .report-chart-card.compact{padding:10px 12px 6px; height:100%; display:flex; flex-direction:column; margin-bottom:0}
 .report-chart-card.compact .report-section-title{margin:0 0 4px; font-size:11px}
 
+/* ---- Expense Breakdown's [CDF][USD] currency toggle ----
+   Selected = the Faraj OS brand teal-green (same gradient family as .btn-primary); unselected =
+   neutral/white with just a border, per the spec's own "unselected button should remain
+   neutral/white" requirement. */
+.exp-currency-toggle{display:flex;gap:2px;background:var(--surface-2);border-radius:7px;padding:2px;flex:none}
+.exp-currency-toggle button{
+  border:none;background:none;padding:3px 9px;border-radius:5px;font-size:10.5px;font-weight:650;
+  color:var(--muted);cursor:pointer;transition:background .12s,color .12s;
+}
+.exp-currency-toggle button.active{background:var(--brand);color:#fff}
+.exp-currency-toggle button:not(.active):hover{color:var(--text)}
+
 /* Expenses page — the Summary/Analytics row lives BELOW the full-width table, never beside it as
    a narrow sidebar (that .dash-2col arrangement is what squeezed the table into a 320px column —
    see ExpensesTable.tsx's own note). A plain responsive grid, page-scoped rather than a .dash-2col
@@ -1189,7 +1213,8 @@ tbody tr:hover td{background:var(--surface-2)}
 /* ---- Branches Overview dashboard (Branches → Overview tab only) ---- */
 /* 3-panel financial/risk row: trend chart gets more room than the two compact side panels,
    same 1.3fr/1fr/1fr split as the main Dashboard's own chart row, just a standalone class so
-   this page never inherits .dash-fit's page-wide viewport-lock (.content:has(.dash-fit)). */
+   this page's own sizing never depends on .dash-fit-charts' rules (a different page, its own
+   fixed height here rather than that rule's flex-grow). */
 .branch-ov-panels{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:10px;height:230px}
 .branch-ov-panels > *{min-height:0}
 @media (max-width:900px){ .branch-ov-panels{grid-template-columns:1fr;height:auto} .branch-ov-panels > *{height:210px} }
@@ -1618,6 +1643,29 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 .tp-item-title{font-size:12px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tp-item-due{font-size:10.5px;color:var(--muted)}
 .tp-view-all{margin-top:10px;justify-content:center;flex:none}
+
+/* ---- Smart Alerts & Tasks — automatic-alerts section (compact preview only) ----
+   .sa-section-label matches .tp-group-label's exact look (small uppercase muted label) so
+   "AUTOMATIC ALERTS" and "MANUAL TASKS" read as the same kind of section heading, keeping the
+   two clearly separate without introducing a visually different heading style. */
+.sa-section{display:flex;flex-direction:column;gap:6px}
+.sa-section-label{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.sa-alert{
+  display:flex;flex-direction:column;gap:2px;padding:7px 9px;border-radius:8px;
+  border:1px solid var(--border);text-decoration:none;color:inherit;
+}
+.sa-alert:hover{background:var(--surface-2)}
+.sa-alert-urgent{border-left:3px solid var(--crit)}
+.sa-alert-attention{border-left:3px solid var(--warn)}
+.sa-alert-head{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:var(--text)}
+.sa-alert-detail{font-size:11px;color:var(--text-2)}
+.sa-alert-amounts{display:flex;gap:10px;font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.sa-alert-link{font-size:10.5px;font-weight:650;color:var(--brand)}
+.sa-alert-more{
+  align-self:flex-start;background:none;border:none;padding:2px 0;cursor:pointer;
+  font-size:10.5px;font-weight:650;color:var(--brand);
+}
+.sa-ok{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-2);padding:2px 0}
 
 /* ---- Dashboard Tasks & Reminders — full right-side drawer ----
    Deliberately NOT a centered .overlay/.modal: no backdrop/scrim (the dashboard stays fully

@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { compact, fmt, money, MASKED_AMOUNT } from "@/lib/format";
+import { compact, MASKED_AMOUNT } from "@/lib/format";
 import type { BranchComparisonRow } from "@/lib/metrics";
 import BranchDetailDrawer from "./BranchDetailDrawer";
 
@@ -13,46 +13,41 @@ function scoreColor(score: number): string {
   return "var(--crit)";
 }
 
-// CDF and USD are never blended into one figure elsewhere in this app (no stored exchange
-// rate) — ranked by CDF amount first, USD only as a tiebreak for branches with no CDF entry,
-// same convention as getCompanyExpenseBreakdown's category ranking in lib/expenses.ts. Branches
-// with no entry this period (monthlyProfit: null) sink to the bottom, not to the top as "0".
-function profitSortValue(r: Row): [number, number] {
-  if (!r.monthlyProfit) return [-Infinity, -Infinity];
-  return r.monthlyProfit.currency === "USD" ? [0, r.monthlyProfit.amount] : [r.monthlyProfit.amount, 0];
-}
+// Compact ranking table — Rank / Branch / Cash CDF / Cash USD / Performance % / Trend only.
+// Previously also carried Products Received and Monthly Profit columns (plus a click-to-resort
+// toggle between Performance and Monthly Profit); dropped both to keep the card narrow and
+// scannable — Performance is the one ranking criterion every branch always has, unlike Monthly
+// Profit (only populated for a single-calendar-month filter, "—" otherwise) or Received (a
+// secondary operational figure, not core to "who's performing best").
+const DEFAULT_VISIBLE = 5;
 
-// Real ranking table (Rank / Branch / Cash Collected / Products Received / Performance % /
-// Trend / Monthly Profit) — "Products Received" rather than "sold": this app has no units-sold
-// tracking at the branch level (Daily Reports record cash collected only), so
-// productsReceivedQty (already computed in getBranchComparison) is the closest real number, not
-// a fabricated one. Monthly Profit is the OFFICIAL, manually-entered figure (see
-// MonthlyBranchProfit) — only populated when the dashboard's filter resolves to a single
-// calendar month; "—" otherwise or when a branch hasn't reported yet.
 export default function TopBranchesTable({ rows, label, canViewBranchDetail }: { rows: Row[]; label: string; canViewBranchDetail: boolean }) {
   const [openId, setOpenId] = useState<string | null>(null);
-  const [sortBy, setSortBy] = useState<"performance" | "profit">("performance");
-  const hasAnyProfit = rows.some((r) => r.monthlyProfit);
-  const ranked = [...rows].sort((a, b) => (
-    sortBy === "profit"
-      ? (profitSortValue(b)[0] - profitSortValue(a)[0]) || (profitSortValue(b)[1] - profitSortValue(a)[1])
-      : b.performanceScore - a.performanceScore
-  ));
+  const [showAll, setShowAll] = useState(false);
+  const ranked = [...rows].sort((a, b) => b.performanceScore - a.performanceScore);
+  // Display-only slice — the ranking itself (`ranked`, above) always covers every branch;
+  // this just limits how many of those already-ranked rows are shown at once, same data either way.
+  const visible = showAll ? ranked : ranked.slice(0, DEFAULT_VISIBLE);
+  const hasMore = ranked.length > DEFAULT_VISIBLE;
 
   return (
     <>
-      {/* Deliberately NOT height:"100%" on desktop — with more real branches than the old fixed
-          ~220px budget assumed, forcing this card to exactly fill that budget silently squeezed
-          it down to a couple of visible rows behind a scrollbar easy to miss (a nested scroll
-          trap). On desktop (app/globals.css's `.dash-branches-section .dash-panel-scroll` override)
-          this card now renders at its own natural height — every row visible — and .content's
-          own single outer scroll handles the case where that makes the whole Dashboard taller
-          than the viewport. `.dash-panel-scroll` is kept in the className below (unchanged) since
-          the ≤1080px mobile/tablet layout still relies on it for its own, deliberately-preserved
+      {/* Deliberately NOT height:"100%" on desktop — capped to DEFAULT_VISIBLE rows (with a
+          "View All" toggle for the rest) keeps this card's natural content height small and
+          predictable regardless of how many branches exist, instead of the old
+          show-every-row-always approach, which made the whole Dashboard grow arbitrarily tall
+          (and, with enough branches, pushed the footer far below the fold) as more branches were
+          added. `.dash-panel-scroll` is kept in the className below (unchanged) since the
+          ≤1080px mobile/tablet layout still relies on it for its own, deliberately-preserved
           fixed-height-with-internal-scroll behavior. */}
       <div className="card" style={{ padding: 12, display: "flex", flexDirection: "column" }}>
         <div className="card-head" style={{ padding: 0, marginBottom: 6, flex: "none" }}>
           <div><h3 style={{ fontSize: 13 }}>Top Performing Branches</h3><div className="sub" style={{ fontSize: 10.5 }}>{label}</div></div>
+          {hasMore && (
+            <button type="button" className="mini-btn" style={{ marginLeft: "auto" }} onClick={() => setShowAll((v) => !v)}>
+              {showAll ? "Show Top 5" : `View All (${ranked.length})`}
+            </button>
+          )}
         </div>
 
         {ranked.length === 0 ? (
@@ -66,20 +61,11 @@ export default function TopBranchesTable({ rows, label, canViewBranchDetail }: {
             <table className="dash-table branch-table-desktop">
               <thead>
                 <tr>
-                  <th>#</th><th>Branch</th><th>Cash</th><th>Received</th>
-                  <th style={{ cursor: "pointer" }} title="Click to rank by performance score" onClick={() => setSortBy("performance")}>
-                    Perf.{sortBy === "performance" && " ▾"}
-                  </th>
-                  <th>Trend</th>
-                  {hasAnyProfit && (
-                    <th style={{ cursor: "pointer" }} title="Click to rank by Monthly Profit" onClick={() => setSortBy("profit")}>
-                      Monthly Profit{sortBy === "profit" && " ▾"}
-                    </th>
-                  )}
+                  <th>#</th><th>Branch</th><th>Cash CDF</th><th>Cash USD</th><th>Perf.</th><th>Trend</th>
                 </tr>
               </thead>
               <tbody>
-                {ranked.map((r, i) => {
+                {visible.map((r, i) => {
                   const color = scoreColor(r.performanceScore);
                   const trendUp = r.trendPct >= 0;
                   return (
@@ -96,14 +82,11 @@ export default function TopBranchesTable({ rows, label, canViewBranchDetail }: {
                         </span>
                       </td>
                       <td className="num">{r.revenueCdf === null ? MASKED_AMOUNT : compact(r.revenueCdf)}</td>
-                      <td className="num">{r.productsReceivedQty ? fmt(r.productsReceivedQty) : "—"}</td>
+                      <td className="num">{r.revenueUsd === null ? MASKED_AMOUNT : `$${compact(r.revenueUsd)}`}</td>
                       <td className="num"><b style={{ color }}>{r.performanceScore}</b></td>
                       <td className="num" style={{ color: trendUp ? "var(--good)" : "var(--crit)" }}>
                         {trendUp ? "▲" : "▼"} {Math.abs(r.trendPct).toFixed(0)}%
                       </td>
-                      {hasAnyProfit && (
-                        <td className="num">{r.monthlyProfit ? money(r.monthlyProfit.amount, r.monthlyProfit.currency as "CDF" | "USD") : "—"}</td>
-                      )}
                     </tr>
                   );
                 })}
@@ -116,7 +99,7 @@ export default function TopBranchesTable({ rows, label, canViewBranchDetail }: {
                 table forces horizontal scrolling on a phone; this reflows the same 4 key facts
                 (rank, cash, performance, trend) into one readable row per branch instead. */}
             <div className="mobile-branch-list">
-              {ranked.map((r, i) => {
+              {visible.map((r, i) => {
                 const color = scoreColor(r.performanceScore);
                 const trendUp = r.trendPct >= 0;
                 return (

@@ -201,6 +201,16 @@ export const getLowStockProducts = cache(async (): Promise<LowStockAlert[]> => {
   return rows;
 });
 
+// Dashboard-only wording helper — distinguishes "no reorder thresholds configured anywhere"
+// from "thresholds exist and nothing is currently low" (both would otherwise render as the same
+// misleading "0 low-stock" text). Deliberately a separate, additive check from
+// getLowStockProducts above (which counts status:"Low" — a different, legacy field) — this one
+// only asks whether Product.minimumStock has been set on anything at all, never touching or
+// duplicating the actual low-stock count itself.
+export const getProductsHaveReorderLevels = cache(async (): Promise<boolean> => {
+  return (await prisma.product.count({ where: { minimumStock: { gt: 0 } } })) > 0;
+});
+
 export type DateRangePreset = "today" | "yesterday" | "week" | "month" | "lastMonth" | "year" | "custom";
 
 // Monday of the calendar week containing `d` — used for "This Week" (calendar week to date,

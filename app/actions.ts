@@ -6114,11 +6114,26 @@ export async function getTasksDrawerData() {
   // ManagementSuggestions component) — the exact "detected issue -> recommended action ->
   // Create Task" pipeline the drawer's own suggestion section below builds on, not a second copy
   // of it. See ManagementSuggestions.tsx's own comment: read-only, never auto-creates anything.
-  const [tasks, options, managementSuggestions] = await Promise.all([
+  const [tasks, options, allManagementSuggestions] = await Promise.all([
     getTaskList(user.id, isAdminTier, access, {}),
     getTaskWizardOptions(),
     getManagementSuggestions(access),
   ]);
+  // Dashboard-only filter — three item types are dropped HERE, not from getManagementSuggestions
+  // itself (that function is untouched and still returns all of them for its other caller, the
+  // full Tasks & Goals page, which has no Smart Alerts equivalent of its own):
+  //   - "reports-missing" duplicates the Dashboard's own Smart Alerts "Daily Reports" alert
+  //     (lib/smartAlerts.ts), which is now the Dashboard's single source for that fact.
+  //   - "supplier-balance" duplicates Smart Alerts' "Supplier Payments" alert — same underlying
+  //     getSuppliersWithBalances() data, just a different framing (worst supplier vs. a count +
+  //     total), so showing both here would present the same real issue as two disagreeing facts.
+  //   - "task-overdue" duplicates the Manual Tasks section immediately below this same panel
+  //     (TasksRemindersPanel's own Overdue group already lists the exact same tasks by name).
+  // Every other suggestion type (branch-low-collection, inventory-low-stock, goal-at-risk,
+  // task-unassigned-high-priority) covers something Smart Alerts and Manual Tasks don't, so it
+  // stays exactly as getManagementSuggestions produced it.
+  const DASHBOARD_DUPLICATE_SUGGESTION_IDS = new Set(["reports-missing", "supplier-balance", "task-overdue"]);
+  const managementSuggestions = allManagementSuggestions.filter((s) => !DASHBOARD_DUPLICATE_SUGGESTION_IDS.has(s.id));
   return { tasks, ...options, managementSuggestions, currentUserId: user.id, isAdminTier, canCreate, canEdit, canDelete, canComplete };
 }
 

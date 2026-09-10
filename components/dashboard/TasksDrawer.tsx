@@ -264,11 +264,11 @@ export default function TasksDrawer({ open, onClose }: { open: boolean; onClose:
     <>
       <aside
         className={`tasks-drawer ${open ? "tasks-drawer-open" : ""}`}
-        role="dialog" aria-modal="false" aria-label="Tasks & Reminders" aria-hidden={!open}
+        role="dialog" aria-modal="false" aria-label="Smart Alerts & Tasks" aria-hidden={!open}
       >
         <div className="tasks-drawer-header">
-          <span className="tasks-drawer-title"><span aria-hidden>✦</span> Tasks &amp; Reminders</span>
-          <button ref={closeBtnRef} className="tasks-drawer-close" onClick={onClose} aria-label="Close Tasks & Reminders"><Icon name="x" size={18} /></button>
+          <span className="tasks-drawer-title"><span aria-hidden>🔔</span> Smart Alerts &amp; Tasks</span>
+          <button ref={closeBtnRef} className="tasks-drawer-close" onClick={onClose} aria-label="Close Smart Alerts & Tasks"><Icon name="x" size={18} /></button>
         </div>
 
         {loading || !data ? (

@@ -1,12 +1,13 @@
 "use client";
 import { useState } from "react";
 import dynamic from "next/dynamic";
-import { Coins, DollarSign, PiggyBank, Warehouse, Receipt } from "lucide-react";
+import { Coins, PiggyBank, Warehouse, Receipt } from "lucide-react";
 import { fmt, fmtDateInput, MASKED_AMOUNT } from "@/lib/format";
 import type { BranchComparisonRow, DateRangePreset, SupplierPaymentSummary } from "@/lib/metrics";
 import StatCard from "@/components/shared/SummaryCard";
 import DualCurrencyStat from "./DualCurrencyStat";
-import KpiCard, { compareLabel } from "./KpiCard";
+import DualCurrencyKpiCard from "./DualCurrencyKpiCard";
+import { compareLabel } from "./KpiCard";
 import { ChartsRowSkeleton } from "@/components/shared/LoadingSkeletons";
 
 // The 3 recharts-based charts are the heaviest dependency on this page — lazy-loaded (no SSR)
@@ -27,7 +28,7 @@ export type DashboardFilteredData = {
     cdfSeries: number[] | null; usdSeries: number[] | null;
   };
   missingReportsCount: number; missingReportsPrevious: number; missingReportsDeltaPct: number;
-  expenseBreakdown: { totalCdf: number | null; totalUsd: number | null; previousCdf: number | null; deltaPct: number | null; series: number[] | null; byCategory: ExpenseCategoryRow[] | null };
+  expenseBreakdown: { totalCdf: number | null; totalUsd: number | null; cdfDeltaPct: number | null; usdDeltaPct: number | null; series: number[] | null; byCategory: ExpenseCategoryRow[] | null };
 };
 
 const PRESETS: { key: DateRangePreset; label: string }[] = [
@@ -50,12 +51,12 @@ const today = () => fmtDateInput(new Date());
 // (see lib/metrics.ts's getAvailableCash comment — Available Cash is a running total, not a
 // per-range figure).
 export default function DashboardFilteredSection({
-  initialData, initialPreset, availableCash, warehouseStockTotal, lowStockCount,
+  initialData, initialPreset, availableCash, warehouseStockTotal, lowStockCount, hasReorderLevels,
   supplierPaymentSummary, supplierMasked,
 }: {
   initialData: DashboardFilteredData; initialPreset: DateRangePreset;
   availableCash: { cdf: number | null; usd: number | null };
-  warehouseStockTotal: number; lowStockCount: number;
+  warehouseStockTotal: number; lowStockCount: number; hasReorderLevels: boolean;
   supplierPaymentSummary: SupplierPaymentSummary | null; supplierMasked: boolean;
 }) {
   const [preset, setPreset] = useState<DateRangePreset>(initialPreset);
@@ -134,24 +135,24 @@ export default function DashboardFilteredSection({
       </div>
 
       <div className="dash-fit-kpis kpi-grid-v2 dash" style={{ opacity: loading ? 0.5 : 1, transition: "opacity .15s", pointerEvents: loading ? "none" : undefined }}>
-        <KpiCard
-          icon={<Coins size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Cash Collected (CDF)"
-          deltaPct={financeMasked ? null : data.cashCollected.cdfDeltaPct} series={financeMasked ? null : data.cashCollected.cdfSeries} compareTo={cmp}
-          href={financeMasked ? undefined : "/reports-daily"}
-        >
-          <div className="kpi-val big num">{financeMasked ? MASKED_AMOUNT : fmt(data.cashCollected.cdf ?? 0)}<span className="unit">CDF</span></div>
-          {/* A reporting figure only — what branches reported collecting. Branch Payments never
-              subtract from this (see Available Cash below, the only KPI a payment affects). */}
-          <span className="tag neutral" style={{ marginTop: 4, display: "inline-block" }}>Report Only</span>
-        </KpiCard>
-        <KpiCard
-          icon={<DollarSign size={15} />} iconBg="var(--usd-soft)" iconColor="var(--usd)" label="Cash Collected (USD)"
-          deltaPct={financeMasked ? null : data.cashCollected.usdDeltaPct} series={financeMasked ? null : data.cashCollected.usdSeries} compareTo={cmp}
-          href={financeMasked ? undefined : "/reports-daily"}
-        >
-          <div className="kpi-val big num">{financeMasked ? MASKED_AMOUNT : `$${fmt(data.cashCollected.usd ?? 0)}`}</div>
-          <span className="tag neutral" style={{ marginTop: 4, display: "inline-block" }}>Report Only</span>
-        </KpiCard>
+        {/* One card, two currencies, each with its own delta — replaces the old two single-currency
+            KpiCard instances (Cash Collected CDF / Cash Collected USD). Still a reporting figure
+            only — what branches reported collecting; Branch Payments never subtract from this
+            (see Available Cash below, the only KPI a payment affects) — same "Report Only" tag,
+            now shown once for the card rather than duplicated per currency. */}
+        <DualCurrencyKpiCard
+          icon={<Coins size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label={`Overall Cash Collected (${data.label})`}
+          cdf={financeMasked ? MASKED_AMOUNT : fmt(data.cashCollected.cdf ?? 0)} usd={financeMasked ? MASKED_AMOUNT : `$${fmt(data.cashCollected.usd ?? 0)}`}
+          cdfDeltaPct={financeMasked ? null : data.cashCollected.cdfDeltaPct} usdDeltaPct={financeMasked ? null : data.cashCollected.usdDeltaPct}
+          compareTo={cmp} href={financeMasked ? undefined : "/reports-daily"}
+          sub={financeMasked ? undefined : "Report Only"}
+        />
+        <DualCurrencyKpiCard
+          icon={<Receipt size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label={`Total Expenses (${data.label})`}
+          cdf={expensesMasked ? MASKED_AMOUNT : fmt(data.expenseBreakdown.totalCdf ?? 0)} usd={expensesMasked ? MASKED_AMOUNT : `$${fmt(data.expenseBreakdown.totalUsd ?? 0)}`}
+          cdfDeltaPct={expensesMasked ? null : data.expenseBreakdown.cdfDeltaPct} usdDeltaPct={expensesMasked ? null : data.expenseBreakdown.usdDeltaPct}
+          compareTo={cmp} href={expensesMasked ? undefined : "/finance/expenses"}
+        />
         <DualCurrencyStat
           icon={<PiggyBank size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Available Cash"
           cdf={availableCash.cdf === null ? MASKED_AMOUNT : `${availableCash.cdf < 0 ? "-" : ""}${fmt(Math.abs(availableCash.cdf))}`}
@@ -161,14 +162,17 @@ export default function DashboardFilteredSection({
         />
         <StatCard icon={<Warehouse size={15} />} iconBg="var(--cdf-soft)" iconColor="var(--cdf)" label="Warehouse Stock" href="/inventory">
           <div className="kpi-val num">{fmt(warehouseStockTotal)}<span className="unit">units</span></div>
-          <div className="kpi-second"><span className="sm">{lowStockCount} low-stock</span></div>
+          <div className="kpi-second">
+            {hasReorderLevels ? (
+              <span className="sm" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <span style={{ width: 6, height: 6, borderRadius: "50%", background: lowStockCount > 0 ? "var(--warn)" : "var(--good)", display: "inline-block" }} />
+                {lowStockCount} product{lowStockCount === 1 ? "" : "s"} low stock
+              </span>
+            ) : (
+              <span className="sm" style={{ color: "var(--muted)" }}>No reorder levels set</span>
+            )}
+          </div>
         </StatCard>
-        <DualCurrencyStat
-          icon={<Receipt size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label="Total Expenses"
-          cdf={expensesMasked ? MASKED_AMOUNT : fmt(data.expenseBreakdown.totalCdf ?? 0)} usd={expensesMasked ? MASKED_AMOUNT : `$${fmt(data.expenseBreakdown.totalUsd ?? 0)}`}
-          deltaPct={expensesMasked ? null : data.expenseBreakdown.deltaPct} series={expensesMasked ? null : data.expenseBreakdown.series} compareTo={cmp}
-          href={expensesMasked ? undefined : "/finance/expenses"}
-        />
       </div>
 
       <DashboardCharts

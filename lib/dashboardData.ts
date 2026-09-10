@@ -58,8 +58,16 @@ export async function getDashboardFilteredData(userId: string, from: Date, to: D
     missingReportsCount: missing.missingCount,
     missingReportsPrevious: missingPrev.missingCount,
     missingReportsDeltaPct: deltaPct(missing.missingCount, missingPrev.missingCount),
+    // Same independent-per-currency convention as cashCollected above — cdfDeltaPct/usdDeltaPct
+    // computed from each currency's own real total, never one blended figure presented as if it
+    // covered both (the old single `deltaPct` field only ever reflected the CDF total).
     expenseBreakdown: canViewExpenses
-      ? { totalCdf: expenseBreakdown.totalCdf, totalUsd: expenseBreakdown.totalUsd, previousCdf: expenseBreakdownPrev.totalCdf, deltaPct: deltaPct(expenseBreakdown.totalCdf, expenseBreakdownPrev.totalCdf), series: expenseSeries, byCategory: expenseBreakdown.byCategory }
-      : { totalCdf: null, totalUsd: null, previousCdf: null, deltaPct: null, series: null, byCategory: null },
+      ? {
+          totalCdf: expenseBreakdown.totalCdf, totalUsd: expenseBreakdown.totalUsd,
+          cdfDeltaPct: deltaPct(expenseBreakdown.totalCdf, expenseBreakdownPrev.totalCdf),
+          usdDeltaPct: deltaPct(expenseBreakdown.totalUsd, expenseBreakdownPrev.totalUsd),
+          series: expenseSeries, byCategory: expenseBreakdown.byCategory,
+        }
+      : { totalCdf: null, totalUsd: null, cdfDeltaPct: null, usdDeltaPct: null, series: null, byCategory: null },
   };
 }
