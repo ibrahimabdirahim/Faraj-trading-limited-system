@@ -28,7 +28,7 @@ function dueLabel(t: DashboardTaskSummary["rows"][number]): string {
 export default function TasksRemindersPanel({ summary, masked, onOpen }: { summary: DashboardTaskSummary; masked: boolean; onOpen: () => void }) {
   if (masked) {
     return (
-      <div className="report-chart-card compact" style={{ alignItems: "center", justifyContent: "center", textAlign: "center", gap: 4 }}>
+      <div className="report-chart-card compact tp-card" style={{ alignItems: "center", justifyContent: "center", textAlign: "center", gap: 4 }}>
         <span className="tp-lock" aria-hidden>🔒</span>
         <div style={{ fontSize: 11, color: "var(--muted)" }}>No permission to view tasks.</div>
       </div>

@@ -5,7 +5,7 @@
 export default function DashboardFooter() {
   return (
     <footer className="dash-footer">
-      © {new Date().getFullYear()} Faraj Trading Limited · Business Operating System
+      © {new Date().getFullYear()} Faraj Trading Limited · All rights reserved · <a href="/privacy">Privacy Policy</a>  
     </footer>
   );
 }

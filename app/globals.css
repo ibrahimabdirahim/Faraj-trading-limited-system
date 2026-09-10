@@ -801,55 +801,48 @@ tbody tr:hover td{background:var(--surface-2)}
 .kpi-v2.compact .kpi-val.big{font-size:19px;font-weight:800}
 .kpi-v2.compact .kpi-second{margin-top:1px}
 
-/* ---- Dashboard: sized to roughly one viewport on a normal desktop screen, WITHOUT ever being
-   able to clip content — this is a floor (min-height), not a hard cap, and nothing below uses
-   overflow:hidden. If the real, rendered topbar/hero/kpi-row height ever exceeds what this
-   layout budgeted for, the flex-grow rows below (charts/branches/bottom) still keep their own
-   min-height floor, and the PAGE simply grows a little and scrolls — it never silently squeezes
-   a whole widget down to zero height and makes it vanish. (An earlier version used a hard
-   height + overflow:hidden here, which did exactly that to the Top Branches table the moment
-   the estimated topbar offset was even slightly wrong — this version can't repeat that failure
-   mode by construction.) `.content`'s own centering/max-width/padding is overridden below via
-   `.content:has(.dash-fit)`, scoped to this page only. */
+/* ---- Dashboard: no forced viewport-fit height — sized to its own natural content (hero + KPI
+   row + charts row; Top Performing Branches lives entirely outside this column now, see
+   .dash-branches-section below). This used to carry min-height:calc(100vh - 130px) to make
+   Branches fit in the same "roughly one viewport" budget as Charts — with Branches moved out,
+   forcing that same tall budget onto Charts ALONE (the only remaining flex-grow item) made it
+   balloon to fill nearly the whole budget by itself, instead of settling at its own natural
+   ~280-400px. Letting .dash-fit size to content sidesteps that entirely: flex-grow only
+   redistributes space the container actually has *extra* to give, and a content-sized container
+   never has any. Nothing below uses overflow:hidden, so nothing can silently clip regardless.
+   `.content`'s own centering/max-width/padding is overridden below via `.content:has(.dash-fit)`,
+   scoped to this page only. */
 .dash-fit{
-  min-height: calc(100vh - 130px);
   display: flex; flex-direction: column; gap: 10px;
+  /* Flex-item sizing within .dash-2col (see that rule's own comment) — flex:1 lets this column
+     take the remaining width next to the fixed-width right column, min-width:0 is Flexbox's
+     equivalent of Grid's minmax(0,1fr): without it, a flex item won't shrink below its content's
+     intrinsic width, which would push the wide tables/charts inside this column into overflow. */
+  flex: 1 1 0%; min-width: 0;
 }
 .dash-fit-hero{flex:none}
 .dash-fit-hero .dash-greet{margin-bottom:0}
 .dash-fit-kpis{flex:none}
 .dash-fit-charts{flex:1.35; min-height:280px; display:grid; grid-template-columns:1.3fr 1fr 1fr; gap:10px}
 .dash-fit-charts > *{min-height:0}
-/* Top Performing Branches, full width — Tasks & Reminders used to share this row but now lives
-   in its own dedicated right-side column (see .dash-2col below), not nested in the center
-   content's flow. `flex:0.85 1 auto`, NOT the `flex:0.85` shorthand every sibling row uses —
-   that shorthand sets flex-basis:0%, which is exactly right for charts/bottom (their content
-   has no real intrinsic height; it just fills whatever box it's given) but wrong here: with
-   flex-basis:0, the flex algorithm never actually measures the branches table's real content
-   height, so this row's contribution to .dash-fit's total height stayed capped near its
-   min-height floor even once the table itself was allowed to render every row (see
-   align-items:start below) — the extra rows didn't get clipped, but they overflowed this row's
-   own box with nothing downstream aware of it, so they visually spilled into/behind whatever
-   comes next instead of genuinely growing .dash-fit (and .content's scrollable height) to fit
-   them. flex-basis:auto makes the flex algorithm start from the table's OWN real content size,
-   so with more real branches than the min-height floor budgets for, this row — and .dash-fit,
-   and .content's own outer scroll below — all genuinely grow to include every row, reachable by
-   scrolling instead of overlapping/spilling. align-items:start still stops the grid from
-   stretching the card to fill a row that's now correctly sized to its content in the first
-   place (a shorter table than the 220px floor centers/sits at the top rather than being
-   force-stretched taller than it needs to be). */
-.dash-fit-branches{flex:0.85 1 auto; min-height:220px; display:grid; grid-template-columns:1fr; gap:10px; align-items:start}
-.dash-fit-branches > *{min-height:0}
+/* Top Performing Branches — its own full-width row BELOW .dash-2col entirely (a direct child of
+   .content's own flex-column, sibling of .dash-2col and DashboardFooter — see app/(app)/page.tsx),
+   not nested inside .dash-fit/.dash-2col. It used to live inside .dash-fit, sharing that column's
+   fixed width with Tasks & Reminders reserved alongside it for the whole row's height — once
+   Tasks & Reminders' own (much shorter) content ended, that left a tall empty gutter next to this
+   table for the rest of its height. Living outside .dash-2col, it just takes the page's full
+   width and its own natural content height, like any other stacked section (no shared-row
+   flex-basis tuning needed here anymore — that was specifically about not overflowing a row
+   shared with other content, which no longer applies now that this is its own standalone row). */
+.dash-branches-section{min-height:220px; display:grid; grid-template-columns:1fr; gap:10px; align-items:start; margin-top:10px}
+.dash-branches-section > *{min-height:0}
 /* Neutralizes .dash-panel-scroll's own flex:1/overflow-y:auto (below) specifically for the Top
    Branches table's copy of it — that combination is what created the nested scroll trap above;
    this table wants its full natural height instead, letting .content's own outer scroll handle
    any overflow. Desktop/tablet only (matches the ≤1080px boundary the mobile-shell override
-   below already uses) — Low Stock Alerts/Recent Business Activity's OWN `.dash-panel-scroll`
-   usage in .dash-fit-bottom is a different ancestor, untouched by this descendant selector, and
-   ≤1080px keeps its existing fixed-height-with-internal-scroll behavior exactly as before. */
-@media (min-width:1081px){ .dash-fit-branches .dash-panel-scroll{flex:none; min-height:auto; overflow-y:visible} }
-.dash-fit-bottom{flex:0.85; min-height:220px; display:grid; grid-template-columns:1fr 1fr; gap:10px}
-.dash-fit-bottom > *{min-height:0; display:flex; flex-direction:column}
+   below already uses), which keeps other .dash-panel-scroll users' existing
+   fixed-height-with-internal-scroll behavior exactly as before. */
+@media (min-width:1081px){ .dash-branches-section .dash-panel-scroll{flex:none; min-height:auto; overflow-y:visible} }
 .dash-panel-scroll{flex:1; min-height:0; overflow-y:auto}
 .dash-table thead th{padding:4px 10px; font-size:9px; position:sticky; top:0; z-index:1; background:var(--surface-2)}
 .dash-table tbody td{padding:4px 10px; font-size:11px}
@@ -914,15 +907,33 @@ tbody tr:hover td{background:var(--surface-2)}
 /* Dashboard's top-level LEFT (sidebar, unchanged) / CENTER (.dash-fit) / RIGHT (Tasks &
    Reminders) structure — .dash-2col is the CENTER+RIGHT pair, rendered by app/(app)/page.tsx as
    siblings so Tasks & Reminders is its own persistent column starting at the TOP of the page,
-   not a widget nested partway down the center content's own flow. align-items:start keeps the
-   right column exactly as tall as its own content (the compact panel) rather than stretching to
-   match the center column's full height. */
-.dash-2col{display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:16px; align-items:start}
-.dash-2col-right{position:sticky; top:16px; display:flex; flex-direction:column; gap:16px}
-@media (max-width:1200px){ .dash-2col{grid-template-columns:minmax(0,1fr) 280px} }
-@media (max-width:1080px){ .dash-2col{grid-template-columns:1fr} .dash-2col-right{position:static} }
+   not a widget nested partway down the center content's own flow.
+   display:flex, NOT display:grid — a CSS Grid row's own TRACK height is still set by its
+   tallest item even with align-items:start (that only repositions the shorter item's rendered
+   box to the top of the still-tall track; the track itself doesn't shrink), so .dash-2col-right
+   used to sit in a grid cell as tall as .dash-fit's entire height — hundreds of pixels of genuine
+   empty grid-cell space below the compact Tasks & Reminders panel, even though the panel's own
+   box was already correctly sized to its content. Flexbox has no such shared row track: with
+   align-items:flex-start each item is independently sized to its own content, so there's no
+   leftover space to begin with. .dash-fit needs min-width:0 here (flex's equivalent of Grid's
+   minmax(0,1fr)) so its wide tables/charts can still shrink instead of overflowing. */
+.dash-2col{display:flex; align-items:flex-start; gap:16px}
+.dash-2col-right{position:sticky; top:16px; display:flex; flex-direction:column; gap:16px; flex:0 0 320px}
+@media (max-width:1200px){ .dash-2col-right{flex-basis:280px} }
 @media (max-width:1080px){
-  .dash-fit{min-height:0}
+  /* align-items:stretch overrides the base flex-start — that's a cross-axis (vertical) setting
+     on the desktop's row layout, but once flex-direction flips to column here the cross axis is
+     horizontal instead: left unchanged, flex-start would shrink every stacked child (Tasks &
+     Reminders included) to its own content width instead of the full stacked column width every
+     other section (KPIs, charts, branches) already uses. */
+  .dash-2col{flex-direction:column; align-items:stretch}
+  .dash-2col-right{position:static; flex-basis:auto}
+}
+@media (max-width:1080px){
+  /* flex:none, not the desktop flex:1 1 0% — .dash-2col is column-direction here, and flex:1
+     would apply that grow/shrink along the vertical axis instead; .dash-fit should just take its
+     natural stacked height like every other child, not compete for space with .dash-2col-right. */
+  .dash-fit{min-height:0; flex:none}
   /* Stacking to a single column drops the grid-row height every .report-chart-card.compact
      child relies on (height:100%) — without an explicit height here each card (and its
      ResponsiveContainer chart) collapses to just its title, invisible on mobile. Same fix
@@ -942,9 +953,8 @@ tbody tr:hover td{background:var(--surface-2)}
      (a completely different section), and equal-specificity ties resolve by source position,
      not by which @media block looks more "final." This selector wins outright, unconditionally. */
   .dash-fit-charts > .report-chart-card.compact{height:220px}
-  .dash-fit-branches{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
-  .dash-fit-branches > *{height:280px; flex-shrink:0}
-  .dash-fit-bottom{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
+  .dash-branches-section{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
+  .dash-branches-section > *{height:280px; flex-shrink:0}
   .dash-panel-scroll{max-height:340px}
 }
 
@@ -1572,8 +1582,18 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 
 /* ---- Dashboard Tasks & Reminders — compact preview panel ----
    Lives inside .report-chart-card.compact (same card shell as every other dashboard-row
-   widget); everything below is this panel's own inner layout only. */
+   widget); everything below is this panel's own inner layout only. That shared shell defaults
+   to height:100% (see .report-chart-card.compact above) so cards sitting side-by-side in a grid
+   row — .dash-fit-charts, .expenses-summary-grid — match their tallest sibling. This card is
+   different: it lives alone in .dash-2col-right, its own sticky column with no sibling to match
+   (.dash-2col's align-items:start already keeps that column from stretching to .dash-fit's full
+   page height) — so it should size to its own content instead, most visibly when there are no
+   tasks and the card would otherwise carry a tall, empty 100%-height box under a two-line body. */
 .tp-card{cursor:default}
+/* Specificity note: .report-chart-card.compact (2 classes) sets height:100% — a plain .tp-card
+   rule (1 class) can never win the cascade against it regardless of source order, so this
+   override repeats all three classes actually applied together in TasksRemindersPanel.tsx. */
+.report-chart-card.compact.tp-card{height:auto}
 .tp-header{
   display:flex;align-items:center;justify-content:space-between;gap:8px;
   background:none;border:none;padding:0;margin:0 0 8px;cursor:pointer;text-align:left;font:inherit;color:inherit;flex:none;
@@ -1782,22 +1802,22 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 
   /* ---- Dashboard priority reorder ----
      Real content reordering, not a visual trick: `.dash-fit` renders no box of its own here
-     (display:contents), so its own direct children (hero/filter bar/KPIs/charts/branches/bottom)
-     become flex items of `.dash-2col` directly, in the SAME flex context as `.dash-2col-right`
-     (Tasks & Reminders) — only then can `order` actually reprioritize Tasks & Reminders ahead of
-     Charts/Bottom, since `order` only ever reorders siblings within one shared flex/grid context,
-     never across nested containers. Zero extra data fetches, zero component-tree changes — pure
-     CSS restructuring of the SAME markup desktop already renders. Priority order requested:
-     Greeting -> KPI grid -> Tasks & Reminders -> Branch performance -> Charts -> everything else. */
+     (display:contents), so its own direct children (hero/filter bar/KPIs/charts) become flex
+     items of `.dash-2col` directly, in the SAME flex context as `.dash-2col-right` (Tasks &
+     Reminders) — only then can `order` actually reprioritize Tasks & Reminders ahead of Charts,
+     since `order` only ever reorders siblings within one shared flex/grid context, never across
+     nested containers. Zero extra data fetches, zero component-tree changes — pure CSS
+     restructuring of the SAME markup desktop already renders. Priority order requested: Greeting
+     -> KPI grid -> Tasks & Reminders -> Charts -> everything else. Top Performing Branches isn't
+     part of this reorder at all — it lives outside .dash-2col entirely (see .dash-branches-section
+     above), so it always renders after this whole block regardless of viewport width. */
   .dash-2col{display:flex; flex-direction:column; gap:16px}
   .dash-fit{display:contents}
   .dash-fit-hero{order:1}
   .rank-filter-bar{order:2; margin-bottom:0}
   .dash-fit-kpis{order:3}
   .dash-2col-right{order:4}
-  .dash-fit-branches{order:5}
-  .dash-fit-charts{order:6}
-  .dash-fit-bottom{order:7}
+  .dash-fit-charts{order:5}
   .rank-filter-btn{padding:6px 11px; font-size:11.5px}
 
   /* ---- KPI grid — always exactly 2 columns on mobile (never the 1-column collapse the desktop
@@ -1813,7 +1833,7 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 
   /* ---- Chart cards — trimmed toward the 180-240px target range (was 220px) ---- */
   .dash-fit-charts > .report-chart-card.compact{height:200px}
-  .dash-fit-branches > *{height:260px}
+  .dash-branches-section > *{height:260px}
 
   /* ---- Branches: compact card list instead of a horizontally-scrolling table ---- */
   .branch-table-desktop{display:none}

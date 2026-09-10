@@ -1,13 +1,12 @@
 "use client";
 import { useState } from "react";
 import dynamic from "next/dynamic";
-import { Coins, DollarSign, PiggyBank, Warehouse, ClipboardList, Receipt } from "lucide-react";
+import { Coins, DollarSign, PiggyBank, Warehouse, Receipt } from "lucide-react";
 import { fmt, fmtDateInput, MASKED_AMOUNT } from "@/lib/format";
 import type { BranchComparisonRow, DateRangePreset, SupplierPaymentSummary } from "@/lib/metrics";
 import StatCard from "@/components/shared/SummaryCard";
 import DualCurrencyStat from "./DualCurrencyStat";
 import KpiCard, { compareLabel } from "./KpiCard";
-import TopBranchesTable from "./TopBranchesTable";
 import { ChartsRowSkeleton } from "@/components/shared/LoadingSkeletons";
 
 // The 3 recharts-based charts are the heaviest dependency on this page — lazy-loaded (no SSR)
@@ -22,10 +21,6 @@ type ExpenseCategoryRow = { categoryName: string; color: string | null; cdf: num
 export type DashboardFilteredData = {
   label: string;
   branchComparison: BranchRow[];
-  // All-time (system start → now), never re-scoped by the filter above — see
-  // getAllTimeBranchPerformance in lib/metrics.ts. Feeds TopBranchesTable only;
-  // branchComparison (range-scoped) still feeds the "Branch Cash Collection" chart.
-  topBranches: BranchRow[];
   cashCollected: {
     cdf: number | null; usd: number | null;
     cdfDeltaPct: number | null; usdDeltaPct: number | null;
@@ -47,18 +42,20 @@ const PRESETS: { key: DateRangePreset; label: string }[] = [
 const today = () => fmtDateInput(new Date());
 
 // The single global filter — owns the selected range and the one combined fetch that keeps
-// every range-dependent KPI, all 3 charts, and the Top Branches table in agreement (see
-// app/api/dashboard-data/route.ts). Available Cash / Warehouse Stock are passed in as static
-// props: point-in-time balances, never refetched here (see lib/metrics.ts's getAvailableCash
-// comment — Available Cash is a running total, not a per-range figure).
+// every range-dependent KPI and all 3 charts in agreement (see app/api/dashboard-data/route.ts).
+// "Top Performing Branches" is fetched and rendered separately (see app/(app)/page.tsx's
+// TopBranchesSection) — it's all-time, not range-dependent, and lives outside .dash-2col so it
+// can use the full page width instead of being squeezed into this column. Available Cash /
+// Warehouse Stock are passed in as static props: point-in-time balances, never refetched here
+// (see lib/metrics.ts's getAvailableCash comment — Available Cash is a running total, not a
+// per-range figure).
 export default function DashboardFilteredSection({
-  initialData, initialPreset, availableCash, warehouseStockTotal, lowStockCount, canViewBranchDetail,
+  initialData, initialPreset, availableCash, warehouseStockTotal, lowStockCount,
   supplierPaymentSummary, supplierMasked,
 }: {
   initialData: DashboardFilteredData; initialPreset: DateRangePreset;
   availableCash: { cdf: number | null; usd: number | null };
   warehouseStockTotal: number; lowStockCount: number;
-  canViewBranchDetail: boolean;
   supplierPaymentSummary: SupplierPaymentSummary | null; supplierMasked: boolean;
 }) {
   const [preset, setPreset] = useState<DateRangePreset>(initialPreset);
@@ -172,14 +169,6 @@ export default function DashboardFilteredSection({
           deltaPct={expensesMasked ? null : data.expenseBreakdown.deltaPct} series={expensesMasked ? null : data.expenseBreakdown.series} compareTo={cmp}
           href={expensesMasked ? undefined : "/finance/expenses"}
         />
-        <StatCard icon={<ClipboardList size={15} />} iconBg="var(--warn-soft)" iconColor="var(--warn)" label="Pending Reports" href="/reports-daily">
-          <div className="kpi-val num">{data.missingReportsCount}</div>
-          <div className="kpi-second">
-            <span className="sm" style={{ color: data.missingReportsDeltaPct <= 0 ? "var(--good)" : "var(--crit)" }}>
-              {data.missingReportsDeltaPct <= 0 ? "▼" : "▲"} {Math.abs(data.missingReportsDeltaPct).toFixed(0)}% {cmp}
-            </span>
-          </div>
-        </StatCard>
       </div>
 
       <DashboardCharts
@@ -191,13 +180,6 @@ export default function DashboardFilteredSection({
         expenseTotalCdf={data.expenseBreakdown.totalCdf ?? 0} expenseTotalUsd={data.expenseBreakdown.totalUsd ?? 0}
         expenseMasked={expensesMasked}
       />
-
-      <div className="dash-fit-branches">
-        {/* All-time by design (see DashboardFilteredData's own comment) — deliberately NOT
-            data.label, which is the filter's own range label ("Today", "This Week", …) and
-            would otherwise mislabel this panel's actually-all-time figures. */}
-        <TopBranchesTable rows={data.topBranches} label="All-time" canViewBranchDetail={canViewBranchDetail} />
-      </div>
     </>
   );
 }

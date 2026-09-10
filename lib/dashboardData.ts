@@ -2,7 +2,7 @@
 // app/api/dashboard-data/route.ts (client refetch on filter change) and app/(app)/page.tsx's
 // initial server-rendered load (default "Today" range), so the two never drift apart.
 import {
-  getBranchComparison, getAllTimeBranchPerformance, getCashCollectedInRange, getCashCollectedSeries, getMissingReportsSummary,
+  getBranchComparison, getCashCollectedInRange, getCashCollectedSeries, getMissingReportsSummary,
   withPctDiffVsTop, maskRevenue, previousPeriod,
 } from "./metrics";
 import { getCompanyExpenseBreakdown, getCompanyExpenseSeries } from "./expenses";
@@ -18,19 +18,17 @@ export async function getDashboardFilteredData(userId: string, from: Date, to: D
   const prev = previousPeriod(from, to);
 
   const [
-    branchRows, topBranchRows, cashCollected, cashCollectedPrev, cashCollectedSeries,
+    branchRows, cashCollected, cashCollectedPrev, cashCollectedSeries,
     missing, missingPrev,
     expenseBreakdown, expenseBreakdownPrev, expenseSeries,
     canViewFinance, canViewExpenses,
   ] = await Promise.all([
     // Range-scoped — feeds "Branch Cash Collection" (DashboardCharts), which must follow
-    // whatever [from,to) the Dashboard filter currently selects.
+    // whatever [from,to) the Dashboard filter currently selects. "Top Performing Branches" is
+    // all-time and fetched separately (see app/(app)/page.tsx's TopBranchesSection) — it must
+    // NOT move when this filter changes (see getAllTimeBranchPerformance's own comment in
+    // lib/metrics.ts), so it isn't part of this refetch-on-filter-change bundle at all.
     getBranchComparison(from, to),
-    // All-time — feeds "Top Performing Branches" (TopBranchesTable), which must NOT move when
-    // the filter changes (see getAllTimeBranchPerformance's own comment in lib/metrics.ts).
-    // Fetched here (not inside TopBranchesTable) so it stays behind the same permission mask/
-    // Promise.all as everything else, with zero extra round trips from the client.
-    getAllTimeBranchPerformance(),
     getCashCollectedInRange(from, to),
     getCashCollectedInRange(prev.from, prev.to),
     getCashCollectedSeries(),
@@ -44,12 +42,10 @@ export async function getDashboardFilteredData(userId: string, from: Date, to: D
   ]);
 
   const withDiff = withPctDiffVsTop(branchRows);
-  const topWithDiff = withPctDiffVsTop(topBranchRows);
 
   return {
     label,
     branchComparison: canViewFinance ? withDiff : maskRevenue(withDiff),
-    topBranches: canViewFinance ? topWithDiff : maskRevenue(topWithDiff),
     // CDF and USD each get their own independent % change and sparkline — never one shared
     // number applied to both, since the two currencies can (and often do) move differently.
     cashCollected: canViewFinance

@@ -1,8 +1,8 @@
 import { Suspense } from "react";
 import {
-  resolveDateRange, getRecentActivity, getOverallCashCollected, getAvailableCash,
+  resolveDateRange, getOverallCashCollected, getAvailableCash,
   getSubmittedTodayCount, getActiveBranchCount, getLowStockProducts,
-  getSupplierPaymentSummary,
+  getSupplierPaymentSummary, getAllTimeBranchPerformance, withPctDiffVsTop, maskRevenue,
 } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone, formatLocalDateLabel, getGreeting } from "@/lib/timezone";
@@ -14,12 +14,11 @@ import { getDashboardFilteredData } from "@/lib/dashboardData";
 import { getWorkspaceData } from "@/lib/workspace";
 import DashboardHero from "@/components/dashboard/DashboardHero";
 import DashboardFilteredSection from "@/components/dashboard/DashboardFilteredSection";
-import LowStockAlerts from "@/components/dashboard/LowStockAlerts";
-import ActivityTimeline from "@/components/dashboard/ActivityTimeline";
+import TopBranchesTable from "@/components/dashboard/TopBranchesTable";
 import TasksRemindersColumn from "@/components/dashboard/TasksRemindersColumn";
 import DashboardFooter from "@/components/dashboard/DashboardFooter";
 import Workspace from "@/components/workspace/Workspace";
-import { KpiGridSkeleton, ChartSkeleton, BranchRankingSkeleton, ActivitySkeleton } from "@/components/shared/LoadingSkeletons";
+import { KpiGridSkeleton, ChartSkeleton, BranchRankingSkeleton } from "@/components/shared/LoadingSkeletons";
 
 export const dynamic = "force-dynamic";
 
@@ -31,12 +30,11 @@ export const dynamic = "force-dynamic";
 // direct children of .dash-fit — required for their flex/grid sizing to apply (see globals.css).
 async function FilteredDashboardSection({ userId }: { userId: string }) {
   const { from, to, label } = resolveDateRange("today");
-  const [data, overallCash, warehouseStockTotal, lowStockProducts, canViewBranchDetail, canViewFinance, canViewSuppliers] = await Promise.all([
+  const [data, overallCash, warehouseStockTotal, lowStockProducts, canViewFinance, canViewSuppliers] = await Promise.all([
     getDashboardFilteredData(userId, from, to, label),
     getOverallCashCollected(),
     getWarehouseStockTotal(),
     getLowStockProducts(),
-    hasPermission(userId, "branches", "view"),
     hasPermission(userId, "finance", "view"),
     hasPermission(userId, "suppliers", "view"),
   ]);
@@ -51,8 +49,31 @@ async function FilteredDashboardSection({ userId }: { userId: string }) {
       initialData={data} initialPreset="today"
       availableCash={availableCash} warehouseStockTotal={warehouseStockTotal}
       lowStockCount={lowStockProducts.length}
-      canViewBranchDetail={canViewBranchDetail}
       supplierPaymentSummary={supplierPaymentSummary} supplierMasked={!canViewSuppliers}
+    />
+  );
+}
+
+// "Top Performing Branches" — all-time, not scoped to the Dashboard's date filter, so it's
+// fetched and rendered entirely separately from FilteredDashboardSection (see that component's
+// own comment). Deliberately rendered OUTSIDE .dash-2col in DashboardPage below, as its own
+// full-width row, rather than nested inside .dash-fit: .dash-2col reserves a fixed-width right
+// column (Tasks & Reminders) for the FULL height of whichever of the two columns is taller —
+// with this table inside .dash-fit, that meant a wide empty gutter next to this table for its
+// entire height once Tasks & Reminders' own (much shorter) content had already ended. Living
+// below .dash-2col entirely, it can use the page's full width instead.
+async function TopBranchesSection({ userId }: { userId: string }) {
+  const [rows, canViewFinance, canViewBranchDetail] = await Promise.all([
+    getAllTimeBranchPerformance(),
+    hasPermission(userId, "finance", "view"),
+    hasPermission(userId, "branches", "view"),
+  ]);
+  const withDiff = withPctDiffVsTop(rows);
+  return (
+    <TopBranchesTable
+      rows={canViewFinance ? withDiff : maskRevenue(withDiff)}
+      label="All-time"
+      canViewBranchDetail={canViewBranchDetail}
     />
   );
 }
@@ -74,18 +95,10 @@ async function TasksRemindersSection({ userId, roleKey }: { userId: string; role
   return <TasksRemindersColumn summary={taskPanel} masked={!canViewTasks} />;
 }
 
-async function LowStockSection() {
-  const alerts = await getLowStockProducts();
-  return <LowStockAlerts alerts={alerts} />;
-}
-
-async function ActivitySection({ tz }: { tz: string }) {
-  const activity = await getRecentActivity();
-  return <ActivityTimeline activity={activity} tz={tz} />;
-}
-
-// Mirrors DashboardFilteredSection's own top-level structure (filter bar + 6 KPIs + 3 charts +
-// branches table) so the loading state doesn't jump the layout once real data streams in.
+// Mirrors DashboardFilteredSection's own top-level structure (filter bar + 6 KPIs + 3 charts)
+// so the loading state doesn't jump the layout once real data streams in. The branches table has
+// its own separate skeleton below (see TopBranchesSection's own Suspense in DashboardPage) since
+// it's no longer part of this same section.
 function FilteredSectionSkeleton() {
   return (
     <>
@@ -94,7 +107,6 @@ function FilteredSectionSkeleton() {
       <div className="dash-fit-charts">
         <ChartSkeleton height={140} /><ChartSkeleton height={140} /><ChartSkeleton height={140} />
       </div>
-      <div className="dash-fit-branches"><BranchRankingSkeleton /></div>
     </>
   );
 }
@@ -137,26 +149,6 @@ export default async function DashboardPage() {
           <Suspense fallback={<FilteredSectionSkeleton />}>
             <FilteredDashboardSection userId={user.id} />
           </Suspense>
-
-          <div className="dash-fit-bottom">
-            <div className="card" style={{ padding: 10 }}>
-              <div className="card-head" style={{ padding: 0, marginBottom: 4, flex: "none" }}><div><h3 style={{ fontSize: 13 }}>Low Stock Alerts</h3></div></div>
-              <div className="dash-panel-scroll">
-                <Suspense fallback={<ActivitySkeleton />}>
-                  <LowStockSection />
-                </Suspense>
-              </div>
-            </div>
-
-            <div className="card" style={{ padding: 10 }}>
-              <div className="card-head" style={{ padding: 0, marginBottom: 4, flex: "none" }}><div><h3 style={{ fontSize: 13 }}>Recent Business Activity</h3><div className="sub" style={{ fontSize: 10.5 }}>Latest 10</div></div></div>
-              <div className="dash-panel-scroll">
-                <Suspense fallback={<ActivitySkeleton />}>
-                  <ActivitySection tz={tz} />
-                </Suspense>
-              </div>
-            </div>
-          </div>
         </div>
 
         <aside className="dash-2col-right">
@@ -164,6 +156,12 @@ export default async function DashboardPage() {
             <TasksRemindersSection userId={user.id} roleKey={user.roleRef?.key} />
           </Suspense>
         </aside>
+      </div>
+
+      <div className="dash-branches-section">
+        <Suspense fallback={<BranchRankingSkeleton />}>
+          <TopBranchesSection userId={user.id} />
+        </Suspense>
       </div>
 
       <DashboardFooter />

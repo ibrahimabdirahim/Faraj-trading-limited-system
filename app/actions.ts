@@ -3183,7 +3183,7 @@ export async function unapproveCurrencyConversion(id: string) {
 // deletes their Expenses too, regardless of whether "expenses" is separately selected.
 // ============================================================================
 
-export type CashResetScope = "reports" | "expenses" | "payments" | "purchases" | "openingBalance" | "conversions";
+export type CashResetScope = "reports" | "expenses" | "payments" | "purchases" | "openingBalance" | "conversions" | "products";
 
 async function requireSuperAdmin() {
   const user = await requireUser();
@@ -3191,17 +3191,18 @@ async function requireSuperAdmin() {
   return user;
 }
 
-export async function getCashResetPreview(): Promise<{ reports: number; expenses: number; payments: number; purchases: number; openingBalance: number; conversions: number }> {
+export async function getCashResetPreview(): Promise<{ reports: number; expenses: number; payments: number; purchases: number; openingBalance: number; conversions: number; products: number }> {
   await requireSuperAdmin();
-  const [reports, expenses, payments, purchases, openingBalance, conversions] = await Promise.all([
+  const [reports, expenses, payments, purchases, openingBalance, conversions, products] = await Promise.all([
     prisma.dailyReport.count(),
     prisma.expense.count(),
     prisma.supplierPayment.count(),
     prisma.supplierPurchase.count(),
     prisma.openingCashBalance.count(),
     prisma.currencyConversion.count(),
+    prisma.product.count(),
   ]);
-  return { reports, expenses, payments, purchases, openingBalance, conversions };
+  return { reports, expenses, payments, purchases, openingBalance, conversions, products };
 }
 
 const RESET_CONFIRM_PHRASE = "RESET FINANCIAL DATA";
@@ -3212,7 +3213,7 @@ export async function resetFinancialData(input: {
   password: string;
   reason?: string;
 }): Promise<
-  | { ok: true; deletedReports: number; deletedExpenses: number; deletedPayments: number; deletedPurchases: number; zeroedOpeningBalance: number; deletedConversions: number; totalDeleted: number }
+  | { ok: true; deletedReports: number; deletedExpenses: number; deletedPayments: number; deletedPurchases: number; zeroedOpeningBalance: number; deletedConversions: number; deletedProducts: number; totalDeleted: number }
   | { ok: false; error: string }
 > {
   const user = await requireSuperAdmin();
@@ -3231,14 +3232,16 @@ export async function resetFinancialData(input: {
   const resettingPurchases = scopes.has("purchases");
   const resettingOpeningBalance = scopes.has("openingBalance");
   const resettingConversions = scopes.has("conversions");
+  const resettingProducts = scopes.has("products");
 
-  const [reportsCount, expensesCount, paymentsCount, purchasesCount, existingOpeningBalance, conversionsCount] = await Promise.all([
+  const [reportsCount, expensesCount, paymentsCount, purchasesCount, existingOpeningBalance, conversionsCount, productsCount] = await Promise.all([
     resettingReports ? prisma.dailyReport.count() : Promise.resolve(0),
     resettingExpenses ? prisma.expense.count() : Promise.resolve(0),
     resettingPayments ? prisma.supplierPayment.count() : Promise.resolve(0),
     resettingPurchases ? prisma.supplierPurchase.count() : Promise.resolve(0),
     resettingOpeningBalance ? prisma.openingCashBalance.findFirst() : Promise.resolve(null),
     resettingConversions ? prisma.currencyConversion.count() : Promise.resolve(0),
+    resettingProducts ? prisma.product.count() : Promise.resolve(0),
   ]);
   // Only counts as "affected" if there was actually a nonzero amount to clear — zeroing an
   // already-zero (or nonexistent) balance isn't a real change worth reporting as one.
@@ -3264,9 +3267,18 @@ export async function resetFinancialData(input: {
     // one path that genuinely erases a conversion's CDF impact too, since resetting is meant
     // to zero everything out, not just reverse the USD side.
     if (resettingConversions) await tx.currencyConversion.deleteMany({});
+    // Unlike the single-product deleteProduct() action, this does NOT check for dependents
+    // first — it's a deliberate full wipe, not a safe catalog cleanup. Product's own relations
+    // (see schema.prisma) mean this cascades at the database level: every StockReceipt and
+    // DistributionLine row for a deleted product is deleted right along with it (their
+    // product relation is onDelete: Cascade), while StockMovement/SupplierPurchaseLine/
+    // SupplierGoodsSettlementLine/BranchGoodsDispatchLine/DailyReportReceiptLine/BranchPrice
+    // rows either have productId set to null (onDelete: SetNull) or are cascaded too
+    // (BranchPrice) — the ledger/history rows themselves are not otherwise touched here.
+    if (resettingProducts) await tx.product.deleteMany({});
   });
 
-  const totalDeleted = reportsCount + expensesCount + paymentsCount + purchasesCount + openingBalanceCount + conversionsCount;
+  const totalDeleted = reportsCount + expensesCount + paymentsCount + purchasesCount + openingBalanceCount + conversionsCount + productsCount;
   const parts: string[] = [];
   if (resettingReports) parts.push(`${reportsCount} daily report(s)`);
   if (resettingExpenses) parts.push(`${expensesCount} expense(s)`);
@@ -3274,6 +3286,7 @@ export async function resetFinancialData(input: {
   if (resettingPurchases) parts.push(`${purchasesCount} supplier purchase(s)`);
   if (resettingOpeningBalance) parts.push(openingBalanceCount ? "opening cash balance zeroed" : "opening cash balance already zero");
   if (resettingConversions) parts.push(`${conversionsCount} currency conversion(s)`);
+  if (resettingProducts) parts.push(`${productsCount} product(s) (including all inventory receipt/distribution history for them)`);
   const detail = `Deleted ${parts.join(", ")} — ${totalDeleted} record(s) total.${input.reason ? ` Reason: ${input.reason}` : ""}`;
 
   await audit(user.id, "financial-reset", "FinancialData", detail);
@@ -3304,10 +3317,17 @@ export async function resetFinancialData(input: {
   // reach them too, not just the Daily Reports/Finance/Reports pages above.
   revalidatePath("/branches");
   revalidatePath("/monthly-branch-profit");
+  // Products deletion cascades into the inventory receipt/distribution ledger (see comment
+  // above) — both the catalog page and every inventory view need to reflect that.
+  if (resettingProducts) {
+    revalidatePath("/products");
+    revalidatePath("/inventory");
+  }
 
   return {
     ok: true, deletedReports: reportsCount, deletedExpenses: expensesCount, deletedPayments: paymentsCount,
-    deletedPurchases: purchasesCount, zeroedOpeningBalance: openingBalanceCount, deletedConversions: conversionsCount, totalDeleted,
+    deletedPurchases: purchasesCount, zeroedOpeningBalance: openingBalanceCount, deletedConversions: conversionsCount,
+    deletedProducts: productsCount, totalDeleted,
   };
 }
 

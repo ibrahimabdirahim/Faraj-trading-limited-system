@@ -6,11 +6,11 @@ import { getDashboardFilteredData } from "@/lib/dashboardData";
 
 const VALID_PRESETS: DateRangePreset[] = ["today", "yesterday", "week", "month", "lastMonth", "year", "custom"];
 
-// Feeds the Dashboard's single global date filter — every range-dependent KPI, all 3 charts,
-// and the Top Branches table are refetched from here together whenever the filter changes, so
-// the numbers on screen always agree with each other (see DashboardFilteredSection). Point-in-time
-// figures (Available Cash, Warehouse Stock, Low Stock, Recent Activity) are NOT part of this
-// payload — they're server-rendered once and never change with the filter.
+// Feeds the Dashboard's single global date filter — every range-dependent KPI and all 3 charts
+// are refetched from here together whenever the filter changes, so the numbers on screen always
+// agree with each other (see DashboardFilteredSection). Point-in-time figures (Available Cash,
+// Warehouse Stock, Top Performing Branches) are NOT part of this payload — they're server-rendered
+// once (see app/(app)/page.tsx) and never change with the filter.
 export async function GET(req: Request) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });

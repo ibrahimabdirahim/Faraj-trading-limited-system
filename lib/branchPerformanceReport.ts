@@ -16,7 +16,7 @@ export type BranchPerformanceTotals = {
   monthlyProfitOpeningCdf: number; monthlyProfitOpeningUsd: number;
   cashCdf: number; cashUsd: number;
   expenseCdf: number; expenseUsd: number;
-  received: number; distributed: number;
+  received: number;
   monthlyCdf: number; monthlyUsd: number;
   totalBalanceCdf: number; totalBalanceUsd: number;
   avgScore: number;
@@ -36,7 +36,6 @@ export function branchPerformanceTotals(rows: BranchMonthlyPerformanceRow[]): Br
     expenseCdf: rows.reduce((a, r) => a + r.expenseCdf, 0),
     expenseUsd: rows.reduce((a, r) => a + r.expenseUsd, 0),
     received: rows.reduce((a, r) => a + r.productsReceivedQty, 0),
-    distributed: rows.reduce((a, r) => a + r.productsDistributedQty, 0),
     monthlyCdf: rows.reduce((a, r) => a + (r.monthlyProfit?.currency === "CDF" ? r.monthlyProfit.amount : 0), 0),
     monthlyUsd: rows.reduce((a, r) => a + (r.monthlyProfit?.currency === "USD" ? r.monthlyProfit.amount : 0), 0),
     totalBalanceCdf: rows.reduce((a, r) => a + r.totalBalanceCdf, 0),
@@ -50,7 +49,7 @@ export type BranchPerformanceReportModel = {
   subtitle: string;
   totals: BranchPerformanceTotals;
   // PDF/CSV/Excel column order and content — Branch, Opening Balance, Monthly Profit/Loss,
-  // Balance After, Cash Collected, Expenses, Received, Distributed, Performance, Trend — the
+  // Balance After, Cash Collected, Expenses, Received, Performance, Trend — the
   // same order and CDF/USD-split shape as the in-system report preview (BranchPerformanceReportModal),
   // so the two never structurally diverge.
   exportColumns: string[];
@@ -86,7 +85,7 @@ export function buildBranchPerformanceReportModel(rows: BranchMonthlyPerformance
     "Balance\nAfter\nCDF", "Balance\nAfter\nUSD",
     "Cash\nCDF", "Cash\nUSD",
     "Exp\nCDF", "Exp\nUSD",
-    "Received", "Distributed",
+    "Received",
     "Performance\nScore", "Trend %",
   ];
   const exportRows = ranked.map((r, i) => [
@@ -96,17 +95,17 @@ export function buildBranchPerformanceReportModel(rows: BranchMonthlyPerformance
     r.totalBalanceCdf, r.totalBalanceUsd,
     r.cashCdf, r.cashUsd,
     r.expenseCdf, r.expenseUsd,
-    r.productsReceivedQty, r.productsDistributedQty,
+    r.productsReceivedQty,
     r.performanceScore, r.trendPct.toFixed(1),
   ]);
   exportRows.push([
     "", "ALL BRANCHES TOTAL",
-    totals.monthlyProfitOpeningCdf, totals.monthlyProfitOpeningUsd,
+    "", "",
     totals.monthlyCdf, totals.monthlyUsd,
     totals.totalBalanceCdf, totals.totalBalanceUsd,
     totals.cashCdf, totals.cashUsd,
     totals.expenseCdf, totals.expenseUsd,
-    totals.received, totals.distributed,
+    totals.received,
     totals.avgScore, "",
   ]);
 
@@ -120,11 +119,11 @@ export function buildBranchPerformanceReportModel(rows: BranchMonthlyPerformance
       subtitle,
       orientation: "landscape",
       // #, Branch, Opening x2, Monthly x2, Balance After x2, Cash x2, Exp x2, Received,
-      // Distributed, Performance, Trend — short per-column header text (see exportColumns
+      // Performance, Trend — short per-column header text (see exportColumns
       // above) keeps every one of these comfortably inside its column even at these narrower
       // widths, so autoTable never has to fall back to letter-by-letter wrapping.
-      columnWidthsPct: [3, 8, 6.5, 6.5, 6.5, 6.5, 6, 6, 5.5, 5.5, 4.5, 4.5, 8, 8, 9, 7],
-      columnAlign: ["center", "left", "right", "right", "right", "right", "right", "right", "right", "right", "right", "right", "right", "right", "center", "center"],
+      columnWidthsPct: [3, 8, 6.5, 6.5, 6.5, 6.5, 6, 6, 5.5, 5.5, 4.5, 4.5, 8, 9, 7],
+      columnAlign: ["center", "left", "right", "right", "right", "right", "right", "right", "right", "right", "right", "right", "right", "center", "center"],
       negativeRedColumns: [2, 3, 4, 5, 6, 7],
       boldLastRow: true,
     },

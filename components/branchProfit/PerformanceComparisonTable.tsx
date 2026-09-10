@@ -131,7 +131,7 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
             <tr>
               <th>#</th><th>Branch</th><th>Opening Balance</th><th>Monthly Profit/Loss</th><th>Balance After</th>
               <th>Cash CDF</th><th>Cash USD</th><th>Expenses</th>
-              <th>Received</th><th>Distributed</th><th>Perf.</th><th>Trend</th>
+              <th>Received</th><th>Perf.</th><th>Trend</th>
             </tr>
           </thead>
           <tbody>
@@ -155,7 +155,6 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
                   <td className="num">${fmt(r.cashUsd)}</td>
                   <td className="num">{fmt(r.expenseCdf)} CDF{r.expenseUsd > 0 ? ` · $${fmt(r.expenseUsd)}` : ""}</td>
                   <td className="num">{r.productsReceivedQty ? fmt(r.productsReceivedQty) : "—"}</td>
-                  <td className="num">{r.productsDistributedQty ? fmt(r.productsDistributedQty) : "—"}</td>
                   <td className="num"><b style={{ color: scoreColor(r.performanceScore) }}>{r.performanceScore}</b></td>
                   <td className="num" style={{ color: trendUp ? "var(--good)" : "var(--crit)" }}>
                     {trendUp ? "▲" : "▼"} {Math.abs(r.trendPct).toFixed(0)}%
@@ -168,14 +167,13 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
             <tr>
               <td></td>
               <td>ALL BRANCHES TOTAL — {ranked.length} branch{ranked.length === 1 ? "" : "es"}</td>
-              <td className="num"><StackedMoney cdf={totals.monthlyProfitOpeningCdf} usd={totals.monthlyProfitOpeningUsd} /></td>
+              <td></td>
               <td className="num"><StackedMoney cdf={totals.monthlyCdf} usd={totals.monthlyUsd} signed /></td>
               <td className="num"><StackedMoney cdf={totals.totalBalanceCdf} usd={totals.totalBalanceUsd} /></td>
               <td className="num">{fmt(totals.cashCdf)}</td>
               <td className="num">${fmt(totals.cashUsd)}</td>
               <td className="num">{fmt(totals.expenseCdf)} CDF{totals.expenseUsd > 0 ? ` · $${fmt(totals.expenseUsd)}` : ""}</td>
               <td className="num">{fmt(totals.received)}</td>
-              <td className="num">{fmt(totals.distributed)}</td>
               <td className="num">{totals.avgScore} <span className="t-sub">avg</span></td>
               <td></td>
             </tr>

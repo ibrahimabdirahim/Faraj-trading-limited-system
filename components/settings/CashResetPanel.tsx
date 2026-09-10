@@ -8,7 +8,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 const CONFIRM_PHRASE = "RESET FINANCIAL DATA";
 
-export default function CashResetPanel({ preview }: { preview: { reports: number; expenses: number; payments: number; purchases: number; openingBalance: number; conversions: number } }) {
+export default function CashResetPanel({ preview }: { preview: { reports: number; expenses: number; payments: number; purchases: number; openingBalance: number; conversions: number; products: number } }) {
   const router = useRouter();
   const [wantReports, setWantReports] = useState(false);
   const [wantExpenses, setWantExpenses] = useState(false);
@@ -16,6 +16,7 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
   const [wantPurchases, setWantPurchases] = useState(false);
   const [wantOpeningBalance, setWantOpeningBalance] = useState(false);
   const [wantConversions, setWantConversions] = useState(false);
+  const [wantProducts, setWantProducts] = useState(false);
   const [phrase, setPhrase] = useState("");
   const [password, setPassword] = useState("");
   const [reason, setReason] = useState("");
@@ -31,10 +32,10 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
   const expensesEffective = wantExpenses || wantReports;
 
   function toggleFactoryReset(on: boolean) {
-    setWantReports(on); setWantExpenses(on); setWantPayments(on); setWantPurchases(on); setWantOpeningBalance(on); setWantConversions(on);
+    setWantReports(on); setWantExpenses(on); setWantPayments(on); setWantPurchases(on); setWantOpeningBalance(on); setWantConversions(on); setWantProducts(on);
   }
 
-  const allSelected = wantReports && wantPayments && wantPurchases && wantOpeningBalance && wantConversions;
+  const allSelected = wantReports && wantPayments && wantPurchases && wantOpeningBalance && wantConversions && wantProducts;
 
   const scopes: CashResetScope[] = [
     ...(wantReports ? (["reports"] as const) : []),
@@ -43,6 +44,7 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
     ...(wantPurchases ? (["purchases"] as const) : []),
     ...(wantOpeningBalance ? (["openingBalance"] as const) : []),
     ...(wantConversions ? (["conversions"] as const) : []),
+    ...(wantProducts ? (["products"] as const) : []),
   ];
   const anySelected = scopes.length > 0;
 
@@ -54,14 +56,15 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
     payments: wantPayments ? preview.payments : 0,
     purchases: wantPurchases ? preview.purchases : 0,
     conversions: wantConversions ? preview.conversions : 0,
+    products: wantProducts ? preview.products : 0,
   };
-  const totalDeletedAffected = deletedAffected.reports + deletedAffected.expenses + deletedAffected.payments + deletedAffected.purchases + deletedAffected.conversions;
+  const totalDeletedAffected = deletedAffected.reports + deletedAffected.expenses + deletedAffected.payments + deletedAffected.purchases + deletedAffected.conversions + deletedAffected.products;
   const totalAffected = totalDeletedAffected + (wantOpeningBalance ? 1 : 0);
 
   const canContinue = anySelected && phrase === CONFIRM_PHRASE && password.length > 0;
 
   function reset() {
-    setWantReports(false); setWantExpenses(false); setWantPayments(false); setWantPurchases(false); setWantOpeningBalance(false); setWantConversions(false);
+    setWantReports(false); setWantExpenses(false); setWantPayments(false); setWantPurchases(false); setWantOpeningBalance(false); setWantConversions(false); setWantProducts(false);
     setPhrase(""); setPassword(""); setReason(""); setConfirming(false); setError(null);
   }
 
@@ -73,7 +76,7 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
       setConfirming(false);
       setResult(
         `Deleted ${res.deletedReports} daily report(s), ${res.deletedExpenses} expense(s), ${res.deletedPayments} supplier payment(s), ` +
-        `${res.deletedPurchases} supplier purchase(s), ${res.deletedConversions} currency conversion(s).` +
+        `${res.deletedPurchases} supplier purchase(s), ${res.deletedConversions} currency conversion(s), ${res.deletedProducts} product(s).` +
         (wantOpeningBalance ? ` Opening Cash Balance amount zeroed (record kept).` : "")
       );
       toast("Financial data reset", `${res.totalDeleted} item(s) affected`);
@@ -100,7 +103,9 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
         Conversions — there is nothing to reset except these underlying records. Selecting those five brings
         Available Cash to exactly zero. Supplier Purchases (invoice/goods-received history) don&apos;t feed into
         Available Cash themselves — only Payments do — but can be cleared here too, alongside Payments, to reset
-        Supplier Outstanding Balance history. <b>Deletions are permanent and cannot be undone.</b>
+        Supplier Outstanding Balance history. Products are catalog data, not cash history, but can also be wiped
+        here — doing so deletes every product along with its inventory receipt and distribution history.{" "}
+        <b>Deletions are permanent and cannot be undone.</b>
       </p>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
@@ -128,6 +133,10 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
           <input type="checkbox" checked={wantConversions} onChange={(e) => setWantConversions(e.target.checked)} />
           Currency Conversions ({preview.conversions} record{preview.conversions === 1 ? "" : "s"})
         </label>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--crit)" }}>
+          <input type="checkbox" checked={wantProducts} onChange={(e) => setWantProducts(e.target.checked)} />
+          Products — entire catalog, plus their inventory receipt/distribution history ({preview.products} product{preview.products === 1 ? "" : "s"})
+        </label>
         <button
           type="button" className="btn" style={{ alignSelf: "flex-start", marginTop: 4 }}
           onClick={() => toggleFactoryReset(!allSelected)}
@@ -148,11 +157,13 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
                   deletedAffected.payments > 0 && `${deletedAffected.payments} supplier payment(s)`,
                   deletedAffected.purchases > 0 && `${deletedAffected.purchases} supplier purchase(s)`,
                   deletedAffected.conversions > 0 && `${deletedAffected.conversions} currency conversion(s)`,
+                  deletedAffected.products > 0 && `${deletedAffected.products} product(s)`,
                 ].filter(Boolean).join(", ")}.{" "}
               </>
             )}
             {wantOpeningBalance && "The Opening Cash Balance amount will be reset to zero — the record itself (effective date, notes, history) is kept. "}
-            {wantReports && "The next Daily Report submitted afterwards will start calculating from zero, as if this were a brand-new installation."}
+            {wantReports && "The next Daily Report submitted afterwards will start calculating from zero, as if this were a brand-new installation. "}
+            {wantProducts && "Every product's inventory receipt and distribution history will be deleted along with it — the Products and Inventory pages will start empty."}
           </p>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8, maxWidth: 340 }}>
@@ -180,6 +191,7 @@ export default function CashResetPanel({ preview }: { preview: { reports: number
               <p style={{ fontSize: 13.5 }}>
                 {totalDeletedAffected > 0 && <>You are about to <b>permanently delete {totalDeletedAffected} record{totalDeletedAffected === 1 ? "" : "s"}</b>. </>}
                 {wantOpeningBalance && <>The <b>Opening Cash Balance amount will be reset to zero</b>. </>}
+                {wantProducts && <>This includes <b>every product&apos;s inventory receipt and distribution history</b>. </>}
                 This cannot be undone — there is no backup or recovery built into this action.
               </p>
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
