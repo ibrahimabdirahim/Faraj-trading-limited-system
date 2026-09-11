@@ -35,9 +35,9 @@ function RowActions({ row }: { row: DeletedMonthlyBranchProfitRow }) {
   );
 }
 
-// Restore-only — same convention as DeclarationsTrashTable: a submitted Monthly Branch Profit
-// entry feeds the running Balance After chain for every later month, so it's only ever
-// soft-deleted (see deleteMonthlyBranchProfit's own comment). No permanent-delete action here.
+// Restore-only — a submitted Monthly Branch Profit entry feeds the running Balance After chain
+// for every later month, so it's only ever soft-deleted (see deleteMonthlyBranchProfit's own
+// comment). No permanent-delete action here.
 export default function MonthlyBranchProfitTrashTable({ rows }: { rows: DeletedMonthlyBranchProfitRow[] }) {
   if (rows.length === 0) {
     return (

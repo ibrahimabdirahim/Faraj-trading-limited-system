@@ -1,24 +1,12 @@
 import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
-import { getDeclarationsWithBalances } from "./declarations";
 import { getExpenseCategoryBalances } from "./expenses";
-import { fmt, fmtDate, fmtDateInput, fmtQty, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber } from "./format";
+import { fmt, fmtDate, fmtQty, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
-import { convertOneWay, applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
-
-// Shared "Exchange Rate" / "Equivalent" cell pair for a report row whose transaction has its own
-// snapshotted, optional exchangeRate (SupplierPurchase/Declaration/BranchGoodsDispatch — see each
-// model's own schema comment) — purely informational, never fed into any total. "—" when no rate
-// was recorded, matching every other N/A cell in this file (never invents or backfills a rate).
-function rateAndEquivalent(amount: number, currency: string, exchangeRate: number | null): [string | number, string | number] {
-  if (!exchangeRate) return ["—", "—"];
-  const converted = convertOneWay(amount, currency as "CDF" | "USD", exchangeRate);
-  const otherCurrency = currency === "USD" ? "CDF" : "USD";
-  return [exchangeRate, converted !== null ? `${otherCurrency} ${converted.toLocaleString()}` : "—"];
-}
+import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 
 // Distinguishes "requested a branch you're not authorized for" from every other error inside
 // getReportTable, so every caller (the 4 export routes, the print page, generateReport) can
@@ -44,7 +32,6 @@ export const REPORTS: ReportMeta[] = [
   { slug: "goods-received", title: "Goods received report", subtitle: "Stock received from suppliers", color: "var(--cdf)" },
   { slug: "goods-settlement", title: "Goods Settlement Report", subtitle: "Goods settled per supplier, with payment detail", color: "var(--cdf)" },
   { slug: "outstanding-balance", title: "Outstanding balance report", subtitle: "What's owed, per supplier", color: "var(--brand)" },
-  { slug: "declaration", title: "Declaration report", subtitle: "Declarations, linked products & payment history", color: "var(--warn)" },
   { slug: "branch-settlement", title: "Branch Settlement Report", subtitle: "Goods dispatched, payments & outstanding balance, per branch", color: "var(--cdf)" },
   { slug: "company-expense", title: "Expenses report", subtitle: "Head Office & company expenses", color: "var(--crit)" },
   { slug: "profit-monthly", title: "Monthly Profit Report", subtitle: "Official month-end profit, per branch", color: "var(--good)" },
@@ -60,7 +47,7 @@ export function reportMeta(slug: string): ReportMeta {
 // everything else lives behind /reports (gated on "reports" view). Shared here so the
 // PDF/Excel export routes can require the same permission as whichever page linked to them,
 // regardless of which page the request actually came from.
-export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "goods-settlement", "outstanding-balance", "declaration"];
+export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "goods-settlement", "outstanding-balance"];
 
 // "branch-settlement" lives behind /branches/accounts/report (gated on "branches" view) — same
 // carve-out pattern as SUPPLIER_REPORT_SLUGS above, just for the Branch Accounts module instead.
@@ -1074,48 +1061,6 @@ async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTa
   };
 }
 
-// Delegates to getDeclarationsWithBalances (lib/declarations.ts) — the single canonical source
-// for Declaration Number/Supplier/Total/Paid/Outstanding/Linked Products/Payment History,
-// instead of re-deriving foldDeclarationBalance's math here. A Declaration is a financial
-// obligation SEPARATE from Supplier Outstanding (see the Declaration model's own schema
-// comment) — this report never mixes the two, matching outstandingBalanceTable right above it,
-// which covers Supplier Outstanding only.
-async function declarationTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
-  // d.date is a "YYYY-MM-DD" string (see lib/declarations.ts) — compared against the range
-  // boundaries as strings too, never by re-wrapping it in a Date (see lib/format.ts's fmtDate
-  // comment for why that's the class of bug this avoids). `to` is exclusive.
-  const fromStr = fmtDateInput(from), toStr = fmtDateInput(to);
-  let declarations = (await getDeclarationsWithBalances(filters.supplierId)).filter((d) => d.date >= fromStr && d.date < toStr);
-  if (filters.currency) declarations = declarations.filter((d) => d.currency === filters.currency);
-  if (filters.status === "approved") declarations = declarations.filter((d) => d.outstanding <= 0);
-  else if (filters.status === "pending") declarations = declarations.filter((d) => d.outstanding > 0);
-
-  const columns = ["Declaration #", "Supplier", "Date", "Reference", "Currency", "Total", "Exchange Rate", "Equivalent", "Paid", "Outstanding", "Status", "Linked Products", "Payment History"];
-  const rows = declarations.map((d) => {
-    const [rate, equivalent] = rateAndEquivalent(d.totalAmount, d.currency, d.exchangeRate);
-    return [
-      d.declarationNumber, d.supplierName, fmtDate(d.date), d.reference || "—", d.currency,
-      d.totalAmount, rate, equivalent, d.paid, d.outstanding, d.status,
-      d.products.length ? d.products.map((p) => `${p.productName} (${p.quantity})`).join(", ") : "—",
-      d.paymentCount === 0 ? "No payments" : `${d.paymentCount} payment${d.paymentCount === 1 ? "" : "s"} — last ${fmtDate(d.lastPaymentDate!)}`,
-    ];
-  });
-  // Per-currency only — Equivalent is purely informational per row, never rolled into a total.
-  const totalsByCurrency: Record<string, { total: number; paid: number; outstanding: number }> = {};
-  for (const d of declarations) {
-    const cur = (totalsByCurrency[d.currency] ??= { total: 0, paid: 0, outstanding: 0 });
-    cur.total += d.totalAmount; cur.paid += d.paid; cur.outstanding += d.outstanding;
-  }
-  const totalsLabel = (key: "total" | "paid" | "outstanding") =>
-    Object.entries(totalsByCurrency).map(([cur, v]) => `${cur} ${v[key].toLocaleString()}`).join(" · ") || "—";
-  const totals: (string | number)[] = ["Total", "", "", "", "", totalsLabel("total"), "", "", totalsLabel("paid"), totalsLabel("outstanding"), "", "", ""];
-  return {
-    slug: "declaration", title: "Declaration Report", subtitle: unboundedSubtitle("Supplier declarations", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, totals, numericCols: [5, 8, 9],
-    resolvedFrom: from, resolvedTo: to,
-  };
-}
 
 // Branch Accounts' Settlement Report — one canonical source (getBranchesWithGoodsBalances,
 // same function the Branch List/Branch Detail/dispatch/payment forms all read) for Opening ->
@@ -1582,7 +1527,6 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     case "goods-received": table = await goodsReceivedTable(filters); break;
     case "goods-settlement": table = await goodsSettlementTable(filters); break;
     case "outstanding-balance": table = await outstandingBalanceTable(filters); break;
-    case "declaration": table = await declarationTable(filters); break;
     case "branch-settlement": table = await branchSettlementTable(filters); break;
     case "company-expense": table = await companyExpenseTable(filters); break;
     case "profit-monthly": table = await profitMonthlyTable(filters); break;

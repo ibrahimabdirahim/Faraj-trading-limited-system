@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 // comment in app/actions.ts — it feeds Branch Performance's running Balance After chain for every
 // later month, so a hard delete would silently reshape history it doesn't own). Every other read
 // path filters deletedAt: null, so without this page a deleted entry would have zero UI path at
-// all. Restore-only, same as Declarations Trash.
+// all. Restore-only.
 export default async function MonthlyBranchProfitTrashPage() {
   const { user, allowed } = await checkPageAccess("monthly-branch-profit", "delete");
   if (!allowed || !canManageMonthlyProfit(user.roleRef?.key)) {

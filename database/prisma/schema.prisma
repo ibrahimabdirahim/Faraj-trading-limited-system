@@ -41,11 +41,6 @@ model User {
   reportsDeleted                    DailyReport[]               @relation("ReportDeletedBy")
   goodsReceiptsCreated              GoodsReceipt[]              @relation("GoodsReceiptCreatedBy")
   goodsReceiptsApproved             GoodsReceipt[]              @relation("GoodsReceiptApprovedBy")
-  declarationsCreated               Declaration[]               @relation("DeclarationCreatedBy")
-  declarationsUpdated               Declaration[]               @relation("DeclarationUpdatedBy")
-  declarationsDeleted               Declaration[]               @relation("DeclarationDeletedBy")
-  declarationPaymentsCreated        DeclarationPayment[]        @relation("DeclarationPaymentCreatedBy")
-  declarationPaymentsApproved       DeclarationPayment[]        @relation("DeclarationPaymentApprovedBy")
   purchasesCreated                  SupplierPurchase[]          @relation("SupplierPurchaseCreatedBy")
   purchasesVoided                   SupplierPurchase[]          @relation("SupplierPurchaseVoidedBy")
   paymentsCreated                   SupplierPayment[]
@@ -370,23 +365,10 @@ model StockReceipt {
   note               String            @default("")
   date               DateTime          @default(now())
 
-  // Per-product-line Declaration link (2026-08-29) — lives here, not only on the parent
-  // GoodsReceipt, because a single Goods Received transaction can mix products under different
-  // declarations (or none) in the same save: Rice -> DEC-001, Sugar -> no declaration, Oil ->
-  // DEC-002, all in one receipt. GoodsReceipt.declarationId still exists as a convenience
-  // "whole-receipt" link (set when every line in that receipt shares one common declaration, null
-  // otherwise) — this is the actual source of truth for "which declaration is THIS product line
-  // under." Purely a traceability reference, same non-propagating design as
-  // GoodsReceipt.declarationId: never derives or changes Declaration.totalAmount.
-  // onDelete: SetNull — deleting a Declaration must never delete or corrupt real stock history.
-  declarationId String?
-  declaration   Declaration? @relation("StockReceiptDeclaration", fields: [declarationId], references: [id], onDelete: SetNull)
-
   @@index([branchId])
   @@index([reportId])
   @@index([distributionLineId])
   @@index([date])
-  @@index([declarationId])
 }
 
 model Expense {
@@ -494,7 +476,6 @@ model Supplier {
   openingBalance   SupplierOpeningBalance?
   goodsSettlements SupplierGoodsSettlement[]
   tasks            Task[]
-  declarations     Declaration[]
 }
 
 // A supplier's balance carried forward as of a given date — not a fake purchase/payment. See
@@ -644,134 +625,12 @@ model GoodsReceipt {
   approvedById String?
   approvedBy   User?     @relation("GoodsReceiptApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
 
-  // Purely a traceability reference (2026-08-28) — a Declaration is a SEPARATE financial
-  // obligation with its own totalAmount/payments (see Declaration's own comment), never derived
-  // from or propagated to this GoodsReceipt's own value. Linking a receipt here never changes
-  // Declaration.totalAmount, never changes Supplier Outstanding, and never double-counts the
-  // same cost — it only lets someone later ask "which shipments belonged to DEC-2026-001."
-  // onDelete: SetNull — deleting a Declaration must never delete or corrupt real stock/financial
-  // history, only unlink it (same convention as every other optional cross-reference FK in this
-  // schema, e.g. SupplierPurchase.goodsReceiptId).
-  declarationId String?
-  declaration   Declaration? @relation(fields: [declarationId], references: [id], onDelete: SetNull)
-
   receipts  StockReceipt[]
   movements StockMovement[]
   purchases SupplierPurchase[]
 
   @@index([supplierId])
   @@index([branchId])
-  @@index([status])
-  @@index([date])
-  @@index([declarationId])
-}
-
-// ---- Declaration (Supplier import/customs/shipment declaration) ----
-// A SEPARATE financial obligation from the supplier's own goods invoice (SupplierPurchase) —
-// deliberately never derived from, or propagated to, any GoodsReceipt/SupplierPurchase amount.
-// Real-world example this models: a shipment arrives with its own customs/import declaration
-// value (duties, freight, insurance, or simply a different documented value than the supplier's
-// invoice), which the company owes and pays down independently of what it owes the supplier
-// directly. `totalAmount` is entered once, directly, when the Declaration is created — exactly
-// like SupplierPurchase.totalAmount, no approval workflow of its own (see the same "a purchase
-// is just a recorded fact" precedent). Only DeclarationPayment below has a pending->approved
-// gate, mirroring SupplierPayment exactly. GoodsReceipt.declarationId is a PURE reference for
-// traceability ("which shipments belonged to this declaration") — linking a receipt here never
-// changes totalAmount and never double-counts against Supplier Outstanding, which stays entirely
-// derived from SupplierPurchase/SupplierPayment/SupplierGoodsSettlement as it always has.
-model Declaration {
-  id      String @id @default(cuid())
-  // Optimistic-concurrency token — see SupplierPayment.version's comment.
-  version Int    @default(1)
-  // A real, stable, sequential display number, same convention as SupplierPayment.seq —
-  // separate from the user-facing declarationNumber below (a business/customs reference the
-  // user types in, not guaranteed sequential or globally unique the way this internal seq is).
-  seq     Int    @default(autoincrement())
-
-  declarationNumber String   @unique
-  supplierId        String
-  supplier          Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
-  date              DateTime
-  reference         String   @default("") // free-text description/reference
-  currency          String // CDF | USD — the ONE currency this Declaration's total/outstanding is denominated in
-  totalAmount       Float    @default(0)
-  notes             String   @default("")
-  // Purely informational (2026-09-03) — never blended into totalAmount, never touches
-  // foldDeclarationBalance or Supplier Outstanding, which stay derived from totalAmount/currency
-  // exactly as before. Snapshotted at entry time (same convention as BranchPayment.exchangeRate)
-  // so it's never silently recomputed from a later current rate; the equivalent-currency figure
-  // is always derived live via convertOneWay (lib/currencySettlementMath.ts), never stored.
-  exchangeRate      Float?
-
-  // Purely descriptive/tracking — never a financial gate (Outstanding is always live, per
-  // foldDeclarationBalance in lib/declarations.ts, regardless of this field). The user toggles
-  // it manually; never auto-flipped by this app, matching "do not invent new status rules."
-  status String @default("open") // open | closed
-
-  createdById String?
-  createdBy   User?     @relation("DeclarationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt   DateTime  @default(now())
-  updatedById String?
-  updatedBy   User?     @relation("DeclarationUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
-  updatedAt   DateTime?
-
-  // Soft-delete only — "Delete Declaration where business rules allow" (see deleteDeclaration in
-  // app/actions.ts, which only permits this when no GoodsReceipt/DeclarationPayment reference
-  // this row) still needs the row to persist for audit purposes, same convention as
-  // CurrencyConversion/GeneratedReport.
-  deletedAt      DateTime?
-  deletedById    String?
-  deletedBy      User?     @relation("DeclarationDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
-  deletionReason String    @default("")
-
-  goodsReceipts GoodsReceipt[]
-  // The actual per-product-line linkage (see StockReceipt.declarationId's own comment) —
-  // goodsReceipts above stays only as the legacy/convenience whole-receipt link.
-  stockReceipts StockReceipt[]       @relation("StockReceiptDeclaration")
-  payments      DeclarationPayment[]
-
-  @@index([supplierId])
-  @@index([status])
-  @@index([deletedAt])
-}
-
-// A payment toward a Declaration's own outstanding balance — deliberately mirrors
-// SupplierPayment's exact shape (amountCdf/amountUsd/settlement fields/method/status/locked),
-// not a new pattern, so the two features share identical validation, approval, and audit
-// behavior. Unlike SupplierPayment (which independently tracks BOTH a CDF and a USD balance),
-// a Declaration has exactly ONE target currency (Declaration.currency) — settlementDirection
-// here mirrors BranchPayment's own single 3-state field (cleaner for a single-target-currency
-// balance than Supplier's two-boolean pattern) rather than usdSettlesCdf/cdfSettlesUsd.
-model DeclarationPayment {
-  id                  String      @id @default(cuid())
-  version             Int         @default(1)
-  seq                 Int         @default(autoincrement())
-  declarationId       String
-  declaration         Declaration @relation(fields: [declarationId], references: [id], onDelete: Cascade)
-  date                DateTime
-  amountCdf           Float       @default(0)
-  amountUsd           Float       @default(0)
-  // Cross-currency settlement toward the Declaration's own single-currency balance — see
-  // applyCurrencySettlementDirection in lib/currencySettlementMath.ts (the exact same shared
-  // math BranchPayment/SupplierPayment already use). "none" (default): amountCdf/amountUsd each
-  // settle their own currency directly (only the leg matching Declaration.currency actually
-  // reduces its Outstanding — the other leg, if paid by mistake, is stored but not counted,
-  // matching every other payment model in this app's own established behavior).
-  settlementDirection String      @default("none") // none | usd_to_cdf | cdf_to_usd
-  exchangeRate        Float?
-  method              String      @default("Cash")
-  referenceNumber     String      @default("")
-  notes               String      @default("")
-  status              String      @default("pending") // pending | approved
-  locked              Boolean     @default(false)
-  approvedAt          DateTime?
-  approvedById        String?
-  approvedBy          User?       @relation("DeclarationPaymentApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
-  createdById         String?
-  createdBy           User?       @relation("DeclarationPaymentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt           DateTime    @default(now())
-
-  @@index([declarationId])
   @@index([status])
   @@index([date])
 }
@@ -1039,9 +898,9 @@ model MonthlyBranchProfit {
 
   // Soft-delete only — a submitted month's profit/loss feeds getBranchTotalPosition's running
   // Balance After chain for every later month too, so a hard delete would silently reshape
-  // history it doesn't own. Mirrors Declaration's own trash/restore convention (see that model's
-  // own comment). Every read path that folds this into Branch Performance (getBranchTotalPosition)
-  // must filter deletedAt: null; the row itself, and its original amount/currency, is never lost.
+  // history it doesn't own. Every read path that folds this into Branch Performance
+  // (getBranchTotalPosition) must filter deletedAt: null; the row itself, and its original
+  // amount/currency, is never lost.
   deletedAt   DateTime?
   deletedById String?
   deletedBy   User?     @relation("MonthlyProfitDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)

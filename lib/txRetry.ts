@@ -54,11 +54,9 @@ export const LOCK = {
   // concurrent creates for the SAME entity only (different suppliers/branches never block each
   // other), so the second request's check always runs after the first one's create has
   // committed.
-  DECLARATION_BALANCE: 7, // objId = hashtext(declarationId) — per-declaration, not global. Guards
-  // approveDeclarationPayment's read-check-write against that ONE declaration's outstanding
-  // balance, same reasoning as SUPPLIER_BALANCE/BRANCH_GOODS_BALANCE — two declarations' balances
-  // never interact, so approvals against different declarations at the same instant never block
-  // each other.
+  // 7 was DECLARATION_BALANCE, previously used by approveDeclarationPayment — removed along
+  // with the Declaration feature (2026-09-11), not reused here to avoid any confusion with old
+  // code/logs referencing it.
   WAREHOUSE_STOCK: 8, // objId = hashtext(warehouseId) — per-warehouse, not global. Added
   // 2026-09-06 to guard approveBranchGoodsDispatch's own read-check-write against Central Stock
   // going negative; that check was deliberately REMOVED 2026-09-07 (Goods Dispatch no longer

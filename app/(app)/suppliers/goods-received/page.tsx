@@ -26,7 +26,7 @@ export default async function GoodsReceivedPage() {
     prisma.goodsReceipt.findMany({
       where: branchWhere(access),
       orderBy: { date: "desc" },
-      include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true, declaration: { select: { declarationNumber: true } } } }, purchases: { select: { id: true } }, declaration: { select: { id: true, declarationNumber: true } } },
+      include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
       take: 300,
     }),
     // Fetched unfiltered — see the note by the head-actions form below.
@@ -43,8 +43,7 @@ export default async function GoodsReceivedPage() {
     id: r.id, date: fmtDateInput(r.date), supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: r.branch.name,
     note: r.note, attachment: r.attachment, createdByName: r.createdBy?.name ?? "—", status: r.status, locked: r.locked,
     hasLinkedPurchase: r.purchases.length > 0,
-    declarationId: r.declarationId, declarationNumber: r.declaration?.declarationNumber ?? null,
-    lines: r.receipts.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity, declarationId: l.declarationId, declarationNumber: l.declaration?.declarationNumber ?? null })),
+    lines: r.receipts.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity })),
   }));
 
   return (

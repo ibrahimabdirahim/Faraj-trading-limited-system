@@ -214,22 +214,6 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
     );
 
     tasks.push(
-      prisma.declaration.findMany({
-        where: { deletedAt: null, ...keywordWhere(keywords, (k) => [
-          { declarationNumber: ci(k) }, { supplier: { name: ci(k) } }, { reference: ci(k) }, { notes: ci(k) },
-        ]) },
-        include: { supplier: true },
-        orderBy: { createdAt: "desc" },
-        take: TAKE,
-      }).then((rows) => rows.map((d) => ({
-        module: "Declarations", id: d.id, title: `${d.declarationNumber} — ${d.supplier.name}`,
-        subtitle: [d.reference, `${d.currency} ${d.totalAmount}`].filter(Boolean).join(" · "),
-        createdAt: d.createdAt, status: d.status, href: `/suppliers/declarations/${d.id}`,
-        rank: rankOf(d.declarationNumber, keywords, d.createdAt),
-      })))
-    );
-
-    tasks.push(
       prisma.supplierGoodsSettlement.findMany({
         where: { ...branchWhere(access), ...keywordWhere(keywords, (k) => [
           { supplier: { name: ci(k) } }, { branch: { name: ci(k) } }, { notes: ci(k) },

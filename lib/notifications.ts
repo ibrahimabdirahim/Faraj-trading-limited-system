@@ -93,10 +93,9 @@ export async function getRequiresActionItems(userId: string): Promise<RequiresAc
   }
 
   if (canViewSuppliers) {
-    const [pendingGoodsReceipts, pendingPayments, pendingDeclarations] = await Promise.all([
+    const [pendingGoodsReceipts, pendingPayments] = await Promise.all([
       prisma.goodsReceipt.count({ where: { status: "pending" } }),
       prisma.supplierPayment.count({ where: { status: "pending" } }),
-      prisma.declarationPayment.count({ where: { status: "pending" } }),
     ]);
     if (pendingGoodsReceipts > 0) {
       items.push({
@@ -112,13 +111,6 @@ export async function getRequiresActionItems(userId: string): Promise<RequiresAc
         href: "/suppliers/payments", linkLabel: "Review",
       });
     }
-    if (pendingDeclarations > 0) {
-      items.push({
-        key: "declarations", title: "Declarations",
-        detail: `${pendingDeclarations} awaiting approval`,
-        href: "/suppliers/declarations", linkLabel: "Review",
-      });
-    }
   }
 
   return items;
@@ -128,9 +120,9 @@ export type RecentGroup = { key: string; icon: string; title: string; detail: st
 
 // Every real `type` string notifyUsers() ever writes (see that function's own call sites in
 // app/actions.ts) that ISN'T already covered by getRequiresActionItems above. "goods-receipt-
-// pending", "declaration-payment-pending", and "supplier-payment-pending" are deliberately
-// excluded here — those are already shown as live counts above; grouping their notification ROWS
-// too would repeat the exact same fact a second time on the same panel.
+// pending" and "supplier-payment-pending" are deliberately excluded here — those are already
+// shown as live counts above; grouping their notification ROWS too would repeat the exact same
+// fact a second time on the same panel.
 const RECENT_TYPE_META: Record<string, { icon: string; title: string; href: string; linkLabel: string; tier: "attention" | "normal"; detail: (n: number) => string; module: Module }> = {
   "goods-receipt-approved": {
     icon: "📦", title: "Stock Received", href: "/inventory", linkLabel: "View Inventory", tier: "normal",

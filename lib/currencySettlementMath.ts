@@ -37,8 +37,8 @@ export function applyCurrencySettlementDirection(
 }
 
 // One-way "what is this single-currency amount worth in the other currency" — for record types
-// that hold ONE currency amount (Stock Adjustment, Branch Goods Dispatch, Supplier Purchase,
-// Declaration), unlike Branch/Supplier Payment's own cross-currency SETTLEMENT scenario above
+// that hold ONE currency amount (Stock Adjustment, Branch Goods Dispatch, Supplier Purchase),
+// unlike Branch/Supplier Payment's own cross-currency SETTLEMENT scenario above
 // (a payment reconciling an existing balance). This is purely informational/display — it never
 // feeds a balance fold — so it calls the exact same conversion arithmetic
 // (applyCurrencySettlementDirection) instead of a second formula, treating the single amount as

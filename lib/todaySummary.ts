@@ -6,9 +6,9 @@ import "server-only";
 // already use (getBusinessContext, foldBranchGoodsBalance/foldOpeningBalance via their own
 // existing wrappers, applyCurrencySettlementDirection, getProductStockLevels/computeStockStatus)
 // — nothing here re-derives a financial or inventory formula; the handful of raw Prisma queries
-// below (purchases/goods-received/dispatches/branch-payments/declarations/adjustments dated
-// today) exist only because no "today activity" query for these existed anywhere yet, not
-// because an existing one was bypassed.
+// below (purchases/goods-received/dispatches/branch-payments/adjustments dated today) exist only
+// because no "today activity" query for these existed anywhere yet, not because an existing one
+// was bypassed.
 //
 // Permission filtering mirrors lib/aiContext.ts's own "by construction, not by hiding fields
 // after the fact" rule: a section here is only ever fetched when the SAME permission that already
@@ -55,10 +55,6 @@ export type TodaySummaryData = {
     count: number; totalCdf: number; totalUsd: number;
     largest: { branchName: string; cdf: number; usd: number }[];
   };
-  declarations: null | {
-    count: number; totalCdf: number; totalUsd: number;
-    items: { declarationNumber: string; supplierName: string; amount: number; currency: "CDF" | "USD" }[];
-  };
   stockAdjustments: null | {
     count: number;
     items: { productName: string | null; branchName: string; quantity: number; note: string }[];
@@ -93,7 +89,7 @@ export async function getTodaySummaryData(context: BusinessContext, access: Bran
   const canViewFinance = context.branches !== null;
   const canViewInventory = context.inventory !== null;
 
-  const [purchases, goodsReceived, dispatchRows, branchPaymentRows, declarations, adjustments, stockLevels, currentRate] = await Promise.all([
+  const [purchases, goodsReceived, dispatchRows, branchPaymentRows, adjustments, stockLevels, currentRate] = await Promise.all([
     canViewSuppliers
       ? prisma.supplierPurchase.findMany({
           where: { date: { gte: from, lt: to }, voidedAt: null },
@@ -123,12 +119,6 @@ export async function getTodaySummaryData(context: BusinessContext, access: Bran
       ? prisma.branchPayment.findMany({
           where: { date: { gte: from, lt: to }, status: "approved", ...(branchIds ? { branchId: { in: branchIds } } : {}) },
           select: { amountCdf: true, amountUsd: true, branch: { select: { name: true } } },
-        })
-      : Promise.resolve([]),
-    canViewSuppliers
-      ? prisma.declaration.findMany({
-          where: { date: { gte: from, lt: to } },
-          select: { declarationNumber: true, totalAmount: true, currency: true, supplier: { select: { name: true } } },
         })
       : Promise.resolve([]),
     canViewInventory
@@ -188,13 +178,6 @@ export async function getTodaySummaryData(context: BusinessContext, access: Bran
       .map((p) => ({ branchName: p.branch.name, cdf: p.amountCdf, usd: p.amountUsd })),
   } : null;
 
-  const declarationsOut = canViewSuppliers ? {
-    count: declarations.length,
-    totalCdf: declarations.filter((d) => d.currency === "CDF").reduce((a, d) => a + d.totalAmount, 0),
-    totalUsd: declarations.filter((d) => d.currency === "USD").reduce((a, d) => a + d.totalAmount, 0),
-    items: declarations.map((d) => ({ declarationNumber: d.declarationNumber, supplierName: d.supplier.name, amount: d.totalAmount, currency: (isCdf(d.currency) ? "CDF" : "USD") as "CDF" | "USD" })),
-  } : null;
-
   const adjustmentsOut = canViewInventory ? {
     count: adjustments.length,
     items: adjustments.map((a) => ({ productName: a.product?.name ?? null, branchName: a.branch.name, quantity: a.quantity, note: a.note })),
@@ -215,7 +198,6 @@ export async function getTodaySummaryData(context: BusinessContext, access: Bran
     dispatches: dispatchesOut ? { count: dispatchesOut.count, totalCdf: dispatchesOut.totalCdf, totalUsd: dispatchesOut.totalUsd, branchNames: dispatchesOut.branchNames, items: dispatchesOut.items } : null,
     branchStockMovement: dispatchesOut?._movement ?? [],
     branchPayments: branchPaymentsOut,
-    declarations: declarationsOut,
     stockAdjustments: adjustmentsOut,
     centralStock: centralStockOut,
   };
@@ -377,11 +359,6 @@ export function formatTodaySummary(data: TodaySummaryData): string {
   }
 
   const otherActivity: string[] = [];
-  if (data.declarations && data.declarations.count > 0) {
-    otherActivity.push(`**Declarations** — ${data.declarations.count} today: ${data.declarations.items.slice(0, 4).map((d) => `${d.declarationNumber} (${d.supplierName}, ${money(d.amount, d.currency)})`).join(", ")}`);
-  } else if (data.declarations) {
-    otherActivity.push("No declaration activity recorded today.");
-  }
   if (data.stockAdjustments && data.stockAdjustments.count > 0) {
     otherActivity.push(`**Stock Adjustments** — ${data.stockAdjustments.count} today: ${data.stockAdjustments.items.slice(0, 4).map((a) => `${a.productName ?? "—"} ${a.quantity > 0 ? "+" : ""}${fmtQty(a.quantity)} @ ${a.branchName}`).join(", ")}`);
   }

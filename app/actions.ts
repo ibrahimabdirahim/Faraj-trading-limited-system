@@ -30,8 +30,7 @@ import {
   notifyUsers, resolveAdminTierUserIds, getUnreadCount, getNotificationHistoryPage, markRead, markAllRead,
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
-import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, declarationPaymentNumber, reportNumber } from "@/lib/format";
-import { getDeclarationsWithBalances, getDeclarationDetail, getOpenDeclarationsForSupplier, getDeclarationBalanceOnly } from "@/lib/declarations";
+import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, reportNumber } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
@@ -1099,24 +1098,24 @@ export async function updateSupplier(input: SupplierUpdateInput) {
 
 // hasHistory must cover EVERY Supplier relation that onDelete:Cascade would silently destroy —
 // previously only purchases/payments/goodsReceipts were checked, so a supplier with ONLY a
-// Goods Settlement, a Declaration, or an Opening Balance (all three also Cascade on Supplier)
-// passed as "no history" and its real financial/historical data was destroyed by the delete
-// below. Mirrors deleteBranch's own "every dependent relation, not just the obvious ones"
-// philosophy (see getBranchDependencyCounts) — re-checked here, not just in a stale preview.
+// Goods Settlement or an Opening Balance (both also Cascade on Supplier) passed as "no history"
+// and its real financial/historical data was destroyed by the delete below. Mirrors
+// deleteBranch's own "every dependent relation, not just the obvious ones" philosophy (see
+// getBranchDependencyCounts) — re-checked here, not just in a stale preview.
 export async function deleteSupplier(id: string, password: string) {
   const user = await requirePermission("suppliers", "delete");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
   const s = await prisma.supplier.findUnique({
     where: { id },
     include: {
-      _count: { select: { purchases: true, payments: true, goodsReceipts: true, goodsSettlements: true, declarations: true } },
+      _count: { select: { purchases: true, payments: true, goodsReceipts: true, goodsSettlements: true } },
       openingBalance: { select: { id: true } },
     },
   });
   if (!s) return { ok: false, error: "Supplier not found." };
   const hasHistory = s._count.purchases > 0 || s._count.payments > 0 || s._count.goodsReceipts > 0
-    || s._count.goodsSettlements > 0 || s._count.declarations > 0 || !!s.openingBalance;
-  if (hasHistory) return { ok: false, error: `${s.name} has purchase/payment/goods-received/settlement/declaration/opening-balance history — mark it Inactive instead of deleting.` };
+    || s._count.goodsSettlements > 0 || !!s.openingBalance;
+  if (hasHistory) return { ok: false, error: `${s.name} has purchase/payment/goods-received/settlement/opening-balance history — mark it Inactive instead of deleting.` };
   await prisma.supplier.delete({ where: { id } });
   await audit(user.id, "delete", "Supplier", s.name);
   revalidateSuppliers();
@@ -1125,23 +1124,8 @@ export async function deleteSupplier(id: string, password: string) {
 
 export type GoodsReceiptInput = {
   supplierId: string; branchId: string; date: string; note: string; attachment?: string;
-  // Per-line, not a single top-level field — one Goods Received transaction can mix products
-  // under different declarations (or none) in the same save (e.g. Rice -> DEC-001, Sugar -> no
-  // declaration, Oil -> DEC-002). Purely a traceability reference — see StockReceipt.
-  // declarationId's own schema comment. Never required (Part 5's own explicit rule: "Do not
-  // automatically force a Declaration").
-  lines: { productId: string; quantity: number; declarationId?: string | null }[];
+  lines: { productId: string; quantity: number }[];
 };
-
-// GoodsReceipt.declarationId stays populated only as a convenience "whole-receipt" link — set
-// when every line shares the exact same declaration, null the moment they differ (or none is
-// set at all). The real, always-correct source of truth is each StockReceipt row's own
-// declarationId; this is purely for the existing receipt-level badge/filter UI that predates
-// per-line declarations.
-function commonDeclarationId(lines: { declarationId?: string | null }[]): string | null {
-  const ids = new Set(lines.map((l) => l.declarationId || null));
-  return ids.size === 1 ? [...ids][0] : null;
-}
 
 // Same shape used for both the incoming submission and a candidate duplicate's own lines —
 // sorted so line order (which the form/network can reorder) never causes a false mismatch.
@@ -1180,8 +1164,7 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
       return tx.goodsReceipt.create({
         data: {
           supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", attachment: input.attachment || null, createdById: user.id,
-          declarationId: commonDeclarationId(lines),
-          receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date, declarationId: l.declarationId || null })) },
+          receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date })) },
         },
         include: { receipts: true },
       });
@@ -1241,8 +1224,7 @@ export async function updateGoodsReceipt(input: GoodsReceiptInput & { id: string
       where: { id: input.id },
       data: {
         supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", attachment: input.attachment || null,
-        declarationId: commonDeclarationId(lines),
-        receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date, declarationId: l.declarationId || null })) },
+        receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date })) },
       },
       include: { receipts: true },
     });
@@ -1334,354 +1316,6 @@ export async function unapproveGoodsReceipt(id: string) {
   await audit(user.id, "unapprove", "GoodsReceipt", `${existing.supplier.name} → ${existing.branch.name} unapproved`, undefined, existing.branch.name);
   revalidateSuppliers();
   revalidatePath("/inventory");
-  return { ok: true };
-}
-
-// ---- Declarations ----
-// A Declaration is a SEPARATE financial obligation from Supplier Outstanding — see the
-// Declaration model's own schema comment for the full reasoning. GoodsReceipt.declarationId is
-// a pure, non-propagating traceability reference; nothing here ever writes to
-// SupplierPurchase/SupplierPayment or vice versa, so the two ledgers can never double-count the
-// same amount. No approval workflow of its own (mirrors SupplierPurchase: "live the instant it's
-// created") — only DeclarationPayment is gated pending/approved, mirroring SupplierPayment.
-export type DeclarationInput = {
-  declarationNumber: string; supplierId: string; date: string; reference: string;
-  currency: string; totalAmount: number; notes: string; status?: string;
-  // Purely informational (2026-09-03) — never affects totalAmount/currency or Declaration/
-  // Supplier Outstanding, which stay derived from those two exactly as before.
-  exchangeRate?: number;
-};
-
-function validateDeclarationInput(input: DeclarationInput): string | null {
-  if (!input.declarationNumber?.trim()) return "Declaration number is required.";
-  if (!input.supplierId) return "Supplier is required.";
-  if (!input.date) return "Date is required.";
-  if (input.currency !== "CDF" && input.currency !== "USD") return "Currency must be CDF or USD.";
-  if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return "Total declaration amount must be greater than zero.";
-  const rateError = validateOptionalExchangeRate(input.exchangeRate);
-  if (rateError) return rateError;
-  return null;
-}
-
-export async function createDeclaration(input: DeclarationInput) {
-  const user = await requirePermission("suppliers", "create");
-  const error = validateDeclarationInput(input);
-  if (error) return { ok: false, error };
-  const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
-  if (!supplier) return { ok: false, error: "Supplier not found." };
-  const declarationNumber = input.declarationNumber.trim();
-  const status = input.status === "closed" ? "closed" : "open";
-
-  let d;
-  try {
-    d = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
-      const dup = await tx.declaration.findFirst({
-        where: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), totalAmount: input.totalAmount, currency: input.currency, createdAt: { gte: recentSubmitWindow() } },
-      });
-      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
-      return tx.declaration.create({
-        data: {
-          declarationNumber, supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"),
-          reference: input.reference || "", currency: input.currency, totalAmount: input.totalAmount,
-          exchangeRate: input.exchangeRate ?? null,
-          notes: input.notes || "", status, createdById: user.id,
-        },
-      });
-    });
-  } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
-      return { ok: false, error: `Declaration number "${declarationNumber}" is already in use.` };
-    }
-    throw err;
-  }
-  await audit(user.id, "create", "Declaration", `${declarationNumber} · ${supplier.name} · ${money(input.totalAmount, input.currency as "CDF" | "USD")}`);
-  revalidateSuppliers();
-  return { ok: true, id: d.id };
-}
-
-export type DeclarationUpdateInput = DeclarationInput & { id: string; version: number };
-
-export async function updateDeclaration(input: DeclarationUpdateInput) {
-  const user = await requirePermission("suppliers", "edit");
-  const error = validateDeclarationInput(input);
-  if (error) return { ok: false, error };
-  const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
-  if (!supplier) return { ok: false, error: "Supplier not found." };
-  const declarationNumber = input.declarationNumber.trim();
-  const status = input.status === "closed" ? "closed" : "open";
-
-  let d;
-  try {
-    const claim = await prisma.declaration.updateMany({
-      where: { id: input.id, version: input.version },
-      data: {
-        declarationNumber, supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"),
-        reference: input.reference || "", currency: input.currency, totalAmount: input.totalAmount,
-        exchangeRate: input.exchangeRate ?? null,
-        notes: input.notes || "", status, updatedById: user.id, updatedAt: new Date(), version: { increment: 1 },
-      },
-    });
-    if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
-    d = await prisma.declaration.findUniqueOrThrow({ where: { id: input.id } });
-  } catch (err) {
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
-      return { ok: false, error: `Declaration number "${declarationNumber}" is already in use.` };
-    }
-    throw err;
-  }
-  await audit(user.id, "update", "Declaration", `${declarationNumber} · ${supplier.name} · ${money(input.totalAmount, input.currency as "CDF" | "USD")}`);
-  revalidateSuppliers();
-  return { ok: true, id: d.id };
-}
-
-// Preserves the audit trail when history exists — linked GoodsReceipt/DeclarationPayment rows
-// are never silently orphaned or deleted, so a declaration with real history is archived
-// (soft-deleted, same convention as CurrencyConversion/GeneratedReport) rather than erased. Only
-// a declaration with zero linked records is actually removed, mirroring deleteSupplier's
-// hasHistory check.
-export async function deleteDeclaration(id: string, password: string, reason?: string) {
-  const user = await requirePermission("suppliers", "delete");
-  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
-  const d = await prisma.declaration.findFirst({
-    where: { id, deletedAt: null },
-    // stockReceipts (the per-line link) is the real source of truth for "is any product
-    // actually linked" — a receipt whose lines are split across several declarations never sets
-    // the whole-receipt goodsReceipts relation, so that alone would under-count real history.
-    include: { supplier: true, _count: { select: { goodsReceipts: true, stockReceipts: true, payments: true } } },
-  });
-  if (!d) return { ok: false, error: "Declaration not found." };
-  const hasHistory = d._count.goodsReceipts > 0 || d._count.stockReceipts > 0 || d._count.payments > 0;
-  if (hasHistory) {
-    await prisma.declaration.update({ where: { id }, data: { deletedAt: new Date(), deletedById: user.id, deletionReason: reason || "" } });
-    await audit(user.id, "delete", "Declaration", `${d.declarationNumber} · ${d.supplier.name} — archived (had linked goods receipts/payments, history preserved)${reason ? ` · Reason: ${reason}` : ""}`);
-  } else {
-    await prisma.declaration.delete({ where: { id } });
-    await audit(user.id, "delete", "Declaration", `${d.declarationNumber} · ${d.supplier.name}`);
-  }
-  revalidateSuppliers();
-  return { ok: true };
-}
-
-// The soft-deleted counterpart to getDeclarationsWithBalances — every read path in
-// lib/declarations.ts filters `deletedAt: null`, so a Declaration archived because it had linked
-// history (see deleteDeclaration above) would otherwise have zero UI path once deleted. Mirrors
-// DailyReport's own Trash pattern (restore-only here, since "Do NOT hard-delete historical
-// declarations" — no permanently-delete action is offered for a row that reached the trash
-// specifically because it has real linked goods receipts/payments to preserve).
-export type DeletedDeclarationRow = {
-  id: string; declarationNumber: string; supplierId: string; supplierName: string;
-  date: Date; reference: string; currency: string; totalAmount: number; exchangeRate: number | null;
-  goodsReceiptCount: number; paymentCount: number;
-  deletedAt: Date; deletedByName: string; deletionReason: string;
-};
-
-export async function getDeletedDeclarations(): Promise<DeletedDeclarationRow[]> {
-  await requirePermission("suppliers", "delete");
-  const rows = await prisma.declaration.findMany({
-    where: { NOT: { deletedAt: null } },
-    orderBy: { deletedAt: "desc" },
-    include: { supplier: true, deletedBy: true, _count: { select: { goodsReceipts: true, payments: true } } },
-  });
-  return rows.map((d) => ({
-    id: d.id, declarationNumber: d.declarationNumber, supplierId: d.supplierId, supplierName: d.supplier.name,
-    date: d.date, reference: d.reference, currency: d.currency, totalAmount: d.totalAmount, exchangeRate: d.exchangeRate,
-    goodsReceiptCount: d._count.goodsReceipts, paymentCount: d._count.payments,
-    deletedAt: d.deletedAt as Date, deletedByName: d.deletedBy?.name ?? "—", deletionReason: d.deletionReason,
-  }));
-}
-
-export async function getDeletedDeclarationCount(): Promise<number> {
-  await requirePermission("suppliers", "delete");
-  return prisma.declaration.count({ where: { NOT: { deletedAt: null } } });
-}
-
-export async function restoreDeclaration(id: string) {
-  const user = await requirePermission("suppliers", "delete");
-  const existing = await prisma.declaration.findUnique({ where: { id }, include: { supplier: true } });
-  if (!existing) return { ok: false, error: "Declaration not found." };
-  if (!existing.deletedAt) return { ok: false, error: "This declaration isn't in the trash." };
-  await prisma.declaration.update({ where: { id }, data: { deletedAt: null, deletedById: null, deletionReason: "" } });
-  await audit(user.id, "restore", "Declaration", `${existing.declarationNumber} · ${existing.supplier.name}`);
-  revalidateSuppliers();
-  return { ok: true };
-}
-
-export async function getDeclarationsAction(supplierId?: string) {
-  await requirePermission("suppliers", "view");
-  return getDeclarationsWithBalances(supplierId);
-}
-
-export async function getDeclarationDetailAction(id: string) {
-  await requirePermission("suppliers", "view");
-  return getDeclarationDetail(id);
-}
-
-// Powers the Goods Received form's own Declaration picker (Part 5) — "Does this supplier have
-// an available Declaration?" Never forces one: Goods Received can always be recorded with
-// declarationId left null.
-export async function getOpenDeclarationsForSupplierAction(supplierId: string) {
-  await requirePermission("suppliers", "view");
-  return getOpenDeclarationsForSupplier(supplierId);
-}
-
-// ---- Declaration Payments ----
-// Settles a Declaration's own Outstanding balance — a SEPARATE ledger from Supplier Outstanding
-// (see the Declaration model's schema comment). settlementDirection/exchangeRate only ever
-// decide which currency's Outstanding this payment settles; amountCdf/amountUsd are always the
-// real, unconverted cash that left Available Cash (see getDeclarationPaymentsTotal in
-// lib/metrics.ts) — same real-cash-vs-debt-settlement separation as Branch/Supplier Payment.
-export type DeclarationPaymentInput = {
-  declarationId: string; date: string; amountCdf: number; amountUsd: number;
-  settlementDirection: string; exchangeRate: number | null;
-  method: string; referenceNumber: string; notes: string;
-};
-
-export async function createDeclarationPayment(input: DeclarationPaymentInput) {
-  const user = await requirePermission("suppliers", "create");
-  const amountCdf = Number(input.amountCdf) || 0;
-  const amountUsd = Number(input.amountUsd) || 0;
-  const settlementDirection = input.settlementDirection || "none";
-  const exchangeRate = settlementDirection !== "none" ? (Number(input.exchangeRate) || null) : null;
-  if (!input.declarationId) return { ok: false, error: "Declaration is required." };
-  const amountError = validateBranchPaymentAmounts(amountCdf, amountUsd, settlementDirection, exchangeRate);
-  if (amountError) return { ok: false, error: amountError };
-  const declaration = await prisma.declaration.findFirst({ where: { id: input.declarationId, deletedAt: null }, include: { supplier: true } });
-  if (!declaration) return { ok: false, error: "Declaration not found." };
-  // A payment's settled leg must actually match the Declaration's own single target currency —
-  // "none" is always allowed (stored, but doesn't reduce Outstanding — see foldDeclarationBalance)
-  // but a direction pointed at the wrong currency would silently do nothing useful.
-  if (settlementDirection === "usd_to_cdf" && declaration.currency !== "CDF") return { ok: false, error: "This declaration is not in CDF — choose the CDF→USD direction instead, or 'None'." };
-  if (settlementDirection === "cdf_to_usd" && declaration.currency !== "USD") return { ok: false, error: "This declaration is not in USD — choose the USD→CDF direction instead, or 'None'." };
-
-  let p;
-  try {
-    p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.declarationId, async (tx) => {
-      const dup = await tx.declarationPayment.findFirst({
-        where: { declarationId: input.declarationId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
-      });
-      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
-      return tx.declarationPayment.create({
-        data: {
-          declarationId: input.declarationId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd,
-          settlementDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "",
-          notes: input.notes || "", createdById: user.id,
-        },
-      });
-    });
-  } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
-    throw err;
-  }
-  await audit(user.id, "create", "DeclarationPayment", `${declarationPaymentNumber(p.seq)}: ${declaration.declarationNumber} (${declaration.supplier.name}) · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}`);
-  revalidateSuppliers();
-
-  const admins = await resolveAdminTierUserIds();
-  await notifyUsers(admins, {
-    type: "declaration-payment-pending",
-    title: `Declaration payment awaiting approval — ${declaration.declarationNumber}`,
-    body: `${describeBranchPaymentAmounts(amountCdf, amountUsd)} recorded, not yet deducted from Available Cash.`,
-    href: "/suppliers/declarations",
-  });
-  return { ok: true, id: p.id };
-}
-
-export type DeclarationPaymentUpdateInput = DeclarationPaymentInput & { id: string; version: number };
-
-export async function updateDeclarationPayment(input: DeclarationPaymentUpdateInput) {
-  const user = await requirePermission("suppliers", "edit");
-  const amountCdf = Number(input.amountCdf) || 0;
-  const amountUsd = Number(input.amountUsd) || 0;
-  const settlementDirection = input.settlementDirection || "none";
-  const exchangeRate = settlementDirection !== "none" ? (Number(input.exchangeRate) || null) : null;
-  if (!input.declarationId) return { ok: false, error: "Declaration is required." };
-  const amountError = validateBranchPaymentAmounts(amountCdf, amountUsd, settlementDirection, exchangeRate);
-  if (amountError) return { ok: false, error: amountError };
-  const declaration = await prisma.declaration.findFirst({ where: { id: input.declarationId, deletedAt: null }, include: { supplier: true } });
-  if (!declaration) return { ok: false, error: "Declaration not found." };
-  if (settlementDirection === "usd_to_cdf" && declaration.currency !== "CDF") return { ok: false, error: "This declaration is not in CDF — choose the CDF→USD direction instead, or 'None'." };
-  if (settlementDirection === "cdf_to_usd" && declaration.currency !== "USD") return { ok: false, error: "This declaration is not in USD — choose the USD→CDF direction instead, or 'None'." };
-  const existing = await prisma.declarationPayment.findUnique({ where: { id: input.id } });
-  if (!existing) return { ok: false, error: "Payment not found." };
-  if (existing.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
-
-  const claim = await prisma.declarationPayment.updateMany({
-    where: { id: input.id, version: input.version },
-    data: { declarationId: input.declarationId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, settlementDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 } },
-  });
-  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
-  const p = await prisma.declarationPayment.findUniqueOrThrow({ where: { id: input.id } });
-  await audit(user.id, "update", "DeclarationPayment", `${declarationPaymentNumber(p.seq)}: ${declaration.declarationNumber} (${declaration.supplier.name}) · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}`);
-  revalidateSuppliers();
-  return { ok: true, id: p.id };
-}
-
-export async function deleteDeclarationPayment(id: string, password: string) {
-  const user = await requirePermission("suppliers", "delete");
-  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
-  const p = await prisma.declarationPayment.findUnique({ where: { id }, include: { declaration: { include: { supplier: true } } } });
-  if (!p) return { ok: false, error: "Payment not found." };
-  if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
-  await prisma.declarationPayment.delete({ where: { id } });
-  await audit(user.id, "delete", "DeclarationPayment", `${declarationPaymentNumber(p.seq)}: ${p.declaration.declarationNumber} (${p.declaration.supplier.name}) · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`);
-  revalidateSuppliers();
-  return { ok: true };
-}
-
-// Approving is what actually deducts the payment from Available Cash and settles the
-// Declaration's own Outstanding — recording one only puts it in the pending queue. Mirrors
-// approveSupplierPayment/approveBranchPayment's status+locked+approvedAt pattern, locked
-// per-DECLARATION (LOCK.DECLARATION_BALANCE) so two declarations' balances never block each
-// other.
-export async function approveDeclarationPayment(id: string) {
-  const user = await requirePermission("suppliers", "approve");
-  const existing = await prisma.declarationPayment.findUnique({ where: { id }, include: { declaration: { include: { supplier: true } } } });
-  if (!existing) return { ok: false, error: "Payment not found." };
-
-  let balanceBefore: { outstanding: number; paid: number; currency: string } = { outstanding: 0, paid: 0, currency: existing.declaration.currency };
-  try {
-    await withAdvisoryLock(LOCK.DECLARATION_BALANCE, existing.declarationId, async (tx) => {
-      const current = await tx.declarationPayment.findUnique({ where: { id } });
-      if (!current) throw new RejectedError("Payment not found.");
-      if (current.status === "approved") throw new RejectedError("This payment was already approved.");
-
-      balanceBefore = (await getDeclarationBalanceOnly(current.declarationId, tx)) ?? balanceBefore;
-
-      const claim = await tx.declarationPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedById: user.id, approvedAt: new Date() } });
-      if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
-    });
-  } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
-    console.error(err);
-    return { ok: false, error: "Something went wrong. Please try again." };
-  }
-
-  const [balanceAfter, availableCashAfter] = await Promise.all([
-    getDeclarationBalanceOnly(existing.declarationId),
-    getAvailableCash(await getOverallCashCollected()),
-  ]);
-  const cur = existing.declaration.currency as "CDF" | "USD";
-  await audit(
-    user.id, "approve", "DeclarationPayment",
-    `${declarationPaymentNumber(existing.seq)}: ${existing.declaration.declarationNumber} (${existing.declaration.supplier.name}) · ${describeBranchPaymentAmounts(existing.amountCdf, existing.amountUsd)} · Outstanding: ${money(balanceBefore.outstanding, cur)} → ${money(balanceAfter?.outstanding ?? 0, cur)}${negativeBalanceNote(availableCashAfter.cdf, availableCashAfter.usd)}`,
-  );
-  revalidateSuppliers();
-  return { ok: true };
-}
-
-export async function unapproveDeclarationPayment(id: string) {
-  const user = await requirePermission("suppliers", "edit");
-  const existing = await prisma.declarationPayment.findUnique({ where: { id }, include: { declaration: { include: { supplier: true } } } });
-  if (!existing) return { ok: false, error: "Payment not found." };
-  const p = await withAdvisoryLock(LOCK.DECLARATION_BALANCE, existing.declarationId, async (tx) => {
-    return tx.declarationPayment.update({
-      where: { id },
-      data: { status: "pending", locked: false, approvedById: null, approvedAt: null },
-      include: { declaration: { include: { supplier: true } } },
-    });
-  });
-  await audit(user.id, "unapprove", "DeclarationPayment", `${declarationPaymentNumber(p.seq)}: ${p.declaration.declarationNumber} (${p.declaration.supplier.name}) · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`);
-  revalidateSuppliers();
   return { ok: true };
 }
 
@@ -2445,7 +2079,7 @@ export async function getGoodsReceiptsPage(offset: number) {
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const receipts = await prisma.goodsReceipt.findMany({
     where: branchWhere(access),
-    orderBy: { date: "desc" }, include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true, declaration: { select: { declarationNumber: true } } } }, purchases: { select: { id: true } }, declaration: { select: { id: true, declarationNumber: true } } },
+    orderBy: { date: "desc" }, include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = receipts.length > SUPPLIER_LIST_PAGE_SIZE;
@@ -2453,8 +2087,7 @@ export async function getGoodsReceiptsPage(offset: number) {
     id: r.id, date: fmtDateInput(r.date), supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: r.branch.name,
     note: r.note, attachment: r.attachment, createdByName: r.createdBy?.name ?? "—", status: r.status, locked: r.locked,
     hasLinkedPurchase: r.purchases.length > 0,
-    declarationId: r.declarationId, declarationNumber: r.declaration?.declarationNumber ?? null,
-    lines: r.receipts.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity, declarationId: l.declarationId, declarationNumber: l.declaration?.declarationNumber ?? null })),
+    lines: r.receipts.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity })),
   }));
   return { items, hasMore };
 }
@@ -3263,7 +2896,6 @@ export type SystemResetPreview = {
   dailyReports: number; expenses: number; stockReceipts: number; stockMovements: number; inventoryValuations: number;
   distributions: number; distributionLines: number;
   goodsReceipts: number; supplierPurchases: number; supplierPayments: number; supplierGoodsSettlements: number;
-  declarations: number; declarationPayments: number;
   companyExpenses: number; monthlyBranchProfits: number; currencyConversions: number; currencySettlements: number;
   branchGoodsDispatches: number; branchPayments: number;
   tasks: number; goals: number; dismissedAttentionItems: number; aiFeedback: number;
@@ -3278,7 +2910,6 @@ export async function getSystemResetPreview(): Promise<SystemResetPreview> {
     dailyReports, expenses, stockReceipts, stockMovements, inventoryValuations,
     distributions, distributionLines,
     goodsReceipts, supplierPurchases, supplierPayments, supplierGoodsSettlements,
-    declarations, declarationPayments,
     companyExpenses, monthlyBranchProfits, currencyConversions, currencySettlements,
     branchGoodsDispatches, branchPayments,
     tasks, goals, dismissedAttentionItems, aiFeedback,
@@ -3288,7 +2919,6 @@ export async function getSystemResetPreview(): Promise<SystemResetPreview> {
     prisma.dailyReport.count(), prisma.expense.count(), prisma.stockReceipt.count(), prisma.stockMovement.count(), prisma.inventoryValuation.count(),
     prisma.distribution.count(), prisma.distributionLine.count(),
     prisma.goodsReceipt.count(), prisma.supplierPurchase.count(), prisma.supplierPayment.count(), prisma.supplierGoodsSettlement.count(),
-    prisma.declaration.count(), prisma.declarationPayment.count(),
     prisma.companyExpense.count(), prisma.monthlyBranchProfit.count(), prisma.currencyConversion.count(), prisma.currencySettlement.count(),
     prisma.branchGoodsDispatch.count(), prisma.branchPayment.count(),
     prisma.task.count(), prisma.goal.count(), prisma.dismissedAttentionItem.count(), prisma.aiFeedback.count(),
@@ -3303,7 +2933,7 @@ export async function getSystemResetPreview(): Promise<SystemResetPreview> {
   const openingCashBalanceSet = openingCashBalance && (openingCashBalance.amountCdf !== 0 || openingCashBalance.amountUsd !== 0) ? 1 : 0;
   const supplierOpeningBalancesSet = supplierOpeningBalances.filter((b) => b.amountCdf !== 0 || b.amountUsd !== 0).length;
   const total = dailyReports + expenses + stockReceipts + stockMovements + inventoryValuations + distributions + goodsReceipts
-    + supplierPurchases + supplierPayments + supplierGoodsSettlements + declarations
+    + supplierPurchases + supplierPayments + supplierGoodsSettlements
     + companyExpenses + monthlyBranchProfits + currencyConversions + currencySettlements
     + branchGoodsDispatches + branchPayments + tasks + goals + dismissedAttentionItems + aiFeedback
     + generatedReports + savedStatements + notifications
@@ -3312,7 +2942,6 @@ export async function getSystemResetPreview(): Promise<SystemResetPreview> {
     dailyReports, expenses, stockReceipts, stockMovements, inventoryValuations,
     distributions, distributionLines,
     goodsReceipts, supplierPurchases, supplierPayments, supplierGoodsSettlements,
-    declarations, declarationPayments,
     companyExpenses, monthlyBranchProfits, currencyConversions, currencySettlements,
     branchGoodsDispatches, branchPayments,
     tasks, goals, dismissedAttentionItems, aiFeedback,
@@ -3363,7 +2992,6 @@ export async function resetSystemData(input: {
     await tx.supplierGoodsSettlement.deleteMany({}); // cascades SupplierGoodsSettlementLine
     await tx.supplierPurchase.deleteMany({}); // cascades SupplierPurchaseLine
     await tx.supplierPayment.deleteMany({});
-    await tx.declaration.deleteMany({}); // cascades DeclarationPayment
     await tx.goodsReceipt.deleteMany({});
     await tx.companyExpense.deleteMany({});
     await tx.monthlyBranchProfit.deleteMany({});
@@ -3385,7 +3013,7 @@ export async function resetSystemData(input: {
     + `${preview.stockReceipts} stock receipt(s), ${preview.stockMovements} stock movement(s), ${preview.inventoryValuations} inventory valuation(s), `
     + `${preview.distributions} distribution(s), `
     + `${preview.goodsReceipts} goods receipt(s), ${preview.supplierPurchases} supplier purchase(s), ${preview.supplierPayments} supplier payment(s), `
-    + `${preview.supplierGoodsSettlements} supplier goods settlement(s), ${preview.declarations} declaration(s), `
+    + `${preview.supplierGoodsSettlements} supplier goods settlement(s), `
     + `${preview.companyExpenses} company expense(s), ${preview.monthlyBranchProfits} monthly profit record(s), `
     + `${preview.currencyConversions} currency conversion(s), ${preview.currencySettlements} currency settlement(s), `
     + `${preview.branchGoodsDispatches} branch goods dispatch(es), ${preview.branchPayments} branch payment(s), `
@@ -3400,7 +3028,7 @@ export async function resetSystemData(input: {
   for (const path of [
     "/", "/reports-daily", "/reports-daily/trash", "/finance", "/finance/expenses", "/finance/expenses/categories",
     "/reports", "/reports/history", "/reports/statement-history", "/suppliers", "/suppliers/payments", "/suppliers/purchases",
-    "/suppliers/reports", "/suppliers/goods-received", "/suppliers/goods-settlement", "/suppliers/declarations",
+    "/suppliers/reports", "/suppliers/goods-received", "/suppliers/goods-settlement",
     "/inventory", "/products", "/branches", "/branches/accounts",
     "/tasks-goals", "/tasks-goals/tasks", "/tasks-goals/goals",
     "/monthly-branch-profit", "/settings", "/audit-log", "/users",
@@ -3479,9 +3107,9 @@ export async function deleteGeneratedReport(id: string, reason?: string) {
 }
 
 // Shared across every purely-informational exchange-rate field added alongside Stock Adjustment/
-// Branch Goods Dispatch/Supplier Purchase/Declaration (2026-09-03) — same validation Branch/
-// Supplier Payment already apply to their own `exchangeRate` (positive finite number, or omitted
-// entirely; never 0/negative/NaN/Infinity). Returns `null` (valid) or an error message.
+// Branch Goods Dispatch/Supplier Purchase (2026-09-03) — same validation Branch/Supplier Payment
+// already apply to their own `exchangeRate` (positive finite number, or omitted entirely; never
+// 0/negative/NaN/Infinity). Returns `null` (valid) or an error message.
 function validateOptionalExchangeRate(rate: number | undefined | null): string | null {
   if (rate === undefined || rate === null) return null;
   if (!Number.isFinite(rate) || rate <= 0) return "Exchange rate must be a positive number.";
@@ -4161,11 +3789,11 @@ export async function updateMonthlyBranchProfit(input: MonthlyBranchProfitInput 
 // Soft-delete only — a submitted month's profit/loss feeds getBranchTotalPosition's running
 // Balance After chain for every later month too (see that function in lib/metrics.ts and
 // MonthlyBranchProfit's own schema comment), so a hard delete would silently reshape Branch
-// Performance history it doesn't own. Mirrors deleteDeclaration's soft-delete convention — the
-// row, its original amount/currency, and every other financial field stay intact; only
-// deletedAt/deletedById change, and every read path that folds this into Branch Performance
-// (getBranchTotalPosition, getMonthlyBranchProfits, getMonthlyBranchProfitList) filters
-// deletedAt: null so a soft-deleted entry stops participating immediately.
+// Performance history it doesn't own. The row, its original amount/currency, and every other
+// financial field stay intact; only deletedAt/deletedById change, and every read path that folds
+// this into Branch Performance (getBranchTotalPosition, getMonthlyBranchProfits,
+// getMonthlyBranchProfitList) filters deletedAt: null so a soft-deleted entry stops participating
+// immediately.
 export async function deleteMonthlyBranchProfit(id: string, password: string) {
   const user = await requirePermission("monthly-branch-profit", "delete");
   if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false, error: "Only Super Administrator and General Administrator can manage Monthly Branch Profit." };
@@ -4192,7 +3820,7 @@ export type DeletedMonthlyBranchProfitRow = {
 
 // The soft-deleted counterpart to getMonthlyBranchProfitList — every read path that folds this
 // model into Branch Performance filters deletedAt: null, so a row reaching this state would
-// otherwise have zero UI path once deleted. Mirrors getDeletedDeclarations exactly.
+// otherwise have zero UI path once deleted.
 export async function getDeletedMonthlyBranchProfits(): Promise<DeletedMonthlyBranchProfitRow[]> {
   const user = await requirePermission("monthly-branch-profit", "delete");
   if (!canManageMonthlyProfit(user.roleRef?.key)) return [];
@@ -4735,23 +4363,6 @@ function describeBranchPaymentAmounts(amountCdf: number, amountUsd: number): str
   return parts.join(" + ") || "0";
 }
 
-// Used by Declaration Payment only (a separate feature from Branch/Supplier Payment, out of
-// scope for the "both" settlement redesign) — still the legacy per-direction-optional-rate rule.
-function validateBranchPaymentAmounts(amountCdf: number, amountUsd: number, settlementDirection: string, exchangeRate: number | null): string | null {
-  if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return "Enter valid amounts.";
-  if (amountCdf < 0 || amountUsd < 0) return "Amounts cannot be negative.";
-  if (amountCdf <= 0 && amountUsd <= 0) return "Enter a CDF amount, a USD amount, or both — at least one must be greater than zero.";
-  if (settlementDirection === "usd_to_cdf") {
-    if (amountUsd <= 0) return "Enter a USD amount to convert toward the CDF balance.";
-    if (!Number.isFinite(exchangeRate ?? NaN) || (exchangeRate ?? 0) <= 0) return "Enter the exchange rate used to convert the USD payment into CDF.";
-  }
-  if (settlementDirection === "cdf_to_usd") {
-    if (amountCdf <= 0) return "Enter a CDF amount to convert toward the USD balance.";
-    if (!Number.isFinite(exchangeRate ?? NaN) || (exchangeRate ?? 0) <= 0) return "Enter the exchange rate used to convert the CDF payment into USD.";
-  }
-  return null;
-}
-
 // Shared by Branch Payment and Supplier Payment (2026-09-06 "both" redesign — see
 // applyCurrencySettlementDirection's own comment): every new/edited payment on either surface
 // uses the same "both" direction, so a rate is always required and the rule is identical
@@ -5041,7 +4652,7 @@ export async function getBranchGoodsDetailAction(branchId: string) {
 // approve/reject/create actions and CurrencySettlementRow/CurrencySettlementInput types went
 // with it. Historical CurrencySettlement rows are untouched in the database.
 
-// Rate prefill for Stock Adjustment/Purchase/Declaration's own informational exchange-rate field
+// Rate prefill for Stock Adjustment/Purchase's own informational exchange-rate field
 // (2026-09-03) — Branch Goods Dispatch/Branch Payment already get this via
 // getBranchGoodsBalanceForForm's own currentRate; this is the same lookup for the forms that have
 // no branch-balance call of their own to piggyback on. Any authenticated user may read the
