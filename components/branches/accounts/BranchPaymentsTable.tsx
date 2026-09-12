@@ -97,7 +97,6 @@ function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentR
             id: row.id, version: row.version, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd,
             exchangeRate: row.exchangeRate,
             method: row.method, referenceNumber: row.referenceNumber, notes: row.notes,
-            flowDirection: row.flowDirection,
           }}
         />
       )}

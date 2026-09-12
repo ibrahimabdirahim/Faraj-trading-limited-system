@@ -23,6 +23,7 @@ import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { calculateLineTotal } from "./calc";
+import { fmt } from "./format";
 import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
@@ -107,7 +108,7 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
   for (const id of warehouseBranchIds) maps.set(id, new Map());
   if (warehouseBranchIds.length === 0) return maps;
 
-  const [approvedReceipts, directReceipts, committed, adjustments, dispatches, centralBranch, purchaseStockIn, declarerDispatchIn] = await Promise.all([
+  const [approvedReceipts, directReceipts, committed, adjustments, dispatches, centralBranch, purchaseStockIn, declarerDispatchIn, branchSettlementIn] = await Promise.all([
     client.stockReceipt.groupBy({
       by: ["branchId", "productId"],
       where: { branchId: { in: warehouseBranchIds }, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } },
@@ -152,6 +153,18 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
       where: { dispatch: { status: "approved" } },
       _sum: { quantity: true },
     }),
+    // The Branch Stock -> Central Stock leg (2026-09-13, Branch Goods Settlement — a RETURN of
+    // goods, exact mirror-image of the Declarer Stock -> Central Stock leg above) — same
+    // approved-only gate: a pending/submitted/rejected/cancelled settlement has zero stock effect
+    // on either side (see the settlementsOut bucket in getBranchStockRowsForBranches below for the
+    // Branch Stock side of this same transfer). Read directly from the settlement's own line
+    // items, never a second StockMovement row — same "one movement record, destination read live
+    // from the transfer's own lines" shape the dispatch buckets above already use.
+    client.branchGoodsSettlementLine.groupBy({
+      by: ["productId"],
+      where: { productId: { not: null }, settlement: { status: "approved" } },
+      _sum: { quantity: true },
+    }),
   ]);
 
   const add = (branchId: string, productId: string | null, qty: number | null | undefined) => {
@@ -171,6 +184,7 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
   if (centralBranch && warehouseBranchIds.includes(centralBranch.id)) {
     for (const r of purchaseStockIn) add(centralBranch.id, r.productId, r._sum.quantity);
     for (const r of declarerDispatchIn) add(centralBranch.id, r.productId, r._sum.quantity);
+    for (const r of branchSettlementIn) add(centralBranch.id, r.productId, r._sum.quantity);
   }
   return maps;
 }
@@ -358,7 +372,17 @@ export type BranchStockRow = {
 
 // Batched form — one set of queries (filtered to `branchId: { in: ... }`) covering every
 // requested branch, instead of one set per branch (see getWarehouseStockMaps' identical reasoning).
-export async function getBranchStockRowsForBranches(branchIds: string[]): Promise<Map<string, BranchStockRow[]>> {
+//
+// `client`/`excludeSettlementId` (2026-09-13, Branch Goods Settlement stock validation) — mirrors
+// getDeclarerStockMap's own two params exactly: `client` lets checkBranchGoodsSettlementStock run
+// this inside the SAME advisory-locked transaction it's about to write with (required for the
+// check-then-act to be concurrency-safe — see that function's own comment), and
+// `excludeSettlementId` leaves one specific settlement's own lines out of the settlementsOut
+// bucket below. In practice the latter is a no-op for every real caller today — a settlement can
+// only be edited/re-approved while NOT approved (see updateBranchGoodsSettlement's own status
+// check), and a not-yet-approved settlement was never counted in the first place — kept for the
+// same forward-safety reason getDeclarerStockMap's own comment gives.
+export async function getBranchStockRowsForBranches(branchIds: string[], client: PrismaOrTx = prisma, excludeSettlementId?: string): Promise<Map<string, BranchStockRow[]>> {
   const result = new Map<string, BranchStockRow[]>();
   for (const id of branchIds) result.set(id, []);
   if (branchIds.length === 0) return result;
@@ -371,18 +395,18 @@ export async function getBranchStockRowsForBranches(branchIds: string[]): Promis
   // not-yet-approved goods receipt to a branch inflated its displayed stock immediately, unlike
   // the identical scenario at a warehouse), a real mismatch fixed here without changing what
   // "direct" receipts have always meant.
-  const [approvedReceipts, directReceipts, adjustments, dispatchesIn, products, prices] = await Promise.all([
-    prisma.stockReceipt.groupBy({
+  const [approvedReceipts, directReceipts, adjustments, dispatchesIn, settlementsOut, products, prices] = await Promise.all([
+    client.stockReceipt.groupBy({
       by: ["branchId", "productId"],
       where: { branchId: { in: branchIds }, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } },
       _sum: { quantity: true },
     }),
-    prisma.stockReceipt.groupBy({
+    client.stockReceipt.groupBy({
       by: ["branchId", "productId"],
       where: { branchId: { in: branchIds }, goodsReceiptId: null },
       _sum: { quantity: true },
     }),
-    prisma.stockMovement.groupBy({ by: ["branchId", "productId"], where: { branchId: { in: branchIds }, type: "adjustment" }, _sum: { quantity: true } }),
+    client.stockMovement.groupBy({ by: ["branchId", "productId"], where: { branchId: { in: branchIds }, type: "adjustment" }, _sum: { quantity: true } }),
     // The destination-branch counterpart to getWarehouseStockMaps' own "dispatches" bucket, which
     // only ever subtracts from the SOURCE warehouse's stock — nothing previously added the
     // dispatched quantity to the RECEIVING branch's own stock at all (2026-09-07 fix; this is the
@@ -395,12 +419,24 @@ export async function getBranchStockRowsForBranches(branchIds: string[]): Promis
     // production data), which also never had a matching stock-out effect on the Central side, so
     // this keeps both sides of every pre-existing historical dispatch exactly as they've always
     // been calculated: zero on this new bucket, no retroactive change to real historical figures.
-    prisma.branchGoodsDispatchLine.findMany({
+    client.branchGoodsDispatchLine.findMany({
       where: { productId: { not: null }, dispatch: { branchId: { in: branchIds }, status: "approved", warehouseId: { not: null } } },
       select: { productId: true, quantity: true, dispatch: { select: { branchId: true } } },
     }),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true } }),
-    prisma.branchPrice.findMany({ where: { branchId: { in: branchIds } } }),
+    // Branch Goods Settlement's own stock-out effect (2026-09-13) — a RETURN of goods back to
+    // Central Stock, the exact mirror-image of dispatchesIn above. `type: "settlement"` rows are
+    // created at settlement-creation time (always negative — see branchSettlementStockMovementData
+    // in app/actions.ts) but only counted once the parent settlement's own status is "approved",
+    // same approved-only gate every other bucket here already establishes. A groupBy (unlike
+    // dispatchesIn) since StockMovement DOES carry its own branchId directly, same shape as the
+    // "adjustments" bucket above.
+    client.stockMovement.groupBy({
+      by: ["branchId", "productId"],
+      where: { branchId: { in: branchIds }, type: "settlement", settlementId: { not: null }, settlement: { status: "approved", ...(excludeSettlementId ? { id: { not: excludeSettlementId } } : {}) } },
+      _sum: { quantity: true },
+    }),
+    client.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true } }),
+    client.branchPrice.findMany({ where: { branchId: { in: branchIds } } }),
   ]);
 
   const qtyByBranch = new Map<string, Map<string, number>>();
@@ -414,6 +450,7 @@ export async function getBranchStockRowsForBranches(branchIds: string[]): Promis
   for (const r of directReceipts) add(r.branchId, r.productId, r._sum.quantity);
   for (const a of adjustments) add(a.branchId, a.productId, a._sum.quantity);
   for (const r of dispatchesIn) add(r.dispatch.branchId, r.productId, r.quantity);
+  for (const r of settlementsOut) add(r.branchId, r.productId, r._sum.quantity);
 
   const priceByBranch = new Map<string, Map<string, { sellingPrice: number; currency: string }>>();
   for (const p of prices) {
@@ -441,6 +478,58 @@ export async function getBranchStockRowsForBranches(branchIds: string[]): Promis
 export async function getBranchStockRows(branchId: string): Promise<BranchStockRow[]> {
   const rows = await getBranchStockRowsForBranches([branchId]);
   return rows.get(branchId) ?? [];
+}
+
+export type BranchStockOption = { productId: string; productName: string; unit: string; available: number; unitCost: number; currency: string };
+
+// The Branch Goods Settlement form's own "Available Branch Stock" picker (2026-09-13) — every
+// product this branch currently holds any positive stock of, at Product.baseCost (the ONLY unit
+// cost Branch Stock has — unlike Declarer Stock, which tracks a real per-purchase weighted-average
+// landed cost, this app has no per-branch acquisition-cost ledger; see
+// BranchGoodsSettlementLine.unitCost's own schema comment for why this needs no special blending
+// once it reaches Central Stock). getBranchStockRowsForBranches already returns every product
+// (even at 0), so unlike getDeclarerStockOptions there's no "missing from the list entirely" edge
+// case to handle for an edited settlement's own referenced products — they're always present with
+// their true current figure.
+export async function getBranchStockOptions(branchId: string): Promise<BranchStockOption[]> {
+  const rows = await getBranchStockRows(branchId);
+  return rows.filter((r) => r.quantity > 0).map((r) => ({ productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, unitCost: r.unitCost, currency: r.costCurrency }));
+}
+
+// The ONE gate a Branch Goods Settlement's requested lines must pass before they're allowed to
+// become real (create, edit, or approve — see this function's three callers in app/actions.ts) —
+// exact mirror of checkDeclarerDispatchStock (lib/declarers.ts), reusing
+// getBranchStockRowsForBranches, the same figure the Branch Stock UI/Central Stock/Inventory
+// reports already read, never a second availability formula. Every line for the SAME product is
+// summed before comparing against one shared available figure. Callers MUST pass the same `client`
+// they're about to write with (a `tx` from withAdvisoryLock's BRANCH_STOCK lock) — this
+// check-then-act is only safe from a concurrent double-approval race because the advisory lock
+// serializes it; called outside a lock it would be exactly the "two settlements both read 25
+// available" race this fix exists to close (see approveBranchGoodsSettlement's own comment).
+export async function checkBranchGoodsSettlementStock(
+  branchId: string,
+  lines: { productId: string; quantity: number }[],
+  opts: { excludeSettlementId?: string; client?: PrismaOrTx } = {},
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const requestedByProduct = new Map<string, number>();
+  for (const l of lines) {
+    if (!l.productId || l.quantity <= 0) continue;
+    requestedByProduct.set(l.productId, (requestedByProduct.get(l.productId) ?? 0) + l.quantity);
+  }
+  if (requestedByProduct.size === 0) return { ok: true };
+
+  const client = opts.client ?? prisma;
+  const rows = (await getBranchStockRowsForBranches([branchId], client, opts.excludeSettlementId)).get(branchId) ?? [];
+  const rowByProduct = new Map(rows.map((r) => [r.productId, r]));
+
+  for (const [productId, requested] of requestedByProduct) {
+    const row = rowByProduct.get(productId);
+    const available = row?.quantity ?? 0;
+    if (requested > available) {
+      return { ok: false, error: `Insufficient Branch Stock${row ? ` for ${row.productName}` : ""}. Available: ${fmt(available)} ${row?.unit ?? "units"}.` };
+    }
+  }
+  return { ok: true };
 }
 
 // Per-product stock snapshot for the Products module's detail modal — warehouse availability,
@@ -543,7 +632,7 @@ export async function getProductStockStats(productId: string): Promise<ProductSt
   const warehouseMaps = await getWarehouseStockMaps(warehouses.map((w) => w.id));
   const warehouseBreakdown = warehouses.map((w) => ({ branchId: w.id, branchName: w.name, available: warehouseMaps.get(w.id)?.get(productId) ?? 0 }));
 
-  const [product, approvedBranchReceipts, directBranchReceipts, adjustments, dispatchesIn, movementCount, branches] = await Promise.all([
+  const [product, approvedBranchReceipts, directBranchReceipts, adjustments, dispatchesIn, settlementsOut, movementCount, branches] = await Promise.all([
     prisma.product.findUnique({ where: { id: productId }, select: { openingQuantity: true, minimumStock: true } }),
     // Same approved-only rule as getBranchStockRowsForBranches/getWarehouseStockMaps — a
     // GoodsReceipt-linked StockReceipt only counts once its parent GoodsReceipt is approved.
@@ -559,6 +648,11 @@ export async function getProductStockStats(productId: string): Promise<ProductSt
       where: { productId, dispatch: { status: "approved", warehouseId: { not: null } } },
       select: { quantity: true, dispatch: { select: { branchId: true } } },
     }),
+    // Branch Goods Settlement's own stock-out effect (2026-09-13) — see
+    // getBranchStockRowsForBranches' own comment on this exact bucket/gate; included here for the
+    // same reason the adjustments bucket above was (keep this figure and the Inventory page's
+    // Branch Stock table in permanent agreement, never a second stock formula).
+    prisma.stockMovement.groupBy({ by: ["branchId"], where: { productId, type: "settlement", settlementId: { not: null }, settlement: { status: "approved" } }, _sum: { quantity: true } }),
     prisma.stockMovement.count({ where: { productId } }),
     prisma.branch.findMany({ select: { id: true, name: true } }),
   ]);
@@ -573,6 +667,7 @@ export async function getProductStockStats(productId: string): Promise<ProductSt
   for (const r of directBranchReceipts) branchStockQty.set(r.branchId, (branchStockQty.get(r.branchId) ?? 0) + (r._sum.quantity ?? 0));
   for (const a of adjustments) branchStockQty.set(a.branchId, (branchStockQty.get(a.branchId) ?? 0) + (a._sum.quantity ?? 0));
   for (const r of dispatchesIn) branchStockQty.set(r.dispatch.branchId, (branchStockQty.get(r.dispatch.branchId) ?? 0) + r.quantity);
+  for (const r of settlementsOut) branchStockQty.set(r.branchId, (branchStockQty.get(r.branchId) ?? 0) + (r._sum.quantity ?? 0));
   const currentBranchStock = [...branchStockQty.entries()].map(([branchId, stockQty]) => ({ branchId, branchName: branchNameById.get(branchId) ?? "—", stockQty }));
 
   return { warehouseBreakdown, totalWarehouseQty, minimumStock: product?.minimumStock ?? 0, openingQuantity, currentBranchStock, totalMovements: movementCount };

@@ -36,6 +36,48 @@ export function applyCurrencySettlementDirection(
   return { cdf: amountCdf, usd: amountUsd };
 }
 
+// THE canonical Branch Payment sign-direction rule (2026-09-14 FINAL CORRECTION — supersedes the
+// earlier "always moves toward zero" rule this same function used to implement). Confirmed
+// explicitly against a direct conflict: a Branch Payment SUBTRACTS the paid amount from the
+// outstanding balance UNCONDITIONALLY, regardless of the balance's own sign — it never adds.
+//
+// The business rule, as given, is stated as two cases:
+//   positive outstanding: paymentEffect = +amount, balanceAfter = outstanding - paymentEffect
+//   negative outstanding: paymentEffect = -amount, balanceAfter = outstanding + paymentEffect
+// Both reduce to the exact same identity for every value of outstanding and every payment amount:
+//   balanceAfter = outstanding - amount
+// i.e. a negative outstanding is NOT walked toward zero by a payment — it is walked FURTHER
+// negative (-10,000 with a 5,000 payment -> -15,000, not -5,000). This is a deliberate reversal of
+// the negative-outstanding case only; the positive case (subtract) is unchanged from before.
+//
+// flowDirection is kept as a stored, per-payment FIXED FACT (same architecture as before — see
+// BranchPayment.flowDirection's own schema comment for why a payment's sign must never be
+// re-derived live from a running balance at fold/render time, which would make the branch's total
+// depend on transaction order) — it's just now a CONSTANT ("us_to_branch", i.e. "subtract") for
+// every payment going forward, since the balance's sign no longer changes which way a NEW payment
+// applies. Historical rows keep whatever value they were already given; foldBranchGoodsBalance
+// itself is untouched.
+export type BranchPaymentFlowDirection = "branch_to_us" | "us_to_branch";
+
+export function deriveBranchPaymentFlowDirection(): BranchPaymentFlowDirection {
+  return "us_to_branch";
+}
+
+// THE canonical "what will this payment do" calculation — the ONE function the Create/Edit form's
+// live preview, createBranchPayment/updateBranchPayment's own persisted flowDirection, and (via
+// deriveBranchPaymentFlowDirection sharing the same sign rule) the Payment Detail view's before/
+// after all trace back to, so none of them can ever disagree. No "server-only" import (like
+// applyCurrencySettlementDirection above), so a "use client" form can import this directly instead
+// of re-implementing the sign logic against a value fetched from the server.
+export function computeBranchPaymentEffect(
+  beforeCdf: number, beforeUsd: number, amountCdf: number, amountUsd: number, exchangeRate: number | null,
+): { afterCdf: number; afterUsd: number; flowDirection: BranchPaymentFlowDirection } {
+  const flowDirection = deriveBranchPaymentFlowDirection();
+  const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", exchangeRate);
+  const sign = flowDirection === "us_to_branch" ? -1 : 1;
+  return { afterCdf: beforeCdf + sign * applied.cdf, afterUsd: beforeUsd + sign * applied.usd, flowDirection };
+}
+
 // One-way "what is this single-currency amount worth in the other currency" — for record types
 // that hold ONE currency amount (Stock Adjustment, Branch Goods Dispatch, Supplier Purchase),
 // unlike Branch/Supplier Payment's own cross-currency SETTLEMENT scenario above

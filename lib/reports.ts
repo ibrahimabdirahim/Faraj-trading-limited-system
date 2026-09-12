@@ -2,7 +2,7 @@ import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances } from "./expenses";
-import { fmt, fmtDate, fmtQty, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, paymentNumber } from "./format";
+import { fmt, fmtDate, fmtQty, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchGoodsSettlementNumber, paymentNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -33,6 +33,7 @@ export const REPORTS: ReportMeta[] = [
   { slug: "goods-settlement", title: "Goods Settlement Report", subtitle: "Goods settled per supplier, with payment detail", color: "var(--cdf)" },
   { slug: "outstanding-balance", title: "Outstanding balance report", subtitle: "What's owed, per supplier", color: "var(--brand)" },
   { slug: "branch-settlement", title: "Branch Settlement Report", subtitle: "Goods dispatched, payments & outstanding balance, per branch", color: "var(--cdf)" },
+  { slug: "branch-goods-settlement", title: "Branch Goods Settlement Report", subtitle: "Goods returned per branch, Branch Stock → Central Stock", color: "var(--cdf)" },
   { slug: "company-expense", title: "Expenses report", subtitle: "Head Office & company expenses", color: "var(--crit)" },
   { slug: "profit-monthly", title: "Monthly Profit Report", subtitle: "Official month-end profit, per branch", color: "var(--good)" },
   { slug: "profit-branch", title: "Branch Profit Report", subtitle: "One branch's profit history over time", color: "var(--brand)" },
@@ -55,7 +56,7 @@ export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "
 
 // "branch-settlement" lives behind /branches/accounts/report (gated on "branches" view) — same
 // carve-out pattern as SUPPLIER_REPORT_SLUGS above, just for the Branch Accounts module instead.
-export const BRANCH_ACCOUNTS_REPORT_SLUGS = ["branch-settlement"];
+export const BRANCH_ACCOUNTS_REPORT_SLUGS = ["branch-settlement", "branch-goods-settlement"];
 
 // Declarer reports live in their OWN dedicated section — /suppliers/declarers/reports — same
 // carve-out pattern as SUPPLIER_REPORT_SLUGS/BRANCH_ACCOUNTS_REPORT_SLUGS, deliberately kept
@@ -1162,6 +1163,50 @@ async function goodsSettlementTable(filters: ReportFilters): Promise<ReportTable
   };
 }
 
+// Branch Goods Settlement (2026-09-13) — a RETURN of physical goods, Branch Stock -> Central
+// Stock. One row per PRODUCT LINE (same convention goodsSettlementTable/purchaseTable already
+// use), every one of a settlement's product rows sharing that same branchGoodsSettlementNumber
+// reference. Unlike goodsSettlementTable above (a purely financial record with an OPTIONAL,
+// itemized goods section), this feature is a real inventory movement and every settlement always
+// has at least one line — never a blank-goods row.
+async function branchGoodsSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  // Same 3-way status mapping goodsSettlementTable/companyExpenseTable already use — this feature
+  // shares the same draft/submitted/approved/rejected/cancelled lifecycle.
+  const statusWhere = filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {};
+  const settlements = await prisma.branchGoodsSettlement.findMany({
+    where: {
+      date: { gte: from, lt: to },
+      ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
+      ...statusWhere,
+    },
+    include: { branch: true, lines: { include: { product: { select: { unit: true } } } } },
+    orderBy: { date: "desc" },
+  });
+
+  const columns = ["Date", "Reference", "Branch", "Product", "Quantity", "Unit", "Unit Cost", "Value", "Status"];
+  const rows: (string | number)[][] = [];
+  for (const s of settlements) {
+    const ref = branchGoodsSettlementNumber(s.seq);
+    const dateStr = fmtDate(s.date);
+    for (const l of s.lines) {
+      rows.push([dateStr, ref, s.branch.name, l.productName, l.quantity, l.product?.unit ?? "Unit", money(l.unitCost, s.currency as "CDF" | "USD"), money(l.lineTotal, s.currency as "CDF" | "USD"), s.status]);
+    }
+  }
+  // "Total (approved)" mirrors goodsSettlementTable/paymentTable's own convention — always
+  // approved-only regardless of which status filter is currently narrowing the visible rows.
+  const approved = settlements.filter((s) => s.status === "approved");
+  const totalValue = approved.reduce((a, s) => a + s.totalValue, 0);
+  const totalQuantity = approved.reduce((a, s) => a + s.lines.reduce((b, l) => b + l.quantity, 0), 0);
+  const totals = ["Total (approved)", "", "", "", totalQuantity, "", "", totalValue, ""];
+  return {
+    slug: "branch-goods-settlement", title: "Branch Goods Settlement Report",
+    subtitle: unboundedSubtitle("Goods returned per branch, Branch Stock → Central Stock", from, to, defaulted),
+    generatedAt: new Date(), columns, rows, totals, numericCols: [4, 6, 7],
+    resolvedFrom: from, resolvedTo: to,
+  };
+}
+
 // Head Office / company expenses (Expense Management module) — a distinct data source from
 // the branch-level "expense" report above (which reads DailyReport.expenses). The shared
 // toolbar's 3-way status choice (Any/Approved/Pending) maps "pending" to draft+submitted here,
@@ -1780,6 +1825,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     case "payment": table = await paymentTable(filters); break;
     case "goods-received": table = await goodsReceivedTable(filters); break;
     case "goods-settlement": table = await goodsSettlementTable(filters); break;
+    case "branch-goods-settlement": table = await branchGoodsSettlementTable(filters); break;
     case "outstanding-balance": table = await outstandingBalanceTable(filters); break;
     case "branch-settlement": table = await branchSettlementTable(filters); break;
     case "company-expense": table = await companyExpenseTable(filters); break;

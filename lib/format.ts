@@ -139,6 +139,14 @@ export function branchPaymentNumber(seq: number): string {
   return `BP-${1000 + seq}`;
 }
 
+// Human-facing Branch Goods Settlement reference ("BGS-1004") — same convention as
+// goodsSettlementNumber/branchDispatchNumber, built from BranchGoodsSettlement.seq. Deliberately a
+// distinct prefix from Supplier Goods Settlement's own "GS-####" — never the same reference space,
+// per the 2026-09-13 spec's own "do not reuse Supplier settlement references" requirement.
+export function branchGoodsSettlementNumber(seq: number): string {
+  return `BGS-${1000 + seq}`;
+}
+
 // Human-facing Declarer Dispatch reference ("DD-1004") — same convention, built from
 // DeclarerDispatch.seq.
 export function declarerDispatchNumber(seq: number): string {

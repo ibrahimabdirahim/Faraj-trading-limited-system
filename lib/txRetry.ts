@@ -74,6 +74,13 @@ export const LOCK = {
   // Stock check, this one was never removed — Declarer Dispatch must never exceed what was
   // actually purchased for that declarer). Two declarers' stock never interact, so calls against
   // different declarers at the same instant never block each other.
+  BRANCH_STOCK: 10, // objId = hashtext(branchId) — per-branch, not global. Added 2026-09-13 to
+  // guard createBranchGoodsSettlement/updateBranchGoodsSettlement/approveBranchGoodsSettlement's
+  // own read-check-write against Branch Stock going negative (a Goods Settlement is a RETURN of
+  // goods, so it must never exceed what a branch actually holds — unlike BRANCH_GOODS_BALANCE
+  // below, which guards the branch's separate FINANCIAL outstanding balance and is never touched
+  // by this feature). Two branches' stock never interact, so calls against different branches at
+  // the same instant never block each other.
 } as const;
 
 export async function withAdvisoryLock<T>(

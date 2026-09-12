@@ -95,6 +95,10 @@ model User {
   branchDispatchesApproved          BranchGoodsDispatch[]       @relation("BranchDispatchApprovedBy")
   branchDispatchesRejected          BranchGoodsDispatch[]       @relation("BranchDispatchRejectedBy")
   branchDispatchesCancelled         BranchGoodsDispatch[]       @relation("BranchDispatchCancelledBy")
+  branchSettlementsCreated          BranchGoodsSettlement[]     @relation("BranchSettlementCreatedBy")
+  branchSettlementsApproved         BranchGoodsSettlement[]     @relation("BranchSettlementApprovedBy")
+  branchSettlementsRejected         BranchGoodsSettlement[]     @relation("BranchSettlementRejectedBy")
+  branchSettlementsCancelled        BranchGoodsSettlement[]     @relation("BranchSettlementCancelledBy")
   branchPaymentsCreated             BranchPayment[]             @relation("BranchPaymentCreatedBy")
   branchPaymentsApproved            BranchPayment[]             @relation("BranchPaymentApprovedBy")
   exchangeRatesCreated              ExchangeRate[]              @relation("ExchangeRateCreatedBy")
@@ -214,6 +218,8 @@ model Branch {
   goodsOpeningBalance    BranchGoodsOpeningBalance?
   goodsDispatches        BranchGoodsDispatch[]
   dispatchesAsWarehouse  BranchGoodsDispatch[]      @relation("BranchDispatchWarehouse")
+  branchGoodsSettlements BranchGoodsSettlement[]
+  settlementsAsCentral   BranchGoodsSettlement[]    @relation("BranchSettlementCentral")
   payments               BranchPayment[]
   tasks                  Task[]
   goals                  Goal[]
@@ -263,6 +269,7 @@ model Product {
   purchaseLines           SupplierPurchaseLine[]
   goodsSettlementLines    SupplierGoodsSettlementLine[]
   branchDispatchLines     BranchGoodsDispatchLine[]
+  branchSettlementLines   BranchGoodsSettlementLine[]
   dailyReportReceiptLines DailyReportReceiptLine[]
   declarerDispatchLines   DeclarerDispatchLine[]
   customerSaleLines       CustomerSaleLine[]
@@ -427,7 +434,7 @@ model StockMovement {
   branch    Branch   @relation(fields: [branchId], references: [id], onDelete: Restrict)
   productId String?
   product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
-  type      String // receipt | transfer | sale | adjustment | dispatch
+  type      String // receipt | transfer | sale | adjustment | dispatch | settlement
   quantity  Float
   fromName  String   @default("")
   toName    String   @default("")
@@ -451,6 +458,17 @@ model StockMovement {
   dispatchId String?
   dispatch   BranchGoodsDispatch? @relation(fields: [dispatchId], references: [id], onDelete: SetNull)
 
+  // Set only for "settlement" movements created by a BranchGoodsSettlement (2026-09-13) — mirrors
+  // dispatchId's exact pattern, just the reverse direction: created at settlement-creation time
+  // (branchId here is the SOURCE BRANCH, quantity always negative — stock leaving back to Central),
+  // but only counted toward branch stock once the parent settlement's own status is "approved"
+  // (see getBranchStockRowsForBranches in lib/distribution.ts), same approved-only gate every other
+  // movement type here already established. Lets updateBranchGoodsSettlement/
+  // deleteBranchGoodsSettlement find and replace/remove exactly the movement rows a given
+  // settlement created, instead of guessing by branch/product/note match.
+  settlementId String?
+  settlement   BranchGoodsSettlement? @relation(fields: [settlementId], references: [id], onDelete: SetNull)
+
   // Purely informational valuation for a manual Stock Adjustment (2026-09-03) — StockMovement
   // itself has no monetary concept otherwise; `quantity`/the stock-on-hand math above is entirely
   // unaffected by these three fields. Null on every row before this migration and on every
@@ -468,6 +486,7 @@ model StockMovement {
   @@index([date])
   @@index([goodsReceiptId])
   @@index([dispatchId])
+  @@index([settlementId])
 }
 
 // ---- Suppliers ----
@@ -1082,6 +1101,94 @@ model BranchGoodsDispatchLine {
   @@index([productId])
 }
 
+// Branch Goods Settlement (2026-09-13) — a RETURN of physical goods, Branch Stock -> Central
+// Stock, the exact mirror-image transfer of BranchGoodsDispatch (Central -> Branch) above, reusing
+// its identical draft/submitted/approved/rejected/cancelled lifecycle shape and StockMovement
+// mechanics verbatim. Unlike SupplierGoodsSettlement (a PURELY FINANCIAL record that settles a
+// Supplier's outstanding balance with goods and never touches inventory at all — see that model's
+// own header comment), this is PURELY AN INVENTORY MOVEMENT: it creates no Branch Payment, no
+// Branch Outstanding effect, no accounting transaction of any kind (§15/§16 of the 2026-09-13
+// spec) — foldBranchGoodsBalance is never touched by this feature. `branchId` is the SOURCE branch
+// stock decreases from; `centralBranchId` is the destination (always the one canonical Central
+// Branch, resolved via getCentralBranch() — never a user choice, same "not a pickable warehouse
+// list" rule getCentralBranch's own comment establishes; stored here purely as an audit-trail
+// snapshot, mirroring BranchGoodsDispatch.warehouseId's own nullable-for-legacy-rows shape even
+// though every row created going forward will always have it set).
+model BranchGoodsSettlement {
+  id             String  @id @default(cuid())
+  seq            Int     @default(autoincrement())
+  // Optimistic-concurrency token — see SupplierPayment.version's comment.
+  version        Int     @default(1)
+  branchId       String
+  branch         Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  centralBranchId String?
+  centralBranch  Branch? @relation("BranchSettlementCentral", fields: [centralBranchId], references: [id], onDelete: SetNull)
+  date           DateTime
+  currency       String   @default("CDF") // CDF | USD
+  totalValue     Float
+  notes          String   @default("")
+
+  status             String    @default("draft") // draft | submitted | approved | rejected | cancelled
+  createdById        String?
+  createdBy          User?     @relation("BranchSettlementCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt          DateTime  @default(now())
+  submittedAt        DateTime?
+  approvedById       String?
+  approvedBy         User?     @relation("BranchSettlementApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedAt         DateTime?
+  rejectedById       String?
+  rejectedBy         User?     @relation("BranchSettlementRejectedBy", fields: [rejectedById], references: [id], onDelete: SetNull)
+  rejectedAt         DateTime?
+  rejectionReason    String    @default("")
+  cancelledById      String?
+  cancelledBy        User?     @relation("BranchSettlementCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancelledAt        DateTime?
+  cancellationReason String    @default("")
+
+  lines          BranchGoodsSettlementLine[]
+  // The branch stock-out StockMovement rows this settlement created — one per line, `type:
+  // "settlement"`, negative quantity, created at settlement-creation time but only counted toward
+  // branch stock once this settlement's own `status` is "approved" (see
+  // getBranchStockRowsForBranches in lib/distribution.ts) — exact mirror of
+  // BranchGoodsDispatch.stockMovements above. The CENTRAL STOCK increase is deliberately NOT a
+  // second StockMovement row — it's read live from this settlement's own approved lines instead
+  // (see getWarehouseStockMaps' branchSettlementIn bucket), same "one movement record, destination
+  // read from the transfer's own lines" shape BranchGoodsDispatch itself already uses (Central's
+  // stock-out is the only StockMovement row; Branch's own stock-in is read from
+  // BranchGoodsDispatchLine directly, never a second movement).
+  stockMovements StockMovement[]
+
+  @@index([branchId])
+  @@index([centralBranchId])
+  @@index([status])
+  @@index([date])
+}
+
+// Per-product breakdown — `unitCost` is a SNAPSHOT of Product.baseCost at settlement-creation time
+// (never a user-typed value, never selling price — see resolveBranchSettlementLineCosts in
+// app/actions.ts), purely descriptive for this settlement's own line display/export; it never
+// feeds Central Stock's own valuation, which already prices ANY quantity (declarer-sourced
+// blend aside) at the live Product.baseCost regardless of source — so a returned unit is
+// automatically valued consistently with the rest of Central Stock without any special-casing
+// here. `productName` is a snapshot of the product's name at creation time, matching every other
+// line-item convention in this app (SupplierPurchaseLine, BranchGoodsDispatchLine, etc.).
+// onDelete: SetNull (not Cascade) — deleting a Product must never delete a settlement's own
+// history, only unlink it.
+model BranchGoodsSettlementLine {
+  id           String                @id @default(cuid())
+  settlementId String
+  settlement   BranchGoodsSettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+  productId    String?
+  product      Product?              @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productName  String
+  quantity     Float
+  unitCost     Float                 @default(0)
+  lineTotal    Float
+
+  @@index([settlementId])
+  @@index([productId])
+}
+
 // A branch paying back what it owes for dispatched goods — mirrors SupplierPayment's simpler
 // pending/approved (not the fuller draft/submitted/reject/cancel lifecycle): a payment is a
 // single atomic fact, not a multi-line commitment that needs correction/resubmission, matching
@@ -1111,20 +1218,25 @@ model BranchPayment {
   // lib/currencySettlementMath.ts for the exact math, and foldBranchGoodsBalance in lib/metrics.ts
   // for how it folds into Outstanding Balance.
   settlementDirection String   @default("none") // none | usd_to_cdf | cdf_to_usd | both
-  // Which way the cash actually moved (2026-09-14 fix) — NOT the same concept as
-  // settlementDirection above (that's purely about CDF<->USD conversion). "branch_to_us" (the
-  // only case that ever existed before this field) is the branch paying the company back for
-  // dispatched goods — ADDS to the signed Outstanding Balance (foldBranchGoodsBalance), moving a
-  // negative "branch owes us" balance toward/through zero, same as it always has.
-  // "us_to_branch" is the reverse real event — the company paying the branch back (e.g. the
-  // branch had built up a credit/positive balance and is being paid down) — SUBTRACTS from the
-  // signed balance instead, same mathematical direction as a Goods Dispatch. This is a FACT
-  // recorded on the transaction itself, never inferred from whatever the running balance happens
-  // to be at fold time — inferring it dynamically would make the final balance depend on the
-  // ORDER transactions are dated/entered (provably not order-independent), which breaks basic
-  // ledger auditability and made editing one payment able to silently change the effect of
-  // unrelated later ones. Defaulting existing rows to "branch_to_us" preserves every historical
-  // payment's real effect exactly as it already was.
+  // Which way the cash actually moved — NOT the same concept as settlementDirection above (that's
+  // purely about CDF<->USD conversion). "branch_to_us" ADDS to the signed Outstanding Balance
+  // (foldBranchGoodsBalance); "us_to_branch" SUBTRACTS instead, same mathematical direction as a
+  // Goods Dispatch.
+  //
+  // 2026-09-14 FINAL CORRECTION: a Branch Payment SUBTRACTS the paid amount from Outstanding
+  // UNCONDITIONALLY, regardless of the balance's own sign — a negative ("branch owes us") balance
+  // is walked FURTHER negative by a payment, never toward zero (an explicitly confirmed reversal
+  // of an earlier same-day "always moves toward zero" version of this rule — see
+  // deriveBranchPaymentFlowDirection's own comment in lib/currencySettlementMath.ts for the exact
+  // math). createBranchPayment/updateBranchPayment therefore always set this to "us_to_branch" for
+  // every new/edited payment — it is no longer a user-facing choice (the earlier "Branch paying
+  // us" / "We're paying branch back" radio, already removed) and the balance's sign no longer
+  // changes which way a payment applies, so the field is effectively a constant going forward.
+  // Still stored as a FIXED FACT per payment (never re-derived live from a running balance at
+  // fold/render time — recomputing it on every read would make the branch's total depend on
+  // transaction order) so foldBranchGoodsBalance itself needs no change and historical rows keep
+  // whatever value they were already given. Defaulting existing rows to "branch_to_us" preserves
+  // every historical payment's real effect exactly as it already was.
   flowDirection       String   @default("branch_to_us") // branch_to_us | us_to_branch
   exchangeRate        Float?
   method              String   @default("Cash")

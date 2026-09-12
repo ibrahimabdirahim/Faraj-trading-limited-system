@@ -5,7 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranchPayment, updateBranchPayment, getBranchGoodsBalanceForForm } from "@/app/actions";
 import { fmt, fmtDateInput } from "@/lib/format";
-import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
+import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
@@ -13,25 +13,28 @@ type Payment = {
   id: string; version: number; branchId: string; date: string; amountCdf: number; amountUsd: number;
   exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string;
-  flowDirection?: string;
 };
 
 const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank", "Mobile Money"];
 
-// A branch paying back what it owes for dispatched goods — a credit, so it SUBTRACTS from the
-// outstanding balance (positive = owed, see foldBranchGoodsBalance in lib/metrics.ts and
-// app/actions.ts's approveBranchPayment). Shows the live balance the moment a branch is picked,
-// from the exact same canonical function the rest of Branch Accounts uses.
+// Shows the branch's live signed Outstanding Balance the moment a branch is picked, from the
+// exact same canonical function the rest of Branch Accounts uses.
 //
 // 2026-09-06 redesign: Amount Paid CDF and Amount Paid USD are BOTH always-visible, always-real
 // portions of the SAME single payment (never a currency toggle, never one representing the
 // other) — the Rate is always required, and each amount ALSO cross-converts into the other
-// currency, with the two currencies' effects summed. This is the "both" settlement direction —
-// see applyCurrencySettlementDirection's own comment for the shared formula this form's live
-// preview and the server both call, so they can never disagree. Mirrors PaySupplierForm exactly
-// (§16 — no different logic between Branch and Supplier Payment).
+// currency, with the two currencies' effects summed (applyCurrencySettlementDirection's "both"
+// direction).
+//
+// 2026-09-14 final correction: which way a payment moves the balance is no longer a user choice
+// (the earlier "Branch paying us" / "We're paying branch back" radio, removed) —
+// computeBranchPaymentEffect (lib/currencySettlementMath.ts) always subtracts the paid amount
+// from Outstanding, regardless of its sign — a negative ("branch owes us") balance is walked
+// FURTHER negative by a payment, never toward zero. This is the exact same function
+// createBranchPayment/updateBranchPayment call server-side to decide and persist the real
+// flowDirection, so this preview can never disagree with what actually gets saved.
 export default function RecordBranchPaymentForm({ branches, payment }: { branches: Branch[]; payment?: Payment }) {
   const router = useRouter();
   const editing = !!payment;
@@ -46,13 +49,6 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
   const [method, setMethod] = useState(payment?.method ?? "Cash");
   const [referenceNumber, setReferenceNumber] = useState(payment?.referenceNumber ?? "");
   const [notes, setNotes] = useState(payment?.notes ?? "");
-  // Which way the cash moved (2026-09-14 fix) — a FIXED fact recorded on this payment, never
-  // inferred from the current balance. "branch_to_us" (default — the only case that ever existed
-  // before this field) is the branch paying the company back for dispatched goods; "us_to_branch"
-  // is the reverse real event (the company paying the branch back, e.g. paying down a credit the
-  // branch had built up). See BranchPayment.flowDirection's own schema comment for why this must
-  // be an explicit choice rather than inferred from the running balance's current sign.
-  const [flowDirection, setFlowDirection] = useState<"branch_to_us" | "us_to_branch">(payment?.flowDirection === "us_to_branch" ? "us_to_branch" : "branch_to_us");
   const [balanceData, setBalanceData] = useState<{ branchId: string; balanceCdf: number; balanceUsd: number; currentRate: number | null } | null>(null);
 
   useEffect(() => {
@@ -76,28 +72,18 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
   const balanceLoading = open && !!branchId && !balance;
   const cdfVal = parseNum(amountCdf), usdVal = parseNum(amountUsd), rateVal = parseNum(exchangeRate);
 
-  // Both amounts are real portions of the SAME payment, each also converting into the other
-  // currency via the shared rate — see applyCurrencySettlementDirection's "both" comment. Degrades
-  // correctly to a single-currency dual effect when either amount is 0.
-  const applied = applyCurrencySettlementDirection(cdfVal, usdVal, "both", rateVal || null);
-  // branch_to_us ADDS (moves a negative "branch owes us" balance back toward/through zero) —
-  // unchanged from before this field existed. us_to_branch SUBTRACTS instead, same direction as a
-  // Goods Dispatch — see foldBranchGoodsBalance in lib/metrics.ts, the exact same sign this
-  // preview must never disagree with. The current outstanding balance is informational only; a
-  // payment is never capped by it, so overshooting simply produces a balance with the opposite sign.
-  const flowSign = flowDirection === "us_to_branch" ? -1 : 1;
-  // ALWAYS the real signed figure (2026-09-14 final correction) — negative = branch owes us,
-  // positive = we owe branch, zero = settled, exactly matching foldBranchGoodsBalance
-  // (lib/metrics.ts) and the Branch Statement report. A prior version of this preview dropped the
-  // sign here when the balance crossed from positive to negative — reverted: the sign itself is
-  // the ONE thing that tells the person recording this payment which direction the branch's
-  // account now sits, and must never be softened or hidden, on this preview or anywhere else.
-  const afterCdf = balance ? balance.balanceCdf + flowSign * applied.cdf : null;
-  const afterUsd = balance ? balance.balanceUsd + flowSign * applied.usd : null;
+  // THE canonical calculation (2026-09-14 final fix) — the SAME function createBranchPayment/
+  // updateBranchPayment call server-side, so this preview can never disagree with what actually
+  // gets saved. The current outstanding balance is informational only; a payment is never capped
+  // by it, so overshooting simply crosses zero into the opposite sign — never clamped, never
+  // Math.abs()'d. See computeBranchPaymentEffect's own comment for the full sign rule.
+  const effect = balance ? computeBranchPaymentEffect(balance.balanceCdf, balance.balanceUsd, cdfVal, usdVal, rateVal || null) : null;
+  const afterCdf = effect?.afterCdf ?? null;
+  const afterUsd = effect?.afterUsd ?? null;
 
   function reset() {
     setBranchId(branches[0]?.id ?? ""); setDate(today()); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
-    setMethod("Cash"); setReferenceNumber(""); setNotes(""); setFlowDirection("branch_to_us");
+    setMethod("Cash"); setReferenceNumber(""); setNotes("");
   }
 
   async function save() {
@@ -107,7 +93,7 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
     if (rateVal <= 0) { setError("Enter the exchange rate."); return; }
     setSaving(true);
     try {
-      const input = { branchId, date, amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes, flowDirection };
+      const input = { branchId, date, amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes };
       const res = editing ? await updateBranchPayment({ id: payment.id, version: payment.version, ...input }) : await createBranchPayment(input);
       if (res.ok) {
         setOpen(false);
@@ -158,22 +144,8 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
                 </div>
               )}
 
-              {/* Explicit direction (2026-09-14 fix) — a fixed fact on this payment, never
-                  inferred from whatever the balance happens to be. Default matches the only case
-                  that ever existed before this field. */}
-              <div style={{ display: "flex", gap: 16, marginBottom: 12 }}>
-                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
-                  <input type="radio" name="branch-payment-direction" checked={flowDirection === "branch_to_us"} onChange={() => setFlowDirection("branch_to_us")} />
-                  Branch paying us
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
-                  <input type="radio" name="branch-payment-direction" checked={flowDirection === "us_to_branch"} onChange={() => setFlowDirection("us_to_branch")} />
-                  We&apos;re paying branch back
-                </label>
-              </div>
-
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
-                {flowDirection === "us_to_branch" ? "AMOUNT PAID TO BRANCH — enter CDF, USD, or both in the same payment" : "AMOUNT PAID — enter CDF, USD, or both in the same payment"}
+                AMOUNT PAID — enter CDF, USD, or both in the same payment
               </div>
               <div className="field-row" style={{ marginBottom: 10 }}>
                 <div className="fg"><label className="field-label">Amount Paid (CDF)</label>

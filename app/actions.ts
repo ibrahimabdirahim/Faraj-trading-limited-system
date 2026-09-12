@@ -11,7 +11,7 @@ import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, foldBranchGoodsBalance, foldOpeningBalance, type ConversionType } from "@/lib/metrics";
-import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
+import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
 import {
   findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
   TASK_CATEGORY_LABELS,
@@ -22,7 +22,7 @@ import {
   GOAL_CATEGORY_LABELS, GOAL_STATUS_LABELS, isGoalOverdue,
 } from "@/lib/goals";
 import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
-import { getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction } from "@/lib/distribution";
+import { getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, getBranchStockOptions, checkBranchGoodsSettlementStock } from "@/lib/distribution";
 import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
@@ -33,7 +33,7 @@ import {
   notifyUsers, resolveAdminTierUserIds, getUnreadCount, getNotificationHistoryPage, markRead, markAllRead,
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
-import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, reportNumber } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, reportNumber } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
@@ -5784,6 +5784,358 @@ export async function deleteBranchGoodsDispatch(id: string, password: string) {
   return { ok: true };
 }
 
+// ---- Branch Goods Settlement ----
+// A RETURN of physical goods, Branch Stock -> Central Stock (2026-09-13) — the exact mirror-image
+// transfer of Branch Goods Dispatch above (Central -> Branch), reusing its identical
+// draft/submitted/approved/rejected/cancelled lifecycle and StockMovement mechanics verbatim.
+// Unlike Supplier Goods Settlement (a PURELY FINANCIAL record — see that feature's own header
+// comment: it settles a Supplier's outstanding balance with goods and never touches inventory at
+// all), this is PURELY AN INVENTORY MOVEMENT: it creates no Branch Payment, no Branch Outstanding
+// effect, no accounting transaction of any kind — foldBranchGoodsBalance is never read or written
+// by anything in this section. Gated on "branches" permissions (not "suppliers"), same module as
+// Branch Goods Dispatch.
+export type BranchGoodsSettlementLineInput = { productId: string; productName: string; quantity: number };
+export type BranchGoodsSettlementInput = {
+  branchId: string; date: string; currency: string; notes: string;
+  lines: BranchGoodsSettlementLineInput[];
+};
+
+// The real historical cost that must land on BranchGoodsSettlementLine.unitCost — always the
+// branch's own current Product.baseCost (the ONLY unit cost Branch Stock has — see
+// getBranchStockOptions' own comment), re-derived server-side from THIS branch's own live stock
+// options rather than trusted from the client, same "server is the final authority for
+// cost-critical fields" rule resolveDeclarerDispatchLineCosts already follows.
+async function resolveBranchSettlementLineCosts(branchId: string, lines: { productId: string; productName: string; quantity: number }[]) {
+  const options = await getBranchStockOptions(branchId);
+  const byProduct = new Map(options.map((o) => [o.productId, o]));
+  return lines.map((l) => {
+    const opt = byProduct.get(l.productId);
+    const unitCost = opt?.unitCost ?? 0;
+    return { productId: l.productId, productName: l.productName.trim(), quantity: l.quantity, unitCost, lineTotal: calculateLineTotal(l.quantity, unitCost) };
+  });
+}
+
+function describeBranchSettlementLines(lines: { productName: string; quantity: number }[]): string {
+  return lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ");
+}
+
+// Builds this settlement's branch stock-out StockMovement rows — one per line, same shape
+// branchDispatchStockMovementData produces, just the reverse direction: `branchId` here is the
+// SOURCE BRANCH (quantity always negative — stock leaving back to Central), `fromName`/`toName`
+// swapped accordingly. Created at settlement-creation time, alongside the settlement+lines
+// themselves, but only counted toward branch stock once the parent settlement's own status is
+// "approved" — see getBranchStockRowsForBranches' settlementsOut bucket (lib/distribution.ts).
+function branchSettlementStockMovementData(
+  settlementId: string, branchId: string, branchName: string, centralName: string, date: Date,
+  lines: { productId: string; quantity: number }[],
+) {
+  return lines.map((l) => ({
+    settlementId, branchId, productId: l.productId, type: "settlement",
+    quantity: -l.quantity, fromName: branchName, toName: centralName, date,
+  }));
+}
+
+async function validateBranchSettlementInput(input: BranchGoodsSettlementInput) {
+  if (!input.branchId) return { error: "Branch is required." };
+  if (!input.date) return { error: "Date is required." };
+  if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
+  const lines = (input.lines ?? []).filter((l) => l.productId && l.productName?.trim());
+  if (lines.length === 0) return { error: "Add at least one product." };
+  for (const l of lines) {
+    if (!Number.isFinite(l.quantity) || l.quantity <= 0) return { error: "Quantity must be greater than zero for every product." };
+  }
+  const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
+  if (!branch) return { error: "Branch not found." };
+  if (branch.type !== "branch") return { error: "Goods settlements can only be recorded against a regular branch, not Central Stock." };
+  const central = await getCentralBranch();
+  if (!central) return { error: "No Central Stock location is configured yet — ask an administrator to set one up." };
+  return { date: new Date(input.date + "T00:00:00"), lines, branch, central };
+}
+
+export async function getBranchStockOptionsAction(branchId: string) {
+  await requirePermission("branches", "view");
+  return getBranchStockOptions(branchId);
+}
+
+export async function createBranchGoodsSettlement(input: BranchGoodsSettlementInput) {
+  const user = await requirePermission("branches", "create");
+  const v = await validateBranchSettlementInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
+  if (branchError) return branchError;
+  const lines = await resolveBranchSettlementLineCosts(input.branchId, v.lines);
+  const totalValue = lines.reduce((a, l) => a + l.lineTotal, 0);
+
+  let s;
+  try {
+    // Two locks, same branch, fixed order (CREATE_DEDUP then BRANCH_STOCK — every caller of
+    // withAdvisoryLocks must agree on one order, see that helper's own comment) — the dup check
+    // and the stock check are independent concerns, but both must serialize against any other
+    // create/edit/approve for THIS branch so a true concurrent double-submit can't slip past
+    // either one (mirrors createDeclarerDispatch's identical two-lock shape).
+    s = await withAdvisoryLocks([[LOCK.CREATE_DEDUP, input.branchId], [LOCK.BRANCH_STOCK, input.branchId]], async (tx) => {
+      const dup = await tx.branchGoodsSettlement.findFirst({
+        where: { branchId: input.branchId, date: v.date, currency: input.currency, createdAt: { gte: recentSubmitWindow() } },
+      });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      // Server is the final authority (§4/§1) — re-validates against THIS transaction's own live
+      // read of Branch Stock, never the browser's possibly-stale snapshot, and never a second
+      // stock formula (checkBranchGoodsSettlementStock reuses getBranchStockRowsForBranches, the
+      // same source the Branch Stock UI/Central Stock/Inventory reports already read).
+      const stockCheck = await checkBranchGoodsSettlementStock(input.branchId, v.lines, { client: tx });
+      if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
+      const created = await tx.branchGoodsSettlement.create({
+        data: {
+          branchId: input.branchId, centralBranchId: v.central.id, date: v.date, currency: input.currency, totalValue, notes: input.notes || "",
+          createdById: user.id,
+          lines: { create: lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })) },
+        },
+      });
+      // Created now (draft), only counted toward branch/Central stock once approved — see
+      // getBranchStockRowsForBranches/getWarehouseStockMaps' own gates (lib/distribution.ts).
+      const movements = branchSettlementStockMovementData(created.id, v.branch.id, v.branch.name, v.central.name, v.date, lines);
+      if (movements.length > 0) await tx.stockMovement.createMany({ data: movements });
+      return created;
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  await audit(user.id, "create", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(s.seq)}: ${v.branch.name} → Central Stock · ${money(totalValue, input.currency as "CDF" | "USD")} (draft) · ${describeBranchSettlementLines(lines)}`);
+  revalidateBranchAccounts();
+  revalidatePath("/products");
+  return { ok: true, id: s.id };
+}
+
+function branchGoodsSettlementSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; notes: string; lines: { productId: string | null; productName: string; quantity: number; unitCost: number; lineTotal: number }[] }) {
+  return {
+    branchId: row.branchId, date: fmtDateInput(row.date), currency: row.currency, totalValue: row.totalValue, notes: row.notes,
+    lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
+  };
+}
+
+export async function updateBranchGoodsSettlement(input: BranchGoodsSettlementInput & { id: string; version: number }) {
+  const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branchGoodsSettlement.findUnique({ where: { id: input.id }, include: { lines: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected settlements can be edited." };
+  const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (existingBranchError) return existingBranchError;
+  const v = await validateBranchSettlementInput(input);
+  if ("error" in v) return { ok: false, error: v.error };
+  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
+  if (newBranchError) return newBranchError;
+  const lines = await resolveBranchSettlementLineCosts(input.branchId, v.lines);
+  const totalValue = lines.reduce((a, l) => a + l.lineTotal, 0);
+
+  let s;
+  try {
+    // Locked to the DESTINATION branch (input.branchId) — see checkBranchGoodsSettlementStock's
+    // own comment on why excludeSettlementId is a no-op today (this settlement is guaranteed not
+    // approved, so it was never subtracted from available stock in the first place) but kept for
+    // safety, exact mirror of updateDeclarerDispatch's identical reasoning.
+    s = await withAdvisoryLock(LOCK.BRANCH_STOCK, input.branchId, async (tx) => {
+      const stockCheck = await checkBranchGoodsSettlementStock(input.branchId, v.lines, { excludeSettlementId: input.id, client: tx });
+      if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
+      const claim = await tx.branchGoodsSettlement.updateMany({
+        where: { id: input.id, version: input.version },
+        data: {
+          branchId: input.branchId, centralBranchId: v.central.id, date: v.date, currency: input.currency, totalValue, notes: input.notes || "",
+          status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
+          version: { increment: 1 },
+        },
+      });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+      await tx.branchGoodsSettlementLine.deleteMany({ where: { settlementId: input.id } });
+      await tx.branchGoodsSettlementLine.createMany({ data: lines.map((l) => ({ settlementId: input.id, productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })) });
+      // Full replace, mirroring updateBranchGoodsDispatch's exact pattern — delete every
+      // StockMovement row this settlement previously created, then recreate from the new line
+      // set, so an edit can never double-count.
+      await tx.stockMovement.deleteMany({ where: { settlementId: input.id } });
+      const movements = branchSettlementStockMovementData(input.id, v.branch.id, v.branch.name, v.central.name, v.date, lines);
+      if (movements.length > 0) await tx.stockMovement.createMany({ data: movements });
+      return tx.branchGoodsSettlement.findUniqueOrThrow({ where: { id: input.id }, include: { lines: true } });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  await auditChange(
+    user.id, "update", "BranchGoodsSettlement",
+    `${branchGoodsSettlementNumber(s.seq)}: ${v.branch.name} → Central Stock · ${money(totalValue, input.currency as "CDF" | "USD")} · ${describeBranchSettlementLines(lines)}`,
+    branchGoodsSettlementSnapshot(existing), branchGoodsSettlementSnapshot(s),
+  );
+  revalidateBranchAccounts();
+  revalidatePath("/products");
+  return { ok: true, id: s.id };
+}
+
+export async function submitBranchGoodsSettlement(id: string) {
+  const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branchGoodsSettlement.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (existing.status !== "draft") return { ok: false, error: "Only draft settlements can be submitted." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.branchGoodsSettlement.update({ where: { id }, data: { status: "submitted", submittedAt: new Date() } });
+  await audit(user.id, "submit", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(existing.seq)}: ${existing.branch.name} submitted for approval`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+// The real inventory commitment point — a submitted settlement has zero stock effect until this
+// runs (§10/§11 of the 2026-09-13 spec). Unlike approveBranchGoodsDispatch (which deliberately
+// never checks Central Stock availability — a regular dispatch is allowed to send more than
+// Central Stock holds), a Goods Settlement is a RETURN and must never exceed what the branch
+// actually has: re-validates against THIS transaction's own live read of Branch Stock, inside the
+// SAME advisory-locked transaction as the status flip, so a draft that was valid when created but
+// went stale (another settlement/adjustment consumed the stock in the meantime) is caught here —
+// and so two settlements for the same branch approved at nearly the same instant can't both
+// succeed (see LOCK.BRANCH_STOCK's own comment; exact mirror of approveDeclarerDispatch's
+// identical reasoning).
+export async function approveBranchGoodsSettlement(id: string) {
+  const user = await requirePermission("branches", "approve");
+  const existing = await prisma.branchGoodsSettlement.findUnique({ where: { id }, include: { branch: true, lines: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  try {
+    await withAdvisoryLock(LOCK.BRANCH_STOCK, existing.branchId, async (tx) => {
+      const current = await tx.branchGoodsSettlement.findUnique({ where: { id } });
+      if (!current) throw new RejectedError("Settlement not found.");
+      if (current.status !== "submitted") throw new RejectedError("Only submitted settlements can be approved.");
+      const stockCheck = await checkBranchGoodsSettlementStock(
+        existing.branchId, existing.lines.map((l) => ({ productId: l.productId ?? "", quantity: l.quantity })),
+        { excludeSettlementId: existing.id, client: tx },
+      );
+      if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
+      const claim = await tx.branchGoodsSettlement.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
+      if (claim.count === 0) throw new RejectedError("This settlement was already processed by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+  await audit(user.id, "approve", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(existing.seq)}: ${existing.branch.name} → Central Stock · ${money(existing.totalValue, existing.currency as "CDF" | "USD")} · ${describeBranchSettlementLines(existing.lines)}`);
+  revalidateBranchAccounts();
+  revalidatePath("/products");
+  return { ok: true };
+}
+
+// Reverses approveBranchGoodsSettlement — exactly restores the pre-approval state, since Branch/
+// Central Stock are both computed live from this settlement's own (still-intact) StockMovement
+// rows/lines, gated purely by `status` in getBranchStockRowsForBranches/getWarehouseStockMaps. No
+// stock check needed here (unapproving always INCREASES branch-available stock back, never
+// decreases it, so it can never itself create a deficit). Gated by "branches:edit" (not
+// "branches:approve"), same asymmetry as unapproveBranchGoodsDispatch/unapproveDeclarerDispatch.
+export async function unapproveBranchGoodsSettlement(id: string) {
+  const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branchGoodsSettlement.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (existing.status !== "approved") return { ok: false, error: "Only approved settlements can be unapproved." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.branchGoodsSettlement.update({ where: { id }, data: { status: "submitted", approvedById: null, approvedAt: null } });
+  await audit(user.id, "unapprove", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(existing.seq)}: ${existing.branch.name} unapproved — reject then edit to change it`);
+  revalidateBranchAccounts();
+  revalidatePath("/products");
+  return { ok: true };
+}
+
+export async function rejectBranchGoodsSettlement(id: string, reason?: string) {
+  const user = await requirePermission("branches", "approve");
+  const existing = await prisma.branchGoodsSettlement.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (existing.status !== "submitted") return { ok: false, error: "Only submitted settlements can be rejected." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.branchGoodsSettlement.update({ where: { id }, data: { status: "rejected", rejectedById: user.id, rejectedAt: new Date(), rejectionReason: reason || "" } });
+  await audit(user.id, "reject", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(existing.seq)}: ${existing.branch.name} rejected${reason ? ` — ${reason}` : ""}`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+export async function cancelBranchGoodsSettlement(id: string, reason?: string) {
+  const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branchGoodsSettlement.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (!["draft", "submitted"].includes(existing.status)) return { ok: false, error: "Only draft or submitted settlements can be cancelled." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.branchGoodsSettlement.update({ where: { id }, data: { status: "cancelled", cancelledById: user.id, cancelledAt: new Date(), cancellationReason: reason || "" } });
+  await audit(user.id, "cancel", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(existing.seq)}: ${existing.branch.name} cancelled${reason ? ` — ${reason}` : ""}`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+export async function deleteBranchGoodsSettlement(id: string, password: string) {
+  const user = await requirePermission("branches", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.branchGoodsSettlement.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Settlement not found." };
+  if (!["draft", "rejected", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft, rejected, or cancelled settlements can be deleted." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  // Never approved (guard above), so these rows never counted toward branch/Central stock —
+  // deleted explicitly anyway (mirrors deleteBranchGoodsDispatch) rather than relying on
+  // onDelete: SetNull, which would just leave them as orphaned dead rows instead of a clean removal.
+  await prisma.$transaction([
+    prisma.stockMovement.deleteMany({ where: { settlementId: id } }),
+    prisma.branchGoodsSettlement.delete({ where: { id } }),
+  ]);
+  await audit(user.id, "delete", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(existing.seq)}: ${existing.branch.name} deleted`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+export async function getBranchGoodsSettlementsPage(offset: number) {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const settlements = await prisma.branchGoodsSettlement.findMany({
+    where: branchWhere(access),
+    orderBy: { date: "desc" }, include: { branch: true, centralBranch: true, lines: true },
+    skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
+  });
+  const hasMore = settlements.length > SUPPLIER_LIST_PAGE_SIZE;
+  const items = settlements.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((s) => ({
+    id: s.id, version: s.version, seq: s.seq, branchId: s.branchId, branchName: s.branch.name,
+    centralBranchId: s.centralBranchId, centralBranchName: s.centralBranch?.name ?? null,
+    date: fmtDateInput(s.date), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
+    lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
+  }));
+  return { items, hasMore };
+}
+
+export type BranchGoodsSettlementExportFilters = { q?: string; status?: string; from?: string; to?: string };
+
+// The full-filtered-dataset counterpart to getBranchGoodsSettlementsPage above — used by
+// BranchGoodsSettlementsTable for BOTH its totals row and its Export toolbar, never for the
+// on-screen paginated list itself. Filter semantics mirror the table's own client-side filter
+// exactly, same convention as getBranchGoodsDispatchesExportData.
+export async function getBranchGoodsSettlementsExportData(filters: BranchGoodsSettlementExportFilters = {}): Promise<{
+  totalQuantity: number;
+  rows: { seq: number; date: Date; branchName: string; totalValue: number; currency: string; lineCount: number; goodsSummary: string; status: string; notes: string }[];
+}> {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const where: Prisma.BranchGoodsSettlementWhereInput = {
+    ...branchWhere(access),
+    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
+  };
+  const settlements = await prisma.branchGoodsSettlement.findMany({ where, orderBy: { date: "desc" }, include: { branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  let totalQuantity = 0;
+  const rows = settlements.map((s) => {
+    const qty = s.lines.reduce((a, l) => a + l.quantity, 0);
+    totalQuantity += qty;
+    const goodsSummary = s.lines.length > 0 ? s.lines.map((l) => `${l.productName} ×${fmtQty(l.quantity)}`).join(", ") : "—";
+    return { seq: s.seq, date: s.date, branchName: s.branch.name, totalValue: s.totalValue, currency: s.currency, lineCount: s.lines.length, goodsSummary, status: s.status, notes: s.notes };
+  });
+  return { totalQuantity, rows };
+}
+
 // ---- Branch Payment ----
 
 export type BranchPaymentInput = {
@@ -5795,10 +6147,6 @@ export type BranchPaymentInput = {
   // updateBranchPayment always write settlementDirection: "both". The legacy "none"/"usd_to_cdf"/
   // "cdf_to_usd" values remain only on historical rows, never written by new code.
   exchangeRate?: number | null;
-  // Which way the cash moved (2026-09-14 fix) — see BranchPayment.flowDirection's own schema
-  // comment. Client-supplied but validated below against the fixed two-value set; never trusted
-  // beyond that (nothing else about this payment depends on it except its own signed effect).
-  flowDirection?: string;
 };
 
 function describeBranchPaymentAmounts(amountCdf: number, amountUsd: number): string {
@@ -5829,7 +6177,6 @@ export async function createBranchPayment(input: BranchPaymentInput) {
   // Every new payment uses the "both" settlement direction (2026-09-06) — see
   // applyCurrencySettlementDirection's own comment for the shared math this feeds.
   const settlementDirection = "both";
-  const flowDirection = input.flowDirection === "us_to_branch" ? "us_to_branch" : "branch_to_us";
   if (!input.branchId) return { ok: false, error: "Branch is required." };
   const amountError = validateBothCurrencyPaymentAmounts(amountCdf, amountUsd, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
@@ -5837,9 +6184,9 @@ export async function createBranchPayment(input: BranchPaymentInput) {
   if (!branch) return { ok: false, error: "Branch not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (branchError) return branchError;
-  let p, linkNote: string | null;
+  let p, linkNote: string | null, flowDirection: string;
   try {
-    ({ p, linkNote } = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
+    ({ p, linkNote, flowDirection } = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
       const dup = await tx.branchPayment.findFirst({
         where: { branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
       });
@@ -5852,6 +6199,12 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       // updateBranchPayment/approveBranchPayment — see foldBranchGoodsBalance, which has no
       // floor either.
       const date = new Date(input.date + "T00:00:00");
+      // flowDirection is a constant now (2026-09-14 final correction — a payment always subtracts,
+      // regardless of the balance's sign; see deriveBranchPaymentFlowDirection's own comment) —
+      // never client-supplied (the earlier "Branch paying us" / "We're paying branch back" radio,
+      // removed). Still computed via the shared function rather than the literal string, so this
+      // and updateBranchPayment can never drift from lib/currencySettlementMath.ts's own rule.
+      const flowDirection = deriveBranchPaymentFlowDirection();
       // Same advisory lock (LOCK.CREATE_DEDUP, this branch) already serializes every concurrent
       // createBranchPayment for this branch, so the find-or-create below can never race against
       // itself the way a bare check-then-act normally would — see resolveBranchPaymentLink's own
@@ -5877,7 +6230,7 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       // same-day payment) — a brand-new report was already created above with this payment's own
       // amount as its starting total, nothing to recompute yet.
       if (rollingIntoExisting && dailyReportId) await recomputeLinkedDailyReportTotals(tx, dailyReportId);
-      return { p: payment, linkNote: link.note };
+      return { p: payment, linkNote: link.note, flowDirection };
     }));
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
@@ -5911,7 +6264,6 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
   // handled entirely by recomputing from these fields wherever balances are folded
   // (foldBranchGoodsBalance), never by touching the old row a second time.
   const settlementDirection = "both";
-  const flowDirection = input.flowDirection === "us_to_branch" ? "us_to_branch" : "branch_to_us";
   if (!input.branchId) return { ok: false, error: "Branch is required." };
   const amountError = validateBothCurrencyPaymentAmounts(amountCdf, amountUsd, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
@@ -5937,6 +6289,9 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
     linkNote = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
       let dailyReportId = existing.dailyReportId;
       let note: string | null = null;
+      // flowDirection is a constant now (2026-09-14 final correction) — never client-supplied and
+      // never dependent on the branch's balance. See createBranchPayment's matching comment.
+      const flowDirection = deriveBranchPaymentFlowDirection();
 
       if (branchOrDateChanged) {
         const oldReportId = existing.dailyReportId;
