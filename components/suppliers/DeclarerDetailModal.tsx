@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { getDeclarerDetailAction } from "@/app/actions";
-import { fmt, fmtDate, money, paymentNumber } from "@/lib/format";
+import { fmt, fmtDate, money, unitMoney, paymentNumber } from "@/lib/format";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import type { DeclarerDetail } from "@/lib/declarers";
 
@@ -118,9 +118,20 @@ export default function DeclarerDetailModal({ declarerId, onClose }: { declarerI
               ) : (
                 <div className="review-block">
                   {detail.stock.map((r) => (
-                    <div className="review-line" key={r.productId}>
-                      <span className="rl">{r.productName}</span>
-                      <span className="rv num">{fmt(r.quantity)} units · {money(r.stockValue, r.currency as "CDF" | "USD")}</span>
+                    <div key={r.productId} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+                      <div className="review-line" style={{ padding: 0, border: "none" }}>
+                        <span className="rl">{r.productName}</span>
+                        <span className="rv num" style={{ fontWeight: 700 }}>{fmt(r.quantity)} units · {money(r.stockValue, r.currency as "CDF" | "USD")}</span>
+                      </div>
+                      {/* Landed Cost = Purchase Cost + Declaration Fee (§3 of the 2026-09-14 fix)
+                          — shown explicitly, never silently collapsed into a single figure that
+                          could be mistaken for the declaration fee alone. supplierPrice/
+                          declarationFee are the quantity-weighted average across every purchase
+                          that makes up this declarer's current stock of this product — see
+                          getDeclarerStockRows' own comment (lib/declarers.ts). */}
+                      <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                        Purchase Cost: {unitMoney(r.supplierPrice, r.currency as "CDF" | "USD")}/unit · Declaration Fee: {unitMoney(r.declarationFee, r.currency as "CDF" | "USD")}/unit · Landed Unit Cost: {unitMoney(r.landedCost, r.currency as "CDF" | "USD")}/unit
+                      </div>
                     </div>
                   ))}
                 </div>

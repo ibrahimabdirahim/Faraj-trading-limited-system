@@ -8,12 +8,13 @@ import { getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { getSettings, type AppSettings } from "@/lib/settings";
 import {
   getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement,
+  getDeclarerStatement, getAllDeclarersStatement, getCustomerStatement, getAllCustomersStatement,
   resolveDateRange, type DateRangePreset, type CurrencyStatement, type AllSuppliersStatement, type AllBranchesStatement,
 } from "@/lib/statementReport";
 import { buildCrossCurrencyLedgerRows, statementCurrencyLine, type LedgerRow } from "@/lib/statementExportRows";
 import { THIN_BORDER, safeSheetName, drawPdfPageHeader, drawPdfFooters, looksNegative } from "@/lib/exportDoc";
 import { DOC_THEME, docColor } from "@/lib/docTheme";
-import { fmtDate } from "@/lib/format";
+import { fmtDate, money } from "@/lib/format";
 import { audit } from "@/lib/audit";
 import { getSavedStatement } from "@/lib/statementHistory";
 
@@ -32,10 +33,30 @@ import { getSavedStatement } from "@/lib/statementHistory";
 // are ignored (StatementExportButtons never sends both).
 type Entity = { id: string; name: string; statements: CurrencyStatement[] };
 type Body = {
-  kind: "supplier" | "branch"; format: "pdf" | "excel"; entityId?: string;
+  kind: "supplier" | "branch" | "declarer" | "customer"; format: "pdf" | "excel" | "csv"; entityId?: string;
   preset: DateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD";
   savedStatementId?: string;
 };
+
+// Customer-facing positive display (2026-09-14 "customer statement balance must display
+// positive") — applied ONLY for kind === "customer", and ONLY here at the export-formatting
+// layer, on the same `rows` array the PDF/Excel/CSV builders below already share with the
+// on-screen StatementLedger.tsx (components/reports/StatementLedger.tsx does the identical
+// Math.abs() transform for the browser view). foldCustomerBalance's own signed value is never
+// touched — balanceNegative/closingNegative (already computed from the true sign) are left
+// exactly as they are, so the red/critical styling below still correctly flags "customer owes
+// us"; only the displayed magnitude and its formatted string are ever changed. Debit/Credit are
+// never touched. Supplier/Branch/Declarer rows pass through this function unchanged.
+function applyCustomerPositiveDisplay(rows: LedgerRow[]): LedgerRow[] {
+  return rows.map((r) => {
+    if (r.kind === "closing") {
+      return { ...r, byCurrency: r.byCurrency.map((c) => ({ ...c, closing: money(Math.abs(c.closingValue), c.currency), closingValue: Math.abs(c.closingValue) })) };
+    }
+    if (r.kind === "totals" || r.kind === "separator") return r;
+    if (r.balanceValue === null) return r;
+    return { ...r, balance: money(Math.abs(r.balanceValue), r.currency), balanceValue: Math.abs(r.balanceValue) };
+  });
+}
 
 const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Rate", "Equivalent", "Balance"];
 
@@ -309,22 +330,56 @@ async function buildLedgerExcel(opts: {
   return wb.xlsx.writeBuffer() as Promise<ArrayBuffer>;
 }
 
+// Same 10 columns, same `rows` array (post any kind-specific display transform, e.g.
+// applyCustomerPositiveDisplay) the PDF/Excel builders above render from — a plain, importable
+// text format, so a spreadsheet tool opening this CSV sees exactly the same figures as the PDF/
+// Excel/on-screen table, never a fourth calculation. Separator/totals/closing rows (which span
+// multiple columns in the PDF/Excel) collapse to one label column each — CSV has no cell-merging
+// concept, so this is the closest honest equivalent rather than repeating the label into every column.
+function csvCell(v: string | number): string {
+  const s = String(v);
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+function buildLedgerCsv(rows: LedgerRow[], entityLabel: string): string {
+  const lines: string[] = [LEDGER_HEAD().map(csvCell).join(",")];
+  for (const r of rows) {
+    if (r.kind === "separator") {
+      lines.push([`${entityLabel.toUpperCase()}: ${r.entityName.toUpperCase()} — ${r.openingLabel.replace(/\n/g, " ")}`].map(csvCell).join(","));
+      continue;
+    }
+    if (r.kind === "totals") {
+      lines.push(["TOTAL", "", "", r.totalQty, "", byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.totalDebit)), byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.totalCredit)), "", "", ""].map(csvCell).join(","));
+      continue;
+    }
+    if (r.kind === "closing") {
+      lines.push(["CLOSING BALANCE", "", "", "", "", "", "", "", "", byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.closing))].map(csvCell).join(","));
+      continue;
+    }
+    lines.push([r.date, r.reference, r.description, r.qty, r.unitValue, r.debit, r.credit, r.rate, r.equivalent, r.balance].map(csvCell).join(","));
+  }
+  return lines.join("\r\n");
+}
+
 export async function POST(req: Request) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
 
   const body = (await req.json()) as Body;
-  if (body.kind !== "supplier" && body.kind !== "branch") {
+  if (body.kind !== "supplier" && body.kind !== "branch" && body.kind !== "declarer" && body.kind !== "customer") {
     return NextResponse.json({ error: "Malformed request." }, { status: 400 });
   }
-  const requiredModule = body.kind === "supplier" ? "suppliers" : "branches";
+  // Declarer Statement reuses Suppliers' own view permission — same module Declarer Dispatch's
+  // sibling pages already gate on (see getDeclarerStatementAction in app/actions.ts, the identical
+  // rule this route must match so the export button and the on-screen statement never disagree
+  // about who can see it).
+  const requiredModule = body.kind === "supplier" || body.kind === "declarer" ? "suppliers" : body.kind === "branch" ? "branches" : "customers";
   if (!(await hasPermission(user.id, requiredModule, "view"))) {
     return NextResponse.json({ error: "You do not have permission to export this." }, { status: 403 });
   }
 
   const settings = await getSettings();
-  const entityLabel = body.kind === "supplier" ? "Supplier" : "Branch";
-  const entityLabelPlural = body.kind === "supplier" ? "Suppliers" : "Branches";
+  const entityLabel = body.kind === "supplier" ? "Supplier" : body.kind === "branch" ? "Branch" : body.kind === "declarer" ? "Declarer" : "Customer";
+  const entityLabelPlural = body.kind === "supplier" ? "Suppliers" : body.kind === "branch" ? "Branches" : body.kind === "declarer" ? "Declarers" : "Customers";
   const reportType = `${entityLabel} Statement`;
 
   let entities: Entity[];
@@ -337,10 +392,19 @@ export async function POST(req: Request) {
   // request now always sends a definite value.
   let currency: "CDF" | "USD";
 
+  // Declarer/Customer statements have no Saved Statements/history feature at all (see
+  // getDeclarerStatementAction/getCustomerStatementAction's own comments) — savedStatementId can
+  // only ever be sent for supplier/branch, but guard defensively rather than let a mismatched
+  // literal-type comparison through.
+  if (body.savedStatementId && (body.kind === "declarer" || body.kind === "customer")) {
+    return NextResponse.json({ error: "Malformed request." }, { status: 400 });
+  }
+
   if (body.savedStatementId) {
-    const access = body.kind === "branch" ? await getBranchAccess(user.id, user.roleRef?.key) : undefined;
+    const kind = body.kind as "supplier" | "branch";
+    const access = kind === "branch" ? await getBranchAccess(user.id, user.roleRef?.key) : undefined;
     const saved = await getSavedStatement(body.savedStatementId, access);
-    if (!saved || saved.kind !== body.kind) return NextResponse.json({ error: "This saved statement is no longer available." }, { status: 404 });
+    if (!saved || saved.kind !== kind) return NextResponse.json({ error: "This saved statement is no longer available." }, { status: 404 });
     entities = saved.kind === "supplier"
       ? (saved.snapshot as AllSuppliersStatement).suppliers.map((s) => ({ id: s.supplier.id, name: s.supplier.name, statements: s.statements }))
       : (saved.snapshot as AllBranchesStatement).branches.map((b) => ({ id: b.branch.id, name: b.branch.name, statements: b.statements }));
@@ -365,6 +429,28 @@ export async function POST(req: Request) {
         entities = data.suppliers.map((s) => ({ id: s.supplier.id, name: s.supplier.name, statements: s.statements }));
         entityName = "All Suppliers";
       }
+    } else if (body.kind === "declarer") {
+      if (body.entityId) {
+        const d = await getDeclarerStatement({ declarerId: body.entityId, from, to, currency });
+        if (!d) return NextResponse.json({ error: "Declarer not found." }, { status: 404 });
+        entities = [{ id: d.declarer.id, name: d.declarer.name, statements: d.statements }];
+        entityName = d.declarer.name;
+      } else {
+        const data = await getAllDeclarersStatement({ from, to, currency });
+        entities = data.declarers.map((d) => ({ id: d.declarer.id, name: d.declarer.name, statements: d.statements }));
+        entityName = "All Declarers";
+      }
+    } else if (body.kind === "customer") {
+      if (body.entityId) {
+        const c = await getCustomerStatement({ customerId: body.entityId, from, to, currency });
+        if (!c) return NextResponse.json({ error: "Customer not found." }, { status: 404 });
+        entities = [{ id: c.customer.id, name: c.customer.name, statements: c.statements }];
+        entityName = c.customer.name;
+      } else {
+        const data = await getAllCustomersStatement({ from, to, currency });
+        entities = data.customers.map((c) => ({ id: c.customer.id, name: c.customer.name, statements: c.statements }));
+        entityName = "All Customers";
+      }
     } else {
       const access = await getBranchAccess(user.id, user.roleRef?.key);
       if (body.entityId) {
@@ -388,7 +474,8 @@ export async function POST(req: Request) {
   // header comment in lib/statementExportRows.ts. selectStatements (lib/statementReport.ts)
   // already guarantees `currency`'s own statement exists on every entity and includes the other
   // currency whenever it has real history, so this never has to special-case an empty result.
-  const rows = entities.length === 0 ? [] : buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency);
+  let rows = entities.length === 0 ? [] : buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency);
+  if (body.kind === "customer") rows = applyCustomerPositiveDisplay(rows);
 
   await audit(user.id, "export", "Table", `Exported "${reportType}" as ${body.format.toUpperCase()} (${entities.length} ${entities.length === 1 ? entityLabel.toLowerCase() : entityLabelPlural.toLowerCase()})${body.savedStatementId ? " · from saved statement" : ""}`);
 
@@ -398,6 +485,12 @@ export async function POST(req: Request) {
     const buffer = await buildLedgerExcel(opts);
     return new NextResponse(buffer, {
       headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="${filename}.xlsx"` },
+    });
+  }
+  if (body.format === "csv") {
+    const csv = buildLedgerCsv(rows, entityLabel);
+    return new NextResponse(csv, {
+      headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${filename}.csv"` },
     });
   }
   const buffer = await buildLedgerPdf(opts);

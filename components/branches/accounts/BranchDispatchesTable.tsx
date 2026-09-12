@@ -130,7 +130,6 @@ export default function BranchDispatchesTable({
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Warehouse</th>
               <th>Branch</th>
-              <th>Goods / Products</th>
               <SortableHeader label="USD Amount" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="CDF Amount" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Rate</th>
@@ -145,7 +144,6 @@ export default function BranchDispatchesTable({
                     <td className="num">{fmtDate(r.date)}</td>
                     <td className="t-sub">{r.warehouseName || "—"}</td>
                     <td className="t-sub">{r.branchName}</td>
-                    <td className="t-sub" style={{ maxWidth: 220, whiteSpace: "normal" }}>{goodsSummaryOf(r)}</td>
                     <td className="num" style={{ fontWeight: 600 }}>{eff.usd > 0 ? `$${fmt(eff.usd, eff.usd % 1 === 0 ? 0 : 2)}` : "—"}</td>
                     <td className="num" style={{ fontWeight: 600 }}>{eff.cdf > 0 ? `${fmt(eff.cdf)} FC` : "—"}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
@@ -156,7 +154,7 @@ export default function BranchDispatchesTable({
               })}
             </tbody>
             <tfoot><tr className="report-totals-row">
-              <td colSpan={5}>TOTAL DISPATCH VALUE</td>
+              <td colSpan={4}>TOTAL DISPATCH VALUE</td>
               <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, totalUsd % 1 === 0 ? 0 : 2)}` : "—"}</td>
               <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : "—"}</td>
               <td colSpan={3}></td>

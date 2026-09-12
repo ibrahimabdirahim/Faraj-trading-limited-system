@@ -47,7 +47,11 @@ export default function CustomerDetailModal({ customerId, onClose }: { customerI
                 )}
                 <div className="review-line"><span className="rl">Total Sales</span><span className="rv num">{fmt(detail.soldCdf)} CDF · ${fmt(detail.soldUsd)}</span></div>
                 <div className="review-line"><span className="rl">Total Payments</span><span className="rv num">{fmt(detail.paidCdf)} CDF · ${fmt(detail.paidUsd)}</span></div>
-                <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Outstanding</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(detail.balanceCdf)} CDF · ${fmt(detail.balanceUsd)}</span></div>
+                {/* Customer-facing positive display (2026-09-14 "customer statement balance must
+                    display positive") — detail.balanceCdf/balanceUsd (foldCustomerBalance's own
+                    "opening - sales + payments" fold, negative = customer owes us) are completely
+                    unchanged; only the magnitude shown here is always positive. */}
+                <div className="review-line"><span className="rl">Outstanding balance</span><span className="rv num">{fmt(Math.abs(detail.balanceCdf))} CDF{detail.balanceUsd ? ` · $${fmt(Math.abs(detail.balanceUsd))}` : ""}</span></div>
               </div>
 
               <label className="field-label">Sales</label>

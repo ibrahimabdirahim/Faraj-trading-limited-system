@@ -1430,6 +1430,24 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 
 @media print{
   .statement-ledger-table tr{break-inside:avoid}
+  /* The on-screen min-width:1260px/table-layout:fixed above (this table's own comment) exists so
+     a narrow VIEWPORT scrolls (.table-wrap's own overflow-x:auto) instead of squeezing columns
+     unreadable — but print has no scrollbar (.table-wrap{overflow-x:visible} further up this
+     file), so that same fixed width simply overflowed the printable page and silently clipped
+     the rightmost column (Balance) off every printed/browser-"Save as PDF" Statement of Account,
+     on every entity kind, discovered 2026-09-14 by actually rendering print output (page.pdf())
+     rather than assuming the on-screen fix carried over. table-layout:auto here lets the browser
+     compress columns to fit the real page width instead of clipping; the dedicated PDF/Excel
+     download (app/api/statement/export/route.ts, jspdf-autotable) was never affected — it does
+     its own fit-to-page layout independently of this CSS. */
+  /* table-layout:auto alone still isn't enough to fit the page — every .num cell below is
+     white-space:nowrap (deliberately, so a large Debit/Credit/Balance never wraps mid-number),
+     which forces a minimum content width regardless of table-layout, and at the screen font-size
+     (13px, see the base `table` rule) the row still doesn't fit an A4 landscape page's printable
+     width. Shrinking the font/padding specifically for print (never touched on screen) narrows
+     that same nowrap content proportionally instead of clipping it. */
+  table.statement-ledger-table{table-layout:auto;min-width:0;width:100%;font-size:9px}
+  table.statement-ledger-table th,table.statement-ledger-table td{padding:5px 6px}
 }
 
 /* ---- Faraj AI — one unified chat panel (components/layout/FarajAIPanel.tsx), opened directly

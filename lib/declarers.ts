@@ -202,36 +202,65 @@ export type DeclarerStockRow = {
   stockValue: number;
 };
 
-// Per-product Declarer Stock, for the Declarer Stock page/tab. supplierPrice/declarationFee/
-// landedCost/currency shown here are the MOST RECENT purchase line's own values for that
-// declarer+product (this app never batch/FIFO-tracks cost — Product.baseCost is the same "one
-// current figure" convention everywhere else, e.g. WarehouseStockRow.unitCost) — not a weighted
-// average across every batch. stockValue = quantity × landedCost, using that same current figure.
+// Per-product Declarer Stock, for the Declarer Stock page/tab. supplierPrice/declarationFee are a
+// QUANTITY-WEIGHTED AVERAGE across every non-voided purchase line ever recorded for this
+// declarer+product (2026-09-14 fix — previously this used only the MOST RECENT purchase line,
+// which silently discarded the real cost of every earlier batch the instant a second purchase at
+// a different price came in). This app has no per-batch depletion tracking for Declarer Stock
+// (the quantity itself is already "total purchased − total dispatched", not FIFO/batch-tracked —
+// see getDeclarerStockMap above), so a perpetual weighted average over the FULL purchased pool is
+// the correct match for that same quantity model: landedCost always prices the current quantity
+// at what it actually, historically cost to bring in, never a stale single-batch figure.
+// Multi-currency edge case: if the same declarer+product was purchased under more than one
+// currency, the currency with the larger total quantity is used for the row (this app has no
+// concept of a single Declarer Stock row split across two currencies) — the minority currency's
+// lines are excluded from the average rather than silently converted at a fabricated rate: a
+// genuinely mixed-currency single-product declarer stock is rare enough that this is flagged via
+// the function's own reasoning rather than invented cross-currency math.
 export async function getDeclarerStockRows(declarerId: string): Promise<DeclarerStockRow[]> {
   const [stockMaps, lines] = await Promise.all([
     getDeclarerStockMap([declarerId]),
     prisma.supplierPurchaseLine.findMany({
       where: { productId: { not: null }, purchase: { voidedAt: null, declarerId } },
-      orderBy: { purchase: { date: "desc" } },
-      select: { productId: true, unitCost: true, declarationFee: true, purchase: { select: { currency: true, date: true } }, product: { select: { name: true, unit: true } } },
+      select: { productId: true, quantity: true, unitCost: true, declarationFee: true, purchase: { select: { currency: true } }, product: { select: { name: true, unit: true } } },
     }),
   ]);
   const stockMap = stockMaps.get(declarerId) ?? new Map<string, number>();
-  const latestByProduct = new Map<string, { productName: string; unit: string; supplierPrice: number; declarationFee: number; currency: string }>();
+
+  type CurrencyPool = { qty: number; costValue: number; feeValue: number };
+  const poolsByProduct = new Map<string, Map<string, CurrencyPool>>();
+  const metaByProduct = new Map<string, { productName: string; unit: string }>();
   for (const l of lines) {
-    if (!l.productId || latestByProduct.has(l.productId)) continue; // first hit per product = most recent (already sorted desc)
-    latestByProduct.set(l.productId, { productName: l.product!.name, unit: l.product!.unit, supplierPrice: l.unitCost, declarationFee: l.declarationFee, currency: l.purchase.currency });
+    if (!l.productId || l.quantity <= 0) continue;
+    if (!metaByProduct.has(l.productId)) metaByProduct.set(l.productId, { productName: l.product!.name, unit: l.product!.unit });
+    const byCurrency = poolsByProduct.get(l.productId) ?? new Map<string, CurrencyPool>();
+    const pool = byCurrency.get(l.purchase.currency) ?? { qty: 0, costValue: 0, feeValue: 0 };
+    pool.qty += l.quantity;
+    pool.costValue += l.quantity * l.unitCost;
+    pool.feeValue += l.quantity * l.declarationFee;
+    byCurrency.set(l.purchase.currency, pool);
+    poolsByProduct.set(l.productId, byCurrency);
   }
+
   const rows: DeclarerStockRow[] = [];
   for (const [productId, quantity] of stockMap) {
     if (!quantity) continue;
-    const meta = latestByProduct.get(productId);
-    const supplierPrice = meta?.supplierPrice ?? 0;
-    const declarationFee = meta?.declarationFee ?? 0;
+    const meta = metaByProduct.get(productId);
+    const byCurrency = poolsByProduct.get(productId);
+    // The currency whose purchase lines carried the most quantity wins the row — see this
+    // function's own header comment on the multi-currency edge case.
+    let chosen: (CurrencyPool & { currency: string }) | null = null;
+    if (byCurrency) {
+      for (const [currency, pool] of byCurrency) {
+        if (!chosen || pool.qty > chosen.qty) chosen = { ...pool, currency };
+      }
+    }
+    const supplierPrice = chosen && chosen.qty > 0 ? chosen.costValue / chosen.qty : 0;
+    const declarationFee = chosen && chosen.qty > 0 ? chosen.feeValue / chosen.qty : 0;
     const landedCost = supplierPrice + declarationFee;
     rows.push({
       productId, productName: meta?.productName ?? "—", unit: meta?.unit ?? "Unit",
-      quantity, supplierPrice, declarationFee, landedCost, currency: meta?.currency ?? "USD",
+      quantity, supplierPrice, declarationFee, landedCost, currency: chosen?.currency ?? "USD",
       stockValue: quantity * landedCost,
     });
   }
@@ -419,5 +448,31 @@ export async function getDeclarerDetail(declarerId: string): Promise<DeclarerDet
       id: disp.id, seq: disp.seq, date: fmtDateInput(disp.date), reference: disp.reference, status: disp.status,
       lines: disp.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity })),
     })),
+  };
+}
+
+// ---- Declarer Dispatch detail (2026-09-14 "add driver to declarer dispatch") — the single-record
+// view behind the dispatch's own "View"/Print (see DeclarerDispatchDetailModal and
+// app/print/declarer-dispatch/[id]). Each line's unitCost/currency is already the real historical
+// landed cost snapshotted at dispatch time (resolveDeclarerDispatchLineCosts in app/actions.ts) —
+// Value is computed here as quantity × that stored cost, never a second valuation formula.
+export type DeclarerDispatchDetail = {
+  id: string; seq: number; date: string; arrivalDate: string | null; reference: string; notes: string; status: string; locked: boolean;
+  declarerName: string; driverName: string; driverNo: string; advanceAmount: number; advanceCurrency: string;
+  lines: { productName: string; quantity: number; unitCost: number; currency: string; value: number }[];
+};
+
+export async function getDeclarerDispatchDetail(id: string): Promise<DeclarerDispatchDetail | null> {
+  const d = await prisma.declarerDispatch.findUnique({
+    where: { id },
+    include: { declarer: { select: { name: true } }, lines: { include: { product: { select: { name: true } } } } },
+  });
+  if (!d) return null;
+  return {
+    id: d.id, seq: d.seq, date: fmtDateInput(d.date), arrivalDate: d.arrivalDate ? fmtDateInput(d.arrivalDate) : null,
+    reference: d.reference, notes: d.notes, status: d.status, locked: d.locked,
+    declarerName: d.declarer.name, driverName: d.driverName, driverNo: d.driverNo,
+    advanceAmount: d.advanceAmount, advanceCurrency: d.advanceCurrency,
+    lines: d.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, value: l.quantity * l.unitCost })),
   };
 }

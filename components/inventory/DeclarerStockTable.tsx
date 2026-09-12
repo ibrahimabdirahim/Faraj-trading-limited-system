@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
-import { fmt } from "@/lib/format";
+import { fmt, unitMoney } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
 import EditProductForm from "@/components/products/EditProductForm";
@@ -59,7 +59,7 @@ export default function DeclarerStockTable({
                     <td className="t-name">{r.productName}</td>
                     <td><span className="prod-cat">{r.category ?? "—"}</span></td>
                     <td className="num">{fmt(r.quantity)} {r.unit}</td>
-                    <td className="num t-sub">{fmt(r.unitCost)} {r.currency}</td>
+                    <td className="num t-sub">{unitMoney(r.unitCost, r.currency as "CDF" | "USD")}</td>
                     <td className="num" style={{ fontWeight: 640 }}>{fmt(r.stockValue)} {r.currency}</td>
                     <td><StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} /></td>
                     <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>

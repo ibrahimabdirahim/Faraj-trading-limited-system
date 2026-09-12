@@ -9,20 +9,26 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { fmt, fmtDate } from "@/lib/format";
 import { approveDeclarerDispatch, unapproveDeclarerDispatch, deleteDeclarerDispatch } from "@/app/actions";
 import DeclarerDispatchForm from "./DeclarerDispatchForm";
+import DeclarerDispatchDetailModal from "./DeclarerDispatchDetailModal";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export type DeclarerDispatchRow = {
-  id: string; date: string; reference: string; declarerId: string; declarerName: string; status: string; locked: boolean; notes: string;
+  id: string; date: string; arrivalDate: string | null; reference: string;
+  declarerId: string; declarerName: string; driverId: string | null; driverName: string; driverNo: string;
+  advanceAmount: number; advanceCurrency: string;
+  status: string; locked: boolean; notes: string;
   lines: { productId: string; productName: string; quantity: number; unitCost: number; currency: string }[];
 };
 
 type Declarer = { id: string; name: string };
+type Driver = { id: string; name: string; driverNo: string; status: string; notes: string };
 
-function RowActions({ row, declarers, canApprove, canEdit, canDelete }: {
-  row: DeclarerDispatchRow; declarers: Declarer[]; canApprove: boolean; canEdit: boolean; canDelete: boolean;
+function RowActions({ row, declarers, drivers, canApprove, canEdit, canDelete }: {
+  row: DeclarerDispatchRow; declarers: Declarer[]; drivers: Driver[]; canApprove: boolean; canEdit: boolean; canDelete: boolean;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [viewing, setViewing] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function doApprove() {
@@ -53,10 +59,12 @@ function RowActions({ row, declarers, canApprove, canEdit, canDelete }: {
 
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
+      <button className="icon-btn" title="View" aria-label="View" onClick={() => setViewing(true)}><Icon name="eye" size={15} /></button>
       {!row.locked && canEdit && (
         <DeclarerDispatchForm
           declarers={declarers}
-          dispatch={{ id: row.id, declarerId: row.declarerId, date: row.date, reference: row.reference, notes: row.notes, lines: row.lines }}
+          drivers={drivers}
+          dispatch={{ id: row.id, declarerId: row.declarerId, driverId: row.driverId, date: row.date, arrivalDate: row.arrivalDate, advanceAmount: row.advanceAmount, advanceCurrency: row.advanceCurrency, reference: row.reference, notes: row.notes, lines: row.lines }}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}
@@ -73,12 +81,13 @@ function RowActions({ row, declarers, canApprove, canEdit, canDelete }: {
           onSuccess={() => { setConfirmDelete(false); toast("Declarer dispatch voided", row.declarerName); router.refresh(); }}
         />
       )}
+      {viewing && <DeclarerDispatchDetailModal row={row} onClose={() => setViewing(false)} />}
     </div>
   );
 }
 
-export default function DeclarerDispatchTable({ rows, declarers, canApprove, canEdit, canDelete }: {
-  rows: DeclarerDispatchRow[]; declarers: Declarer[]; canApprove: boolean; canEdit: boolean; canDelete: boolean;
+export default function DeclarerDispatchTable({ rows, declarers, drivers, canApprove, canEdit, canDelete }: {
+  rows: DeclarerDispatchRow[]; declarers: Declarer[]; drivers: Driver[]; canApprove: boolean; canEdit: boolean; canDelete: boolean;
 }) {
   if (rows.length === 0) {
     return <EmptyState icon="transfer" title="No declarer dispatches yet" description="Move goods from Declarer Stock into Central Stock once they clear customs." />;
@@ -87,7 +96,7 @@ export default function DeclarerDispatchTable({ rows, declarers, canApprove, can
     <div className="card table-wrap">
       <table>
         <thead><tr>
-          <th>Date</th><th>Reference</th><th>Declarer</th><th>Products</th><th>Destination</th><th>Status</th><th></th>
+          <th>Date</th><th>Reference</th><th>Declarer</th><th>Driver</th><th>Products</th><th>Destination</th><th>Status</th><th></th>
         </tr></thead>
         <tbody>
           {rows.map((r) => (
@@ -95,10 +104,11 @@ export default function DeclarerDispatchTable({ rows, declarers, canApprove, can
               <td className="num">{fmtDate(r.date)}</td>
               <td className="t-sub">{r.reference || "—"}</td>
               <td className="t-name">{r.declarerName}</td>
+              <td className="t-sub">{r.driverName || "—"}{r.driverNo ? ` (${r.driverNo})` : ""}</td>
               <td className="t-sub">{r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</td>
               <td className="t-sub">Central Stock</td>
               <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
-              <td><RowActions row={r} declarers={declarers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
+              <td><RowActions row={r} declarers={declarers} drivers={drivers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
             </tr>
           ))}
         </tbody>

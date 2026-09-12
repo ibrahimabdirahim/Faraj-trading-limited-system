@@ -29,7 +29,7 @@ import { foldOpeningBalance, foldBranchGoodsBalance, resolveDateRange, type Date
 import { foldDeclarerBalance, purchaseDeclarationFeeTotal } from "./declarers";
 import { foldCustomerBalance } from "./customers";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
-import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, fmtQty } from "./format";
+import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, fmtQty, fmt } from "./format";
 
 export { resolveDateRange, type DateRangePreset };
 
@@ -535,6 +535,26 @@ export type CustomerStatement = {
   statements: CurrencyStatement[];
 };
 
+// Describes one currency-ledger row for a dual-currency Customer Payment (2026-09-14 "customer
+// statement dual-currency presentation" fix). `nativeAmount` is what was actually paid in THIS
+// row's own currency (0 if none of it was); `otherAmount`/`otherCurrency` describe what was
+// actually paid in the OTHER currency, if any. When `nativeAmount` is 0 and `otherAmount` isn't,
+// this row's entire credit is a CONVERTED EFFECT of that other-currency payment — never the
+// customer's own currency handed over — so the description says so outright ("USD $5,000 (CDF
+// Effect)") instead of the ambiguous "incl. $X" phrasing, which reads as a same-currency partial
+// inclusion even when nothing at all was paid natively in this row's currency. A genuine mix
+// (both amounts real and nonzero) keeps the "incl." phrasing, since that IS an accurate partial-
+// inclusion in that case. The Rate/Equivalent columns (buildDataRow, lib/statementExportRows.ts)
+// already carry the numbers — this only fixes the row's own wording, never any amount.
+function describeCustomerPaymentRow(method: string, nativeAmount: number, otherAmount: number, otherCurrency: "CDF" | "USD"): string {
+  const base = `Payment Received (${method})`;
+  if (otherAmount <= 0) return base;
+  const otherLabel = otherCurrency === "USD" ? `$${fmt(otherAmount, 2)}` : `${fmt(otherAmount)} CDF`;
+  if (nativeAmount > 0) return `${base}, incl. ${otherLabel}`;
+  const effectCurrency = otherCurrency === "USD" ? "CDF" : "USD";
+  return `${base} — ${otherLabel} (${effectCurrency} Effect)`;
+}
+
 function buildCustomerStatement(customer: CustomerWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): CustomerStatement {
   const opening = foldCustomerBalance(
     customer.sales.filter((s) => s.date < from),
@@ -610,18 +630,27 @@ function buildCustomerStatement(customer: CustomerWithLedger, from: Date, to: Da
     // Shown under "Credit" and ADDS to the balance — see foldCustomerBalance (a payment reduces
     // what the customer owes, moving the balance toward/through zero regardless of its current
     // sign). Same "both" treatment as buildSupplierStatement's own payment loop.
+    //
+    // 2026-09-14 "customer statement dual-currency presentation" fix: a row's own description
+    // must never let a CONVERTED amount read as if it were literally handed over in that
+    // currency. describeCustomerPaymentRow (below) makes that explicit whenever this row's own
+    // native amount (pay.amountCdf for the CDF row, pay.amountUsd for the USD row) is zero — the
+    // entire credit shown is then wholly a cross-currency EFFECT of what was actually paid in the
+    // other currency, never a real amount in this one. Nothing here changes applied.cdf/
+    // applied.usd/delta/credit themselves — those stay exactly what they were (the accounting
+    // math is untouched); only the description text changes.
     if (pay.usdSettlesCdf && pay.cdfSettlesUsd) {
       const applied = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "both", pay.exchangeRate);
-      const cdfDesc = pay.amountUsd > 0 ? `Payment Received (${pay.method}, incl. $${pay.amountUsd})` : `Payment Received (${pay.method})`;
-      const usdDesc = pay.amountCdf > 0 ? `Payment Received (${pay.method}, incl. ${pay.amountCdf} CDF)` : `Payment Received (${pay.method})`;
+      const cdfDesc = describeCustomerPaymentRow(pay.method, pay.amountCdf, pay.amountUsd, "USD");
+      const usdDesc = describeCustomerPaymentRow(pay.method, pay.amountUsd, pay.amountCdf, "CDF");
       if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: pay.exchangeRate });
       if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: pay.exchangeRate });
     } else if (pay.usdSettlesCdf) {
       const converted = pay.amountCdf + pay.amountUsd * (pay.exchangeRate ?? 0);
-      if (converted !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Received (${pay.method})`, debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
+      if (converted !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: describeCustomerPaymentRow(pay.method, pay.amountCdf, pay.amountUsd, "USD"), debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
     } else if (pay.cdfSettlesUsd) {
       const converted = pay.amountUsd + (pay.exchangeRate ? pay.amountCdf / pay.exchangeRate : 0);
-      if (converted !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Received (${pay.method})`, debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
+      if (converted !== 0) usdEntries.push({ date: pay.date, reference: ref, description: describeCustomerPaymentRow(pay.method, pay.amountUsd, pay.amountCdf, "CDF"), debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
     } else {
       if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Received (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null });
       if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Received (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: pay.amountUsd, kind: "payment", exchangeRate: null });

@@ -1283,6 +1283,27 @@ model Declarer {
   openingBalance DeclarerOpeningBalance?
 }
 
+// The person physically transporting goods on a Declarer Dispatch (2026-09-14 "add driver to
+// declarer dispatch") — pure shipment metadata, no accounting/inventory relationship of its own;
+// see DeclarerDispatch.driverId's own comment for how a dispatch snapshots this record's name/
+// driverNo at the time it's selected. Deliberately its own minimal entity, not folded into User
+// or Declarer — a driver is neither a Faraj OS staff account nor a customs agent, and Faraj OS
+// has no Driver Advance/payment model yet (see the 2026-09-14 spec's own §5: reported as a
+// separate accounting decision, not fabricated here). No dependent financial records exist, so —
+// unlike Supplier/Declarer/Customer — deleting a Driver is always safe (driverName/driverNo are
+// already preserved on every dispatch that used it); no Delete-or-Inactivate choice screen is
+// needed, just the standard password-gated ConfirmDeleteModal.
+model Driver {
+  id        String   @id @default(cuid())
+  name      String
+  driverNo  String   @default("")
+  status    String   @default("Active") // Active | Inactive
+  notes     String   @default("")
+  createdAt DateTime @default(now())
+
+  dispatches DeclarerDispatch[]
+}
+
 // A declarer's balance carried forward as of a given date — same shape/purpose as
 // SupplierOpeningBalance (2026-09-12): not a fake purchase/payment, never affects inventory or
 // Supplier balance. See foldDeclarerBalance (lib/declarers.ts) — the outstanding balance is this
@@ -1367,6 +1388,33 @@ model DeclarerDispatch {
   declarerId   String
   declarer     Declarer  @relation(fields: [declarerId], references: [id], onDelete: Cascade)
   date         DateTime
+  // Physical-dispatch metadata (2026-09-14 "add driver to declarer dispatch") — never read by
+  // any accounting/inventory calculation (see getDeclarerStockRows/getWarehouseStockMaps, both
+  // untouched by this addition). driverId is nullable — onDelete: SetNull, same "deleting a
+  // party must never corrupt a real historical record" rule as GoodsReceipt.declarerId — so an
+  // existing dispatch survives its driver later being deleted. driverName/driverNo are a
+  // SNAPSHOT of the Driver record at dispatch time, same convention as
+  // SupplierPurchaseLine.productName (a live join can't show "what was true then" once the
+  // source record changes or disappears). Both stay "" for every dispatch recorded before this
+  // field existed — backward compatible, no backfill required or attempted.
+  driverId     String?
+  driver       Driver?   @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  driverName   String    @default("")
+  driverNo     String    @default("")
+  // Optional — purely informational, no workflow gates on it (§7 of the 2026-09-14 spec: "do
+  // not invent a required arrival-date workflow"). Null for every dispatch that hasn't arrived
+  // yet or that predates this field.
+  arrivalDate  DateTime?
+  // Driver advance — purely informational dispatch metadata (2026-09-14 "declarer dispatch:
+  // add driver details only", §6) — a cash advance given to the driver for THIS trip, stored
+  // here because it belongs to the dispatch, not to the Driver master record (a driver can get a
+  // different advance on every trip). Deliberately NEVER read by any accounting/payment/expense/
+  // cash function — no Declarer/Supplier/Branch/Customer payment or expense is created from it,
+  // and it must not be wired to one without an explicit separate business decision (per the
+  // spec's own §6 warning). 0/"CDF" (the column defaults) for every dispatch that predates this
+  // field or where no advance was given — indistinguishable from "no advance", by design.
+  advanceAmount   Float  @default(0)
+  advanceCurrency String @default("CDF")
   reference    String    @default("")
   notes        String    @default("")
   status       String    @default("pending") // pending | approved
@@ -1381,6 +1429,7 @@ model DeclarerDispatch {
   lines DeclarerDispatchLine[]
 
   @@index([declarerId])
+  @@index([driverId])
   @@index([status])
   @@index([date])
 }

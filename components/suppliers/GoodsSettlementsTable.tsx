@@ -137,7 +137,7 @@ export default function GoodsSettlementsTable({
             <thead><tr>
               <th>Reference</th>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Supplier</th><th>Branch</th><th>Goods / Products</th>
+              <th>Supplier</th><th>Branch</th>
               <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Rate</th>
@@ -152,7 +152,6 @@ export default function GoodsSettlementsTable({
                   <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-sub">{r.supplierName}</td>
                   <td className="t-sub">{branchNames[r.branchId] ?? "—"}</td>
-                  <td className="t-sub" style={{ maxWidth: 220, whiteSpace: "normal" }}>{goodsSummaryOf(r)}</td>
                   <td className="num" style={{ fontWeight: 600 }}>{cdf > 0 ? `${fmt(cdf)} FC` : "—"}</td>
                   <td className="num" style={{ fontWeight: 600 }}>{usd > 0 ? `$${fmt(usd, 2)}` : "—"}</td>
                   <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
@@ -163,7 +162,7 @@ export default function GoodsSettlementsTable({
               })}
             </tbody>
             <tfoot><tr className="report-totals-row">
-              <td colSpan={5}>TOTAL SETTLED</td>
+              <td colSpan={4}>TOTAL SETTLED</td>
               <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : "—"}</td>
               <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
               <td colSpan={3}></td>

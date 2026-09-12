@@ -18,6 +18,17 @@ export function money(n: number, currency: "CDF" | "USD"): string {
   return fmt(Math.round(n)) + " FC";
 }
 
+// Same currency formatting as money(), but for a PER-UNIT rate rather than a monetary total —
+// money()'s CDF branch always rounds to the nearest whole franc, which is right for a real amount
+// (nothing in this app is ever paid/owed in fractional CDF) but silently misrepresents a per-unit
+// cost/fee that genuinely carries CDF cents (e.g. a 1.50 CDF/unit declaration fee rounds to
+// "2 CDF/unit" via money(), which then doesn't reconcile against its own correctly-computed total
+// — see DeclarerStockRow.declarationFee/supplierPrice/landedCost, lib/declarers.ts). Use this
+// wherever a figure is being shown "per unit"/"per item", never for a total.
+export function unitMoney(n: number, currency: "CDF" | "USD"): string {
+  return currency === "USD" ? "$" + fmt(n, n % 1 === 0 ? 0 : 2) : fmt(n, n % 1 === 0 ? 0 : 2) + " FC";
+}
+
 // Goods quantity — whole numbers show no decimals, fractional quantities (e.g. weights) show up
 // to 2. Used by the Statement of Account's Qty column and Goods Summary (never a currency).
 export function fmtQty(n: number): string {
@@ -126,6 +137,12 @@ export function branchDispatchNumber(seq: number): string {
 // BranchPayment.seq.
 export function branchPaymentNumber(seq: number): string {
   return `BP-${1000 + seq}`;
+}
+
+// Human-facing Declarer Dispatch reference ("DD-1004") — same convention, built from
+// DeclarerDispatch.seq.
+export function declarerDispatchNumber(seq: number): string {
+  return `DD-${1000 + seq}`;
 }
 
 // A report's totals row label ("Total", "Total (approved)", ...) reads stronger in all-caps —

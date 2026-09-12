@@ -7,18 +7,20 @@ import StatusBadge from "@/components/shared/StatusBadge";
 import EditProductForm from "@/components/products/EditProductForm";
 import ProductDetailModal from "@/components/products/ProductDetailModal";
 import type { ProductRow } from "@/components/products/ProductsTable";
-import { fmt } from "@/lib/format";
+import { fmt, unitMoney } from "@/lib/format";
 
 type Option = { id: string; name: string };
 type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
 
-// Central Stock (Head Office) view — Product/Category/Available/Unit Cost/Stock Value/Status/
-// Actions. No selling price anywhere on this component, deliberately (see the module comment on
+// Central Stock view — Product/Category/Available/Unit Cost/Stock Value/Status/Actions. No
+// selling price anywhere on this component, deliberately (see the module comment on
 // setBranchPrice in app/actions.ts) — this is the cost side of inventory, not the branch's pricing
-// decision. "warehouses" here is the underlying Branch.type==="warehouse" record(s) (see
-// getCentralBranch's own comment in lib/distribution.ts) — surfaced to the user only as "Central
-// Stock", never as a warehouse concept they need to manage. Normally there is exactly one; the
-// selector below only appears if more than one such record exists.
+// decision. `warehouses` is always the ONE canonical Central Branch (see getCentralBranch's own
+// comment in lib/distribution.ts, and app/(app)/inventory/page.tsx which now passes exactly that
+// single branch) — surfaced to the user purely as "Central Stock", never as a warehouse concept or
+// a pickable list (2026-09-12 "fix inventory central stock UI" — removed the selector and all
+// "Head Office"/"warehouse" wording; the underlying Branch.type==="warehouse" record is unchanged
+// at the database level, this is a user-facing terminology fix only).
 //
 // View/Edit reuse Products' own ProductDetailModal/EditProductForm verbatim (productCatalog is
 // the same ProductRow shape app/(app)/products/page.tsx builds) — one canonical product
@@ -30,7 +32,7 @@ export default function WarehouseStockTable({
   warehouses: Option[]; stockByWarehouse: Record<string, StockRow[]>;
   productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean;
 }) {
-  const [warehouseId, setWarehouseId] = useState(warehouses[0]?.id ?? "");
+  const warehouseId = warehouses[0]?.id ?? "";
   const [q, setQ] = useState("");
   const [viewing, setViewing] = useState<ProductRow | null>(null);
   const productById = useMemo(() => new Map(productCatalog.map((p) => [p.id, p])), [productCatalog]);
@@ -53,14 +55,9 @@ export default function WarehouseStockTable({
   return (
     <div className="card">
       <div className="card-head">
-        <div><h3>Central Stock</h3><div className="sub">Quantity on hand at Head Office, valued at catalogue cost — no selling prices</div></div>
+        <div><h3>Central Stock</h3><div className="sub">Quantity on hand and valuation, at inventory cost — no selling prices</div></div>
       </div>
       <div style={{ display: "flex", gap: 10, padding: "0 18px 12px", flexWrap: "wrap", alignItems: "center" }}>
-        {warehouses.length > 1 && (
-          <select className="field" style={{ width: "auto" }} value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
-            {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-          </select>
-        )}
         <SearchInput value={q} onChange={setQ} placeholder="Search product…" width={220} />
         <div style={{ marginLeft: "auto", fontSize: 12, color: "var(--muted)" }}>
           Total: <b style={{ color: "var(--text)" }}>
@@ -82,7 +79,7 @@ export default function WarehouseStockTable({
                     <td className="t-name">{r.productName}</td>
                     <td><span className="prod-cat">{product?.categoryName ?? "—"}</span></td>
                     <td className="num">{fmt(r.available)} {r.unit}</td>
-                    <td className="num t-sub">{fmt(r.unitCost)} {r.costCurrency}</td>
+                    <td className="num t-sub">{unitMoney(r.unitCost, r.costCurrency as "CDF" | "USD")}</td>
                     <td className="num" style={{ fontWeight: 640 }}>{fmt(r.stockValue)} {r.costCurrency}</td>
                     <td>{product && <StatusBadge status={product.status} tone={product.status === "Active" ? "approved" : product.status === "Low" ? "pending" : "missing"} />}</td>
                     <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>

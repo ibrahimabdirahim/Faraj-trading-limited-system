@@ -1,7 +1,8 @@
 import { prisma } from "@/lib/db";
 import { getBranchMetrics } from "@/lib/metrics";
-import { getWarehouseBranches, getWarehouseStockRowsForWarehouses, getBranchStockRowsForBranches } from "@/lib/distribution";
+import { getCentralBranch, getWarehouseStockRowsForWarehouses, getBranchStockRowsForBranches } from "@/lib/distribution";
 import { getAllDeclarerStockRows } from "@/lib/declarers";
+import { getActiveDrivers } from "@/lib/drivers";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import { compact, fmt, timeAgo } from "@/lib/format";
@@ -43,7 +44,7 @@ export default async function InventoryPage() {
   // branch-scoped module (see lib/branchAccess.ts).
   const access = await getBranchAccess(user.id, user.roleRef?.key);
 
-  const [metrics, valuations, movements, allBranches, allProducts, warehouses, regularBranches, categories, receiptProductIds, movementProductIds, declarerStock, activeDeclarers] = await Promise.all([
+  const [metrics, valuations, movements, allBranches, allProducts, centralBranch, regularBranches, categories, receiptProductIds, movementProductIds, declarerStock, activeDeclarers, activeDrivers] = await Promise.all([
     getBranchMetrics(access.allBranches ? undefined : access.branchIds),
     // A null branchId is the warehouse's own valuation (see inventoryTable's `v.branchId ?? "wh"`
     // convention in lib/reports.ts) — always visible, same as every other warehouse figure.
@@ -58,7 +59,11 @@ export default async function InventoryPage() {
         updatedAt: true, updatedBy: { select: { name: true } },
       },
     }),
-    getWarehouseBranches(),
+    // ONE canonical Central Stock location (see getCentralBranch's own comment) — the Inventory
+    // page's Central Stock table shows exactly this, never a pickable list of every
+    // Branch.type==="warehouse" row (2026-09-12 "fix inventory central stock UI" — a second,
+    // unused/empty legacy warehouse-type branch was previously surfacing as a confusing selector).
+    getCentralBranch(),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     // For the Central Stock table's own Edit action (EditProductForm) and the header's Add
     // Product form — the exact same category list Products already uses.
@@ -73,8 +78,10 @@ export default async function InventoryPage() {
     // is a completely separate figure from Central Stock, never combined into one number.
     getAllDeclarerStockRows(),
     prisma.declarer.findMany({ where: { status: "Active" }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    getActiveDrivers(),
   ]);
   const productsWithActivity = new Set([...receiptProductIds.map((r) => r.productId), ...movementProductIds.map((m) => m.productId)]);
+  const warehouses = centralBranch ? [centralBranch] : [];
 
   const [warehouseStockMap, branchStockMap] = await Promise.all([
     getWarehouseStockRowsForWarehouses(warehouses.map((w) => w.id)),
@@ -109,7 +116,7 @@ export default async function InventoryPage() {
       <PageHeader
         title="Inventory"
         subtitle="Declarer, central & branch stock · valuations · movement history"
-        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}{canAdjustStock && <DeclarerDispatchForm declarers={activeDeclarers} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}</>}
+        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}{canAdjustStock && <DeclarerDispatchForm declarers={activeDeclarers} drivers={activeDrivers} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}</>}
       />
 
       <div className="grid mini-stats">
@@ -120,7 +127,7 @@ export default async function InventoryPage() {
           <div className="kpi-val">{fmt(declarerStock.totalQuantity)}<span className="unit">units awaiting dispatch</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="box" size={15} />} iconBg="var(--surface-2)" iconColor="var(--cdf)" label="Central Stock" compact={false}>
-          <div className="kpi-val">{warehouse ? "$" + compact(warehouse) : "—"}<span className="unit">Head Office stock</span></div>
+          <div className="kpi-val">{warehouse ? "$" + compact(warehouse) : "—"}<span className="unit">on hand, at cost</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="branch" size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Branch stock" compact={false}>
           <div className="kpi-val">{branchTotal ? "$" + compact(branchTotal) : "—"}<span className="unit">{regularBranches.length} branch{regularBranches.length === 1 ? "" : "es"}</span></div>

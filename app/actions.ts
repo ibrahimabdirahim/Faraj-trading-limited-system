@@ -24,6 +24,7 @@ import {
 import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
 import { getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction } from "@/lib/distribution";
 import { getDeclarersWithBalances, getDeclarerStockOptions, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince } from "@/lib/declarers";
+import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
@@ -1938,6 +1939,64 @@ export async function unapproveDeclarerPayment(id: string) {
   return { ok: true };
 }
 
+// ---- Driver (2026-09-14 "add driver to declarer dispatch") — pure shipment metadata for
+// Declarer Dispatch, gated on "inventory" permissions (same module Declarer Dispatch itself
+// uses), never "suppliers" — a driver has no accounting relationship to a Declarer/Supplier at
+// all. No Delete-or-Inactivate choice screen (see Driver's own schema comment: deleting one is
+// always safe since every dispatch that used it already snapshotted driverName/driverNo) — a
+// plain password-gated hard delete, same pattern deleteSupplierPayment/deleteDeclarerPayment use
+// for their own dependency-free leaf records.
+export type DriverInput = { name: string; driverNo: string; status: string; notes: string };
+
+export async function getDriversAction() {
+  await requirePermission("inventory", "view");
+  return getDrivers();
+}
+
+export async function getActiveDriversAction() {
+  await requirePermission("inventory", "view");
+  return getActiveDrivers();
+}
+
+export async function createDriver(input: DriverInput): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+  const user = await requirePermission("inventory", "edit");
+  if (!input.name.trim()) return { ok: false, error: "Driver name is required." };
+  const d = await prisma.driver.create({
+    data: { name: input.name.trim(), driverNo: input.driverNo.trim(), status: input.status || "Active", notes: input.notes || "" },
+  });
+  await audit(user.id, "create", "Driver", d.name);
+  revalidatePath("/inventory/drivers");
+  revalidatePath("/inventory/declarer-dispatch");
+  return { ok: true, id: d.id };
+}
+
+export type DriverUpdateInput = DriverInput & { id: string };
+
+export async function updateDriver(input: DriverUpdateInput): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+  const user = await requirePermission("inventory", "edit");
+  if (!input.name.trim()) return { ok: false, error: "Driver name is required." };
+  const d = await prisma.driver.update({
+    where: { id: input.id },
+    data: { name: input.name.trim(), driverNo: input.driverNo.trim(), status: input.status || "Active", notes: input.notes || "" },
+  });
+  await audit(user.id, "update", "Driver", d.name);
+  revalidatePath("/inventory/drivers");
+  revalidatePath("/inventory/declarer-dispatch");
+  return { ok: true, id: d.id };
+}
+
+export async function deleteDriver(id: string, password: string) {
+  const user = await requirePermission("inventory", "edit");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const d = await prisma.driver.findUnique({ where: { id } });
+  if (!d) return { ok: false, error: "Driver not found." };
+  await prisma.driver.delete({ where: { id } });
+  await audit(user.id, "delete", "Driver", d.name);
+  revalidatePath("/inventory/drivers");
+  revalidatePath("/inventory/declarer-dispatch");
+  return { ok: true };
+}
+
 // ---- Declarer Dispatch — the ONE path that moves physical goods Declarer Stock -> Central
 // Stock (§6-19 of the 2026-09-11 spec). Pure inventory movement — creates no Supplier/Declarer
 // debt, no payment, of its own (that already happened at Purchase time). Destination is always
@@ -1945,19 +2004,61 @@ export async function unapproveDeclarerPayment(id: string) {
 // exact pending -> approved -> locked lifecycle and edit/void semantics. Gated on "inventory"
 // permissions (not "suppliers") — see this section's own header comment above for why.
 export type DeclarerDispatchLineInput = { productId: string; quantity: number; unitCost: number; currency: string };
-export type DeclarerDispatchInput = { declarerId: string; date: string; reference: string; notes: string; lines: DeclarerDispatchLineInput[] };
+export type DeclarerDispatchInput = {
+  declarerId: string; driverId: string; date: string; arrivalDate?: string;
+  // Driver advance (2026-09-14 "declarer dispatch: add driver details only", §6) — purely
+  // informational dispatch metadata, optional, never read by any accounting/payment/expense
+  // function. See DeclarerDispatch.advanceAmount's own schema comment.
+  advanceAmount?: number; advanceCurrency?: string;
+  reference: string; notes: string; lines: DeclarerDispatchLineInput[];
+};
+
+// driverName/driverNo are ALWAYS derived from the real Driver record here, never trusted from the
+// client (same reasoning as resolveDeclarerDispatchLineCosts just below) — the client only ever
+// controls WHICH driver is selected, never what gets snapshotted onto the dispatch for it.
+async function resolveDeclarerDispatchDriver(driverId: string): Promise<{ ok: true; name: string; driverNo: string } | { ok: false; error: string }> {
+  if (!driverId) return { ok: false, error: "Please select a driver." };
+  const driver = await prisma.driver.findUnique({ where: { id: driverId }, select: { name: true, driverNo: true } });
+  if (!driver) return { ok: false, error: "Selected driver not found." };
+  return { ok: true, name: driver.name, driverNo: driver.driverNo };
+}
 
 function declarerDispatchDescribeLines(lines: { quantity: number; productName?: string }[]): string {
   return lines.map((l) => `${l.productName ?? "product"} ×${fmt(l.quantity)}`).join(", ");
 }
 
+// The real historical cost that must land on DeclarerDispatchLine.unitCost/currency — the ONE
+// value getWarehouseStockRowsForWarehouses (lib/distribution.ts) later reads to value the
+// declarer-sourced share of Central Stock (getDeclarerDispatchedValueByProduct), so a wrong value
+// here is exactly how a purchase's real cost gets silently lost on its way into Central Stock.
+// 2026-09-14 fix: createDeclarerDispatch/updateDeclarerDispatch used to trust input.lines[].unitCost/
+// currency verbatim from the client — DeclarerDispatchForm.tsx does send the right figure in the
+// normal case (opt?.landedCost from the same getDeclarerStockOptions this re-derives), but nothing
+// stopped a stale options load, a race, or a direct API call from submitting 0/wrong values, which
+// then landed on the stock movement itself. This re-derives from THIS declarer's own current
+// Declarer Stock (the same weighted-average landed cost getDeclarerStockRows computes) instead —
+// the client's own unitCost/currency values are never read at all, same "server is the final
+// authority for cost-critical fields" rule resolveCustomerSaleAmounts already follows for sales.
+async function resolveDeclarerDispatchLineCosts(declarerId: string, lines: { productId: string; quantity: number }[]) {
+  const options = await getDeclarerStockOptions(declarerId);
+  const byProduct = new Map(options.map((o) => [o.productId, o]));
+  return lines.map((l) => {
+    const opt = byProduct.get(l.productId);
+    return { productId: l.productId, quantity: l.quantity, unitCost: opt?.landedCost ?? 0, currency: opt?.currency ?? "USD" };
+  });
+}
+
 export async function createDeclarerDispatch(input: DeclarerDispatchInput) {
   const user = await requirePermission("inventory", "edit");
-  const lines = input.lines.filter((l) => l.productId && l.quantity > 0);
-  if (!input.declarerId || lines.length === 0) return { ok: false, error: "Declarer and at least one product/quantity line are required." };
+  const requestedLines = input.lines.filter((l) => l.productId && l.quantity > 0);
+  if (!input.declarerId || requestedLines.length === 0) return { ok: false, error: "Declarer and at least one product/quantity line are required." };
+  const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
+  if (!driverResolved.ok) return driverResolved;
   const declarer = await prisma.declarer.findUnique({ where: { id: input.declarerId } });
   if (!declarer) return { ok: false, error: "Declarer not found." };
   const date = new Date(input.date + "T00:00:00");
+  const arrivalDate = input.arrivalDate ? new Date(input.arrivalDate + "T00:00:00") : null;
+  const lines = await resolveDeclarerDispatchLineCosts(input.declarerId, requestedLines);
 
   let dispatch;
   try {
@@ -1970,7 +2071,9 @@ export async function createDeclarerDispatch(input: DeclarerDispatchInput) {
       if (dup && lineFingerprint(dup.lines) === incomingFingerprint) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       return tx.declarerDispatch.create({
         data: {
-          declarerId: input.declarerId, date, reference: input.reference || "", notes: input.notes || "", createdById: user.id,
+          declarerId: input.declarerId, driverId: input.driverId, driverName: driverResolved.name, driverNo: driverResolved.driverNo,
+          date, arrivalDate, advanceAmount: Number(input.advanceAmount) || 0, advanceCurrency: input.advanceCurrency || "CDF",
+          reference: input.reference || "", notes: input.notes || "", createdById: user.id,
           lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency || "USD" })) },
         },
         include: { lines: { include: { product: true } } },
@@ -1980,7 +2083,7 @@ export async function createDeclarerDispatch(input: DeclarerDispatchInput) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "DeclarerDispatch", `${declarer.name} — ${declarerDispatchDescribeLines(dispatch.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
+  await audit(user.id, "create", "DeclarerDispatch", `${declarer.name} → ${driverResolved.name} — ${declarerDispatchDescribeLines(dispatch.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
   revalidateDeclarers();
   return { ok: true, id: dispatch.id };
 }
@@ -1993,27 +2096,33 @@ export async function createDeclarerDispatch(input: DeclarerDispatchInput) {
 // design would require.
 export async function updateDeclarerDispatch(input: DeclarerDispatchInput & { id: string }) {
   const user = await requirePermission("inventory", "edit");
-  const lines = input.lines.filter((l) => l.productId && l.quantity > 0);
-  if (!input.declarerId || lines.length === 0) return { ok: false, error: "Declarer and at least one product/quantity are required." };
+  const requestedLines = input.lines.filter((l) => l.productId && l.quantity > 0);
+  if (!input.declarerId || requestedLines.length === 0) return { ok: false, error: "Declarer and at least one product/quantity are required." };
+  const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
+  if (!driverResolved.ok) return driverResolved;
   const existing = await prisma.declarerDispatch.findUnique({ where: { id: input.id } });
   if (!existing) return { ok: false, error: "Dispatch not found." };
   if (existing.locked) return { ok: false, error: "This dispatch is approved and locked — unapprove it first to edit it." };
   const declarer = await prisma.declarer.findUnique({ where: { id: input.declarerId } });
   if (!declarer) return { ok: false, error: "Declarer not found." };
   const date = new Date(input.date + "T00:00:00");
+  const arrivalDate = input.arrivalDate ? new Date(input.arrivalDate + "T00:00:00") : null;
+  const lines = await resolveDeclarerDispatchLineCosts(input.declarerId, requestedLines);
 
   const dispatch = await prisma.$transaction(async (tx) => {
     await tx.declarerDispatchLine.deleteMany({ where: { dispatchId: input.id } });
     return tx.declarerDispatch.update({
       where: { id: input.id },
       data: {
-        declarerId: input.declarerId, date, reference: input.reference || "", notes: input.notes || "",
+        declarerId: input.declarerId, driverId: input.driverId, driverName: driverResolved.name, driverNo: driverResolved.driverNo,
+        date, arrivalDate, advanceAmount: Number(input.advanceAmount) || 0, advanceCurrency: input.advanceCurrency || "CDF",
+        reference: input.reference || "", notes: input.notes || "",
         lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency || "USD" })) },
       },
       include: { lines: { include: { product: true } } },
     });
   });
-  await audit(user.id, "update", "DeclarerDispatch", `${declarer.name} — ${declarerDispatchDescribeLines(dispatch.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
+  await audit(user.id, "update", "DeclarerDispatch", `${declarer.name} → ${driverResolved.name} — ${declarerDispatchDescribeLines(dispatch.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
   revalidateDeclarers();
   return { ok: true, id: dispatch.id };
 }
@@ -6090,10 +6199,10 @@ export async function getSupplierStatementAction(input: { supplierId?: string; p
 // Declarer Statement (§16-19 of the 2026-09-12 spec) — same live generate/view path as
 // getSupplierStatementAction, reusing the exact same getDeclarerStatement/getAllDeclarersStatement
 // balance math (lib/statementReport.ts → lib/declarers.ts's foldDeclarerBalance). Deliberately
-// does NOT call saveStatementSnapshot — Saved Statements/history (lib/statementHistory.ts) and
-// the dedicated PDF/Excel export route (app/api/statement/export/route.ts) are still
-// Supplier/Branch-only; a Declarer statement is view-only (on-screen + browser Print) until that
-// history/export wiring is extended. Documented as a known scope gap, not an oversight.
+// does NOT call saveStatementSnapshot — Saved Statements/history (lib/statementHistory.ts) is
+// still Supplier/Branch-only (documented scope gap, not an oversight); PDF/Excel/CSV export
+// (app/api/statement/export/route.ts, 2026-09-14) IS available, reusing this exact same live
+// query path server-side rather than the history snapshot.
 export async function getDeclarerStatementAction(input: { declarerId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
   await requirePermission("suppliers", "view");
   const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
@@ -6110,10 +6219,10 @@ export async function getDeclarerStatementAction(input: { declarerId?: string; p
 // Customer Statement (2026-09-12) — same live generate/view path as getDeclarerStatementAction,
 // reusing the exact same getCustomerStatement/getAllCustomersStatement balance math
 // (lib/statementReport.ts → lib/customers.ts's foldCustomerBalance). Deliberately does NOT call
-// saveStatementSnapshot, for the same reason as Declarer — Saved Statements/history and the
-// dedicated PDF/Excel export route are still Supplier/Branch-only; a Customer statement is
-// view-only (on-screen + browser Print) until that history/export wiring is extended. Documented
-// as a known scope gap, not an oversight.
+// saveStatementSnapshot, for the same reason as Declarer — Saved Statements/history is still
+// Supplier/Branch-only (documented scope gap, not an oversight); PDF/Excel/CSV export IS
+// available (app/api/statement/export/route.ts, 2026-09-14), including the same customer-facing
+// positive-balance display (applyCustomerPositiveDisplay) the on-screen statement already uses.
 export async function getCustomerStatementAction(input: { customerId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
   await requirePermission("customers", "view");
   const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
