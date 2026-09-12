@@ -1,5 +1,6 @@
 "use server";
 import bcrypt from "bcryptjs";
+import { Prisma } from "@prisma/client";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/db";
@@ -32,6 +33,18 @@ async function recordAttempt(identifier: string, userId: string | null, success:
 
 export type LoginResult = { ok: false; error: string } | { ok: true };
 
+// Development-only trace of WHERE in the flow a login attempt landed (never logs the password,
+// the password hash, or any secret) — closes a real gap: before this, an exception thrown from
+// anywhere in login() that ISN'T classified as a database-connection error (see
+// isDatabaseConnectionError) propagated to the client with zero server-side record of which stage
+// it happened at, surfacing to the user only as LoginForm.tsx's generic "Unable to sign in. Please
+// try again later." with nothing in the server logs to diagnose it by. Gated on NODE_ENV so this
+// never runs in production.
+function authDebug(stage: string, detail: Record<string, unknown>) {
+  if (process.env.NODE_ENV === "production") return;
+  console.log(`AUTH_DEBUG [${stage}]`, detail);
+}
+
 // Accepts either the account's email or its username in the same field — both are unique
 // columns on User, so a case-insensitive OR lookup resolves to exactly one account either way.
 export async function login(identifier: string, password: string, remember: boolean): Promise<LoginResult> {
@@ -51,20 +64,24 @@ export async function login(identifier: string, password: string, remember: bool
       where: { OR: [{ email: identifier }, { username: identifier }] },
       select: { id: true, passwordHash: true, locked: true, active: true, failedLoginAttempts: true },
     });
+    authDebug("user_lookup", { found: !!user });
     if (!user) {
       await Promise.all([bcrypt.compare(password, DUMMY_HASH), recordAttempt(identifier, null, false, "no_such_user")]);
       return { ok: false, error: "Incorrect username/email or password." };
     }
     if (user.locked) {
+      authDebug("status_check", { locked: true });
       await recordAttempt(identifier, user.id, false, "locked");
       return { ok: false, error: "This account is locked. Contact your administrator." };
     }
     if (!user.active) {
+      authDebug("status_check", { active: false });
       await recordAttempt(identifier, user.id, false, "inactive");
       return { ok: false, error: "This account is inactive. Contact your administrator." };
     }
 
     const ok = await bcrypt.compare(password, user.passwordHash);
+    authDebug("password_verification", { ok });
     if (!ok) {
       const attempts = user.failedLoginAttempts + 1;
       const willLock = attempts >= MAX_FAILED_ATTEMPTS;
@@ -91,6 +108,7 @@ export async function login(identifier: string, password: string, remember: bool
       recordAttempt(identifier, user.id, true, "password_ok"),
       createSession(user.id, remember),
     ]);
+    authDebug("session_creation", { ok: true });
     // The AuditLog entry is NOT awaited here, deliberately — audit()'s own role lookup
     // (actorRole) is a second, sequential DB round trip on top of the write itself, and unlike
     // the three writes above, nothing downstream needs it to exist before the user sees the
@@ -98,7 +116,16 @@ export async function login(identifier: string, password: string, remember: bool
     // swallowed since a missed audit row isn't worth failing (or slowing) a successful login over.
     void audit(user.id, "login", "User", "Signed in").catch(() => {});
   } catch (err) {
-    if (!isDatabaseConnectionError(err)) throw err;
+    if (!isDatabaseConnectionError(err)) {
+      // This is the exact gap that used to make a non-connection failure here indistinguishable
+      // from any other cause once it reached the client (LoginForm.tsx's catch-all just shows
+      // "Unable to sign in. Please try again later." with no detail) — log enough to diagnose it
+      // (error type/code/message only, never the password or any secret) before rethrowing.
+      const code = err instanceof Prisma.PrismaClientKnownRequestError ? err.code : undefined;
+      authDebug("unexpected_error", { name: err instanceof Error ? err.constructor.name : typeof err, code, message: err instanceof Error ? err.message : String(err) });
+      throw err;
+    }
+    authDebug("database_connection_error", { name: err instanceof Error ? err.constructor.name : typeof err });
     // Never surface the raw Prisma message (connection strings, internals) to the user.
     return { ok: false, error: "Unable to reach the server right now. Please try again in a moment." };
   }

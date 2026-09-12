@@ -6,6 +6,16 @@ import type { NextConfig } from "next";
 // origins here — set DEV_ORIGINS in .env, comma-separated, e.g.
 //   DEV_ORIGINS=192.168.1.42,my-mac.local
 // Opening the app at http://localhost:3000 never needs this.
+//
+// The SAME list also feeds serverActions.allowedOrigins below — a port-forwarding tunnel (VS
+// Code/Codespaces devtunnels, ngrok, etc.) sitting in front of this server rewrites the request's
+// Host to its own public hostname before Next.js ever sees it, so Next's built-in Server Actions
+// CSRF check ("x-forwarded-host header ... does not match origin header") rejects every form
+// submit/server action with "Invalid Server Actions request" even though the request is
+// legitimate — the browser really is on that tunnel's origin. Add the tunnel's hostname (a
+// wildcard like *.devtunnels.ms works for VS Code's auto-generated subdomains, which change per
+// session) to DEV_ORIGINS to fix that, e.g.:
+//   DEV_ORIGINS=192.168.1.42,my-mac.local,*.devtunnels.ms
 const devOrigins = (process.env.DEV_ORIGINS ?? "")
   .split(",")
   .map((s) => s.trim())
@@ -53,6 +63,7 @@ const SECURITY_HEADERS = [
 
 const nextConfig: NextConfig = {
   ...(devOrigins.length ? { allowedDevOrigins: devOrigins } : {}),
+  ...(devOrigins.length ? { experimental: { serverActions: { allowedOrigins: devOrigins } } } : {}),
   async headers() {
     return [{ source: "/(.*)", headers: SECURITY_HEADERS }];
   },
