@@ -121,7 +121,9 @@ export default function DeclarerDetailModal({ declarerId, onClose }: { declarerI
                     <div key={r.productId} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
                       <div className="review-line" style={{ padding: 0, border: "none" }}>
                         <span className="rl">{r.productName}</span>
-                        <span className="rv num" style={{ fontWeight: 700 }}>{fmt(r.quantity)} units · {money(r.stockValue, r.currency as "CDF" | "USD")}</span>
+                        <span className="rv num" style={r.quantity < 0 ? { fontWeight: 700, color: "var(--crit)" } : { fontWeight: 700 }}>
+                          {fmt(r.quantity)} units{r.quantity < 0 ? " (Deficit)" : ""} · {money(r.stockValue, r.currency as "CDF" | "USD")}
+                        </span>
                       </div>
                       {/* Landed Cost = Purchase Cost + Declaration Fee (§3 of the 2026-09-14 fix)
                           — shown explicitly, never silently collapsed into a single figure that

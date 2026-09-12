@@ -806,8 +806,8 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
   // reports is shown rather than a misleading 0.
   const columns = ["Date", "Supplier", "Branch", "Paid CDF", "Paid USD", "Exchange Rate", "USD Converted to CDF", "Total Settled CDF", "CDF Converted to USD", "Total Settled USD", "Method", "Reference", "Status", "Recorded By"];
   const rows = payments.map((p) => {
-    const convertedCdf = p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0;
-    const convertedUsd = p.cdfSettlesUsd && p.exchangeRate ? p.amountCdf / p.exchangeRate : 0;
+    const convertedCdf = p.usdSettlesCdf ? applyCurrencySettlementDirection(0, p.amountUsd, "usd_to_cdf", p.exchangeRate).cdf : 0;
+    const convertedUsd = p.cdfSettlesUsd ? applyCurrencySettlementDirection(p.amountCdf, 0, "cdf_to_usd", p.exchangeRate).usd : 0;
     return [
       fmtDate(p.date), p.supplier.name, p.branch?.name ?? "—", p.amountCdf, p.amountUsd,
       p.usdSettlesCdf || p.cdfSettlesUsd ? (p.exchangeRate ?? 0) : "—",
@@ -819,8 +819,8 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
   const approved = payments.filter((p) => p.status === "approved");
   const totalUsd = approved.reduce((a, p) => a + p.amountUsd, 0);
   const totalCdf = approved.reduce((a, p) => a + p.amountCdf, 0);
-  const totalConvertedCdf = approved.reduce((a, p) => a + (p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0), 0);
-  const totalConvertedUsd = approved.reduce((a, p) => a + (p.cdfSettlesUsd && p.exchangeRate ? p.amountCdf / p.exchangeRate : 0), 0);
+  const totalConvertedCdf = approved.reduce((a, p) => a + (p.usdSettlesCdf ? applyCurrencySettlementDirection(0, p.amountUsd, "usd_to_cdf", p.exchangeRate).cdf : 0), 0);
+  const totalConvertedUsd = approved.reduce((a, p) => a + (p.cdfSettlesUsd ? applyCurrencySettlementDirection(p.amountCdf, 0, "cdf_to_usd", p.exchangeRate).usd : 0), 0);
   return {
     slug: "payment", title: "Payment Report", subtitle: unboundedSubtitle("Supplier payments", from, to, defaulted),
     generatedAt: new Date(), columns, rows,
@@ -1500,8 +1500,8 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
   for (const pay of payments) {
     suppliersIncluded.add(pay.supplierId);
     const bal = balanceBySupplier.get(pay.supplierId) ?? zeroBal;
-    const convertedCdf = pay.usdSettlesCdf ? pay.amountUsd * (pay.exchangeRate ?? 0) : 0;
-    const convertedUsd = pay.cdfSettlesUsd && pay.exchangeRate ? pay.amountCdf / pay.exchangeRate : 0;
+    const convertedCdf = pay.usdSettlesCdf ? applyCurrencySettlementDirection(0, pay.amountUsd, "usd_to_cdf", pay.exchangeRate).cdf : 0;
+    const convertedUsd = pay.cdfSettlesUsd ? applyCurrencySettlementDirection(pay.amountCdf, 0, "cdf_to_usd", pay.exchangeRate).usd : 0;
     rows.push([
       pay.supplier.name, "—", "—", "—", pay.amountCdf, pay.amountUsd, pay.usdSettlesCdf ? convertedCdf : "—", pay.cdfSettlesUsd ? convertedUsd : "—",
       0, 0, 0, 0, "—", "—",
@@ -1539,8 +1539,8 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
   const totalPurchaseUsd = activePurchases.reduce((a, p) => a + applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate).usd, 0);
   const totalPaidUsd = payments.reduce((a, p) => a + p.amountUsd, 0);
   const totalPaidCdf = payments.reduce((a, p) => a + p.amountCdf, 0);
-  const totalConvertedCdf = payments.reduce((a, p) => a + (p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0), 0);
-  const totalConvertedUsd = payments.reduce((a, p) => a + (p.cdfSettlesUsd && p.exchangeRate ? p.amountCdf / p.exchangeRate : 0), 0);
+  const totalConvertedCdf = payments.reduce((a, p) => a + (p.usdSettlesCdf ? applyCurrencySettlementDirection(0, p.amountUsd, "usd_to_cdf", p.exchangeRate).cdf : 0), 0);
+  const totalConvertedUsd = payments.reduce((a, p) => a + (p.cdfSettlesUsd ? applyCurrencySettlementDirection(p.amountCdf, 0, "cdf_to_usd", p.exchangeRate).usd : 0), 0);
   const totalSettledCdf = settlements.reduce((a, s) => a + settlementActualAmounts(s).cdf, 0);
   const totalSettledUsd = settlements.reduce((a, s) => a + settlementActualAmounts(s).usd, 0);
   let totalOutstandingUsd = 0, totalOutstandingCdf = 0;
@@ -1608,8 +1608,8 @@ async function buildBranchStatement(branchId: string, from: Date, to: Date): Pro
     columns: ["Supplier Name", "Invoice/Reference", "Amount Paid (CDF)", "Amount Paid (USD)", "USD Converted to CDF", "CDF Converted to USD", "Outstanding Balance", "Payment Status", "Notes"],
     rows: dayPayments.map((p) => {
       const bal = balanceBySupplier.get(p.supplierId) ?? zeroBal;
-      const convertedCdf = p.usdSettlesCdf ? p.amountUsd * (p.exchangeRate ?? 0) : 0;
-      const convertedUsd = p.cdfSettlesUsd && p.exchangeRate ? p.amountCdf / p.exchangeRate : 0;
+      const convertedCdf = p.usdSettlesCdf ? applyCurrencySettlementDirection(0, p.amountUsd, "usd_to_cdf", p.exchangeRate).cdf : 0;
+      const convertedUsd = p.cdfSettlesUsd ? applyCurrencySettlementDirection(p.amountCdf, 0, "cdf_to_usd", p.exchangeRate).usd : 0;
       return [p.supplier.name, p.referenceNumber || "—", p.amountCdf, p.amountUsd, p.usdSettlesCdf ? convertedCdf : "—", p.cdfSettlesUsd ? convertedUsd : "—", `${fmt(bal.balanceCdf)} CDF · $${fmt(bal.balanceUsd, 2)}`, supplierStatus(bal), p.notes || "—"];
     }),
     totals: ["Total", "", payCdf, payUsd, "", "", "", "", ""],

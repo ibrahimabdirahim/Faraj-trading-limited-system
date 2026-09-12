@@ -1111,6 +1111,21 @@ model BranchPayment {
   // lib/currencySettlementMath.ts for the exact math, and foldBranchGoodsBalance in lib/metrics.ts
   // for how it folds into Outstanding Balance.
   settlementDirection String   @default("none") // none | usd_to_cdf | cdf_to_usd | both
+  // Which way the cash actually moved (2026-09-14 fix) — NOT the same concept as
+  // settlementDirection above (that's purely about CDF<->USD conversion). "branch_to_us" (the
+  // only case that ever existed before this field) is the branch paying the company back for
+  // dispatched goods — ADDS to the signed Outstanding Balance (foldBranchGoodsBalance), moving a
+  // negative "branch owes us" balance toward/through zero, same as it always has.
+  // "us_to_branch" is the reverse real event — the company paying the branch back (e.g. the
+  // branch had built up a credit/positive balance and is being paid down) — SUBTRACTS from the
+  // signed balance instead, same mathematical direction as a Goods Dispatch. This is a FACT
+  // recorded on the transaction itself, never inferred from whatever the running balance happens
+  // to be at fold time — inferring it dynamically would make the final balance depend on the
+  // ORDER transactions are dated/entered (provably not order-independent), which breaks basic
+  // ledger auditability and made editing one payment able to silently change the effect of
+  // unrelated later ones. Defaulting existing rows to "branch_to_us" preserves every historical
+  // payment's real effect exactly as it already was.
+  flowDirection       String   @default("branch_to_us") // branch_to_us | us_to_branch
   exchangeRate        Float?
   method              String   @default("Cash")
   referenceNumber     String   @default("")

@@ -1337,7 +1337,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 // `opening − dispatched + paid` per currency, byte-for-byte the same formula shape as before.
 export function foldBranchGoodsBalance(
   dispatches: { totalValue: number; currency: string; date: Date; exchangeRate?: number | null }[],
-  payments: { amountCdf: number; amountUsd: number; date: Date; settlementDirection?: string | null; exchangeRate?: number | null }[],
+  payments: { amountCdf: number; amountUsd: number; date: Date; settlementDirection?: string | null; exchangeRate?: number | null; flowDirection?: string | null }[],
   opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
 ): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number } {
   const relevantDispatches = opening ? dispatches.filter((d) => d.date >= opening.effectiveDate) : dispatches;
@@ -1358,8 +1358,15 @@ export function foldBranchGoodsBalance(
   let paidCdf = 0, paidUsd = 0;
   for (const p of relevantPayments) {
     const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, (p.settlementDirection ?? "none") as SettlementDirection, p.exchangeRate ?? null);
-    paidCdf += applied.cdf;
-    paidUsd += applied.usd;
+    // flowDirection (2026-09-14 fix, see its own schema comment) — "us_to_branch" (the company
+    // paying the branch back, e.g. paying down a credit the branch had built up) subtracts, the
+    // same mathematical direction as a Goods Dispatch; the default/historical "branch_to_us"
+    // (branch paying the company) keeps adding exactly as before. A FIXED fact per payment, never
+    // inferred from the running total at fold time — see the field's own comment for why that
+    // would make the final balance depend on transaction order.
+    const sign = p.flowDirection === "us_to_branch" ? -1 : 1;
+    paidCdf += sign * applied.cdf;
+    paidUsd += sign * applied.usd;
   }
   return {
     balanceCdf: (opening?.amountCdf ?? 0) - dispatchedCdf + paidCdf,
@@ -1400,7 +1407,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
     orderBy: { sortOrder: "asc" },
     include: {
       goodsDispatches: { where: { status: "approved" }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
-      payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } },
+      payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
       goodsOpeningBalance: true,
     },
   });
@@ -1441,7 +1448,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
 export async function getBranchGoodsBalanceOnly(branchId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
   const [dispatches, payments, opening] = await Promise.all([
     client.branchGoodsDispatch.findMany({ where: { branchId, status: "approved" }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } }),
-    client.branchPayment.findMany({ where: { branchId, status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } }),
+    client.branchPayment.findMany({ where: { branchId, status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } }),
     client.branchGoodsOpeningBalance.findUnique({ where: { branchId } }),
   ]);
   const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(dispatches, payments, opening);
@@ -1463,7 +1470,7 @@ export type BranchGoodsDetail = {
   }[];
   payments: {
     id: string; seq: number; date: string; amountCdf: number; amountUsd: number;
-    settlementDirection: string; exchangeRate: number | null;
+    settlementDirection: string; flowDirection: string; exchangeRate: number | null;
     method: string; referenceNumber: string; notes: string; status: string; locked: boolean; createdByName: string;
   }[];
 };
@@ -1492,7 +1499,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
     })),
     payments: b.payments.map((p) => ({
       id: p.id, seq: p.seq, date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd,
-      settlementDirection: p.settlementDirection, exchangeRate: p.exchangeRate,
+      settlementDirection: p.settlementDirection, flowDirection: p.flowDirection, exchangeRate: p.exchangeRate,
       method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
       status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
     })),
@@ -1513,7 +1520,7 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
 
   const [dispatches, payments, openings] = await Promise.all([
     prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, totalValue: true, currency: true, date: true, exchangeRate: true } }),
-    prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } }),
+    prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } }),
     prisma.branchGoodsOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
   ]);
   const openingByBranch = new Map(openings.map((o) => [o.branchId, o]));

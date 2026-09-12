@@ -10,7 +10,7 @@ import type { ProductRow } from "@/components/products/ProductsTable";
 
 export type DeclarerStockRow = {
   productId: string; productName: string; category: string | null; unit: string; quantity: number;
-  unitCost: number; currency: string; stockValue: number; status: string;
+  unitCost: number; currency: string; stockValue: number; status: string; deficit: boolean;
 };
 
 type Option = { id: string; name: string };
@@ -58,10 +58,10 @@ export default function DeclarerStockTable({
                   <tr key={r.productId}>
                     <td className="t-name">{r.productName}</td>
                     <td><span className="prod-cat">{r.category ?? "—"}</span></td>
-                    <td className="num">{fmt(r.quantity)} {r.unit}</td>
+                    <td className="num" style={r.deficit ? { color: "var(--crit)", fontWeight: 700 } : undefined}>{fmt(r.quantity)} {r.unit}{r.deficit ? " (Deficit)" : ""}</td>
                     <td className="num t-sub">{unitMoney(r.unitCost, r.currency as "CDF" | "USD")}</td>
                     <td className="num" style={{ fontWeight: 640 }}>{fmt(r.stockValue)} {r.currency}</td>
-                    <td><StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} /></td>
+                    <td>{r.deficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} />}</td>
                     <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                       {product && <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewing(product)}><Icon name="eye" size={15} /></button>}
                       {canEdit && product && <EditProductForm product={product} categories={categories} />}

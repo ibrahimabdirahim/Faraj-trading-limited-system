@@ -21,9 +21,9 @@ import {
   getDebtReductionProgress, getBranchExpansionProgress, getGoalActivityLog,
   GOAL_CATEGORY_LABELS, GOAL_STATUS_LABELS, isGoalOverdue,
 } from "@/lib/goals";
-import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
+import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
 import { getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction } from "@/lib/distribution";
-import { getDeclarersWithBalances, getDeclarerStockOptions, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince } from "@/lib/declarers";
+import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
@@ -2062,13 +2062,24 @@ export async function createDeclarerDispatch(input: DeclarerDispatchInput) {
 
   let dispatch;
   try {
-    dispatch = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.declarerId, async (tx) => {
+    // Two locks, same declarer, fixed order (CREATE_DEDUP then DECLARER_STOCK — see
+    // withAdvisoryLocks' own comment on why every caller must agree on one order) — the dup check
+    // and the stock check are independent concerns, but both must serialize against any other
+    // create/edit/approve for THIS declarer so a true concurrent double-submit can't slip past
+    // either one (2026-09-13 over-dispatch fix, §8).
+    dispatch = await withAdvisoryLocks([[LOCK.CREATE_DEDUP, input.declarerId], [LOCK.DECLARER_STOCK, input.declarerId]], async (tx) => {
       const dup = await tx.declarerDispatch.findFirst({
         where: { declarerId: input.declarerId, date, createdAt: { gte: recentSubmitWindow() } },
         include: { lines: { select: { productId: true, quantity: true } } },
       });
       const incomingFingerprint = lineFingerprint(lines);
       if (dup && lineFingerprint(dup.lines) === incomingFingerprint) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      // Server is the final authority (§1) — re-validates against THIS transaction's own live
+      // read of Declarer Stock, never the browser's possibly-stale snapshot, and never a second
+      // stock formula (checkDeclarerDispatchStock reuses getDeclarerStockMap, the same source the
+      // Declarer Stock UI/Central Stock/Inventory reports already read).
+      const stockCheck = await checkDeclarerDispatchStock(input.declarerId, requestedLines, { client: tx });
+      if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
       return tx.declarerDispatch.create({
         data: {
           declarerId: input.declarerId, driverId: input.driverId, driverName: driverResolved.name, driverNo: driverResolved.driverNo,
@@ -2109,19 +2120,30 @@ export async function updateDeclarerDispatch(input: DeclarerDispatchInput & { id
   const arrivalDate = input.arrivalDate ? new Date(input.arrivalDate + "T00:00:00") : null;
   const lines = await resolveDeclarerDispatchLineCosts(input.declarerId, requestedLines);
 
-  const dispatch = await prisma.$transaction(async (tx) => {
-    await tx.declarerDispatchLine.deleteMany({ where: { dispatchId: input.id } });
-    return tx.declarerDispatch.update({
-      where: { id: input.id },
-      data: {
-        declarerId: input.declarerId, driverId: input.driverId, driverName: driverResolved.name, driverNo: driverResolved.driverNo,
-        date, arrivalDate, advanceAmount: Number(input.advanceAmount) || 0, advanceCurrency: input.advanceCurrency || "CDF",
-        reference: input.reference || "", notes: input.notes || "",
-        lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency || "USD" })) },
-      },
-      include: { lines: { include: { product: true } } },
+  let dispatch;
+  try {
+    // Locked to the DESTINATION declarer (input.declarerId) — see checkDeclarerDispatchStock's
+    // own comment on why excludeDispatchId is a no-op today (this dispatch is guaranteed pending,
+    // so it was never subtracted from available stock in the first place) but kept for safety.
+    dispatch = await withAdvisoryLock(LOCK.DECLARER_STOCK, input.declarerId, async (tx) => {
+      const stockCheck = await checkDeclarerDispatchStock(input.declarerId, requestedLines, { excludeDispatchId: input.id, client: tx });
+      if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
+      await tx.declarerDispatchLine.deleteMany({ where: { dispatchId: input.id } });
+      return tx.declarerDispatch.update({
+        where: { id: input.id },
+        data: {
+          declarerId: input.declarerId, driverId: input.driverId, driverName: driverResolved.name, driverNo: driverResolved.driverNo,
+          date, arrivalDate, advanceAmount: Number(input.advanceAmount) || 0, advanceCurrency: input.advanceCurrency || "CDF",
+          reference: input.reference || "", notes: input.notes || "",
+          lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency || "USD" })) },
+        },
+        include: { lines: { include: { product: true } } },
+      });
     });
-  });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "update", "DeclarerDispatch", `${declarer.name} → ${driverResolved.name} — ${declarerDispatchDescribeLines(dispatch.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
   revalidateDeclarers();
   return { ok: true, id: dispatch.id };
@@ -2145,13 +2167,31 @@ export async function deleteDeclarerDispatch(id: string, password: string) {
 // Pending -> approved lifecycle for DeclarerDispatch (see schema.prisma) — only lines on an
 // APPROVED dispatch count toward Central Stock or reduce Declarer Stock (see
 // getWarehouseStockMaps/lib/declarers.ts). Nothing else about this record changes.
+//
+// This is the ONE point a dispatch's inventory effect actually crystallizes, so it's also the
+// final, authoritative stock check (§7/§8 of the 2026-09-13 over-dispatch fix) — a draft that was
+// valid when created can still become invalid by approval time if another dispatch for the same
+// declarer was approved in between (see checkDeclarerDispatchStock's own comment on why this must
+// run inside the SAME advisory-locked transaction as the status flip: reading Declarer Stock, then
+// deciding, then writing "approved" as three separate steps would let two concurrent approvals for
+// the same declarer both read a "safe" snapshot and jointly over-approve, exactly the race
+// LOCK.DECLARER_STOCK exists to close).
 export async function approveDeclarerDispatch(id: string) {
   const user = await requirePermission("inventory", "approve");
   const existing = await prisma.declarerDispatch.findUnique({ where: { id }, include: { declarer: true, lines: { include: { product: true } } } });
   if (!existing) return { ok: false, error: "Dispatch not found." };
   if (existing.status === "approved") return { ok: false, error: "This dispatch is already approved." };
-  const claim = await prisma.declarerDispatch.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
-  if (claim.count === 0) return { ok: false, error: "This dispatch was already approved by someone else." };
+  try {
+    await withAdvisoryLock(LOCK.DECLARER_STOCK, existing.declarerId, async (tx) => {
+      const stockCheck = await checkDeclarerDispatchStock(existing.declarerId, existing.lines.map((l) => ({ productId: l.productId, quantity: l.quantity })), { excludeDispatchId: existing.id, client: tx });
+      if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
+      const claim = await tx.declarerDispatch.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
+      if (claim.count === 0) throw new RejectedError("This dispatch was already approved by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "approve", "DeclarerDispatch", `${existing.declarer.name} → Central Stock — ${declarerDispatchDescribeLines(existing.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
   revalidateDeclarers();
   revalidatePath("/products");
@@ -2173,9 +2213,9 @@ export async function unapproveDeclarerDispatch(id: string) {
   return { ok: true };
 }
 
-export async function getDeclarerStockOptionsAction(declarerId: string) {
+export async function getDeclarerStockOptionsAction(declarerId: string, includeProductIds: string[] = []) {
   await requirePermission("inventory", "view");
-  return getDeclarerStockOptions(declarerId);
+  return getDeclarerStockOptions(declarerId, includeProductIds);
 }
 
 export type SupplierPaymentInput = {
@@ -2895,7 +2935,7 @@ export async function getBranchGoodsDispatchesExportData(filters: BranchGoodsDis
 type BranchPaymentMergedRow = {
   id: string; version: number; seq: number; branchId: string; branchName: string; date: string;
   amountCdf: number; amountUsd: number;
-  settlementDirection: string; exchangeRate: number | null;
+  settlementDirection: string; flowDirection: string; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string;
   status: string; locked: boolean; createdByName: string;
   reportingStatus: "approved" | "pending" | null; isReference: boolean;
@@ -2912,7 +2952,7 @@ async function fetchMergedBranchPayments(access: BranchAccess, take: number): Pr
   const rows: BranchPaymentMergedRow[] = payments.map((p) => ({
     id: p.id, version: p.version, seq: p.seq, branchId: p.branchId, branchName: p.branch.name, date: fmtDateInput(p.date),
     amountCdf: p.amountCdf, amountUsd: p.amountUsd,
-    settlementDirection: p.settlementDirection, exchangeRate: p.exchangeRate,
+    settlementDirection: p.settlementDirection, flowDirection: p.flowDirection, exchangeRate: p.exchangeRate,
     method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
     status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
     reportingStatus: p.dailyReport ? (p.dailyReport.status === "approved" ? "approved" : "pending") : null,
@@ -2921,7 +2961,7 @@ async function fetchMergedBranchPayments(access: BranchAccess, take: number): Pr
   for (const r of referenceReports) {
     rows.push({
       id: r.id, version: r.version, seq: 0, branchId: r.branchId, branchName: r.branch.name, date: fmtDateInput(r.date),
-      amountCdf: r.cashCdf, amountUsd: r.cashUsd, settlementDirection: "none", exchangeRate: null,
+      amountCdf: r.cashCdf, amountUsd: r.cashUsd, settlementDirection: "none", flowDirection: "branch_to_us", exchangeRate: null,
       method: "", referenceNumber: "", notes: r.note,
       status: r.status, locked: r.locked, createdByName: r.createdBy?.name ?? "—",
       reportingStatus: null, isReference: true,
@@ -2955,7 +2995,7 @@ export type BranchPaymentsExportFilters = { q?: string; status?: string; from?: 
 // branch's separate daily cash collection, not a real payment toward the goods-ledger balance).
 export async function getBranchPaymentsExportData(filters: BranchPaymentsExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
-  rows: { seq: number; date: string; branchName: string; amountCdf: number; amountUsd: number; settlementDirection: SettlementDirection; exchangeRate: number | null; method: string; referenceNumber: string; status: string; createdByName: string; isReference: boolean }[];
+  rows: { seq: number; date: string; branchName: string; amountCdf: number; amountUsd: number; settlementDirection: SettlementDirection; flowDirection: string; exchangeRate: number | null; method: string; referenceNumber: string; status: string; createdByName: string; isReference: boolean }[];
 }> {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -2971,7 +3011,7 @@ export async function getBranchPaymentsExportData(filters: BranchPaymentsExportF
   for (const r of filtered) { if (!r.isReference) { totalCdf += r.amountCdf; totalUsd += r.amountUsd; } }
   return {
     totalCdf, totalUsd,
-    rows: filtered.map((r) => ({ seq: r.seq, date: r.date, branchName: r.branchName, amountCdf: r.amountCdf, amountUsd: r.amountUsd, settlementDirection: r.settlementDirection as SettlementDirection, exchangeRate: r.exchangeRate, method: r.method, referenceNumber: r.referenceNumber, status: r.status, createdByName: r.createdByName, isReference: r.isReference })),
+    rows: filtered.map((r) => ({ seq: r.seq, date: r.date, branchName: r.branchName, amountCdf: r.amountCdf, amountUsd: r.amountUsd, settlementDirection: r.settlementDirection as SettlementDirection, flowDirection: r.flowDirection, exchangeRate: r.exchangeRate, method: r.method, referenceNumber: r.referenceNumber, status: r.status, createdByName: r.createdByName, isReference: r.isReference })),
   };
 }
 
@@ -5365,14 +5405,17 @@ export async function getBranchPaymentBalanceContext(paymentId: string): Promise
     where: { id: payment.branchId },
     include: {
       goodsDispatches: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
-      payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, exchangeRate: true } },
+      payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
       goodsOpeningBalance: true,
     },
   });
   if (!branch) return null;
   const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance);
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, (payment.settlementDirection ?? "none") as SettlementDirection, payment.exchangeRate);
-  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf + applied.cdf, afterUsd: before.balanceUsd + applied.usd };
+  // Same flowDirection sign as foldBranchGoodsBalance itself (lib/metrics.ts) — never a second
+  // formula for which way this specific payment moves the balance.
+  const sign = payment.flowDirection === "us_to_branch" ? -1 : 1;
+  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf + sign * applied.cdf, afterUsd: before.balanceUsd + sign * applied.usd };
 }
 
 // Supplier Payment's own equivalent of getBranchPaymentBalanceContext above — same day-only
@@ -5752,6 +5795,10 @@ export type BranchPaymentInput = {
   // updateBranchPayment always write settlementDirection: "both". The legacy "none"/"usd_to_cdf"/
   // "cdf_to_usd" values remain only on historical rows, never written by new code.
   exchangeRate?: number | null;
+  // Which way the cash moved (2026-09-14 fix) — see BranchPayment.flowDirection's own schema
+  // comment. Client-supplied but validated below against the fixed two-value set; never trusted
+  // beyond that (nothing else about this payment depends on it except its own signed effect).
+  flowDirection?: string;
 };
 
 function describeBranchPaymentAmounts(amountCdf: number, amountUsd: number): string {
@@ -5782,6 +5829,7 @@ export async function createBranchPayment(input: BranchPaymentInput) {
   // Every new payment uses the "both" settlement direction (2026-09-06) — see
   // applyCurrencySettlementDirection's own comment for the shared math this feeds.
   const settlementDirection = "both";
+  const flowDirection = input.flowDirection === "us_to_branch" ? "us_to_branch" : "branch_to_us";
   if (!input.branchId) return { ok: false, error: "Branch is required." };
   const amountError = validateBothCurrencyPaymentAmounts(amountCdf, amountUsd, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
@@ -5820,7 +5868,7 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       const payment = await tx.branchPayment.create({
         data: {
           branchId: input.branchId, date, amountCdf, amountUsd,
-          settlementDirection, exchangeRate,
+          settlementDirection, flowDirection, exchangeRate,
           method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
           dailyReportId,
         },
@@ -5835,7 +5883,7 @@ export async function createBranchPayment(input: BranchPaymentInput) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}`);
+  await audit(user.id, "create", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}${flowDirection === "us_to_branch" ? " (paid TO branch)" : ""}`);
   revalidateBranchAccounts();
   revalidatePath("/");
   revalidatePath("/reports-daily");
@@ -5845,10 +5893,10 @@ export async function createBranchPayment(input: BranchPaymentInput) {
 
 export type BranchPaymentUpdateInput = BranchPaymentInput & { id: string; version: number };
 
-function branchPaymentSnapshot(row: { branchId: string; date: Date; amountCdf: number; amountUsd: number; settlementDirection: string; exchangeRate: number | null; method: string; referenceNumber: string; notes: string }) {
+function branchPaymentSnapshot(row: { branchId: string; date: Date; amountCdf: number; amountUsd: number; settlementDirection: string; flowDirection: string; exchangeRate: number | null; method: string; referenceNumber: string; notes: string }) {
   return {
     branchId: row.branchId, date: fmtDateInput(row.date), amountCdf: row.amountCdf, amountUsd: row.amountUsd,
-    settlementDirection: row.settlementDirection, exchangeRate: row.exchangeRate,
+    settlementDirection: row.settlementDirection, flowDirection: row.flowDirection, exchangeRate: row.exchangeRate,
     method: row.method, referenceNumber: row.referenceNumber, notes: row.notes,
   };
 }
@@ -5863,6 +5911,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
   // handled entirely by recomputing from these fields wherever balances are folded
   // (foldBranchGoodsBalance), never by touching the old row a second time.
   const settlementDirection = "both";
+  const flowDirection = input.flowDirection === "us_to_branch" ? "us_to_branch" : "branch_to_us";
   if (!input.branchId) return { ok: false, error: "Branch is required." };
   const amountError = validateBothCurrencyPaymentAmounts(amountCdf, amountUsd, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
@@ -5905,7 +5954,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
         }
         const claim = await tx.branchPayment.updateMany({
           where: { id: input.id, version: input.version },
-          data: { branchId: input.branchId, date: newDate, amountCdf, amountUsd, settlementDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 }, dailyReportId },
+          data: { branchId: input.branchId, date: newDate, amountCdf, amountUsd, settlementDirection, flowDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 }, dailyReportId },
         });
         if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
         if (oldReportId && oldReportId !== dailyReportId) await recomputeLinkedDailyReportTotals(tx, oldReportId);
@@ -5913,7 +5962,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
       } else {
         const claim = await tx.branchPayment.updateMany({
           where: { id: input.id, version: input.version },
-          data: { amountCdf, amountUsd, settlementDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 } },
+          data: { amountCdf, amountUsd, settlementDirection, flowDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 } },
         });
         if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
         if (dailyReportId) await recomputeLinkedDailyReportTotals(tx, dailyReportId);

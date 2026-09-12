@@ -41,6 +41,7 @@ export default function BranchPaymentDetailModal({ row, onClose }: { row: Branch
             <div className="review-line"><span className="rl">Amount Paid (CDF)</span><span className="rv num">{row.amountCdf > 0 ? `${fmt(row.amountCdf)} CDF` : "—"}</span></div>
             <div className="review-line"><span className="rl">Amount Paid (USD)</span><span className="rv num">{row.amountUsd > 0 ? `$${fmt(row.amountUsd, 2)}` : "—"}</span></div>
             <div className="review-line"><span className="rl">Rate</span><span className="rv num">{row.exchangeRate ?? "—"}</span></div>
+            {!row.isReference && <div className="review-line"><span className="rl">Direction</span><span className="rv">{row.flowDirection === "us_to_branch" ? "We paid the branch" : "Branch paid us"}</span></div>}
             <div className="review-line"><span className="rl">Method</span><span className="rv">{row.method}</span></div>
             <div className="review-line"><span className="rl">Reference</span><span className="rv">{row.referenceNumber || "—"}</span></div>
             <div className="review-line"><span className="rl">Status</span><span className="rv">{row.status === "approved" ? "Approved" : "Pending"}</span></div>
@@ -56,6 +57,11 @@ export default function BranchPaymentDetailModal({ row, onClose }: { row: Branch
                   already fetched above, never a second calculation. */}
               <div className="review-line"><span className="rl">USD Effect</span><span className="rv num">{ctx ? `$${fmt(ctx.afterUsd - ctx.beforeUsd, 2)}` : "…"}</span></div>
               <div className="review-line"><span className="rl">CDF Effect</span><span className="rv num">{ctx ? fmt(ctx.afterCdf - ctx.beforeCdf) : "…"}</span></div>
+              {/* ALWAYS the real signed balance (2026-09-14 final correction) — negative = branch
+                  owes us, positive = we owe branch, zero = settled, exactly matching
+                  foldBranchGoodsBalance (lib/metrics.ts) and the Branch Statement report. A prior
+                  version stripped the sign here once the balance crossed zero; reverted per
+                  explicit instruction — this figure must never be softened or hidden. */}
               <div className="review-line"><span className="rl">Balance After Payment (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{ctx ? fmt(ctx.afterCdf) : "…"}</span></div>
               <div className="review-line"><span className="rl">Balance After Payment (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{ctx ? `$${fmt(ctx.afterUsd, 2)}` : "…"}</span></div>
             </div>

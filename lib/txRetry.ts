@@ -68,6 +68,12 @@ export const LOCK = {
   // just with one fewer caller. Two warehouses' stock never interact, so calls against different
   // warehouses at the same instant never block each other. A fresh id, not a reuse of the retired
   // 2/4 (see BRANCH_GOODS_BALANCE's comment) — this is a new, unrelated feature.
+  DECLARER_STOCK: 9, // objId = hashtext(declarerId) — per-declarer, not global. Added
+  // 2026-09-13 to guard createDeclarerDispatch/updateDeclarerDispatch/approveDeclarerDispatch's
+  // own read-check-write against Declarer Stock going negative (unlike WAREHOUSE_STOCK's Central
+  // Stock check, this one was never removed — Declarer Dispatch must never exceed what was
+  // actually purchased for that declarer). Two declarers' stock never interact, so calls against
+  // different declarers at the same instant never block each other.
 } as const;
 
 export async function withAdvisoryLock<T>(

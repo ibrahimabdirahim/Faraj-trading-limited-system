@@ -29,7 +29,7 @@ type Branch = { id: string; name: string };
 export type BranchPaymentRow = {
   id: string; version: number; seq: number; branchId: string; branchName: string; date: string;
   amountCdf: number; amountUsd: number;
-  settlementDirection: SettlementDirection; exchangeRate: number | null;
+  settlementDirection: SettlementDirection; flowDirection: string; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string;
   status: string; locked: boolean; createdByName: string;
   // "approved" | "pending" when this payment also counts toward that branch/day's Daily Report
@@ -97,6 +97,7 @@ function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentR
             id: row.id, version: row.version, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd,
             exchangeRate: row.exchangeRate,
             method: row.method, referenceNumber: row.referenceNumber, notes: row.notes,
+            flowDirection: row.flowDirection,
           }}
         />
       )}
@@ -179,17 +180,18 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
 
   // Every export uses the exact same shared calculation as the UI (effectsOf ->
   // applyCurrencySettlementDirection) — never a separate export-side formula (§22).
-  const exportColumns = ["Payment #", "Date", "Branch", "CDF Paid", "USD Paid", "Rate", "USD Effect", "CDF Effect", "Method", "Reference", "Status", "User"];
+  const exportColumns = ["Payment #", "Date", "Branch", "CDF Paid", "USD Paid", "Rate", "USD Effect", "CDF Effect", "Direction", "Method", "Reference", "Status", "User"];
+  const directionLabel = (fd: string) => (fd === "us_to_branch" ? "To Branch" : "From Branch");
   const exportRows = sorted.map((r) => {
     const eff = effectsOf(r);
-    return [branchPaymentNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, r.method, r.referenceNumber || "—", r.status, r.createdByName];
+    return [branchPaymentNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, directionLabel(r.flowDirection), r.method, r.referenceNumber || "—", r.status, r.createdByName];
   });
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching the Supplier tables' own established pattern.
   const fetchAllExportRows = () => getBranchPaymentsExportData({ q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined }).then((data) =>
     data.rows.map((r) => {
       const eff = effectsOf(r);
-      return [r.isReference ? "—" : branchPaymentNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, r.method || "—", r.referenceNumber || "—", r.status, r.createdByName];
+      return [r.isReference ? "—" : branchPaymentNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, directionLabel(r.flowDirection), r.method || "—", r.referenceNumber || "—", r.status, r.createdByName];
     })
   );
 
@@ -249,7 +251,10 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
                   <td className="num">{r.exchangeRate ?? "—"}</td>
                   <td className="num">{eff.usd !== 0 ? `$${fmt(eff.usd, 2)}` : "—"}</td>
                   <td className="num">{eff.cdf !== 0 ? `${fmt(eff.cdf)} CDF` : "—"}</td>
-                  <td className="t-sub">{r.isReference ? <span className="tag neutral">Daily Report</span> : r.method}</td>
+                  <td className="t-sub">
+                    {r.isReference ? <span className="tag neutral">Daily Report</span> : r.method}
+                    {!r.isReference && r.flowDirection === "us_to_branch" && <span className="tag neutral" style={{ marginLeft: 6 }}>To Branch</span>}
+                  </td>
                   <td className="t-sub">{r.isReference ? "—" : (r.referenceNumber || "—")}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
                   <td className="t-sub" title={r.isReference ? "This is the branch's own Daily Report activity, shown here for visibility — edit/approve it from Daily Reports" : "Whether this payment also counts toward this branch/day's Daily Report and, once approved, the Dashboard"}>

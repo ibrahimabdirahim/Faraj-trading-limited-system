@@ -114,6 +114,10 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
   // (getBranchGoodsBalanceForForm → getBranchGoodsBalanceOnly → foldBranchGoodsBalance) Branch
   // Payment's own live preview reads — never a second formula.
   const dispatchApplied = applyCurrencySettlementDirection(currency === "CDF" ? totalValue : 0, currency === "USD" ? totalValue : 0, "both", rateNum || null);
+  // ALWAYS the real signed figure (2026-09-14 final correction) — negative = branch owes us,
+  // positive = we owe branch, zero = settled, exactly matching foldBranchGoodsBalance
+  // (lib/metrics.ts) and the Branch Statement report. A prior version dropped the sign here once
+  // the balance crossed zero; reverted per explicit instruction — never soften or hide this sign.
   const balanceAfterCdf = balance ? balance.balanceCdf - dispatchApplied.cdf : null;
   const balanceAfterUsd = balance ? balance.balanceUsd - dispatchApplied.usd : null;
   // Purely informational — never feeds balanceAfterCdf/balanceAfterUsd/totalValue above.

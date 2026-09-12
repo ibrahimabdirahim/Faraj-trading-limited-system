@@ -11,16 +11,16 @@ type Branch = { id: string; name: string };
 type ExistingRow = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string | null; notes: string };
 
 const today = () => fmtDateInput(new Date());
-// The opening balance may legitimately be negative (a branch can start already owing more than
-// it had paid) — never clamped or abs()'d, same convention as BranchOpeningBalanceForm's own
-// parseNum (the Monthly Branch Profit counterpart this deliberately does NOT share a model with).
-const parseNum = (s: string) => {
-  const str = String(s).trim();
-  const negative = str.startsWith("-");
-  const digits = str.replace(/[^0-9.]/g, "");
-  const n = Number(digits) || 0;
-  return negative ? -n : n;
-};
+// Plain non-negative magnitude — the sign is applied separately from the explicit "owes"/"credit"
+// direction toggle below (2026-09-14 fix), never typed by hand. Previously this parsed a literal
+// leading "-" out of the text field itself with no direction control at all, which silently
+// stored a branch's real debt as a POSITIVE number the instant someone typed the plain amount
+// (the natural way anyone thinks of "how much they owe") without remembering to prepend a minus
+// sign — foldBranchGoodsBalance's own canonical formula (opening − dispatched + paid, negative =
+// branch owes us) was never wrong, but a wrongly-signed stored opening balance flows through it
+// exactly as entered and produces a Statement that looks backwards even though the math is right.
+// See this component's own module comment for the full incident this fixes.
+const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
 export default function BranchGoodsOpeningBalanceForm({ branches, existing, editBranchId }: { branches: Branch[]; existing: ExistingRow[]; editBranchId?: string }) {
   const router = useRouter();
@@ -30,6 +30,12 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
   const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
   const [amountCdf, setAmountCdf] = useState("");
   const [amountUsd, setAmountUsd] = useState("");
+  // One shared direction for both currencies — matches how a branch's opening position is
+  // actually entered in practice (one starting fact: "this branch already owed us" or "we
+  // already owed this branch"), and is what the previous plain-signed-text-field UI was
+  // implicitly assuming too. "owes" is the far more common real case (goods dispatched on
+  // credit before this branch was ever entered into Faraj OS) and is the safer default.
+  const [direction, setDirection] = useState<"owes" | "credit">("owes");
   const [effectiveDate, setEffectiveDate] = useState(today());
   const [notes, setNotes] = useState("");
 
@@ -38,8 +44,13 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
   function loadBranch(id: string) {
     setBranchId(id);
     const row = existingByBranch.get(id);
-    setAmountCdf(row?.amountCdf ? String(row.amountCdf) : "");
-    setAmountUsd(row?.amountUsd ? String(row.amountUsd) : "");
+    setAmountCdf(row?.amountCdf ? String(Math.abs(row.amountCdf)) : "");
+    setAmountUsd(row?.amountUsd ? String(Math.abs(row.amountUsd)) : "");
+    // Infer the existing stored sign so editing an already-correct entry round-trips unchanged;
+    // whichever currency is actually set decides it (both are always entered under one direction).
+    // No existing row (brand-new entry) defaults to "owes" — see the state's own comment.
+    const signedSample = row ? (row.amountCdf || row.amountUsd) : null;
+    setDirection(signedSample !== null && signedSample > 0 ? "credit" : "owes");
     setEffectiveDate(row?.effectiveDate ?? today());
     setNotes(row?.notes ?? "");
   }
@@ -49,7 +60,8 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
     if (!branchId) { setError("Choose a branch."); return; }
     setSaving(true);
     try {
-      const res = await setBranchGoodsOpeningBalance({ branchId, amountCdf: parseNum(amountCdf), amountUsd: parseNum(amountUsd), effectiveDate, notes });
+      const sign = direction === "owes" ? -1 : 1;
+      const res = await setBranchGoodsOpeningBalance({ branchId, amountCdf: sign * parseNum(amountCdf), amountUsd: sign * parseNum(amountUsd), effectiveDate, notes });
       if (res.ok) {
         setOpen(false);
         toast("Opening balance saved", branches.find((b) => b.id === branchId)?.name ?? "");
@@ -86,8 +98,24 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
                   {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                 </select>
               </div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
-                OPENING BALANCE — enter CDF, USD, or both. Negative means this branch started already owing the company; type a plus sign (or just a positive number) if it started with a credit instead.
+              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 8, letterSpacing: ".04em" }}>
+                OPENING BALANCE — enter the amount(s) this branch already owed (or was owed), then choose the direction below. Enter CDF, USD, or both.
+              </div>
+              {/* Explicit direction toggle (2026-09-14 fix) — replaces relying on someone typing a
+                  literal "-" into a plain amount field to mean "this branch owes us", which is
+                  backwards from how anyone naturally types a debt amount and was the root cause of
+                  a real branch's Opening Balance being stored with the wrong sign (see this
+                  component's own parseNum comment). Both currencies always share one direction —
+                  a branch's opening position is one starting fact, not two independent ones. */}
+              <div style={{ display: "flex", gap: 16, marginBottom: 12 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
+                  <input type="radio" name="branch-opening-direction" checked={direction === "owes"} onChange={() => setDirection("owes")} />
+                  Branch owes us
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
+                  <input type="radio" name="branch-opening-direction" checked={direction === "credit"} onChange={() => setDirection("credit")} />
+                  We owe branch
+                </label>
               </div>
               <div className="field-row" style={{ marginBottom: 16 }}>
                 <div className="fg"><label className="field-label">Opening Balance (CDF)</label>

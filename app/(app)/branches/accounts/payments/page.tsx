@@ -48,7 +48,7 @@ export default async function BranchPaymentsPage() {
     // real one. Found live via this feature's own edit test.
     id: p.id, version: p.version, seq: p.seq, branchId: p.branchId, branchName: p.branch.name, date: fmtDateInput(p.date),
     amountCdf: p.amountCdf, amountUsd: p.amountUsd,
-    settlementDirection: p.settlementDirection as BranchPaymentRow["settlementDirection"], exchangeRate: p.exchangeRate,
+    settlementDirection: p.settlementDirection as BranchPaymentRow["settlementDirection"], flowDirection: p.flowDirection, exchangeRate: p.exchangeRate,
     method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
     status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
     // Absent when this payment isn't part of that day's Daily Report reporting at all — see
@@ -60,7 +60,7 @@ export default async function BranchPaymentsPage() {
   for (const r of referenceReports) {
     rows.push({
       id: r.id, version: r.version, seq: 0, branchId: r.branchId, branchName: r.branch.name, date: fmtDateInput(r.date),
-      amountCdf: r.cashCdf, amountUsd: r.cashUsd, settlementDirection: "none", exchangeRate: null,
+      amountCdf: r.cashCdf, amountUsd: r.cashUsd, settlementDirection: "none", flowDirection: "branch_to_us", exchangeRate: null,
       method: "", referenceNumber: "", notes: r.note,
       status: r.status, locked: r.locked, createdByName: r.createdBy?.name ?? "—",
       reportingStatus: null, isReference: true,

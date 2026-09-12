@@ -58,25 +58,15 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
   useEffect(() => {
     if (!open || !declarerId) return;
     let cancelled = false;
-    getDeclarerStockOptionsAction(declarerId)
+    // Editing (2026-09-13 over-dispatch fix): a dispatch reachable in this form is always still
+    // pending (see DeclarerDispatchTable's own `!row.locked` gate on rendering this form at all),
+    // so its own lines were never subtracted from Declarer Stock in the first place — passing its
+    // product ids just guarantees each one still appears (with its TRUE current figure) even if
+    // this declarer's stock of it is otherwise exhausted elsewhere, never a fabricated "add back".
+    getDeclarerStockOptionsAction(declarerId, dispatch?.lines.map((l) => l.productId) ?? [])
       .then((rows) => {
         if (cancelled) return;
-        // Editing: the lines already on this dispatch were subtracted OUT of the live "available"
-        // figure above (they're still pending/unapproved-locally, or already approved and thus
-        // already reflected) — add each back so the form shows what's truly selectable, matching
-        // the "reverse then reapply" semantics updateDeclarerDispatch itself performs server-side.
-        const merged = editing
-          ? rows.map((r) => {
-              const existingLine = dispatch!.lines.find((l) => l.productId === r.productId);
-              return existingLine ? { ...r, available: r.available + existingLine.quantity } : r;
-            })
-          : rows;
-        // Any product this dispatch already references but that no longer has current stock
-        // metadata (e.g. this declarer has no OTHER stock of it left) still needs to appear.
-        for (const l of (dispatch?.lines ?? [])) {
-          if (!merged.some((r) => r.productId === l.productId)) merged.push({ productId: l.productId, productName: l.productName, unit: "Unit", available: l.quantity, landedCost: l.unitCost, currency: l.currency });
-        }
-        setOptions({ declarerId, rows: merged });
+        setOptions({ declarerId, rows });
       })
       .catch((err) => { if (isNextRedirectError(err)) throw err; });
     return () => { cancelled = true; };
@@ -89,6 +79,21 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
     setLines((p) => p.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   }
 
+  // Client-side stock check (2026-09-13 over-dispatch fix, §2/§3) — purely a fast, immediate-
+  // feedback mirror of the SAME rule the server enforces authoritatively (checkDeclarerDispatchStock
+  // in lib/declarers.ts); `rows`/`opt.available` here is the identical figure that function reads,
+  // just possibly a few seconds stale by the time Submit is actually clicked. This can never be the
+  // real gate — see createDeclarerDispatch/updateDeclarerDispatch's own server-side re-check for
+  // why a stale browser snapshot must never be trusted alone.
+  const exceedingLine = (l: Line): StockOption | null => {
+    if (!l.productId || !rows) return null;
+    const qty = parseNum(l.quantity);
+    if (qty <= 0) return null;
+    const opt = rows.find((r) => r.productId === l.productId);
+    return opt && qty > opt.available ? opt : null;
+  };
+  const hasExceedingLine = lines.some((l) => exceedingLine(l) !== null);
+
   function reset() {
     setDeclarerId(declarers[0]?.id ?? ""); setDriverId(""); setDate(today()); setArrivalDate("");
     setAdvanceAmount(""); setAdvanceCurrency("CDF"); setReference(""); setNotes(""); setLines([{ ...EMPTY_LINE }]);
@@ -99,6 +104,10 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
     const validLines = lines.filter((l) => l.productId && parseNum(l.quantity) > 0);
     if (!declarerId || validLines.length === 0) { setError("Declarer and at least one product/quantity are required."); return; }
     if (!driverId) { setError(drivers.length === 0 ? "No drivers available. Add a driver first." : "Please select a driver."); return; }
+    for (const l of validLines) {
+      const over = exceedingLine(l);
+      if (over) { setError(`Insufficient Declarer Stock for ${over.productName}. Available: ${fmt(over.available)} ${over.unit}.`); return; }
+    }
     setSaving(true);
     try {
       const input = {
@@ -221,8 +230,9 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
               <div style={{ marginTop: 4 }}>
                 {lines.map((l, i) => {
                   const opt = rows?.find((r) => r.productId === l.productId);
+                  const over = exceedingLine(l);
                   return (
-                    <div key={i} className="card" style={{ padding: 10, marginBottom: 8, background: "var(--surface-2)" }}>
+                    <div key={i} className="card" style={{ padding: 10, marginBottom: 8, background: "var(--surface-2)", ...(over ? { borderColor: "var(--crit)" } : {}) }}>
                       <div style={{ display: "grid", gridTemplateColumns: "1fr 110px 30px", gap: 8, alignItems: "center" }}>
                         <select className="field" value={l.productId} onChange={(e) => updateLine(i, { productId: e.target.value })} disabled={!rows}>
                           <option value="">{rows ? "Select product…" : "Loading declarer stock…"}</option>
@@ -230,10 +240,14 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                             <option key={r.productId} value={r.productId}>{r.productName} — {fmt(r.available)} {r.unit} available</option>
                           ))}
                         </select>
-                        <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} />
+                        <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} style={over ? { borderColor: "var(--crit)", color: "var(--crit)" } : undefined} />
                         <button type="button" className="rm-line" onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
                       </div>
-                      {opt && (
+                      {over ? (
+                        <div style={{ fontSize: 11.5, color: "var(--crit)", marginTop: 6, fontWeight: 600 }}>
+                          Insufficient Declarer Stock. Available: {fmt(over.available)} {over.unit} — requested {fmt(parseNum(l.quantity))} {over.unit}.
+                        </div>
+                      ) : opt && (
                         <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 6 }}>
                           Available Declarer Stock: {fmt(opt.available)} {opt.unit} · Landed cost: {unitMoney(opt.landedCost, opt.currency as "CDF" | "USD")}/unit
                         </div>
@@ -251,7 +265,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Dispatch"}</button></div>
+            <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving || hasExceedingLine} onClick={save}>{saving ? "Saving…" : "Dispatch"}</button></div>
           </div>
         </div>
       )}

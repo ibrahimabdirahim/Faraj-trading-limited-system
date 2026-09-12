@@ -286,7 +286,7 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
     } else if (pay.usdSettlesCdf) {
       // Mirrors settleSupplierPayments: the whole payment (CDF portion + USD portion converted
       // via its own stored exchangeRate) reduces Balance CDF only — Balance USD is untouched.
-      const converted = pay.amountCdf + pay.amountUsd * (pay.exchangeRate ?? 0);
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "usd_to_cdf", pay.exchangeRate).cdf;
       if (converted !== 0) {
         // Rate shown only via the dedicated Rate column (exchangeRate below) — never repeated in
         // the description text.
@@ -301,7 +301,7 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
     } else if (pay.cdfSettlesUsd) {
       // Reverse direction: the whole payment (USD portion + CDF portion converted via exchangeRate)
       // reduces Balance USD only — Balance CDF is untouched.
-      const converted = pay.amountUsd + (pay.exchangeRate ? pay.amountCdf / pay.exchangeRate : 0);
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "cdf_to_usd", pay.exchangeRate).usd;
       if (converted !== 0) {
         // Rate shown only via the dedicated Rate column (exchangeRate below) — never repeated in
         // the description text.
@@ -480,10 +480,10 @@ function buildDeclarerStatement(declarer: DeclarerWithLedger, from: Date, to: Da
       if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: pay.exchangeRate });
       if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: pay.exchangeRate });
     } else if (pay.usdSettlesCdf) {
-      const converted = pay.amountCdf + pay.amountUsd * (pay.exchangeRate ?? 0);
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "usd_to_cdf", pay.exchangeRate).cdf;
       if (converted !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
     } else if (pay.cdfSettlesUsd) {
-      const converted = pay.amountUsd + (pay.exchangeRate ? pay.amountCdf / pay.exchangeRate : 0);
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "cdf_to_usd", pay.exchangeRate).usd;
       if (converted !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
     } else {
       if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null });
@@ -646,10 +646,10 @@ function buildCustomerStatement(customer: CustomerWithLedger, from: Date, to: Da
       if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: pay.exchangeRate });
       if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: pay.exchangeRate });
     } else if (pay.usdSettlesCdf) {
-      const converted = pay.amountCdf + pay.amountUsd * (pay.exchangeRate ?? 0);
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "usd_to_cdf", pay.exchangeRate).cdf;
       if (converted !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: describeCustomerPaymentRow(pay.method, pay.amountCdf, pay.amountUsd, "USD"), debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
     } else if (pay.cdfSettlesUsd) {
-      const converted = pay.amountUsd + (pay.exchangeRate ? pay.amountCdf / pay.exchangeRate : 0);
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "cdf_to_usd", pay.exchangeRate).usd;
       if (converted !== 0) usdEntries.push({ date: pay.date, reference: ref, description: describeCustomerPaymentRow(pay.method, pay.amountUsd, pay.amountCdf, "CDF"), debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
     } else {
       if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Received (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null });
@@ -762,17 +762,29 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     // payment's description names the portion that got converted, instead of looking like a
     // plain same-currency payment.
     const isBoth = p.settlementDirection === "both";
+    // flowDirection (2026-09-14 fix, see BranchPayment.flowDirection's own schema comment) — a
+    // FIXED fact recorded on this payment, never inferred from the running balance at fold time.
+    // "branch_to_us" (the only case that ever existed before this field): the branch paying the
+    // company, shown under Credit, ADDS to the balance — unchanged from before.
+    // "us_to_branch": the company paying the branch back (e.g. paying down a credit the branch
+    // had built up), shown under Debit — the same column/sign treatment as a Goods Dispatch —
+    // and SUBTRACTS, matching foldBranchGoodsBalance's own identical sign flip.
+    const isReverse = p.flowDirection === "us_to_branch";
+    const verb = isReverse ? "Payment Made to Branch" : "Payment Received";
     // Rate is never repeated in the description text — the ledger's own dedicated Rate column
     // (fed by exchangeRate on each entry below) is the ONE authoritative place it's shown.
-    const cdfDesc = (isBoth && p.amountUsd > 0) || (p.settlementDirection === "usd_to_cdf" && p.amountUsd > 0) ? `Payment Received (${p.method}, incl. $${p.amountUsd})` : `Payment Received (${p.method})`;
-    const usdDesc = (isBoth && p.amountCdf > 0) || (p.settlementDirection === "cdf_to_usd" && p.amountCdf > 0) ? `Payment Received (${p.method}, incl. ${p.amountCdf} CDF)` : `Payment Received (${p.method})`;
-    // Shown under "Credit" and ADDS to the balance — see foldBranchGoodsBalance (a payment
-    // reduces the debt, moving the balance back toward/through zero). exchangeRate carried
-    // through (null for a plain, non-settling payment — see createBranchPayment) so the Rate/
-    // Equivalent ledger columns can show the rate a genuinely-settled payment converted at,
-    // purely informational — never fed into applied.cdf/applied.usd above.
-    if (applied.cdf !== 0) cdfEntries.push({ date: p.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: p.exchangeRate });
-    if (applied.usd !== 0) usdEntries.push({ date: p.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: p.exchangeRate });
+    const cdfDesc = (isBoth && p.amountUsd > 0) || (p.settlementDirection === "usd_to_cdf" && p.amountUsd > 0) ? `${verb} (${p.method}, incl. $${p.amountUsd})` : `${verb} (${p.method})`;
+    const usdDesc = (isBoth && p.amountCdf > 0) || (p.settlementDirection === "cdf_to_usd" && p.amountCdf > 0) ? `${verb} (${p.method}, incl. ${p.amountCdf} CDF)` : `${verb} (${p.method})`;
+    // exchangeRate carried through (null for a plain, non-settling payment — see
+    // createBranchPayment) so the Rate/Equivalent ledger columns can show the rate a genuinely-
+    // settled payment converted at, purely informational — never fed into applied.cdf/applied.usd
+    // above.
+    if (applied.cdf !== 0) cdfEntries.push(isReverse
+      ? { date: p.date, reference: ref, description: cdfDesc, debit: applied.cdf, credit: 0, delta: -applied.cdf, kind: "payment", exchangeRate: p.exchangeRate }
+      : { date: p.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: p.exchangeRate });
+    if (applied.usd !== 0) usdEntries.push(isReverse
+      ? { date: p.date, reference: ref, description: usdDesc, debit: applied.usd, credit: 0, delta: -applied.usd, kind: "payment", exchangeRate: p.exchangeRate }
+      : { date: p.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: p.exchangeRate });
   }
 
   return {

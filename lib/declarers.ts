@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
-import { fmtDateInput } from "./format";
+import { fmtDateInput, fmt } from "./format";
 import type { PrismaOrTx } from "./distribution";
 
 // Declarer — a customs/import declaration agent. A SEPARATE financial party from Supplier (see
@@ -144,7 +144,17 @@ export async function getDeclarerBalanceOnly(declarerId: string, client: PrismaO
 // getWarehouseStockMaps in lib/distribution.ts for the exact mirror-image rule on the Central
 // Stock side of this same transfer). Batched form — one set of queries covering every requested
 // declarer, instead of one set per declarer (same reasoning as getWarehouseStockMaps).
-export async function getDeclarerStockMap(declarerIds: string[], client: PrismaOrTx = prisma): Promise<Map<string, Map<string, number>>> {
+//
+// `excludeDispatchId` (2026-09-13, over-dispatch fix) — leaves one specific dispatch's own lines
+// out of the "approved dispatch" subtraction. In practice this is a no-op for every real caller
+// today: a dispatch can only be edited/re-approved while pending (see updateDeclarerDispatch's own
+// `locked` check), and a pending dispatch was never counted in the first place (the query above
+// already filters to `status: "approved"`). It exists so checkDeclarerDispatchStock below can be
+// called uniformly from create/edit/approve without each caller having to reason about whether
+// exclusion is currently a no-op — if this app's approve/edit rules ever change to allow editing
+// an already-approved dispatch, this keeps the stock check correct instead of silently double-
+// counting that dispatch's own quantity against itself.
+export async function getDeclarerStockMap(declarerIds: string[], client: PrismaOrTx = prisma, excludeDispatchId?: string): Promise<Map<string, Map<string, number>>> {
   const maps = new Map<string, Map<string, number>>();
   for (const id of declarerIds) maps.set(id, new Map());
   if (declarerIds.length === 0) return maps;
@@ -155,7 +165,7 @@ export async function getDeclarerStockMap(declarerIds: string[], client: PrismaO
       select: { productId: true, quantity: true, purchase: { select: { declarerId: true } } },
     }),
     client.declarerDispatchLine.findMany({
-      where: { dispatch: { status: "approved", declarerId: { in: declarerIds } } },
+      where: { dispatch: { status: "approved", declarerId: { in: declarerIds }, ...(excludeDispatchId ? { id: { not: excludeDispatchId } } : {}) } },
       select: { productId: true, quantity: true, dispatch: { select: { declarerId: true } } },
     }),
   ]);
@@ -169,6 +179,44 @@ export async function getDeclarerStockMap(declarerIds: string[], client: PrismaO
   for (const l of purchaseIn) add(l.purchase.declarerId, l.productId, l.quantity);
   for (const l of dispatchOut) add(l.dispatch.declarerId, l.productId, -l.quantity);
   return maps;
+}
+
+// The ONE gate a Declarer Dispatch's requested lines must pass before they're allowed to become
+// real (create, edit, or approve — see this function's three callers in app/actions.ts) — reuses
+// getDeclarerStockMap, the exact same figure the Declarer Stock UI/Central Stock/Inventory reports
+// already read, never a second availability formula (2026-09-13 fix). Every line for the SAME
+// product is summed before comparing against one shared available figure (a dispatch could in
+// theory list the same product on two lines). Callers MUST pass the same `client` they're about to
+// write with (a `tx` from withAdvisoryLock's DECLARER_STOCK lock) — this check-then-act is only
+// safe from a concurrent double-approval race because the advisory lock serializes it; called
+// outside a lock it would be exactly the "two dispatches both read 50 available" race this fix
+// exists to close (see approveDeclarerDispatch's own comment).
+export async function checkDeclarerDispatchStock(
+  declarerId: string,
+  lines: { productId: string; quantity: number }[],
+  opts: { excludeDispatchId?: string; client?: PrismaOrTx } = {},
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const requestedByProduct = new Map<string, number>();
+  for (const l of lines) {
+    if (!l.productId || l.quantity <= 0) continue;
+    requestedByProduct.set(l.productId, (requestedByProduct.get(l.productId) ?? 0) + l.quantity);
+  }
+  if (requestedByProduct.size === 0) return { ok: true };
+
+  const client = opts.client ?? prisma;
+  const stockMaps = await getDeclarerStockMap([declarerId], client, opts.excludeDispatchId);
+  const stockMap = stockMaps.get(declarerId) ?? new Map<string, number>();
+  const products = await client.product.findMany({ where: { id: { in: [...requestedByProduct.keys()] } }, select: { id: true, name: true, unit: true } });
+  const productById = new Map(products.map((p) => [p.id, p]));
+
+  for (const [productId, requested] of requestedByProduct) {
+    const available = stockMap.get(productId) ?? 0;
+    if (requested > available) {
+      const product = productById.get(productId);
+      return { ok: false, error: `Insufficient Declarer Stock${product ? ` for ${product.name}` : ""}. Available: ${fmt(available)} ${product?.unit ?? "units"}.` };
+    }
+  }
+  return { ok: true };
 }
 
 export type DeclarerDispatchedValue = { quantity: number; valueByCurrency: Map<string, number> };
@@ -273,9 +321,37 @@ export type DeclarerStockOption = { productId: string; productName: string; unit
 // declarer currently holds any positive stock of, with its current landed cost (see
 // DeclarerStockRow's own comment on why this is the most-recent-purchase figure, not a weighted
 // average) so the form can snapshot it onto the new dispatch's DeclarerDispatchLine.unitCost.
-export async function getDeclarerStockOptions(declarerId: string): Promise<DeclarerStockOption[]> {
+// `includeProductIds` (2026-09-13 over-dispatch fix) — for the Declarer Dispatch EDIT form: a
+// dispatch being edited is always still pending (see updateDeclarerDispatch's own `locked` check
+// — nothing else reaches this form), so its own lines were NEVER subtracted from the figures
+// below in the first place (only APPROVED dispatch lines are — see getDeclarerStockMap). The form
+// used to "add back" its own existing quantity on top of this function's normal output, on the
+// mistaken assumption that editing could happen on an already-approved (and thus already-
+// subtracted) dispatch; it never can, so that add-back only ever inflated the shown "available"
+// figure by the dispatch's own requested amount — harmless while this was purely informational
+// text, but exactly backwards once it started gating Submit (see DeclarerDispatchForm.tsx's own
+// comment). Passing this dispatch's own product ids here instead guarantees each one appears with
+// its TRUE current figure — including zero/negative, if this declarer's stock of it is otherwise
+// exhausted or already in deficit — rather than silently disappearing from the picker (this
+// function's normal `quantity > 0` filter) or being estimated from nothing.
+export async function getDeclarerStockOptions(declarerId: string, includeProductIds: string[] = []): Promise<DeclarerStockOption[]> {
   const rows = await getDeclarerStockRows(declarerId);
-  return rows.filter((r) => r.quantity > 0).map((r) => ({ productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, landedCost: r.landedCost, currency: r.currency }));
+  const options = rows.filter((r) => r.quantity > 0).map((r) => ({ productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, landedCost: r.landedCost, currency: r.currency }));
+  const missing = includeProductIds.filter((id) => !options.some((o) => o.productId === id));
+  if (missing.length > 0) {
+    const byId = new Map(rows.map((r) => [r.productId, r]));
+    const products = await prisma.product.findMany({ where: { id: { in: missing } }, select: { id: true, name: true, unit: true, currency: true } });
+    const productById = new Map(products.map((p) => [p.id, p]));
+    for (const id of missing) {
+      const r = byId.get(id);
+      if (r) { options.push({ productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, landedCost: r.landedCost, currency: r.currency }); continue; }
+      // Not in getDeclarerStockRows at all = exactly zero net stock (that function's own `if
+      // (!quantity) continue` skips it) — true available is 0, not a fabricated positive number.
+      const p = productById.get(id);
+      if (p) options.push({ productId: p.id, productName: p.name, unit: p.unit, available: 0, landedCost: 0, currency: p.currency });
+    }
+  }
+  return options;
 }
 
 export type DeclarerTotals = { totalQuantity: number; totalValue: number };
@@ -297,6 +373,12 @@ export async function getDeclarerStockTotals(declarerId: string): Promise<Declar
 export type DeclarerStockTotalRow = {
   productId: string; productName: string; category: string | null; unit: string; quantity: number;
   unitCost: number; currency: string; stockValue: number; status: string;
+  // True when this product's net Declarer Stock across every declarer is negative — historically
+  // possible from a Declarer Dispatch recorded before the 2026-09-13 over-dispatch validation
+  // existed. Never hidden (this row's own presence in `rows` already guarantees that — see this
+  // function's own filter below), just flagged so the UI can call it out instead of showing a
+  // bare negative number that reads like a formatting glitch.
+  deficit: boolean;
 };
 
 export async function getAllDeclarerStockRows(): Promise<{ rows: DeclarerStockTotalRow[]; totalQuantity: number; totalValueByCurrency: Map<string, number> }> {
@@ -322,14 +404,19 @@ export async function getAllDeclarerStockRows(): Promise<{ rows: DeclarerStockTo
     }
   }
 
+  // Never filtered to quantity > 0 (2026-09-13 fix) — a product genuinely at zero across every
+  // declarer has nothing to show, but a NEGATIVE net (more ever dispatched than ever purchased —
+  // only possible from a dispatch recorded before this date's over-dispatch validation existed)
+  // must stay visible as a flagged deficit, never silently dropped from the table it would
+  // otherwise still appear "clean" in. See DeclarerStockTotalRow.deficit's own comment.
   const rows: DeclarerStockTotalRow[] = [...totals.entries()]
-    .filter(([, t]) => t.quantity > 0)
+    .filter(([, t]) => t.quantity !== 0)
     .map(([productId, t]) => {
       const p = productById.get(productId);
       return {
         productId, productName: p?.name ?? "—", category: p?.category?.name ?? null, unit: p?.unit ?? "Unit",
-        quantity: t.quantity, unitCost: t.quantity > 0 ? t.value / t.quantity : 0, currency: p?.currency ?? "CDF",
-        stockValue: t.value, status: p?.status ?? "Active",
+        quantity: t.quantity, unitCost: t.value / t.quantity, currency: p?.currency ?? "CDF",
+        stockValue: t.value, status: p?.status ?? "Active", deficit: t.quantity < 0,
       };
     })
     .sort((a, b) => a.productName.localeCompare(b.productName));

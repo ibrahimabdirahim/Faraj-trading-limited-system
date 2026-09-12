@@ -543,12 +543,17 @@ export async function getProductStockStats(productId: string): Promise<ProductSt
   const warehouseMaps = await getWarehouseStockMaps(warehouses.map((w) => w.id));
   const warehouseBreakdown = warehouses.map((w) => ({ branchId: w.id, branchName: w.name, available: warehouseMaps.get(w.id)?.get(productId) ?? 0 }));
 
-  const [product, approvedBranchReceipts, directBranchReceipts, dispatchesIn, movementCount, branches] = await Promise.all([
+  const [product, approvedBranchReceipts, directBranchReceipts, adjustments, dispatchesIn, movementCount, branches] = await Promise.all([
     prisma.product.findUnique({ where: { id: productId }, select: { openingQuantity: true, minimumStock: true } }),
     // Same approved-only rule as getBranchStockRowsForBranches/getWarehouseStockMaps — a
     // GoodsReceipt-linked StockReceipt only counts once its parent GoodsReceipt is approved.
     prisma.stockReceipt.groupBy({ by: ["branchId"], where: { productId, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } }, _sum: { quantity: true } }),
     prisma.stockReceipt.groupBy({ by: ["branchId"], where: { productId, goodsReceiptId: null }, _sum: { quantity: true } }),
+    // Same bucket getBranchStockRowsForBranches includes (2026-09-14 fix) — a Stock Adjustment at
+    // a branch used to move that branch's own Inventory page total but silently never appeared
+    // here, so this same product/branch could show two different "current stock" figures
+    // depending which screen you looked at.
+    prisma.stockMovement.groupBy({ by: ["branchId"], where: { productId, type: "adjustment" }, _sum: { quantity: true } }),
     // See getBranchStockRowsForBranches' own comment on this exact bucket/gate.
     prisma.branchGoodsDispatchLine.findMany({
       where: { productId, dispatch: { status: "approved", warehouseId: { not: null } } },
@@ -566,6 +571,7 @@ export async function getProductStockStats(productId: string): Promise<ProductSt
   const branchStockQty = new Map<string, number>();
   for (const r of approvedBranchReceipts) branchStockQty.set(r.branchId, (branchStockQty.get(r.branchId) ?? 0) + (r._sum.quantity ?? 0));
   for (const r of directBranchReceipts) branchStockQty.set(r.branchId, (branchStockQty.get(r.branchId) ?? 0) + (r._sum.quantity ?? 0));
+  for (const a of adjustments) branchStockQty.set(a.branchId, (branchStockQty.get(a.branchId) ?? 0) + (a._sum.quantity ?? 0));
   for (const r of dispatchesIn) branchStockQty.set(r.dispatch.branchId, (branchStockQty.get(r.dispatch.branchId) ?? 0) + r.quantity);
   const currentBranchStock = [...branchStockQty.entries()].map(([branchId, stockQty]) => ({ branchId, branchName: branchNameById.get(branchId) ?? "—", stockQty }));
 
