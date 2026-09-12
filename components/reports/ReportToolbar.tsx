@@ -19,7 +19,7 @@ const PRESETS: { key: DateRangePreset; label: string }[] = [
 
 const today = () => fmtDateInput(new Date());
 
-export const EMPTY_FILTERS: ReportFilterState = { from: "", to: "", branchId: "", myBranches: "", supplierId: "", status: "", currency: "", includeInactive: "" };
+export const EMPTY_FILTERS: ReportFilterState = { from: "", to: "", branchId: "", myBranches: "", supplierId: "", declarerId: "", customerId: "", status: "", currency: "", includeInactive: "" };
 
 // Resolves a date-range preset's from/to strings the same way lib/metrics.ts's
 // resolveDateRange does server-side, so the toolbar and the eventual generated report always
@@ -43,11 +43,13 @@ function presetRange(preset: DateRangePreset, customFrom?: string, customTo?: st
 }
 
 export default function ReportToolbar({
-  reports, branches, suppliers, canExport, generating, current, filters, onFiltersChange, slug, onGenerate, allBranches = true,
+  reports, branches, suppliers, declarers = [], customers = [], canExport, generating, current, filters, onFiltersChange, slug, onGenerate, allBranches = true,
 }: {
   reports: ReportMetaLite[];
   branches: { id: string; name: string }[];
   suppliers: { id: string; name: string }[];
+  declarers?: { id: string; name: string }[];
+  customers?: { id: string; name: string }[];
   canExport: boolean;
   generating: boolean;
   current: { id: string; slug: string; title: string } | null;
@@ -90,6 +92,8 @@ export default function ReportToolbar({
     if (filters.myBranches) bits.push("My Assigned Branches");
     else if (filters.branchId) bits.push(branches.find((b) => b.id === filters.branchId)?.name ?? "Branch");
     if (filters.supplierId) bits.push(suppliers.find((s) => s.id === filters.supplierId)?.name ?? "Supplier");
+    if (filters.declarerId) bits.push(declarers.find((d) => d.id === filters.declarerId)?.name ?? "Declarer");
+    if (filters.customerId) bits.push(customers.find((c) => c.id === filters.customerId)?.name ?? "Customer");
     if (filters.status) bits.push(filters.status === "approved" ? "Approved" : "Pending");
     bits.push(filters.currency ? `${filters.currency} only` : "Both currencies");
     if (filters.includeInactive === "1") bits.push("Includes inactive branches");
@@ -122,13 +126,41 @@ export default function ReportToolbar({
             {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
           </select>
         </div>
-        <div className="fg" style={{ minWidth: 170 }}>
-          <label className="field-label">Supplier</label>
-          <select className="field" value={filters.supplierId} onChange={(e) => onFiltersChange({ ...filters, supplierId: e.target.value })}>
-            <option value="">All suppliers</option>
-            {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </select>
-        </div>
+        {/* Every report type before Customer's own genuinely supported a Supplier narrow (even
+            Declarer Payment, via its linked Purchase's Supplier) — Customer Sales/Payment are the
+            first that don't, so this is the first slug this filter is conditionally hidden for. */}
+        {slug !== "customer-sales" && slug !== "customer-payment" && (
+          <div className="fg" style={{ minWidth: 170 }}>
+            <label className="field-label">Supplier</label>
+            <select className="field" value={filters.supplierId} onChange={(e) => onFiltersChange({ ...filters, supplierId: e.target.value })}>
+              <option value="">All suppliers</option>
+              {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </div>
+        )}
+        {/* Declarer Payment Report only (§22) — the Declarer this report is filtered to, distinct
+            from the Supplier filter above (a payment can be narrowed by either or both — the
+            linked Purchase's own Supplier for the latter). */}
+        {slug === "declarer-payment" && (
+          <div className="fg" style={{ minWidth: 170 }}>
+            <label className="field-label">Declarer</label>
+            <select className="field" value={filters.declarerId} onChange={(e) => onFiltersChange({ ...filters, declarerId: e.target.value })}>
+              <option value="">All declarers</option>
+              {declarers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+          </div>
+        )}
+        {/* Customer Sales/Payment Report only — the Customer this report is filtered to, same
+            conditional-gating pattern as the Declarer filter above. */}
+        {(slug === "customer-sales" || slug === "customer-payment") && (
+          <div className="fg" style={{ minWidth: 170 }}>
+            <label className="field-label">Customer</label>
+            <select className="field" value={filters.customerId} onChange={(e) => onFiltersChange({ ...filters, customerId: e.target.value })}>
+              <option value="">All customers</option>
+              {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </div>
+        )}
         <div className="fg" style={{ minWidth: 140 }}>
           <label className="field-label">Status</label>
           <select className="field" value={filters.status} onChange={(e) => onFiltersChange({ ...filters, status: e.target.value })}>

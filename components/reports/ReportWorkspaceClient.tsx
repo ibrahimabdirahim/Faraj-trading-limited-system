@@ -11,11 +11,13 @@ import type { ReportFilterState } from "@/lib/reportClient";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function ReportWorkspaceClient({
-  reports, branches, suppliers, canExport, defaultSlug, recentReports, allBranches = true, canDeletePurchase = false,
+  reports, branches, suppliers, declarers = [], customers = [], canExport, defaultSlug, recentReports, allBranches = true, canDeletePurchase = false,
 }: {
   reports: ReportMetaLite[];
   branches: { id: string; name: string }[];
   suppliers: { id: string; name: string }[];
+  declarers?: { id: string; name: string }[];
+  customers?: { id: string; name: string }[];
   canExport: boolean;
   defaultSlug?: string;
   recentReports: RecentReportRow[];
@@ -81,6 +83,8 @@ export default function ReportWorkspaceClient({
         reports={reports}
         branches={branches}
         suppliers={suppliers}
+        declarers={declarers}
+        customers={customers}
         canExport={canExport}
         generating={generating}
         current={current}

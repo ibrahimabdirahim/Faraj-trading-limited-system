@@ -3,8 +3,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
-import { updateSupplier, deleteSupplier } from "@/app/actions";
+import DeleteOrInactivateModal from "@/components/shared/DeleteOrInactivateModal";
+import { updateSupplier, deleteSupplier, getSupplierDeletionPreview, markSupplierInactive } from "@/app/actions";
 import SupplierDetailModal from "./SupplierDetailModal";
 import type { SupplierBalance } from "@/lib/metrics";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -116,13 +116,17 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete, onDel
       )}
 
       {confirmDelete && (
-        <ConfirmDeleteModal
-          title={`Delete ${supplier.name}?`}
-          description="This can't be undone. Suppliers with purchase, payment, or goods-received history can't be deleted — mark them Inactive instead."
-          confirmLabel="Delete supplier"
+        <DeleteOrInactivateModal
+          entityLabel="Supplier"
+          getPreview={() => getSupplierDeletionPreview(supplier.id)}
+          onDeletePermanently={(password) => deleteSupplier(supplier.id, password)}
+          onMarkInactive={(password) => markSupplierInactive(supplier.id, password)}
           onClose={() => setConfirmDelete(false)}
-          onConfirm={(password) => deleteSupplier(supplier.id, password)}
-          onSuccess={() => { setConfirmDelete(false); toast("Supplier deleted", supplier.name); onDeleted(supplier.id); }}
+          onSuccess={(action) => {
+            setConfirmDelete(false);
+            if (action === "delete") { toast("Supplier deleted", supplier.name); onDeleted(supplier.id); }
+            else { toast("Supplier marked Inactive", supplier.name); router.refresh(); }
+          }}
         />
       )}
     </>

@@ -2,7 +2,7 @@ import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances } from "./expenses";
-import { fmt, fmtDate, fmtQty, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber } from "./format";
+import { fmt, fmtDate, fmtQty, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, paymentNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -37,6 +37,10 @@ export const REPORTS: ReportMeta[] = [
   { slug: "profit-monthly", title: "Monthly Profit Report", subtitle: "Official month-end profit, per branch", color: "var(--good)" },
   { slug: "profit-branch", title: "Branch Profit Report", subtitle: "One branch's profit history over time", color: "var(--brand)" },
   { slug: "profit-annual", title: "Annual Profit Summary", subtitle: "Every branch, every month, one year", color: "var(--cdf)" },
+  { slug: "declaration", title: "Declaration Report", subtitle: "Declarer declarations, with Supplier & Purchase detail", color: "var(--warn)" },
+  { slug: "declarer-payment", title: "Declarer Payment Report", subtitle: "Declarer payment history, with Supplier & Products", color: "var(--good)" },
+  { slug: "customer-sales", title: "Customer Sales Report", subtitle: "Sales invoices, with product detail", color: "var(--warn)" },
+  { slug: "customer-payment", title: "Customer Payment Report", subtitle: "Customer payment history, with Related Sale", color: "var(--good)" },
 ];
 
 export function reportMeta(slug: string): ReportMeta {
@@ -53,16 +57,32 @@ export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "
 // carve-out pattern as SUPPLIER_REPORT_SLUGS above, just for the Branch Accounts module instead.
 export const BRANCH_ACCOUNTS_REPORT_SLUGS = ["branch-settlement"];
 
+// Declarer reports live in their OWN dedicated section — /suppliers/declarers/reports — same
+// carve-out pattern as SUPPLIER_REPORT_SLUGS/BRANCH_ACCOUNTS_REPORT_SLUGS, deliberately kept
+// separate from /suppliers/reports rather than folded into SUPPLIER_REPORT_SLUGS (2026-09-12: "a
+// Declarer is a financial party in the same domain as Suppliers" governs the PERMISSION it's
+// gated on, not which page it appears on — Supplier and Declarer reports must never be mixed
+// into one list, per the ticket's own explicit instruction).
+export const DECLARER_REPORT_SLUGS = ["declaration", "declarer-payment"];
+
+// Customer reports live in their OWN dedicated section — /customers/reports — same carve-out
+// pattern as SUPPLIER_REPORT_SLUGS/DECLARER_REPORT_SLUGS, gated on the "customers" module (a
+// Customer is its own independent financial party, never folded into Suppliers — see
+// permissionTypes.ts's own comment).
+export const CUSTOMER_REPORT_SLUGS = ["customer-sales", "customer-payment"];
+
 // "company-expense" is the one deliberate exception to the flat suppliers/reports split — see
 // the export-gate carve-out in each app/api/reports/[type]/*/route.ts and app/print/[type]/page.tsx,
 // which checks this module's own "export" permission instead of the hardcoded admin-tier-only
 // canExportReports() rule every other slug still uses.
 export const MONTHLY_PROFIT_REPORT_SLUGS = ["profit-monthly", "profit-branch", "profit-annual"];
 
-export function reportRequiredModule(slug: string): "suppliers" | "reports" | "expense-management" | "monthly-branch-profit" | "branches" {
+export function reportRequiredModule(slug: string): "suppliers" | "reports" | "expense-management" | "monthly-branch-profit" | "branches" | "customers" {
   if (slug === "company-expense") return "expense-management";
   if (MONTHLY_PROFIT_REPORT_SLUGS.includes(slug)) return "monthly-branch-profit";
   if (BRANCH_ACCOUNTS_REPORT_SLUGS.includes(slug)) return "branches";
+  if (DECLARER_REPORT_SLUGS.includes(slug)) return "suppliers";
+  if (CUSTOMER_REPORT_SLUGS.includes(slug)) return "customers";
   return SUPPLIER_REPORT_SLUGS.includes(slug) ? "suppliers" : "reports";
 }
 
@@ -95,6 +115,10 @@ export type ReportFilters = {
   branchIds?: string[];
   myBranches?: boolean;
   supplierId?: string;
+  // Declarer Payment Report only (2026-09-12) — mirrors supplierId exactly.
+  declarerId?: string;
+  // Customer Sales/Payment Report only (2026-09-12) — mirrors supplierId/declarerId exactly.
+  customerId?: string;
   status?: "approved" | "pending";
   currency?: "CDF" | "USD";
   // Branch Settlement Report only (see branchSettlementTable) — opt-in, never auto-applied, so
@@ -110,6 +134,8 @@ export function parseReportFilters(sp: URLSearchParams): ReportFilters {
   const branchId = sp.get("branchId") || undefined;
   const myBranches = sp.get("myBranches") === "1";
   const supplierId = sp.get("supplierId") || undefined;
+  const declarerId = sp.get("declarerId") || undefined;
+  const customerId = sp.get("customerId") || undefined;
   const statusRaw = sp.get("status");
   const currencyRaw = sp.get("currency");
   const includeInactive = sp.get("includeInactive") === "1";
@@ -119,6 +145,8 @@ export function parseReportFilters(sp: URLSearchParams): ReportFilters {
     branchId,
     myBranches,
     supplierId,
+    declarerId,
+    customerId,
     status: statusRaw === "approved" || statusRaw === "pending" ? statusRaw : undefined,
     currency: currencyRaw === "CDF" || currencyRaw === "USD" ? currencyRaw : undefined,
     includeInactive,
@@ -798,6 +826,232 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
     generatedAt: new Date(), columns, rows,
     totals: ["Total (approved)", "", "", totalCdf, totalUsd, "", totalConvertedCdf, totalCdf + totalConvertedCdf, totalConvertedUsd, totalUsd + totalConvertedUsd, "", "", "", ""],
     numericCols: [3, 4, 5, 6, 7, 8, 9],
+    resolvedFrom: from, resolvedTo: to,
+  };
+}
+
+// Declaration Report (2026-09-13 standardization spec, §19) — the Declarer-domain counterpart to
+// Supplier's own "purchase" report: per-product-line detail of every purchase routed through a
+// declarer, showing the DECLARATION side (quantity × declarationFee, never the supplier's own
+// unitCost/totalAmount — see SupplierPurchaseLine.declarationFee's own schema comment for the
+// full Supplier-vs-Declarer accounting split). Mirrors purchaseTable's own per-line-split shape
+// exactly, just reading declarationFee instead of unitCost. Declarer Payment Report (below)
+// already covers the PAYMENT side; this is the missing DECLARATION (invoice-level) side, the
+// same "two separate reports" split Supplier already has (Purchase Report vs Payment Report).
+async function declarationTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const purchases = await prisma.supplierPurchase.findMany({
+    where: {
+      declarerId: { not: null },
+      date: { gte: from, lt: to },
+      ...(filters.declarerId ? { declarerId: filters.declarerId } : {}),
+      ...(filters.supplierId ? { supplierId: filters.supplierId } : {}),
+      ...(filters.currency ? { currency: filters.currency } : {}),
+    },
+    include: { supplier: true, declarer: true, lines: true },
+    orderBy: { date: "desc" },
+  });
+  const columns = ["Date", "Reference", "Declarer", "Supplier", "Purchase", "Product", "Quantity", "Declaration Fee", "USD Amount", "CDF Amount", "Exchange Rate", "Status"];
+  const rows: (string | number)[][] = [];
+  for (const p of purchases) {
+    const ref = p.invoiceNumber || `PR-${p.id.slice(-8).toUpperCase()}`;
+    const status = p.voidedAt ? "Voided" : "Active";
+    const shared: (string | number)[] = [fmtDate(p.date), ref, p.declarer!.name, p.supplier.name, ref];
+    const tail: (string | number)[] = [p.exchangeRate ?? "—", status];
+    // A purchase with no declaration fee at all (declarerId set but every line's fee is 0 — rare,
+    // but possible) still gets one row per product line, at $0/0 CDF — never silently dropped,
+    // matching purchaseTable's own "every line is a real row" convention.
+    for (const l of p.lines) {
+      const feeTotal = l.quantity * l.declarationFee;
+      const applied = applyCurrencySettlementDirection(p.currency === "CDF" ? feeTotal : 0, p.currency === "USD" ? feeTotal : 0, "both", p.exchangeRate);
+      rows.push([...shared, l.productName, l.quantity, money(l.declarationFee, p.currency as "CDF" | "USD"), applied.usd, applied.cdf, ...tail]);
+    }
+  }
+  // Every row carries the purchase's REAL dual-currency declaration effect — summing per-LINE is
+  // correct here (unlike purchaseTable's own per-purchase total) because declarationFee is
+  // genuinely a per-unit, per-line figure with no separate purchase-level total to double-count
+  // against.
+  const nonVoided = purchases.filter((p) => !p.voidedAt);
+  let totalUsd = 0, totalCdf = 0;
+  for (const p of nonVoided) {
+    for (const l of p.lines) {
+      const feeTotal = l.quantity * l.declarationFee;
+      const applied = applyCurrencySettlementDirection(p.currency === "CDF" ? feeTotal : 0, p.currency === "USD" ? feeTotal : 0, "both", p.exchangeRate);
+      totalUsd += applied.usd; totalCdf += applied.cdf;
+    }
+  }
+  return {
+    slug: "declaration", title: "Declaration Report", subtitle: unboundedSubtitle("Declarer declarations", from, to, defaulted),
+    generatedAt: new Date(), columns, rows,
+    totals: ["Total (active)", "", "", "", "", "", "", "", totalUsd, totalCdf, "", ""],
+    numericCols: [6, 8, 9, 10],
+    resolvedFrom: from, resolvedTo: to,
+  };
+}
+
+// Declarer Payment Report (§20/§21 of the 2026-09-12 spec) — its own report type, never folded
+// into "payment" (Supplier Payments must stay a fully separate report from Declarer Payments,
+// same rule as the two payment kinds themselves — §26). Columns/filters mirror paymentTable
+// exactly wherever the two features share shape (currency-affects-row filter, USD/CDF Paid,
+// Method/Reference/Status), plus Supplier/Purchase/Products (§3/§21) read from the payment's own
+// linked SupplierPurchase — never re-entered, never a second source of truth.
+async function declarerPaymentTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  let payments = await prisma.declarerPayment.findMany({
+    where: {
+      date: { gte: from, lt: to },
+      ...(filters.declarerId ? { declarerId: filters.declarerId } : {}),
+      ...(filters.status ? { status: filters.status } : {}),
+    },
+    include: { declarer: true, createdBy: true, branch: true, purchase: { include: { supplier: true, lines: true } } },
+    orderBy: { date: "desc" },
+  });
+  // A supplierId filter (shared UI slot with every other supplier-domain report) narrows to
+  // payments whose LINKED purchase belongs to that supplier — a payment with no linked purchase
+  // never matches a supplier filter.
+  if (filters.supplierId) payments = payments.filter((p) => p.purchase?.supplierId === filters.supplierId);
+  // Same "judge by real computed effect, never assume usdSettlesCdf/cdfSettlesUsd are mutually
+  // exclusive" rule as paymentTable's own currency filter — never a second formula.
+  const paymentAffectsCurrency = (p: (typeof payments)[number], currency: "CDF" | "USD"): boolean => {
+    const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, direction, p.exchangeRate);
+    return currency === "USD" ? applied.usd !== 0 : applied.cdf !== 0;
+  };
+  if (filters.currency) payments = payments.filter((p) => paymentAffectsCurrency(p, filters.currency!));
+
+  const columns = ["Date", "Payment #", "Declarer", "Supplier", "Purchase", "Products", "USD Paid", "CDF Paid", "Exchange Rate", "USD Effect", "CDF Effect", "Payment Method", "Reference", "Status"];
+  const rows = payments.map((p) => {
+    const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, direction, p.exchangeRate);
+    const products = p.purchase ? p.purchase.lines.map((l) => `${l.productName} (${fmtQty(l.quantity)})`).join(", ") || "—" : "—";
+    return [
+      fmtDate(p.date), paymentNumber(p.seq), p.declarer.name, p.purchase?.supplier.name ?? "—", p.purchase?.invoiceNumber || (p.purchase ? `PR-${p.purchase.id.slice(-8).toUpperCase()}` : "—"), products,
+      p.amountUsd, p.amountCdf, p.exchangeRate ?? "—", applied.usd, applied.cdf,
+      p.method, p.referenceNumber || "—", p.status,
+    ];
+  });
+  const approved = payments.filter((p) => p.status === "approved");
+  const totalUsd = approved.reduce((a, p) => a + p.amountUsd, 0);
+  const totalCdf = approved.reduce((a, p) => a + p.amountCdf, 0);
+  const totalEffectUsd = approved.reduce((a, p) => {
+    const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    return a + applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, direction, p.exchangeRate).usd;
+  }, 0);
+  const totalEffectCdf = approved.reduce((a, p) => {
+    const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    return a + applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, direction, p.exchangeRate).cdf;
+  }, 0);
+  return {
+    slug: "declarer-payment", title: "Declarer Payment Report", subtitle: unboundedSubtitle("Declarer payments", from, to, defaulted),
+    generatedAt: new Date(), columns, rows,
+    totals: ["Total (approved)", "", "", "", "", "", totalUsd, totalCdf, "", totalEffectUsd, totalEffectCdf, "", "", ""],
+    numericCols: [6, 7, 8, 9, 10],
+    resolvedFrom: from, resolvedTo: to,
+  };
+}
+
+// Customer Sales Report (2026-09-12) — mirrors purchaseTable exactly (own dual-currency effect
+// via the sale's own stored exchangeRate, one row per product line, §17 of the feature spec:
+// "For multiple products, show the actual products. Do NOT show only one generic total").
+async function customerSalesTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const sales = await prisma.customerSale.findMany({
+    where: {
+      date: { gte: from, lt: to },
+      ...(filters.customerId ? { customerId: filters.customerId } : {}),
+      ...(filters.currency ? { currency: filters.currency } : {}),
+    },
+    include: { customer: true, createdBy: true, lines: true },
+    orderBy: { date: "desc" },
+  });
+  const columns = ["Date", "Sale #", "Customer", "Product", "Quantity", "Unit", "Unit Price", "USD Amount", "CDF Amount", "Exchange Rate", "Status"];
+  const rows: (string | number)[][] = [];
+  for (const s of sales) {
+    // A sale now carries genuine dual amounts directly (2026-09-13 redesign, same shape as
+    // CustomerPayment) — no more currency-conditional single-amount trick.
+    const applied = applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate);
+    const ref = s.referenceNumber || `SAL-${s.id.slice(-8).toUpperCase()}`;
+    const status = s.voidedAt ? "Voided" : "Active";
+    const shared: (string | number)[] = [fmtDate(s.date), ref, s.customer.name];
+    const tail: (string | number)[] = [applied.usd, applied.cdf, s.exchangeRate ?? "—", status];
+    // A sale always requires at least one product line (see createCustomerSale's own "Add at
+    // least one product" rule) — the no-lines fallback below only guards genuinely legacy/
+    // malformed rows.
+    if (s.lines.length === 0) {
+      rows.push([...shared, "—", "—", "—", "—", ...tail]);
+      continue;
+    }
+    for (const l of s.lines) {
+      rows.push([...shared, l.productName, l.quantity, l.unit || "Unit", money(l.unitPrice, s.currency as "CDF" | "USD"), ...tail]);
+    }
+  }
+  // Every row carries the sale's REAL dual-currency effect — summing per-SALE, not per-row,
+  // avoids counting the same sale's effect once per product line (same reasoning as purchaseTable).
+  const nonVoided = sales.filter((s) => !s.voidedAt);
+  const totalUsd = nonVoided.reduce((a, s) => a + applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate).usd, 0);
+  const totalCdf = nonVoided.reduce((a, s) => a + applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate).cdf, 0);
+  return {
+    slug: "customer-sales", title: "Customer Sales Report", subtitle: unboundedSubtitle("Customer sales", from, to, defaulted),
+    generatedAt: new Date(), columns, rows,
+    totals: ["Total (active)", "", "", "", "", "", "", totalUsd, totalCdf, "", ""],
+    // Date0 Sale#1 Customer2 Product3 Quantity4 Unit5 UnitPrice6 USD7 CDF8 Rate9 Status10 — fixed
+    // 2026-09-12: this previously pointed at columns that were one position off because the row
+    // builder above never actually pushed l.unitPrice despite declaring the "Unit Price" header,
+    // silently shifting every column from Unit Price onward left by one (USD Amount showing the
+    // rate, CDF Amount showing the exchange rate, etc.) — found live via browser validation.
+    numericCols: [4, 6, 7, 8, 9],
+    resolvedFrom: from, resolvedTo: to,
+  };
+}
+
+// Customer Payment Report (2026-09-12) — mirrors declarerPaymentTable exactly wherever the two
+// features share shape (currency-affects-row filter, USD/CDF Received, Method/Reference/Status),
+// plus Related Sale (§18) read from the payment's own linked CustomerSale — never re-entered.
+async function customerPaymentTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const payments = await prisma.customerPayment.findMany({
+    where: {
+      date: { gte: from, lt: to },
+      ...(filters.customerId ? { customerId: filters.customerId } : {}),
+      ...(filters.status ? { status: filters.status } : {}),
+    },
+    include: { customer: true, createdBy: true, branch: true, sale: { select: { referenceNumber: true, id: true } } },
+    orderBy: { date: "desc" },
+  });
+  const paymentAffectsCurrency = (p: (typeof payments)[number], currency: "CDF" | "USD"): boolean => {
+    const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, direction, p.exchangeRate);
+    return currency === "USD" ? applied.usd !== 0 : applied.cdf !== 0;
+  };
+  const filtered = filters.currency ? payments.filter((p) => paymentAffectsCurrency(p, filters.currency!)) : payments;
+
+  const columns = ["Date", "Payment #", "Customer", "Related Sale", "USD Received", "CDF Received", "Exchange Rate", "USD Effect", "CDF Effect", "Payment Method", "Reference", "Status"];
+  const rows = filtered.map((p) => {
+    const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, direction, p.exchangeRate);
+    const saleRef = p.sale ? (p.sale.referenceNumber || `SAL-${p.sale.id.slice(-8).toUpperCase()}`) : "—";
+    return [
+      fmtDate(p.date), paymentNumber(p.seq), p.customer.name, saleRef,
+      p.amountUsd, p.amountCdf, p.exchangeRate ?? "—", applied.usd, applied.cdf,
+      p.method, p.referenceNumber || "—", p.status,
+    ];
+  });
+  const approved = filtered.filter((p) => p.status === "approved");
+  const totalUsd = approved.reduce((a, p) => a + p.amountUsd, 0);
+  const totalCdf = approved.reduce((a, p) => a + p.amountCdf, 0);
+  const totalEffectUsd = approved.reduce((a, p) => {
+    const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    return a + applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, direction, p.exchangeRate).usd;
+  }, 0);
+  const totalEffectCdf = approved.reduce((a, p) => {
+    const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    return a + applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, direction, p.exchangeRate).cdf;
+  }, 0);
+  return {
+    slug: "customer-payment", title: "Customer Payment Report", subtitle: unboundedSubtitle("Customer payments", from, to, defaulted),
+    generatedAt: new Date(), columns, rows,
+    totals: ["Total (approved)", "", "", "", totalUsd, totalCdf, "", totalEffectUsd, totalEffectCdf, "", "", ""],
+    numericCols: [4, 5, 7, 8],
     resolvedFrom: from, resolvedTo: to,
   };
 }
@@ -1532,6 +1786,10 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     case "profit-monthly": table = await profitMonthlyTable(filters); break;
     case "profit-branch": table = await profitBranchTable(filters); break;
     case "profit-annual": table = await profitAnnualTable(filters); break;
+    case "declaration": table = await declarationTable(filters); break;
+    case "declarer-payment": table = await declarerPaymentTable(filters); break;
+    case "customer-sales": table = await customerSalesTable(filters); break;
+    case "customer-payment": table = await customerPaymentTable(filters); break;
     default: table = await dailyTable(filters);
   }
   const summaryFilters: ReportFilters = { ...filters, from: table.resolvedFrom ?? filters.from, to: table.resolvedTo ?? filters.to };
@@ -1586,6 +1844,6 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
   // currency itself too (see goodsSettlementTable's own filters.currency handling) and must keep
   // BOTH "Amount Paid USD"/"Amount Paid CDF" columns simultaneously regardless — stripping one
   // would recreate exactly the currency-toggle behavior this feature explicitly must not have.
-  if (slug === "purchase" || slug === "payment" || slug === "goods-settlement" || MONTHLY_PROFIT_REPORT_SLUGS.includes(slug)) return full;
+  if (slug === "purchase" || slug === "payment" || slug === "goods-settlement" || slug === "declaration" || slug === "declarer-payment" || slug === "customer-sales" || slug === "customer-payment" || MONTHLY_PROFIT_REPORT_SLUGS.includes(slug)) return full;
   return applyCurrencyFilter(full, filters.currency);
 }

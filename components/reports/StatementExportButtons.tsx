@@ -13,7 +13,7 @@ import type { UsedFilters } from "./StatementWorkspace";
 // either the exact filters already used to generate the on-screen view (re-derived server-side
 // via getSupplierStatement/getAllSuppliersStatement/getBranchStatement/getAllBranchesStatement),
 // or, when viewing a saved statement (savedStatementId set), the locked snapshot itself.
-export default function StatementExportButtons({ kind, usedFilters, savedStatementId }: { kind: "supplier" | "branch"; usedFilters: UsedFilters; savedStatementId?: string }) {
+export default function StatementExportButtons({ kind, usedFilters, savedStatementId }: { kind: "supplier" | "branch" | "declarer" | "customer"; usedFilters: UsedFilters; savedStatementId?: string }) {
   const [busy, setBusy] = useState<"pdf" | "excel" | null>(null);
 
   async function download(format: "pdf" | "excel") {
@@ -33,7 +33,7 @@ export default function StatementExportButtons({ kind, usedFilters, savedStateme
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${kind === "supplier" ? "supplier-statement" : "branch-statement"}.${format === "excel" ? "xlsx" : "pdf"}`;
+      a.download = `${kind}-statement.${format === "excel" ? "xlsx" : "pdf"}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -50,12 +50,21 @@ export default function StatementExportButtons({ kind, usedFilters, savedStateme
   return (
     <div className="statement-actions no-print">
       <button type="button" className="btn" onClick={() => window.print()}><Icon name="file" size={14} className="ico" />Print</button>
-      <button type="button" className="btn" disabled={busy !== null} onClick={() => download("pdf")}>
-        <Icon name="file" size={14} className="ico" />{busy === "pdf" ? "Preparing…" : "PDF"}
-      </button>
-      <button type="button" className="btn" disabled={busy !== null} onClick={() => download("excel")}>
-        <Icon name="file" size={14} className="ico" />{busy === "excel" ? "Preparing…" : "Excel"}
-      </button>
+      {/* PDF/Excel post to app/api/statement/export, which only knows how to re-derive a
+          Supplier/Branch statement server-side so far — a Declarer or Customer statement is
+          view/Print-only until that route is extended (documented scope gap, see
+          getDeclarerStatementAction's/getCustomerStatementAction's own comment in
+          app/actions.ts). Never offer a download that would 500. */}
+      {kind !== "declarer" && kind !== "customer" && (
+        <>
+          <button type="button" className="btn" disabled={busy !== null} onClick={() => download("pdf")}>
+            <Icon name="file" size={14} className="ico" />{busy === "pdf" ? "Preparing…" : "PDF"}
+          </button>
+          <button type="button" className="btn" disabled={busy !== null} onClick={() => download("excel")}>
+            <Icon name="file" size={14} className="ico" />{busy === "excel" ? "Preparing…" : "Excel"}
+          </button>
+        </>
+      )}
     </div>
   );
 }

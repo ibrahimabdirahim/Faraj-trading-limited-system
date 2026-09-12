@@ -22,40 +22,58 @@ export default async function GoodsReceivedPage() {
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [receipts, allSuppliers, branches, products] = await Promise.all([
+  const [receipts, allSuppliers, allDeclarers, branches, products, linkablePurchases] = await Promise.all([
     prisma.goodsReceipt.findMany({
       where: branchWhere(access),
       orderBy: { date: "desc" },
-      include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
+      include: { supplier: true, declarer: true, branch: true, createdBy: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
       take: 300,
     }),
     // Fetched unfiltered — see the note by the head-actions form below.
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
+    // Same unfiltered/Active split as suppliers above.
+    prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
     // Includes warehouse-type branches too — goods can be received directly into the Main
     // Warehouse here. Warehouses stay unrestricted (shared central resource); regular branches
     // are scoped to this user's own.
     prisma.branch.findMany({ where: { active: true, OR: [{ type: "warehouse" }, branchIdWhere(access)] }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
+    // Candidates for "Link to Purchase" (2026-09-12 UI-consistency ticket, §5) — a declarer-routed
+    // purchase is never eligible (see applyGoodsReceiptPurchaseLink's own comment in
+    // app/actions.ts: mutually exclusive with GoodsReceipt linking). Fetched with its own real
+    // Price/Declaration data so the form can display it read-only once linked, never re-derived.
+    prisma.supplierPurchase.findMany({
+      where: { voidedAt: null, declarerId: null },
+      orderBy: { date: "desc" },
+      select: { id: true, supplierId: true, invoiceNumber: true, goodsReceiptId: true, date: true, lines: { select: { productId: true, productName: true, quantity: true, unitCost: true, declarationFee: true } } },
+      take: 500,
+    }),
   ]);
   const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");
+  const activeDeclarers = allDeclarers.filter((d) => d.status === "Active");
 
   const rows: GoodsReceiptRow[] = receipts.map((r) => ({
     id: r.id, date: fmtDateInput(r.date), supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: r.branch.name,
     note: r.note, attachment: r.attachment, createdByName: r.createdBy?.name ?? "—", status: r.status, locked: r.locked,
-    hasLinkedPurchase: r.purchases.length > 0,
+    hasLinkedPurchase: r.purchases.length > 0, linkedPurchaseId: r.purchases[0]?.id ?? null, declarerId: r.declarerId, declarerName: r.declarer?.name ?? null,
     lines: r.receipts.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity })),
+  }));
+
+  const purchaseOptions = linkablePurchases.map((p) => ({
+    id: p.id, supplierId: p.supplierId, invoiceNumber: p.invoiceNumber, date: fmtDateInput(p.date), goodsReceiptId: p.goodsReceiptId,
+    lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee })),
   }));
 
   return (
     <>
       <div className="page-head">
         <div><div className="page-title">Goods Received</div><div className="page-sub">Stock delivered from suppliers into branches and the Main Warehouse</div></div>
-        <div className="head-actions">{canCreate && <RecordGoodsReceivedForm suppliers={activeSuppliers} branches={branches} products={products} canCreateProduct={canCreateProduct} />}</div>
+        <div className="head-actions">{canCreate && <RecordGoodsReceivedForm suppliers={activeSuppliers} declarers={activeDeclarers} branches={branches} products={products} purchases={purchaseOptions} canCreateProduct={canCreateProduct} />}</div>
       </div>
       <SupplierTabs />
-      {/* Unfiltered (allSuppliers) — a receipt already tied to a since-deactivated supplier
-          still needs it in its own edit dropdown. */}
-      <GoodsReceivedTable rows={rows} suppliers={allSuppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} canCreateProduct={canCreateProduct} />
+      {/* Unfiltered (allSuppliers/allDeclarers) — a receipt already tied to a since-deactivated
+          supplier/declarer still needs it in its own edit dropdown. */}
+      <GoodsReceivedTable rows={rows} suppliers={allSuppliers} declarers={allDeclarers} branches={branches} products={products} purchases={purchaseOptions} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} canCreateProduct={canCreateProduct} />
     </>
   );
 }

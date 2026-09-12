@@ -1,0 +1,121 @@
+"use client";
+import Icon from "@/components/shared/Icon";
+import { fmt, money } from "@/lib/format";
+import { calculateLineTotal } from "@/lib/calc";
+import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
+
+// Product-line editor for a Customer Sale (§7 of the Customers feature spec: Product, Quantity,
+// Unit Price, Total — Quantity × Unit Price = Line Total). Deliberately its OWN small component
+// rather than reusing TransactionProductLines (the Purchase/Goods Received shared editor) — that
+// one is purpose-built around a Supplier Price + Declaration Fee = Cost/Value shape that doesn't
+// apply here (a Sale has no declaration-fee concept at all), so forcing it in would produce a
+// redundant "Cost" column duplicating "Unit Price". Same underlying calculateLineTotal helper as
+// every other product-line editor in this app — never a second formula, just a leaner column set.
+export type SaleLine = { productId: string | null; productName: string; quantity: string; unit: string; unitPrice: string };
+export const EMPTY_SALE_LINE: SaleLine = { productId: null, productName: "", quantity: "", unit: "", unitPrice: "" };
+
+export const parseLineNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
+
+function isLineStarted(l: SaleLine): boolean {
+  return l.productName.trim().length > 0 && parseLineNum(l.quantity) > 0;
+}
+
+export function saleLineTotal(lines: SaleLine[]): number {
+  let total = 0;
+  for (const l of lines) {
+    if (!isLineStarted(l)) continue;
+    total += calculateLineTotal(parseLineNum(l.quantity), parseLineNum(l.unitPrice));
+  }
+  return total;
+}
+
+export default function SaleProductLines({
+  lines, onChange, products, onProductCreated, canCreateProduct, currency,
+}: {
+  lines: SaleLine[];
+  onChange: (lines: SaleLine[]) => void;
+  products: ProductOption[];
+  onProductCreated?: (p: ProductOption) => void;
+  canCreateProduct: boolean;
+  currency: "CDF" | "USD";
+}) {
+  function updateLine(i: number, patch: Partial<SaleLine>) {
+    onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  }
+  function removeLine(i: number) {
+    onChange(lines.filter((_, j) => j !== i));
+  }
+
+  const anyStarted = lines.some(isLineStarted);
+  const total = saleLineTotal(lines);
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+        <label className="field-label" style={{ margin: 0 }}>Products</label>
+        <button type="button" className="mini-btn" onClick={() => onChange([...lines, { ...EMPTY_SALE_LINE }])}>
+          <Icon name="plus" size={13} stroke={2.2} className="ico" />Add Product
+        </button>
+      </div>
+      <div className="card table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style={{ width: 30 }}>#</th>
+              <th>Product</th>
+              <th className="num" style={{ width: 90 }}>Qty</th>
+              <th className="num" style={{ width: 100 }}>Unit Price</th>
+              <th className="num" style={{ width: 110 }}>Total</th>
+              <th style={{ width: 36 }}></th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l, i) => {
+              const started = isLineStarted(l);
+              const qty = parseLineNum(l.quantity);
+              const price = parseLineNum(l.unitPrice);
+              return (
+                <tr key={i}>
+                  <td className="t-sub">{i + 1}</td>
+                  <td style={{ minWidth: 200 }}>
+                    <ProductQuickEntry
+                      products={products}
+                      value={{ productId: l.productId, productName: l.productName }}
+                      onChange={(v) => {
+                        // ProductQuickEntry's own onChange only ever emits {productId,
+                        // productName} — never the full ProductOption — so a registered
+                        // product's own catalog Unit (e.g. "Piece", "Kg") is looked up here and
+                        // carried onto the line, matching the ticket's own "Product, Quantity,
+                        // Unit, Selling Price, Amount" Sale Detail columns. A free-text (no
+                        // productId) line keeps whatever unit was already typed, if any.
+                        const matched = v.productId ? products.find((p) => p.id === v.productId) : null;
+                        updateLine(i, { productId: v.productId, productName: v.productName, ...(matched ? { unit: matched.unit } : {}) });
+                      }}
+                      onProductCreated={onProductCreated}
+                      canCreateProduct={canCreateProduct}
+                      requireSelection={false}
+                      placeholder="e.g. FROMA, AFRICA…"
+                    />
+                  </td>
+                  <td className="num"><input className="field num" placeholder="0" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} /></td>
+                  <td className="num"><input className="field num" placeholder="0" value={l.unitPrice} onChange={(e) => updateLine(i, { unitPrice: e.target.value })} /></td>
+                  <td className="num">{started ? fmt(qty * price, 2) : "—"}</td>
+                  <td><button type="button" className="rm-line" onClick={() => removeLine(i)}><Icon name="x" size={15} /></button></td>
+                </tr>
+              );
+            })}
+          </tbody>
+          {anyStarted && (
+            <tfoot>
+              <tr className="report-totals-row">
+                <td colSpan={4}>SALE TOTAL</td>
+                <td className="num">{money(total, currency)}</td>
+                <td></td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </div>
+  );
+}

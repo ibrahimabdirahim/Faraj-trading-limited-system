@@ -5,32 +5,35 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createSupplierPurchase, updateSupplierPurchase, getCurrentExchangeRateForForm } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
-import { fmt, fmtDateInput } from "@/lib/format";
+import { fmt, fmtDateInput, money } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
-import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
+import type { ProductOption } from "@/components/shared/ProductQuickEntry";
+import TransactionProductLines, { type TransactionLine, EMPTY_TRANSACTION_LINE } from "./TransactionProductLines";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
-type GoodsReceiptOption = { id: string; supplierId: string; date: string; branchName: string };
+type Declarer = { id: string; name: string };
+type GoodsReceiptOption = { id: string; supplierId: string; date: string; branchName: string; declarerId?: string | null };
 // productName is always the source of truth, typed or picked — never required to match the
-// Products table. productId is an optional link to a registered product, set only via
-// ProductQuickEntry (search/select/quick-create); selecting or creating one never creates a
-// Product record beyond that link (same standard as every other product-entry field in the app).
-type PurchaseLine = { productId: string | null; productName: string; quantity: string; unitCost: string };
+// Products table, UNLESS a declarer is selected (see below): Declarer Stock only ever tracks
+// registered products, so a real productId becomes required on every real line at that point.
+// declarationFee is per-unit, only shown/used once a declarer is selected — see
+// SupplierPurchaseLine.declarationFee's own schema comment for the full Supplier-vs-Declarer split.
+type PurchaseLine = TransactionLine;
 type Purchase = {
   id: string; version: number; supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
-  dueDate: string | null; attachment: string | null; goodsReceiptId: string | null; exchangeRate: number | null;
-  lines: { productId: string | null; productName: string; quantity: number; unitCost: number }[];
+  dueDate: string | null; attachment: string | null; goodsReceiptId: string | null; exchangeRate: number | null; declarerId: string | null;
+  lines: { productId: string | null; productName: string; quantity: number; unitCost: number; declarationFee: number }[];
 };
 
 const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const EMPTY_LINE: PurchaseLine = { productId: null, productName: "", quantity: "", unitCost: "" };
+const EMPTY_LINE: PurchaseLine = EMPTY_TRANSACTION_LINE;
 
-export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase, products = [], canCreateProduct = false }: {
-  suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; purchase?: Purchase; products?: ProductOption[]; canCreateProduct?: boolean;
+export default function RecordPurchaseForm({ suppliers, declarers = [], goodsReceipts, purchase, products = [], canCreateProduct = false }: {
+  suppliers: Supplier[]; declarers?: Declarer[]; goodsReceipts: GoodsReceiptOption[]; purchase?: Purchase; products?: ProductOption[]; canCreateProduct?: boolean;
 }) {
   const router = useRouter();
   const editing = !!purchase;
@@ -38,6 +41,7 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [supplierId, setSupplierId] = useState(purchase?.supplierId ?? suppliers[0]?.id ?? "");
+  const [declarerId, setDeclarerId] = useState(purchase?.declarerId ?? "");
   const [date, setDate] = useState(purchase?.date ?? today());
   const [invoiceNumber, setInvoiceNumber] = useState(purchase?.invoiceNumber ?? "");
   const [amount, setAmount] = useState(purchase ? String(purchase.totalAmount) : "");
@@ -53,7 +57,7 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
   const [goodsReceiptId, setGoodsReceiptId] = useState(purchase?.goodsReceiptId ?? "");
   const [lines, setLines] = useState<PurchaseLine[]>(
     purchase?.lines.length
-      ? purchase.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitCost: String(l.unitCost) }))
+      ? purchase.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitCost: String(l.unitCost), declarationFee: l.declarationFee ? String(l.declarationFee) : "" }))
       : [{ ...EMPTY_LINE }]
   );
   // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
@@ -74,6 +78,7 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
   const rateNum = parseNum(exchangeRate);
   const amountNum = parseNum(amount);
   const convertedAmount = amountNum > 0 ? convertOneWay(amountNum, currency as "CDF" | "USD", rateNum || null) : null;
+  const hasDeclarer = !!declarerId;
 
   function updateLines(next: PurchaseLine[]) {
     setLines(next);
@@ -83,7 +88,8 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
   }
 
   // A row counts as "started" the moment any field has content — a fully blank trailing row is
-  // never an error. No product lookup here at all — productName is free text.
+  // never an error. Once a declarer is selected, every started row also needs a real productId
+  // — Declarer Stock has no free-text concept (see ProductQuickEntry's requireSelection below).
   function validateLines(): string | null {
     for (const l of lines) {
       const hasName = l.productName.trim().length > 0;
@@ -91,7 +97,9 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
       if (!hasName && !hasQtyText) continue;
       if (!hasName) return "Enter a product or description for every line item.";
       if (!hasQtyText || parseNum(l.quantity) <= 0) return "Quantity must be greater than 0 for every line item.";
+      if (hasDeclarer && !l.productId) return "Select a registered product for every line — Declarer Stock can't track free-text items.";
     }
+    if (hasDeclarer && !lines.some((l) => l.productName.trim() && parseNum(l.quantity) > 0)) return "Add at least one product line for a declarer-routed purchase.";
     return null;
   }
 
@@ -105,13 +113,14 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
   }
 
   function reset() {
-    setSupplierId(suppliers[0]?.id ?? ""); setDate(today()); setInvoiceNumber(""); setAmount(""); setCurrency("CDF"); setExchangeRate(""); setNotes("");
+    setSupplierId(suppliers[0]?.id ?? ""); setDeclarerId(""); setDate(today()); setInvoiceNumber(""); setAmount(""); setCurrency("CDF"); setExchangeRate(""); setNotes("");
     setDueDate(""); setAttachment(""); setGoodsReceiptId(""); setLines([{ ...EMPTY_LINE }]);
   }
 
   async function save() {
     setError(null);
     if (!supplierId) { setError("Supplier is required."); return; }
+    if (hasDeclarer && goodsReceiptId) { setError("A purchase can be linked to a goods receipt or routed through a declarer, not both."); return; }
 
     const lineError = validateLines();
     if (lineError) { setError(lineError); return; }
@@ -124,8 +133,9 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
       const input = {
         supplierId, date, invoiceNumber, totalAmount, currency, notes,
         exchangeRate: rateNum > 0 ? rateNum : undefined,
-        dueDate: dueDate || undefined, attachment: attachment || undefined, goodsReceiptId: goodsReceiptId || undefined,
-        lines: lines.filter((l) => l.productName.trim() && parseNum(l.quantity) > 0).map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost) })),
+        dueDate: dueDate || undefined, attachment: attachment || undefined, goodsReceiptId: hasDeclarer ? undefined : (goodsReceiptId || undefined),
+        declarerId: declarerId || undefined,
+        lines: lines.filter((l) => l.productName.trim() && parseNum(l.quantity) > 0).map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost), declarationFee: hasDeclarer ? parseNum(l.declarationFee) : undefined })),
       };
       const res = editing ? await updateSupplierPurchase({ id: purchase.id, version: purchase.version, ...input }) : await createSupplierPurchase(input);
       if (!res.ok) { setError(res.error ?? "Could not save purchase."); return; }
@@ -162,66 +172,93 @@ export default function RecordPurchaseForm({ suppliers, goodsReceipts, purchase,
             <div className="modal-head"><Icon name="finance" size={20} stroke={2} /><h3>{editing ? "Edit Purchase" : "Record Purchase"}</h3>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
+              {/* Supplier / Declarer / Purchase Date side by side — matches Goods Received's own
+                  header row exactly (§1/§14/§15 of the 2026-09-12 UI-consistency ticket). Supplier
+                  and Declarer are two independent parties (§3/§8) — never combined into one field. */}
               <div className="field-row">
                 <div className="fg"><label className="field-label">Supplier</label>
                   <SupplierSelect suppliers={suppliers} value={supplierId} onChange={(id) => { setSupplierId(id); setGoodsReceiptId(""); }} placeholder="No suppliers yet" />
                 </div>
+                <div className="fg">
+                  <label className="field-label">Declarer</label>
+                  <select className="field" value={declarerId} onChange={(e) => { setDeclarerId(e.target.value); if (e.target.value) setGoodsReceiptId(""); }}>
+                    <option value="">No Declarer</option>
+                    {declarers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  </select>
+                </div>
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Purchase date</label>
                   <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
               </div>
+              <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "-10px 0 16px" }}>
+                {hasDeclarer
+                  ? "This purchase's goods will land in Declarer Stock, not Central Stock, until dispatched."
+                  : declarers.length === 0
+                    ? "No declarers yet — add one from Suppliers → Declarers if this purchase needs customs/import clearance."
+                    : "Declarer is optional — leave as “No Declarer” and this purchase's goods go straight to Central Stock, exactly as before."}
+              </div>
+
               <div className="field-row">
                 <div className="fg"><label className="field-label">Invoice number</label><input className="field" value={invoiceNumber} onChange={(e) => setInvoiceNumber(e.target.value)} /></div>
                 <div className="fg" style={{ maxWidth: 170 }}><label className="field-label">Due date (optional)</label>
                   <input type="date" className="field num" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></div>
+                {!hasDeclarer && (
+                  <div className="fg"><label className="field-label">Link to Goods Received (optional)</label>
+                    <select
+                      className="field" value={goodsReceiptId}
+                      onChange={(e) => {
+                        setGoodsReceiptId(e.target.value);
+                        // §8: don't make the user manually re-enter a Declarer already recorded on
+                        // the receipt being linked — a helpful default only, still fully editable.
+                        const linked = matchingReceipts.find((g) => g.id === e.target.value);
+                        if (linked?.declarerId && !declarerId) setDeclarerId(linked.declarerId);
+                      }}
+                    >
+                      <option value="">Not linked</option>
+                      {matchingReceipts.map((g) => <option key={g.id} value={g.id}>{g.date} · {g.branchName}</option>)}
+                    </select>
+                  </div>
+                )}
               </div>
 
-              {matchingReceipts.length > 0 && (
-                <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Link to goods received (optional)</label>
-                  <select className="field" value={goodsReceiptId} onChange={(e) => setGoodsReceiptId(e.target.value)}>
-                    <option value="">Not linked</option>
-                    {matchingReceipts.map((g) => <option key={g.id} value={g.id}>{g.date} · {g.branchName}</option>)}
-                  </select>
-                </div>
-              )}
-
-              <label className="field-label">Line items (optional)</label>
-              <div style={{ marginTop: 4 }}>
-                {lines.length > 0 && (
-                  <div className="pl-line-row pl-line-head">
-                    <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>UNIT COST</div><div />
-                  </div>
-                )}
-                <div className="pl-line-rows-scroll">
-                  {lines.map((l, i) => (
-                    <div key={i} className="pl-line-row">
-                      <ProductQuickEntry
-                        products={productList}
-                        value={{ productId: l.productId, productName: l.productName }}
-                        onChange={(v) => updateLines(lines.map((x, j) => j === i ? { ...x, productId: v.productId, productName: v.productName } : x))}
-                        onProductCreated={(p) => setProductList((prev) => [...prev, p])}
-                        canCreateProduct={canCreateProduct}
-                        placeholder="e.g. Bunga, Cement, Diesel…"
-                      />
-                      <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
-                      <input className="field num" placeholder="Unit cost" value={l.unitCost} onChange={(e) => updateLines(lines.map((x, j) => j === i ? { ...x, unitCost: e.target.value } : x))} />
-                      <button type="button" className="rm-line" onClick={() => updateLines(lines.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
-                    </div>
-                  ))}
-                </div>
-                <button type="button" className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add line item</button>
-                {lines.some((l) => l.productName.trim() && parseNum(l.quantity) > 0) && (
-                  <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "6px 0 0" }}>
-                    Line items total: {fmt(lines.reduce((a, l) => a + calculateLineTotal(parseNum(l.quantity), parseNum(l.unitCost)), 0))} — auto-filled into Amount below, still editable.
-                  </div>
-                )}
+              <TransactionProductLines
+                lines={lines}
+                onChange={updateLines}
+                products={productList}
+                onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+                canCreateProduct={canCreateProduct}
+                requireProductSelection={hasDeclarer}
+                currency={currency as "CDF" | "USD"}
+                priceMode="editable"
+                declarationMode={hasDeclarer ? "editable" : "hidden"}
+                addLabel="Add Product"
+              />
+              <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "8px 0 0" }}>
+                {hasDeclarer
+                  ? "Price only feeds the Supplier's own account — the Declaration column goes to the Declarer's account instead, never the Supplier's."
+                  : "Line items are optional — the Amount below can also be entered directly with no product breakdown."}
               </div>
 
               <div className="field-row" style={{ marginTop: 14 }}>
-                <div className="fg"><div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>AMOUNT</div>
+                <div className="fg"><div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>AMOUNT (SUPPLIER)</div>
                   <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>
                 <div className="fg" style={{ maxWidth: 130 }}><label className="field-label">Currency</label>
                   <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value)}><option>CDF</option><option>USD</option></select></div>
               </div>
+              {/* §6: three SEPARATE totals — never a single blended figure that reads as if it
+                  all belongs to the Supplier. Declarer Total/Inventory Value shown only once a
+                  Declarer is selected; with no declarer, Inventory = Supplier Amount exactly (§5),
+                  so this block stays hidden rather than repeat that one number redundantly. */}
+              {hasDeclarer && lines.some((l) => l.productName.trim() && parseNum(l.quantity) > 0) && (() => {
+                const declarerTotal = lines.reduce((a, l) => a + parseNum(l.quantity) * parseNum(l.declarationFee), 0);
+                const inventoryValue = amountNum + declarerTotal;
+                return (
+                  <div className="review-block" style={{ marginTop: 8 }}>
+                    <div className="review-line"><span className="rl">Supplier Total</span><span className="rv num">{money(amountNum, currency as "CDF" | "USD")}</span></div>
+                    <div className="review-line"><span className="rl">Declarer Total</span><span className="rv num">{money(declarerTotal, currency as "CDF" | "USD")}</span></div>
+                    <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Inventory Value</span><span className="rv num" style={{ fontWeight: 700 }}>{money(inventoryValue, currency as "CDF" | "USD")}</span></div>
+                  </div>
+                );
+              })()}
               {amountNum > 0 && (
                 <div className="field-row" style={{ marginTop: 4 }}>
                   <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>

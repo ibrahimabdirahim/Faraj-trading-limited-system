@@ -228,6 +228,106 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
         rank: rankOf(s.supplier.name, keywords, s.createdAt),
       })))
     );
+
+    // Declarer/DeclarerPayment (2026-09-12) — same "suppliers" permission gate as every other
+    // block in this if (a Declarer is a financial party in that same domain — established
+    // throughout the 2026-09-11/12 Declarer feature work), mirroring the Supplier/SupplierPayment
+    // blocks immediately above field-for-field. This was a genuine gap: Declarers/Declarer
+    // Payments were never previously searchable at all.
+    tasks.push(
+      prisma.declarer.findMany({
+        where: keywordWhere(keywords, (k) => [
+          { name: ci(k) }, { company: ci(k) },
+          { contactPerson: ci(k) }, { phone: ci(k) },
+        ]),
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((d) => ({
+        module: "Declarers", id: d.id, title: d.name,
+        subtitle: [d.company, d.contactPerson, d.phone].filter(Boolean).join(" · "),
+        createdAt: d.createdAt, status: d.status, href: "/suppliers/declarers",
+        rank: rankOf(d.name, keywords, d.createdAt),
+      })))
+    );
+
+    tasks.push(
+      // Declarer Payments are company-wide, not branch-owned (see getDeclarerPaymentsPage's own
+      // comment) — no branchWhere(access) needed, unlike SupplierPayment above.
+      prisma.declarerPayment.findMany({
+        where: keywordWhere(keywords, (k) => [
+          { declarer: { name: ci(k) } }, { referenceNumber: ci(k) },
+          { notes: ci(k) }, { method: ci(k) },
+        ]),
+        include: { declarer: true },
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((p) => ({
+        module: "Declarer Payments", id: p.id,
+        title: `${p.declarer.name} — ${[p.amountCdf > 0 ? `${p.amountCdf} CDF` : null, p.amountUsd > 0 ? `$${p.amountUsd}` : null].filter(Boolean).join(" · ")}`,
+        subtitle: [p.method, p.referenceNumber].filter(Boolean).join(" · "),
+        createdAt: p.createdAt, status: p.status, href: "/suppliers/payments",
+        rank: rankOf(p.declarer.name, keywords, p.createdAt),
+      })))
+    );
+  }
+
+  // Customer/CustomerSale/CustomerPayment (§21 of the Customers feature spec: "Search: Customer
+  // Name, Phone, Email, Sale Reference, Payment Reference") — its own "customers" permission
+  // module (a Customer is its own independent operation, never folded into Suppliers — see
+  // permissionTypes.ts's own comment), mirroring the Supplier/Declarer blocks above field-for-field.
+  if (can("customers")) {
+    tasks.push(
+      prisma.customer.findMany({
+        where: keywordWhere(keywords, (k) => [
+          { name: ci(k) }, { company: ci(k) },
+          { phone: ci(k) }, { email: ci(k) },
+        ]),
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((c) => ({
+        module: "Customers", id: c.id, title: c.name,
+        subtitle: [c.company, c.phone, c.email].filter(Boolean).join(" · "),
+        createdAt: c.createdAt, status: c.status, href: "/customers",
+        rank: rankOf(c.name, keywords, c.createdAt),
+      })))
+    );
+
+    tasks.push(
+      prisma.customerSale.findMany({
+        where: { voidedAt: null, ...keywordWhere(keywords, (k) => [
+          { customer: { name: ci(k) } }, { referenceNumber: ci(k) }, { notes: ci(k) },
+        ]) },
+        include: { customer: true },
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((s) => ({
+        module: "Customer Sales", id: s.id,
+        title: `${s.customer.name} — ${[s.amountUsd > 0 ? `$${s.amountUsd}` : null, s.amountCdf > 0 ? `${s.amountCdf} CDF` : null].filter(Boolean).join(" · ")}`,
+        subtitle: [s.referenceNumber, fmtDate(s.date)].filter(Boolean).join(" · "),
+        createdAt: s.createdAt, status: "Active", href: "/customers/sales",
+        rank: rankOf(s.customer.name, keywords, s.createdAt),
+      })))
+    );
+
+    tasks.push(
+      // Customer Payments are company-wide, not branch-owned (see getCustomerPaymentsPage's own
+      // comment) — no branchWhere(access) needed, unlike SupplierPayment above.
+      prisma.customerPayment.findMany({
+        where: keywordWhere(keywords, (k) => [
+          { customer: { name: ci(k) } }, { referenceNumber: ci(k) },
+          { notes: ci(k) }, { method: ci(k) },
+        ]),
+        include: { customer: true },
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((p) => ({
+        module: "Customer Payments", id: p.id,
+        title: `${p.customer.name} — ${[p.amountCdf > 0 ? `${p.amountCdf} CDF` : null, p.amountUsd > 0 ? `$${p.amountUsd}` : null].filter(Boolean).join(" · ")}`,
+        subtitle: [p.method, p.referenceNumber].filter(Boolean).join(" · "),
+        createdAt: p.createdAt, status: p.status, href: "/customers/payments",
+        rank: rankOf(p.customer.name, keywords, p.createdAt),
+      })))
+    );
   }
 
   if (can("daily-reports")) {

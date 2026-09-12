@@ -17,17 +17,18 @@ import { useSortableRows } from "@/lib/useSortableRows";
 import { useRowSelection } from "@/lib/useRowSelection";
 import { deleteGoodsReceipt, approveGoodsReceipt, unapproveGoodsReceipt, getGoodsReceiptsPage, getGoodsReceivedExportData } from "@/app/actions";
 import { fmt, fmtDate } from "@/lib/format";
-import RecordGoodsReceivedForm from "./RecordGoodsReceivedForm";
+import RecordGoodsReceivedForm, { type PurchaseLinkOption } from "./RecordGoodsReceivedForm";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
+type Declarer = { id: string; name: string };
 type Branch = { id: string; name: string };
 
 export type GoodsReceiptRow = {
   id: string; date: string; supplierId: string; supplierName: string; branchId: string; branchName: string;
   note: string; attachment: string | null; createdByName: string; status: string; locked: boolean;
-  hasLinkedPurchase: boolean;
+  hasLinkedPurchase: boolean; linkedPurchaseId: string | null; declarerId: string | null; declarerName: string | null;
   lines: { productId: string; productName: string; quantity: number }[];
 };
 
@@ -39,8 +40,8 @@ const PAGE_SIZE = 300;
 const SORTERS = { date: (r: GoodsReceiptRow) => r.date };
 const getId = (r: GoodsReceiptRow) => r.id;
 
-function RowActions({ row, suppliers, branches, products, canApprove, canEdit, canDelete, canCreateProduct, onDeleted }: {
-  row: GoodsReceiptRow; suppliers: Supplier[]; branches: Branch[]; products: ProductOption[];
+function RowActions({ row, suppliers, declarers, branches, products, purchases, canApprove, canEdit, canDelete, canCreateProduct, onDeleted }: {
+  row: GoodsReceiptRow; suppliers: Supplier[]; declarers: Declarer[]; branches: Branch[]; products: ProductOption[]; purchases: PurchaseLinkOption[];
   canApprove: boolean; canEdit: boolean; canDelete: boolean; canCreateProduct: boolean;
   // Removes this row from GoodsReceivedTable's own client-side state directly instead of
   // router.refresh() on delete — a full route refresh re-suspends this page under the shared
@@ -86,8 +87,8 @@ function RowActions({ row, suppliers, branches, products, canApprove, canEdit, c
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {!row.locked && canEdit && (
         <RecordGoodsReceivedForm
-          suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct}
-          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date, note: row.note, attachment: row.attachment, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity })) }}
+          suppliers={suppliers} declarers={declarers} branches={branches} products={products} purchases={purchases} canCreateProduct={canCreateProduct}
+          receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date, note: row.note, attachment: row.attachment, declarerId: row.declarerId, linkedPurchaseId: row.linkedPurchaseId, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity })) }}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}
@@ -107,8 +108,8 @@ function RowActions({ row, suppliers, branches, products, canApprove, canEdit, c
   );
 }
 
-export default function GoodsReceivedTable({ rows: initialRows, suppliers, branches, products, canApprove, canEdit, canDelete, canExport, canCreateProduct }: {
-  rows: GoodsReceiptRow[]; suppliers: Supplier[]; branches: Branch[]; products: ProductOption[];
+export default function GoodsReceivedTable({ rows: initialRows, suppliers, declarers = [], branches, products, purchases = [], canApprove, canEdit, canDelete, canExport, canCreateProduct }: {
+  rows: GoodsReceiptRow[]; suppliers: Supplier[]; declarers?: Declarer[]; branches: Branch[]; products: ProductOption[]; purchases?: PurchaseLinkOption[];
   canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean; canCreateProduct: boolean;
 }) {
   const router = useRouter();
@@ -163,12 +164,12 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
     }
   }
 
-  const exportColumns = ["Date", "Supplier", "Branch", "Goods", "Status", "Recorded By"];
-  const exportRows = sorted.map((r) => [fmtDate(r.date), r.supplierName, r.branchName, r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join("; "), r.status, r.createdByName]);
+  const exportColumns = ["Date", "Supplier", "Declarer", "Branch", "Goods", "Status", "Recorded By"];
+  const exportRows = sorted.map((r) => [fmtDate(r.date), r.supplierName, r.declarerName ?? "—", r.branchName, r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join("; "), r.status, r.createdByName]);
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching AuditLogTable/PurchasesTable/PaymentsTable.
   const fetchAllExportRows = () => getGoodsReceivedExportData({ q: q || undefined }).then((data) =>
-    data.rows.map((r) => [fmtDate(r.date), r.supplierName, r.branchName, r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join("; "), r.status, r.createdByName])
+    data.rows.map((r) => [fmtDate(r.date), r.supplierName, r.declarerName ?? "—", r.branchName, r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join("; "), r.status, r.createdByName])
   );
 
   if (rows.length === 0) {
@@ -191,7 +192,7 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
             <thead><tr>
               <th style={{ width: 32 }}><RowCheckbox checked={allSelected} indeterminate={someSelected} onChange={toggleAll} label="Select all" /></th>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Supplier</th><th>Branch</th><th>Goods</th><th>Status</th><th>Recorded By</th><th></th>
+              <th>Supplier</th><th>Declarer</th><th>Branch</th><th>Goods</th><th>Status</th><th>Recorded By</th><th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => (
@@ -203,11 +204,12 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
                     {r.attachment && <Icon name="file" size={12} style={{ marginLeft: 5, color: "var(--muted)" }} />}
                     {r.hasLinkedPurchase && <span className="status approved" style={{ marginLeft: 6 }} title="Has a linked purchase invoice"><i />Invoiced</span>}
                   </td>
+                  <td className="t-sub">{r.declarerName ?? "—"}</td>
                   <td className="t-sub">{r.branchName}</td>
                   <td className="t-sub">{r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} suppliers={suppliers} branches={branches} products={products} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
+                  <td><RowActions row={r} suppliers={suppliers} declarers={declarers} branches={branches} products={products} purchases={purchases} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
                 </tr>
               ))}
             </tbody>
@@ -215,7 +217,7 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, branc
                 — it's a pure physical record; cost lives on the linked Supplier Purchase, if
                 any) — showing a count here instead of fabricating a total value. */}
             <tfoot><tr className="report-totals-row">
-              <td colSpan={4}>TOTAL RECEIPTS</td>
+              <td colSpan={5}>TOTAL RECEIPTS</td>
               <td className="num">{serverCount ?? sorted.length}</td>
               <td colSpan={3}></td>
             </tr></tfoot>

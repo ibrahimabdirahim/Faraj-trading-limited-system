@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  LayoutDashboard, ClipboardList, Boxes, Building2, Handshake,
+  LayoutDashboard, ClipboardList, Boxes, Building2, Handshake, ShoppingBag,
   Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon, Target,
   type LucideIcon,
 } from "lucide-react";
@@ -61,6 +61,10 @@ const NAV: { group: string; items: { href: string; label: string; icon?: LucideI
     { href: "/inventory", label: "Inventory", icon: Boxes, color: "var(--warn)", module: "inventory" },
     { href: "/branches", label: "Branches", icon: Building2, color: "var(--info)", module: "branches" },
     { href: "/suppliers", label: "Suppliers", icon: Handshake, color: "var(--good)", module: "suppliers" },
+    // Customers (2026-09-12) — its own independent operation, deliberately never folded into
+    // Suppliers/Branches (see Customer's own schema comment: a separate financial party, buyers
+    // rather than payables).
+    { href: "/customers", label: "Customers", icon: ShoppingBag, color: "var(--brand)", module: "customers" },
   ] },
   { group: "Finance & Insight", items: [
     { href: "/finance", label: "Finance", icon: Wallet, color: "var(--good)", module: "finance" },

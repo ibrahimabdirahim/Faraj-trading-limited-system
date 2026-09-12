@@ -24,6 +24,9 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { calculateLineTotal } from "./calc";
 import { computeStockStatus, type StockStatus } from "./stockStatus";
+import { convertOneWay } from "./currencySettlementMath";
+import { getCurrentExchangeRate } from "./currencySettlement";
+import { getDeclarerDispatchedValueByProduct } from "./declarers";
 
 // Accepts either the module-level PrismaClient (the default, for ordinary reads) or an
 // in-progress transaction client. Exported so app/actions.ts's purchase edit/void safety checks
@@ -64,14 +67,35 @@ export async function getWarehouseBranches(): Promise<{ id: string; name: string
 //
 // A SupplierPurchaseLine counts here ONLY when: it has a registered `productId` (a free-text-only
 // line has no real Product to attribute stock to — never invented), its parent purchase is not
-// voided, AND its parent purchase has no linked GoodsReceipt (`goodsReceiptId === null`). The
-// last condition is the anti-double-count rule: a purchase that IS linked to a GoodsReceipt keeps
-// deferring to that receipt's own StockReceipt quantity exactly as it always has (preserving
-// every existing historical record's calculated stock byte-for-byte, per the explicit
-// no-retroactive-reinterpretation requirement) — its own `quantity` is never ALSO added on top.
-// Every purchase-driven unit is attributed to the ONE canonical Central Branch (getCentralBranch)
-// — Purchase has no location field of its own, and the business model has exactly one Central
-// Stock pool, never a per-purchase warehouse choice.
+// voided, its parent purchase has no linked GoodsReceipt (`goodsReceiptId === null`), AND its
+// parent purchase has no Declarer attached (`declarerId === null`, 2026-09-11 — see
+// SupplierPurchase.declarerId's own comment: a declarer-routed purchase's goods land in Declarer
+// Stock instead, via lib/declarers.ts, and only reach here once a DeclarerDispatch for them is
+// approved, added below). The goodsReceiptId condition is the pre-existing anti-double-count
+// rule: a purchase that IS linked to a GoodsReceipt keeps deferring to that receipt's own
+// StockReceipt quantity exactly as it always has (preserving every existing historical record's
+// calculated stock byte-for-byte, per the explicit no-retroactive-reinterpretation requirement)
+// — its own `quantity` is never ALSO added on top. Every purchase-driven unit is attributed to
+// the ONE canonical Central Branch (getCentralBranch) — Purchase has no location field of its
+// own, and the business model has exactly one Central Stock pool, never a per-purchase warehouse
+// choice.
+//
+// GoodsReceipt bypass, audited & documented (2026-09-11, §4 of that audit): approvedReceipts/
+// directReceipts below (StockReceipt rows, via GoodsReceipt) are DELIBERATELY left completely
+// untouched by the Declarer redesign — they still count directly toward Central/branch stock
+// exactly as before, even for a product that also has a declarer. This is intentional, not an
+// oversight: GoodsReceipt is a genuinely SEPARATE, lighter-weight workflow ("record what
+// physically showed up," see RecordGoodsReceivedForm.tsx) that captures productId+quantity ONLY
+// — it has no unitCost/declarationFee fields anywhere in its form or schema (StockReceipt itself
+// has no cost concept at all), so there is no landed cost to attribute to Declarer Stock even if
+// it were routed there. A GoodsReceipt also isn't required to link to any SupplierPurchase at all
+// (SupplierPurchase.goodsReceiptId is optional) and can target a regular branch directly, bypassing
+// Central Stock entirely — a real, independent "goods arrived" confirmation, not a duplicate of
+// the Purchase-time declarer routing this file's own header comment describes. A purchase that
+// DOES go through a Declarer is expected to use Declarer Dispatch as its own "goods physically
+// arrived at Central Stock" confirmation instead of a second GoodsReceipt — createSupplierPurchase/
+// updateSupplierPurchase (app/actions.ts) already reject setting both goodsReceiptId AND
+// declarerId on the same purchase, so a purchase can never double-contribute through both paths.
 //
 // Batched form of getWarehouseStockMap — one set of queries (filtered to `branchId: { in: ... }`)
 // covering every requested warehouse, instead of one set per warehouse. Callers that need every
@@ -83,7 +107,7 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
   for (const id of warehouseBranchIds) maps.set(id, new Map());
   if (warehouseBranchIds.length === 0) return maps;
 
-  const [approvedReceipts, directReceipts, committed, adjustments, dispatches, centralBranch, purchaseStockIn] = await Promise.all([
+  const [approvedReceipts, directReceipts, committed, adjustments, dispatches, centralBranch, purchaseStockIn, declarerDispatchIn] = await Promise.all([
     client.stockReceipt.groupBy({
       by: ["branchId", "productId"],
       where: { branchId: { in: warehouseBranchIds }, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } },
@@ -116,7 +140,16 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
     getCentralBranch(client),
     client.supplierPurchaseLine.groupBy({
       by: ["productId"],
-      where: { productId: { not: null }, purchase: { voidedAt: null, goodsReceiptId: null } },
+      where: { productId: { not: null }, purchase: { voidedAt: null, goodsReceiptId: null, declarerId: null } },
+      _sum: { quantity: true },
+    }),
+    // The Declarer Stock -> Central Stock leg (2026-09-11) — same approved-only gate as every
+    // other bucket here (approvedReceipts/dispatches above): a pending DeclarerDispatch has zero
+    // stock effect on either side (see getDeclarerStockRows in lib/declarers.ts for the Declarer
+    // Stock side of this same transfer).
+    client.declarerDispatchLine.groupBy({
+      by: ["productId"],
+      where: { dispatch: { status: "approved" } },
       _sum: { quantity: true },
     }),
   ]);
@@ -137,47 +170,83 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
   // misattributed to it.
   if (centralBranch && warehouseBranchIds.includes(centralBranch.id)) {
     for (const r of purchaseStockIn) add(centralBranch.id, r.productId, r._sum.quantity);
+    for (const r of declarerDispatchIn) add(centralBranch.id, r.productId, r._sum.quantity);
   }
   return maps;
 }
 
 // Checks whether editing or voiding a SupplierPurchase would drive any affected product's
-// Central Stock negative. Unrelated to Goods Dispatch, which is deliberately allowed to send more
-// than Central Stock currently holds (2026-09-07 — see approveBranchGoodsDispatch's own comment)
-// — this only guards a PURCHASE edit/void from being the direct cause of stock going negative
-// (a dispatch can still take it negative on its own, same as always). Only purchase lines NOT
-// linked to a GoodsReceipt ever contribute to
-// Central Stock (see getWarehouseStockMaps' own comment), so this compares the OLD contribution
-// (old lines, only if oldGoodsReceiptId is null) against the NEW contribution (new lines, only
-// if newGoodsReceiptId is null) per product, and rejects only if the NET change for some product
-// would remove more than is currently available — an increase, or a change to an already-linked
-// purchase that was never contributing to stock, always passes with no check at all. Returns an
-// error string to reject, or null to allow. Callers pass the SAME transaction client the rest of
-// their write already runs in, so this sees a consistent snapshot under whatever advisory lock
-// guards that write.
+// Central Stock OR Declarer Stock negative (2026-09-11: extended to cover both — a purchase now
+// contributes to exactly one of the two, never both at once, see getWarehouseStockMaps' own
+// comment). Unrelated to Goods Dispatch/Declarer Dispatch, which are deliberately allowed to send
+// more than the source currently holds (2026-09-07 — see approveBranchGoodsDispatch's own
+// comment) — this only guards a PURCHASE edit/void from being the direct cause of stock going
+// negative (a dispatch can still take it negative on its own, same as always).
+//
+// A purchase line only ever contributes to ONE regime at a time: Central Stock when it has no
+// linked GoodsReceipt AND no Declarer; Declarer Stock (under that one specific declarer) when it
+// has a Declarer attached. This compares the OLD contribution (old lines, under oldGoodsReceiptId/
+// oldDeclarerId) against the NEW contribution (new lines, under newGoodsReceiptId/newDeclarerId)
+// per product PER REGIME — including the edge case where an edit moves a purchase from one
+// declarer to another, or between "has a declarer" and "goes straight to Central" — and rejects
+// if the NET change for some product in some regime would remove more than is currently
+// available there. Returns an error string to reject, or null to allow. Callers pass the SAME
+// transaction client the rest of their write already runs in, so this sees a consistent snapshot
+// under whatever advisory lock guards that write.
 export async function checkPurchaseStockReduction(
   client: PrismaOrTx,
-  oldLines: { productId?: string | null; quantity: number }[], oldGoodsReceiptId: string | null,
-  newLines: { productId?: string | null; quantity: number }[], newGoodsReceiptId: string | null,
+  oldLines: { productId?: string | null; quantity: number }[], oldGoodsReceiptId: string | null, oldDeclarerId: string | null,
+  newLines: { productId?: string | null; quantity: number }[], newGoodsReceiptId: string | null, newDeclarerId: string | null,
 ): Promise<string | null> {
-  const deltas = new Map<string, number>();
-  if (oldGoodsReceiptId === null) {
-    for (const l of oldLines) if (l.productId) deltas.set(l.productId, (deltas.get(l.productId) ?? 0) - l.quantity);
+  // Central Stock regime — only lines whose purchase (old/new respectively) has neither a linked
+  // GoodsReceipt nor a Declarer attached.
+  const centralDeltas = new Map<string, number>();
+  if (oldGoodsReceiptId === null && oldDeclarerId === null) {
+    for (const l of oldLines) if (l.productId) centralDeltas.set(l.productId, (centralDeltas.get(l.productId) ?? 0) - l.quantity);
   }
-  if (newGoodsReceiptId === null) {
-    for (const l of newLines) if (l.productId) deltas.set(l.productId, (deltas.get(l.productId) ?? 0) + l.quantity);
+  if (newGoodsReceiptId === null && newDeclarerId === null) {
+    for (const l of newLines) if (l.productId) centralDeltas.set(l.productId, (centralDeltas.get(l.productId) ?? 0) + l.quantity);
   }
-  const reducing = [...deltas.entries()].filter(([, d]) => d < 0);
-  if (reducing.length === 0) return null;
-  const centralBranch = await getCentralBranch(client);
-  if (!centralBranch) return null; // no Central Branch configured yet — nothing to protect against.
-  const stockMaps = await getWarehouseStockMaps([centralBranch.id], client);
-  const current = stockMaps.get(centralBranch.id) ?? new Map<string, number>();
-  for (const [productId, delta] of reducing) {
-    const onHand = current.get(productId) ?? 0;
-    if (onHand + delta < 0) {
-      const product = await client.product.findUnique({ where: { id: productId }, select: { name: true } });
-      return `Cannot save this change — ${product?.name ?? "a product"} would go negative in Central Stock (available: ${onHand}, this change would remove ${-delta}). Some of this purchase's stock has likely already been dispatched to branches.`;
+  const centralReducing = [...centralDeltas.entries()].filter(([, d]) => d < 0);
+  if (centralReducing.length > 0) {
+    const centralBranch = await getCentralBranch(client);
+    if (centralBranch) {
+      const stockMaps = await getWarehouseStockMaps([centralBranch.id], client);
+      const current = stockMaps.get(centralBranch.id) ?? new Map<string, number>();
+      for (const [productId, delta] of centralReducing) {
+        const onHand = current.get(productId) ?? 0;
+        if (onHand + delta < 0) {
+          const product = await client.product.findUnique({ where: { id: productId }, select: { name: true } });
+          return `Cannot save this change — ${product?.name ?? "a product"} would go negative in Central Stock (available: ${onHand}, this change would remove ${-delta}). Some of this purchase's stock has likely already been dispatched to branches.`;
+        }
+      }
+    }
+  }
+
+  // Declarer Stock regime — grouped by declarer, since an edit could move a purchase from one
+  // declarer to another (old declarer loses these lines' contribution, new declarer gains it).
+  const declarerDeltas = new Map<string, Map<string, number>>(); // declarerId -> productId -> delta
+  const bump = (declarerId: string | null, productId: string | null | undefined, delta: number) => {
+    if (!declarerId || !productId) return;
+    const perProduct = declarerDeltas.get(declarerId) ?? new Map<string, number>();
+    perProduct.set(productId, (perProduct.get(productId) ?? 0) + delta);
+    declarerDeltas.set(declarerId, perProduct);
+  };
+  if (oldDeclarerId) for (const l of oldLines) bump(oldDeclarerId, l.productId, -l.quantity);
+  if (newDeclarerId) for (const l of newLines) bump(newDeclarerId, l.productId, l.quantity);
+  if (declarerDeltas.size > 0) {
+    const { getDeclarerStockMap } = await import("./declarers");
+    const stockMaps = await getDeclarerStockMap([...declarerDeltas.keys()], client);
+    for (const [declarerId, perProduct] of declarerDeltas) {
+      const current = stockMaps.get(declarerId) ?? new Map<string, number>();
+      for (const [productId, delta] of perProduct) {
+        if (delta >= 0) continue;
+        const onHand = current.get(productId) ?? 0;
+        if (onHand + delta < 0) {
+          const product = await client.product.findUnique({ where: { id: productId }, select: { name: true } });
+          return `Cannot save this change — ${product?.name ?? "a product"} would go negative in Declarer Stock (available: ${onHand}, this change would remove ${-delta}). Some of this purchase's stock has likely already been dispatched to Central Stock.`;
+        }
+      }
     }
   }
   return null;
@@ -186,7 +255,10 @@ export async function checkPurchaseStockReduction(
 // unitCost/costCurrency are Product.baseCost/currency, live — this is a CURRENT-STATE view
 // (what's on hand right now, valued at today's catalog cost), unlike a Distribution record's own
 // unitCost/unitCostCurrency, which is a snapshot of what the cost was at the moment that specific
-// transfer happened (see the schema comment on DistributionLine.unitCost). Deliberately no
+// transfer happened (see the schema comment on DistributionLine.unitCost) — UNLESS this row's
+// quantity includes stock that arrived via an approved Declarer Dispatch (2026-09-11 audit fix),
+// in which case that portion keeps ITS OWN real landed cost (see below) instead of being silently
+// revalued at the catalog figure the moment it crosses into Central Stock. Deliberately no
 // selling-price field on this type at all — this is the Warehouse Manager's view, and the
 // Warehouse Manager must never see branch selling prices (see getBranchStockRows for that).
 export type WarehouseStockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
@@ -202,18 +274,65 @@ export type WarehouseStockRow = { productId: string; productName: string; unit: 
 // here, attributed to whichever row is the ONE canonical Central Branch (getCentralBranch) —
 // never to a second/legacy warehouse-type branch, and never more than once regardless of how many
 // warehouse branches are requested.
+//
+// Landed-cost preservation (2026-09-11 audit fix): for the Central Branch specifically, any
+// product with approved-Declarer-Dispatch-sourced quantity gets a BLENDED valuation instead of
+// the plain `available * p.baseCost` every other row (and every non-central warehouse) still
+// uses untouched — the declarer-sourced portion is valued at its own real landed cost (summed
+// from DeclarerDispatchLine.unitCost/currency, see getDeclarerDispatchedValueByProduct), the rest
+// of that same product's quantity keeps using Product.baseCost exactly as before. A cross-currency
+// declarer amount (rare — a product whose catalog currency differs from the currency its
+// declarer-routed purchase was recorded in) is converted for DISPLAY ONLY via the current company
+// exchange rate (same informational-conversion convention as every other "Equivalent" figure in
+// this app, e.g. Purchase's own Converted Value field) — never a second valuation engine, and the
+// underlying DeclarerDispatchLine row itself is never touched or recalculated.
 export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: string[]): Promise<Map<string, WarehouseStockRow[]>> {
   const [stockMaps, products, centralBranch] = await Promise.all([
     getWarehouseStockMaps(warehouseBranchIds),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true, openingQuantity: true } }),
     getCentralBranch(),
   ]);
+  const centralRequested = warehouseBranchIds.some((id) => id === centralBranch?.id);
+  const [declarerValueByProduct, currentRate] = centralRequested
+    ? await Promise.all([getDeclarerDispatchedValueByProduct(), getCurrentExchangeRate()])
+    : [new Map<string, { quantity: number; valueByCurrency: Map<string, number> }>(), null];
   const result = new Map<string, WarehouseStockRow[]>();
   for (const id of warehouseBranchIds) {
     const stockMap = stockMaps.get(id) ?? new Map();
     const isCentral = centralBranch?.id === id;
     result.set(id, products.map((p) => {
       const available = (stockMap.get(p.id) ?? 0) + (isCentral ? p.openingQuantity : 0);
+      const declarerInfo = isCentral ? declarerValueByProduct.get(p.id) : undefined;
+      if (declarerInfo && declarerInfo.quantity > 0) {
+        let declarerValue = 0;
+        for (const [cur, val] of declarerInfo.valueByCurrency) {
+          if (cur === p.currency) { declarerValue += val; continue; }
+          const converted = convertOneWay(val, cur as "CDF" | "USD", currentRate?.rate ?? null);
+          declarerValue += converted ?? 0; // no company exchange rate recorded yet — that portion's value is 0 until one is, never fabricated.
+        }
+        // declarerInfo.quantity/declarerValue are CUMULATIVE all-time approved-dispatch figures
+        // (getDeclarerDispatchedValueByProduct never decreases them when that stock later leaves
+        // Central Stock via a Branch Goods Dispatch) — `available` is the CURRENT quantity, which
+        // can be less than that cumulative figure once some has shipped onward. Bug fixed
+        // 2026-09-12: the old formula (`Math.max(0, available - declarerInfo.quantity)` for the
+        // non-declarer share) implicitly assumed available >= declarerInfo.quantity always; once
+        // it wasn't, nonDeclarerQty clamped to 0 but the FULL cumulative declarerValue still got
+        // divided across only the reduced `available`, overvaluing what's actually left. Since
+        // this app has no FIFO/batch cost tracking (Product.baseCost is already a single "current
+        // figure", not a weighted average per batch — see this function's own header comment), the
+        // correct blend is: the declarer-sourced portion still present is capped at
+        // min(available, declarerInfo.quantity) and valued at ITS OWN weighted-average unit cost
+        // (declarerValue / declarerInfo.quantity); only a genuine EXCESS beyond the cumulative
+        // declarer-dispatched-in quantity (extra stock from non-declarer purchases/receipts) falls
+        // back to the catalog cost. This is a no-op when available >= declarerInfo.quantity (the
+        // only case previously exercised/tested) and only changes the previously-wrong branch.
+        const declarerQtyRemaining = Math.min(available, declarerInfo.quantity);
+        const nonDeclarerQty = Math.max(0, available - declarerInfo.quantity);
+        const avgDeclarerUnitCost = declarerValue / declarerInfo.quantity;
+        const stockValue = nonDeclarerQty * p.baseCost + declarerQtyRemaining * avgDeclarerUnitCost;
+        const unitCost = available > 0 ? stockValue / available : p.baseCost;
+        return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost, costCurrency: p.currency, stockValue };
+      }
       return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost: p.baseCost, costCurrency: p.currency, stockValue: available * p.baseCost };
     }));
   }

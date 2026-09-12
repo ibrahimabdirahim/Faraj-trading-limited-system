@@ -23,6 +23,8 @@ import {
 } from "@/lib/goals";
 import { withAdvisoryLock, LOCK, RejectedError } from "@/lib/txRetry";
 import { getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction } from "@/lib/distribution";
+import { getDeclarersWithBalances, getDeclarerStockOptions, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince } from "@/lib/declarers";
+import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -35,7 +37,7 @@ import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
 import { revalidatePath } from "next/cache";
-import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset, type AllBranchesStatement } from "@/lib/statementReport";
+import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, getDeclarerStatement, getAllDeclarersStatement, getCustomerStatement, getAllCustomersStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset, type AllBranchesStatement } from "@/lib/statementReport";
 import { saveStatementSnapshot, getSavedStatement, listSavedStatements, softDeleteSavedStatement, type StatementFilters } from "@/lib/statementHistory";
 import { runSystemHealthCheck } from "@/lib/healthCheck";
 import { BRANCH_PAYMENT_SOURCE, resolveBranchPaymentLink, recomputeLinkedDailyReportTotals, syncApprovalToLinkedPayments, syncApprovalToLinkedReport } from "@/lib/branchDailyLink";
@@ -670,6 +672,17 @@ export async function getBranchDeletionPreview(branchId: string): Promise<{ ok: 
   return { ok: true, preview: { branchName: branch.name, branchActive: branch.active, hasDependents: dependents.length > 0, dependents } };
 }
 
+// Shared by every party/master record whose delete flow can offer a real Delete-vs-Inactivate
+// choice (Supplier, Declarer, Customer — see DeleteOrInactivateModal) — `canHardDelete` is false
+// whenever ANY counted dependent is financial/accounting history that must never be
+// cascade-deleted, which today is true for every dependent every one of these entities counts;
+// it's a field (not a hardcoded assumption in the component) so a future entity with a genuinely
+// safe-to-cascade dependency could report true without any UI change.
+export type EntityDeletionPreview = {
+  name: string; hasDependents: boolean; canHardDelete: boolean;
+  dependents: { label: string; count: number }[];
+};
+
 const DELETE_BRANCH_CONFIRM_PHRASE = "DELETE BRANCH";
 
 export async function deleteBranch(branchId: string, confirmPhrase: string): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -1102,9 +1115,7 @@ export async function updateSupplier(input: SupplierUpdateInput) {
 // and its real financial/historical data was destroyed by the delete below. Mirrors
 // deleteBranch's own "every dependent relation, not just the obvious ones" philosophy (see
 // getBranchDependencyCounts) — re-checked here, not just in a stale preview.
-export async function deleteSupplier(id: string, password: string) {
-  const user = await requirePermission("suppliers", "delete");
-  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+async function getSupplierDependents(id: string) {
   const s = await prisma.supplier.findUnique({
     where: { id },
     include: {
@@ -1112,10 +1123,44 @@ export async function deleteSupplier(id: string, password: string) {
       openingBalance: { select: { id: true } },
     },
   });
+  if (!s) return null;
+  const dependents = [
+    { label: "Purchases", count: s._count.purchases },
+    { label: "Payments", count: s._count.payments },
+    { label: "Goods Received", count: s._count.goodsReceipts },
+    { label: "Goods Settlements", count: s._count.goodsSettlements },
+    { label: "Opening Balance", count: s.openingBalance ? 1 : 0 },
+  ].filter((d) => d.count > 0);
+  return { name: s.name, dependents };
+}
+
+// Every dependent counted above is Cascade-linked financial/accounting history (purchases,
+// payments, goods-received, settlements, opening balance) — none of it can ever be safely
+// hard-deleted alongside the supplier, so canHardDelete is always false once any exist.
+export async function getSupplierDeletionPreview(id: string): Promise<{ ok: true; preview: EntityDeletionPreview } | { ok: false; error: string }> {
+  await requirePermission("suppliers", "delete");
+  const s = await getSupplierDependents(id);
   if (!s) return { ok: false, error: "Supplier not found." };
-  const hasHistory = s._count.purchases > 0 || s._count.payments > 0 || s._count.goodsReceipts > 0
-    || s._count.goodsSettlements > 0 || !!s.openingBalance;
-  if (hasHistory) return { ok: false, error: `${s.name} has purchase/payment/goods-received/settlement/opening-balance history — mark it Inactive instead of deleting.` };
+  return { ok: true, preview: { name: s.name, hasDependents: s.dependents.length > 0, canHardDelete: false, dependents: s.dependents } };
+}
+
+export async function markSupplierInactive(id: string, password: string) {
+  const user = await requirePermission("suppliers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const s = await prisma.supplier.findUnique({ where: { id }, select: { id: true, name: true } });
+  if (!s) return { ok: false, error: "Supplier not found." };
+  await prisma.supplier.update({ where: { id }, data: { status: "Inactive" } });
+  await audit(user.id, "update", "Supplier", `${s.name} marked Inactive`);
+  revalidateSuppliers();
+  return { ok: true };
+}
+
+export async function deleteSupplier(id: string, password: string) {
+  const user = await requirePermission("suppliers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const s = await getSupplierDependents(id);
+  if (!s) return { ok: false, error: "Supplier not found." };
+  if (s.dependents.length > 0) return { ok: false, error: `${s.name} has ${s.dependents.map((d) => d.label.toLowerCase()).join("/")} history — mark it Inactive instead of deleting.` };
   await prisma.supplier.delete({ where: { id } });
   await audit(user.id, "delete", "Supplier", s.name);
   revalidateSuppliers();
@@ -1124,8 +1169,41 @@ export async function deleteSupplier(id: string, password: string) {
 
 export type GoodsReceiptInput = {
   supplierId: string; branchId: string; date: string; note: string; attachment?: string;
+  // Purely informational (2026-09-11 — see GoodsReceipt.declarerId's own schema comment) — never
+  // feeds Declarer Stock/accounting, unlike SupplierPurchase.declarerId, which does.
+  declarerId?: string;
+  // Reverse of Purchase's own "Link to Goods Received" (2026-09-12) — sets the CHOSEN purchase's
+  // existing goodsReceiptId FK to point at this receipt, the exact same relationship, just
+  // established from the other side. This is purely a linkage write (see linkPurchaseToReceipt
+  // below) — it never touches quantity or accounting itself; the anti-double-count behavior
+  // already exists in getWarehouseStockMaps (lib/distribution.ts), which already excludes any
+  // purchase with a non-null goodsReceiptId from Central Stock's own direct purchaseStockIn
+  // bucket, so linking here automatically prevents double-counting through that pre-existing,
+  // already-audited mechanism — nothing new to guard here.
+  linkPurchaseId?: string;
   lines: { productId: string; quantity: number }[];
 };
+
+// Shared by createGoodsReceipt/updateGoodsReceipt — validates and applies the reverse link
+// (never trusts the client): the purchase must exist, belong to the SAME supplier, carry no
+// declarerId (a declarer-routed purchase can never also be goods-receipt-linked — see
+// validateDeclarerPurchaseInput's own mutual-exclusivity rule above), and not already be linked
+// to a DIFFERENT receipt. Also un-links whatever purchase this receipt used to point at, if any,
+// so a receipt is never silently linked to two purchases at once.
+async function applyGoodsReceiptPurchaseLink(tx: Prisma.TransactionClient, receiptId: string, supplierId: string, linkPurchaseId: string | undefined): Promise<string | null> {
+  const previouslyLinked = await tx.supplierPurchase.findMany({ where: { goodsReceiptId: receiptId }, select: { id: true } });
+  for (const p of previouslyLinked) {
+    if (p.id !== linkPurchaseId) await tx.supplierPurchase.update({ where: { id: p.id }, data: { goodsReceiptId: null } });
+  }
+  if (!linkPurchaseId) return null;
+  const purchase = await tx.supplierPurchase.findUnique({ where: { id: linkPurchaseId }, select: { supplierId: true, declarerId: true, goodsReceiptId: true } });
+  if (!purchase) return "Linked purchase not found.";
+  if (purchase.supplierId !== supplierId) return "That purchase belongs to a different supplier.";
+  if (purchase.declarerId) return "That purchase is routed through a Declarer and can't also be linked to a Goods Received.";
+  if (purchase.goodsReceiptId && purchase.goodsReceiptId !== receiptId) return "That purchase is already linked to another goods receipt.";
+  await tx.supplierPurchase.update({ where: { id: linkPurchaseId }, data: { goodsReceiptId: receiptId } });
+  return null;
+}
 
 // Same shape used for both the incoming submission and a candidate duplicate's own lines —
 // sorted so line order (which the form/network can reorder) never causes a false mismatch.
@@ -1161,13 +1239,17 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
       const incomingFingerprint = lineFingerprint(lines);
       const dup = candidates.find((c) => lineFingerprint(c.receipts) === incomingFingerprint);
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
-      return tx.goodsReceipt.create({
+      const created = await tx.goodsReceipt.create({
         data: {
           supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", attachment: input.attachment || null, createdById: user.id,
+          declarerId: input.declarerId || null,
           receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date })) },
         },
         include: { receipts: true },
       });
+      const linkError = await applyGoodsReceiptPurchaseLink(tx, created.id, input.supplierId, input.linkPurchaseId);
+      if (linkError) throw new RejectedError(linkError);
+      return created;
     });
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
@@ -1217,24 +1299,33 @@ export async function updateGoodsReceipt(input: GoodsReceiptInput & { id: string
   const newBranchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, branch);
   if (newBranchError) return newBranchError;
 
-  const gr = await prisma.$transaction(async (tx) => {
-    await tx.stockReceipt.deleteMany({ where: { goodsReceiptId: input.id } });
-    await tx.stockMovement.deleteMany({ where: { goodsReceiptId: input.id } });
-    const updated = await tx.goodsReceipt.update({
-      where: { id: input.id },
-      data: {
-        supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", attachment: input.attachment || null,
-        receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date })) },
-      },
-      include: { receipts: true },
-    });
-    if (updated.receipts.length > 0) {
-      await tx.stockMovement.createMany({
-        data: updated.receipts.map((r) => ({ branchId: input.branchId, productId: r.productId, type: "receipt", quantity: r.quantity, toName: branch.name, fromName: supplier.name, note: "Received from supplier", date, goodsReceiptId: updated.id })),
+  let gr;
+  try {
+    gr = await prisma.$transaction(async (tx) => {
+      await tx.stockReceipt.deleteMany({ where: { goodsReceiptId: input.id } });
+      await tx.stockMovement.deleteMany({ where: { goodsReceiptId: input.id } });
+      const updated = await tx.goodsReceipt.update({
+        where: { id: input.id },
+        data: {
+          supplierId: input.supplierId, branchId: input.branchId, date, note: input.note || "", attachment: input.attachment || null,
+          declarerId: input.declarerId || null,
+          receipts: { create: lines.map((l) => ({ branchId: input.branchId, productId: l.productId, quantity: l.quantity, supplier: supplier.name, date })) },
+        },
+        include: { receipts: true },
       });
-    }
-    return updated;
-  });
+      if (updated.receipts.length > 0) {
+        await tx.stockMovement.createMany({
+          data: updated.receipts.map((r) => ({ branchId: input.branchId, productId: r.productId, type: "receipt", quantity: r.quantity, toName: branch.name, fromName: supplier.name, note: "Received from supplier", date, goodsReceiptId: updated.id })),
+        });
+      }
+      const linkError = await applyGoodsReceiptPurchaseLink(tx, updated.id, input.supplierId, input.linkPurchaseId);
+      if (linkError) throw new RejectedError(linkError);
+      return updated;
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
 
   await audit(user.id, "update", "GoodsReceipt", `${supplier.name} → ${branch.name} — ${lines.length} product${lines.length === 1 ? "" : "s"}${input.attachment ? ", with attachment" : ""}`, undefined, branch.name);
   revalidateSuppliers();
@@ -1320,16 +1411,25 @@ export async function unapproveGoodsReceipt(id: string) {
 }
 
 // productName is free text, typed directly and never validated against the Products table —
-// productId is optional and unused by this feature's own UI. quantity × unitCost still computes
+// productId is optional and unused by this feature's own UI, UNLESS the parent purchase has a
+// declarerId (see below), in which case every line needs a real productId (Declarer Stock only
+// ever tracks registered products — see lib/declarers.ts). quantity × unitCost still computes
 // lineTotal as a convenience that auto-fills the purchase's total (unchanged, pre-existing
 // behavior — unrelated to whether the product is a registered catalogue entry).
-export type SupplierPurchaseLineInput = { productId?: string; productName: string; quantity: number; unitCost: number };
+// declarationFee is per-unit, purely informational unless declarerId is set on the purchase (see
+// SupplierPurchaseLine's own schema comment) — ignored otherwise.
+export type SupplierPurchaseLineInput = { productId?: string; productName: string; quantity: number; unitCost: number; declarationFee?: number };
 export type SupplierPurchaseInput = {
   supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
   dueDate?: string; attachment?: string; goodsReceiptId?: string; lines?: SupplierPurchaseLineInput[];
   // Purely informational (2026-09-03) — never affects totalAmount/currency or Supplier
   // Outstanding, which stay derived from those two exactly as before.
   exchangeRate?: number;
+  // Opt-in customs/import declaration routing (2026-09-11) — see SupplierPurchase.declarerId's
+  // own schema comment. Mutually exclusive with goodsReceiptId (validated below): a purchase
+  // either arrives via an existing Goods Received delivery, or is routed through a Declarer —
+  // never both at once, to keep exactly one Central-Stock-bypass regime active per purchase.
+  declarerId?: string;
 };
 
 // Summarizes the new-since-launch fields (due date, attachment, line items, linked delivery) so
@@ -1339,8 +1439,29 @@ function purchaseAuditExtras(input: SupplierPurchaseInput, lineCount: number): s
   if (input.dueDate) parts.push(`due ${input.dueDate}`);
   if (lineCount > 0) parts.push(`${lineCount} line item${lineCount === 1 ? "" : "s"}`);
   if (input.goodsReceiptId) parts.push("linked to a goods receipt");
+  if (input.declarerId) parts.push("routed through a declarer");
   if (input.attachment) parts.push("with attachment");
   return parts.length ? ` — ${parts.join(", ")}` : "";
+}
+
+// Shared by createSupplierPurchase/updateSupplierPurchase — a declarer-routed purchase needs a
+// real Product on every real line (Declarer Stock has no free-text concept), and can't also be
+// linked to a GoodsReceipt (see SupplierPurchaseInput.declarerId's own comment).
+async function validateDeclarerPurchaseInput(input: { supplierId: string; goodsReceiptId?: string; declarerId?: string; lines?: SupplierPurchaseLineInput[] }): Promise<string | null> {
+  const realLines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
+  // §5 of the 2026-09-11 audit: a declaration charge can never exist without a Declarer account
+  // to owe it to — re-checked here regardless of what the form sends, same "never trust the
+  // client" convention every other validation in this app follows.
+  if (!input.declarerId) {
+    if (realLines.some((l) => (l.declarationFee ?? 0) > 0)) return "A declaration fee requires a Declarer to be selected.";
+    return null;
+  }
+  if (input.goodsReceiptId) return "A purchase can be linked to a goods receipt or routed through a declarer, not both.";
+  const declarer = await prisma.declarer.findUnique({ where: { id: input.declarerId }, select: { id: true } });
+  if (!declarer) return "Declarer not found.";
+  if (realLines.length === 0) return "Add at least one product line for a declarer-routed purchase.";
+  if (realLines.some((l) => !l.productId)) return "Select a registered product for every line — Declarer Stock can't track free-text items.";
+  return null;
 }
 
 export async function createSupplierPurchase(input: SupplierPurchaseInput) {
@@ -1349,6 +1470,7 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
   if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return { ok: false, error: "Amount must be greater than zero." };
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
   if ((input.lines ?? []).some((l) => l.quantity > 0 && l.unitCost < 0)) return { ok: false, error: "Unit cost can't be negative." };
+  if ((input.lines ?? []).some((l) => l.quantity > 0 && (l.declarationFee ?? 0) < 0)) return { ok: false, error: "Declaration fee can't be negative." };
   const rateError = validateOptionalExchangeRate(input.exchangeRate);
   if (rateError) return { ok: false, error: rateError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
@@ -1358,6 +1480,8 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
     if (!gr) return { ok: false, error: "Linked goods receipt not found." };
     if (gr.supplierId !== input.supplierId) return { ok: false, error: "That goods receipt belongs to a different supplier." };
   }
+  const declarerError = await validateDeclarerPurchaseInput(input);
+  if (declarerError) return { ok: false, error: declarerError };
   const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
   let p;
   try {
@@ -1373,7 +1497,8 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
           exchangeRate: input.exchangeRate ?? null,
           dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
           attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
-          lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
+          declarerId: input.declarerId || null,
+          lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee || 0, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
         },
       });
     });
@@ -1383,6 +1508,7 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
   }
   await audit(user.id, "create", "SupplierPurchase", `${supplier.name} · ${input.invoiceNumber || "no invoice #"}${purchaseAuditExtras(input, lines.length)}`);
   revalidateSuppliers();
+  revalidatePath("/inventory");
   return { ok: true, id: p.id };
 }
 
@@ -1394,6 +1520,7 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
   if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return { ok: false, error: "Amount must be greater than zero." };
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
   if ((input.lines ?? []).some((l) => l.quantity > 0 && l.unitCost < 0)) return { ok: false, error: "Unit cost can't be negative." };
+  if ((input.lines ?? []).some((l) => l.quantity > 0 && (l.declarationFee ?? 0) < 0)) return { ok: false, error: "Declaration fee can't be negative." };
   const rateError = validateOptionalExchangeRate(input.exchangeRate);
   if (rateError) return { ok: false, error: rateError };
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
@@ -1405,19 +1532,23 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
     if (!gr) return { ok: false, error: "Linked goods receipt not found." };
     if (gr.supplierId !== input.supplierId) return { ok: false, error: "That goods receipt belongs to a different supplier." };
   }
+  const declarerError = await validateDeclarerPurchaseInput(input);
+  if (declarerError) return { ok: false, error: declarerError };
   const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
-  // Editing a purchase's own lines/goodsReceiptId changes its Central Stock contribution (see
-  // getWarehouseStockMaps' own comment) — guarded under the SAME LOCK.WAREHOUSE_STOCK advisory
-  // lock a dispatch approval uses against the Central Branch, so a concurrent dispatch/edit/void
-  // can never race past this check. A purchase reduced (or newly linked to a GoodsReceipt, which
-  // also removes its own contribution) is rejected outright if that would take any product's
-  // Central Stock negative — see checkPurchaseStockReduction's own comment.
+  // Editing a purchase's own lines/goodsReceiptId/declarerId changes its Central Stock or
+  // Declarer Stock contribution (see getWarehouseStockMaps' own comment) — guarded under the
+  // SAME LOCK.WAREHOUSE_STOCK advisory lock a dispatch approval uses against the Central Branch,
+  // so a concurrent dispatch/edit/void can never race past this check. A purchase reduced (or
+  // newly linked to a GoodsReceipt/moved to a different declarer, either of which also removes
+  // its own contribution from wherever it used to count) is rejected outright if that would take
+  // any product's Central Stock OR Declarer Stock negative — see checkPurchaseStockReduction's
+  // own comment.
   const centralBranch = await getCentralBranch();
   let p;
   try {
     const runUpdate = async (tx: Prisma.TransactionClient) => {
       const existing = await tx.supplierPurchase.findUniqueOrThrow({ where: { id: input.id }, include: { lines: true } });
-      const stockError = await checkPurchaseStockReduction(tx, existing.lines, existing.goodsReceiptId, lines, input.goodsReceiptId || null);
+      const stockError = await checkPurchaseStockReduction(tx, existing.lines, existing.goodsReceiptId, existing.declarerId, lines, input.goodsReceiptId || null, input.declarerId || null);
       if (stockError) throw new RejectedError(stockError);
       const claim = await tx.supplierPurchase.updateMany({
         where: { id: input.id, version: input.version },
@@ -1426,12 +1557,13 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
           exchangeRate: input.exchangeRate ?? null,
           dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
           attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
+          declarerId: input.declarerId || null,
           version: { increment: 1 },
         },
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
       await tx.supplierPurchaseLine.deleteMany({ where: { purchaseId: input.id } });
-      await tx.supplierPurchaseLine.createMany({ data: lines.map((l) => ({ purchaseId: input.id, productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) });
+      await tx.supplierPurchaseLine.createMany({ data: lines.map((l) => ({ purchaseId: input.id, productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee || 0, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) });
       return tx.supplierPurchase.findUniqueOrThrow({ where: { id: input.id }, include: { supplier: true } });
     };
     p = centralBranch ? await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, centralBranch.id, runUpdate) : await prisma.$transaction(runUpdate);
@@ -1441,6 +1573,7 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
   }
   await audit(user.id, "update", "SupplierPurchase", `${p.supplier.name} · ${p.invoiceNumber || "no invoice #"}${purchaseAuditExtras(input, lines.length)}`);
   revalidateSuppliers();
+  revalidatePath("/inventory");
   revalidatePath("/products");
   revalidatePath("/inventory");
   return { ok: true, id: p.id };
@@ -1481,7 +1614,7 @@ export async function voidSupplierPurchase(id: string, reason: string, password:
   const centralBranch = await getCentralBranch();
   try {
     const runVoid = async (tx: Prisma.TransactionClient) => {
-      const stockError = await checkPurchaseStockReduction(tx, existing.lines, existing.goodsReceiptId, [], null);
+      const stockError = await checkPurchaseStockReduction(tx, existing.lines, existing.goodsReceiptId, existing.declarerId, [], null, null);
       if (stockError) throw new RejectedError(stockError);
       await tx.supplierPurchase.update({ where: { id }, data: { voidedAt: new Date(), voidedById: user.id, voidReason: reason.trim() } });
     };
@@ -1496,6 +1629,444 @@ export async function voidSupplierPurchase(id: string, reason: string, password:
   revalidatePath("/products");
   revalidatePath("/inventory");
   return { ok: true };
+}
+
+// ============================================================================
+// ---- Declarer (customs/import declaration agent) — 2026-09-11 inventory-flow redesign ----
+// Declarer/DeclarerPayment CRUD mirrors Supplier/SupplierPayment exactly (same "suppliers"
+// permission module — a Declarer is a financial party in the same domain as Suppliers). Declarer
+// Dispatch/Stock, the physical inventory-movement half of this feature, uses "inventory"
+// permissions instead (see DeclarerDispatch's own section below) — matching how this app already
+// separates financial-party actions (Suppliers) from stock-movement actions (Stock Adjustment)
+// elsewhere. See lib/declarers.ts for the one canonical place Declarer debt/stock is computed.
+// ============================================================================
+
+function revalidateDeclarers() {
+  revalidatePath("/");
+  revalidatePath("/suppliers/declarers");
+  revalidatePath("/inventory");
+}
+
+export type DeclarerInput = {
+  name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
+  // A declarer's balance carried forward as of a date — optional, mirrors SupplierInput's own
+  // opening-balance fields exactly (§12 of the 2026-09-12 spec). Never a fake purchase/payment;
+  // stored as its own DeclarerOpeningBalance row.
+  openingBalanceCdf?: number; openingBalanceUsd?: number; openingBalanceEffectiveDate?: string; openingBalanceNote?: string;
+};
+
+type ParsedDeclarerOpeningBalance = { amountCdf: number; amountUsd: number; effectiveDate: Date; effectiveDateStr: string; notes: string };
+
+// Mirrors parseOpeningBalanceInput (Supplier) exactly — pure validation, no DB access, so a bad
+// opening-balance field can never leave a declarer half-created.
+function parseDeclarerOpeningBalanceInput(input: Pick<DeclarerInput, "openingBalanceCdf" | "openingBalanceUsd" | "openingBalanceEffectiveDate" | "openingBalanceNote">): { ok: true; data: ParsedDeclarerOpeningBalance | null } | { ok: false; error: string } {
+  const amountCdf = Number(input.openingBalanceCdf) || 0;
+  const amountUsd = Number(input.openingBalanceUsd) || 0;
+  if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid opening balance amounts." };
+  const effectiveDateStr = input.openingBalanceEffectiveDate || "";
+  if (amountCdf === 0 && amountUsd === 0 && !effectiveDateStr) return { ok: true, data: null };
+  if (!effectiveDateStr) return { ok: false, error: "Opening balance effective date is required." };
+  const effectiveDate = new Date(effectiveDateStr + "T00:00:00");
+  if (Number.isNaN(effectiveDate.getTime())) return { ok: false, error: "Enter a valid opening balance effective date." };
+  return { ok: true, data: { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes: input.openingBalanceNote || "" } };
+}
+
+function declarerOpeningBalanceSnapshot(row: { declarerId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string }) {
+  return { declarerId: row.declarerId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
+}
+
+// Upserts (never duplicates — declarerId is @unique) the one opening-balance row for a declarer —
+// mirrors saveSupplierOpeningBalance exactly.
+async function saveDeclarerOpeningBalance(userId: string, declarerId: string, declarerName: string, data: ParsedDeclarerOpeningBalance) {
+  const { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes } = data;
+  const existing = await prisma.declarerOpeningBalance.findUnique({ where: { declarerId } });
+  await prisma.declarerOpeningBalance.upsert({
+    where: { declarerId },
+    create: { declarerId, amountCdf, amountUsd, effectiveDate, notes, createdById: userId },
+    update: { amountCdf, amountUsd, effectiveDate, notes, updatedById: userId },
+  });
+  await auditChange(
+    userId, existing ? "update" : "create", "DeclarerOpeningBalance",
+    `${declarerName}: ${amountCdf.toLocaleString()} CDF / $${amountUsd.toLocaleString()} · effective ${effectiveDateStr}`,
+    existing ? declarerOpeningBalanceSnapshot(existing) : null,
+    declarerOpeningBalanceSnapshot({ declarerId, amountCdf, amountUsd, effectiveDate, notes }),
+  );
+}
+
+export async function createDeclarer(input: DeclarerInput) {
+  const user = await requirePermission("suppliers", "create");
+  if (!input.name.trim()) return { ok: false, error: "Declarer name is required." };
+  const parsedOpening = parseDeclarerOpeningBalanceInput(input);
+  if (!parsedOpening.ok) return parsedOpening;
+  const d = await prisma.declarer.create({
+    data: { name: input.name.trim(), company: input.company.trim(), contactPerson: input.contactPerson.trim(), phone: input.phone.trim(), status: input.status || "Active", notes: input.notes || "" },
+  });
+  if (parsedOpening.data) await saveDeclarerOpeningBalance(user.id, d.id, d.name, parsedOpening.data);
+  await audit(user.id, "create", "Declarer", d.name);
+  revalidateDeclarers();
+  return { ok: true, id: d.id };
+}
+
+export type DeclarerUpdateInput = DeclarerInput & { id: string };
+
+export async function updateDeclarer(input: DeclarerUpdateInput) {
+  const user = await requirePermission("suppliers", "edit");
+  if (!input.name.trim()) return { ok: false, error: "Declarer name is required." };
+  const parsedOpening = parseDeclarerOpeningBalanceInput(input);
+  if (!parsedOpening.ok) return parsedOpening;
+  const d = await prisma.declarer.update({
+    where: { id: input.id },
+    data: { name: input.name.trim(), company: input.company.trim(), contactPerson: input.contactPerson.trim(), phone: input.phone.trim(), status: input.status || "Active", notes: input.notes || "" },
+  });
+  if (parsedOpening.data) await saveDeclarerOpeningBalance(user.id, d.id, d.name, parsedOpening.data);
+  await audit(user.id, "update", "Declarer", d.name);
+  revalidateDeclarers();
+  return { ok: true, id: d.id };
+}
+
+// hasHistory covers every Declarer relation that onDelete:Cascade would silently destroy — same
+// "every dependent relation, not just the obvious ones" philosophy as deleteSupplier. Previously
+// this omitted openingBalance (DeclarerOpeningBalance is Cascade on Declarer, same as Supplier's
+// own opening balance) — a declarer with ONLY an opening balance and no purchases/payments/
+// dispatches passed as "no history" and its opening balance was silently destroyed on delete.
+async function getDeclarerDependents(id: string) {
+  const d = await prisma.declarer.findUnique({
+    where: { id },
+    include: { _count: { select: { purchases: true, payments: true, dispatches: true } }, openingBalance: { select: { id: true } } },
+  });
+  if (!d) return null;
+  const dependents = [
+    { label: "Purchases", count: d._count.purchases },
+    { label: "Payments", count: d._count.payments },
+    { label: "Dispatches", count: d._count.dispatches },
+    { label: "Opening Balance", count: d.openingBalance ? 1 : 0 },
+  ].filter((dep) => dep.count > 0);
+  return { name: d.name, dependents };
+}
+
+// Every dependent counted above is Cascade-linked financial/accounting history, so it's never
+// safe to hard-delete a Declarer once any exist.
+export async function getDeclarerDeletionPreview(id: string): Promise<{ ok: true; preview: EntityDeletionPreview } | { ok: false; error: string }> {
+  await requirePermission("suppliers", "delete");
+  const d = await getDeclarerDependents(id);
+  if (!d) return { ok: false, error: "Declarer not found." };
+  return { ok: true, preview: { name: d.name, hasDependents: d.dependents.length > 0, canHardDelete: false, dependents: d.dependents } };
+}
+
+export async function markDeclarerInactive(id: string, password: string) {
+  const user = await requirePermission("suppliers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const d = await prisma.declarer.findUnique({ where: { id }, select: { id: true, name: true } });
+  if (!d) return { ok: false, error: "Declarer not found." };
+  await prisma.declarer.update({ where: { id }, data: { status: "Inactive" } });
+  await audit(user.id, "update", "Declarer", `${d.name} marked Inactive`);
+  revalidateDeclarers();
+  return { ok: true };
+}
+
+export async function deleteDeclarer(id: string, password: string) {
+  const user = await requirePermission("suppliers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const d = await getDeclarerDependents(id);
+  if (!d) return { ok: false, error: "Declarer not found." };
+  if (d.dependents.length > 0) return { ok: false, error: `${d.name} has ${d.dependents.map((dep) => dep.label.toLowerCase()).join("/")} history — mark it Inactive instead of deleting.` };
+  await prisma.declarer.delete({ where: { id } });
+  await audit(user.id, "delete", "Declarer", d.name);
+  revalidateDeclarers();
+  return { ok: true };
+}
+
+export async function getDeclarersAction() {
+  await requirePermission("suppliers", "view");
+  return getDeclarersWithBalances();
+}
+
+// Every Active declarer, for the Purchase form's own picker — never forced (a purchase without a
+// declarer just behaves exactly as it always has, straight into Central Stock).
+export async function getActiveDeclarersAction() {
+  await requirePermission("suppliers", "view");
+  return prisma.declarer.findMany({ where: { status: "Active" }, orderBy: { name: "asc" }, select: { id: true, name: true } });
+}
+
+// The Declarer Payment form's own "Related Purchase / Declaration" picker (§6) — every purchase
+// routed through the given declarer, with its own real Product/Qty/Declaration Fee breakdown.
+export async function getDeclarerPurchaseOptionsAction(declarerId: string) {
+  await requirePermission("suppliers", "view");
+  if (!declarerId) return [];
+  return getDeclarerPurchaseOptions(declarerId);
+}
+
+// One purchase's own declaration breakdown (§7/§32) — used by the Payment form's live preview
+// once a purchase is selected, and by the Payment detail modal for an already-saved payment.
+export async function getDeclarationLinesForPurchaseAction(purchaseId: string) {
+  await requirePermission("suppliers", "view");
+  return getDeclarationLinesForPurchase(purchaseId);
+}
+
+// The Declarer profile view (§14/§15) — one batched read, mirrors getSupplierDetailAction.
+export async function getDeclarerDetailAction(declarerId: string) {
+  await requirePermission("suppliers", "view");
+  return getDeclarerDetail(declarerId);
+}
+
+export type DeclarerPaymentInput = {
+  declarerId: string; date: string; amountUsd: number; amountCdf: number; exchangeRate: number | null;
+  method: string; referenceNumber: string; notes: string; branchId?: string;
+  // Which Purchase/Declaration this payment settles (§1/§6/§25) — optional (§8: one purchase per
+  // payment, no multi-purchase allocation yet), but when set must belong to THIS declarer —
+  // re-checked server-side below, never trusted from the client.
+  purchaseId?: string;
+};
+
+// Shared by createDeclarerPayment/updateDeclarerPayment.
+async function validateDeclarerPaymentPurchase(declarerId: string, purchaseId: string | undefined): Promise<string | null> {
+  if (!purchaseId) return null;
+  const purchase = await prisma.supplierPurchase.findUnique({ where: { id: purchaseId }, select: { declarerId: true } });
+  if (!purchase) return "Selected purchase/declaration not found.";
+  if (purchase.declarerId !== declarerId) return "That purchase belongs to a different declarer.";
+  return null;
+}
+
+export async function createDeclarerPayment(input: DeclarerPaymentInput) {
+  const user = await requirePermission("suppliers", "create");
+  const amountUsd = Number(input.amountUsd) || 0;
+  const amountCdf = Number(input.amountCdf) || 0;
+  const exchangeRate = Number(input.exchangeRate) || 0;
+  if (!input.declarerId) return { ok: false, error: "Declarer is required." };
+  const amountError = validateBothCurrencyPaymentAmounts(amountUsd, amountCdf, exchangeRate);
+  if (amountError) return { ok: false, error: amountError };
+  const declarer = await prisma.declarer.findUnique({ where: { id: input.declarerId } });
+  if (!declarer) return { ok: false, error: "Declarer not found." };
+  const purchaseError = await validateDeclarerPaymentPurchase(input.declarerId, input.purchaseId);
+  if (purchaseError) return { ok: false, error: purchaseError };
+  // Same rule as CompanyExpense/SupplierPayment — a branchId=null payment is "company-wide";
+  // only an allBranches/admin-tier user may file one for a specific branch they don't own.
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
+  if (branchError) return branchError;
+
+  let p;
+  try {
+    p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.declarerId, async (tx) => {
+      const dup = await tx.declarerPayment.findFirst({
+        where: { declarerId: input.declarerId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
+      });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      return tx.declarerPayment.create({
+        data: {
+          declarerId: input.declarerId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf,
+          usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: exchangeRate || null,
+          method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
+          branchId: input.branchId || null, purchaseId: input.purchaseId || null,
+        },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  await audit(user.id, "create", "DeclarerPayment", `${declarer.name} · ${describePaymentAmounts(amountUsd, amountCdf, true, exchangeRate, true)}`);
+  revalidateDeclarers();
+
+  const admins = await resolveAdminTierUserIds();
+  await notifyUsers(admins, {
+    type: "declarer-payment-pending",
+    title: `Declarer payment awaiting approval — ${declarer.name}`,
+    body: `${describePaymentAmounts(amountUsd, amountCdf, true, exchangeRate, true)} recorded, not yet deducted from Available Cash.`,
+    href: "/suppliers/declarers",
+  });
+  return { ok: true, id: p.id };
+}
+
+export type DeclarerPaymentUpdateInput = DeclarerPaymentInput & { id: string; version: number };
+
+export async function updateDeclarerPayment(input: DeclarerPaymentUpdateInput) {
+  const user = await requirePermission("suppliers", "edit");
+  const amountUsd = Number(input.amountUsd) || 0;
+  const amountCdf = Number(input.amountCdf) || 0;
+  const exchangeRate = Number(input.exchangeRate) || 0;
+  if (!input.declarerId) return { ok: false, error: "Declarer is required." };
+  const amountError = validateBothCurrencyPaymentAmounts(amountUsd, amountCdf, exchangeRate);
+  if (amountError) return { ok: false, error: amountError };
+  const existing = await prisma.declarerPayment.findUnique({ where: { id: input.id }, include: { declarer: true } });
+  if (!existing) return { ok: false, error: "Payment not found." };
+  if (existing.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
+  const purchaseError = await validateDeclarerPaymentPurchase(input.declarerId, input.purchaseId);
+  if (purchaseError) return { ok: false, error: purchaseError };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
+  if (branchError) return branchError;
+  const claim = await prisma.declarerPayment.updateMany({
+    where: { id: input.id, version: input.version },
+    data: { declarerId: input.declarerId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, exchangeRate: exchangeRate || null, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, purchaseId: input.purchaseId || null, version: { increment: 1 } },
+  });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await audit(user.id, "update", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(amountUsd, amountCdf, true, exchangeRate, true)}`);
+  revalidateDeclarers();
+  return { ok: true, id: input.id };
+}
+
+export async function deleteDeclarerPayment(id: string, password: string) {
+  const user = await requirePermission("suppliers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const p = await prisma.declarerPayment.findUnique({ where: { id }, include: { declarer: true } });
+  if (!p) return { ok: false, error: "Payment not found." };
+  if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
+  await prisma.declarerPayment.delete({ where: { id } });
+  await audit(user.id, "delete", "DeclarerPayment", `${p.declarer.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`);
+  revalidateDeclarers();
+  return { ok: true };
+}
+
+export async function approveDeclarerPayment(id: string) {
+  const user = await requirePermission("suppliers", "approve");
+  const existing = await prisma.declarerPayment.findUnique({ where: { id }, include: { declarer: true } });
+  if (!existing) return { ok: false, error: "Payment not found." };
+  if (existing.status === "approved") return { ok: false, error: "This payment is already approved." };
+  const claim = await prisma.declarerPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date() } });
+  if (claim.count === 0) return { ok: false, error: "This payment was already approved by someone else." };
+  await audit(user.id, "approve", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)}`);
+  revalidateDeclarers();
+  return { ok: true };
+}
+
+export async function unapproveDeclarerPayment(id: string) {
+  const user = await requirePermission("suppliers", "edit");
+  const existing = await prisma.declarerPayment.findUnique({ where: { id }, include: { declarer: true } });
+  if (!existing) return { ok: false, error: "Payment not found." };
+  await prisma.declarerPayment.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null } });
+  await audit(user.id, "unapprove", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)}`);
+  revalidateDeclarers();
+  return { ok: true };
+}
+
+// ---- Declarer Dispatch — the ONE path that moves physical goods Declarer Stock -> Central
+// Stock (§6-19 of the 2026-09-11 spec). Pure inventory movement — creates no Supplier/Declarer
+// debt, no payment, of its own (that already happened at Purchase time). Destination is always
+// THE canonical Central Branch (getCentralBranch) — never a user choice, matching GoodsReceipt's
+// exact pending -> approved -> locked lifecycle and edit/void semantics. Gated on "inventory"
+// permissions (not "suppliers") — see this section's own header comment above for why.
+export type DeclarerDispatchLineInput = { productId: string; quantity: number; unitCost: number; currency: string };
+export type DeclarerDispatchInput = { declarerId: string; date: string; reference: string; notes: string; lines: DeclarerDispatchLineInput[] };
+
+function declarerDispatchDescribeLines(lines: { quantity: number; productName?: string }[]): string {
+  return lines.map((l) => `${l.productName ?? "product"} ×${fmt(l.quantity)}`).join(", ");
+}
+
+export async function createDeclarerDispatch(input: DeclarerDispatchInput) {
+  const user = await requirePermission("inventory", "edit");
+  const lines = input.lines.filter((l) => l.productId && l.quantity > 0);
+  if (!input.declarerId || lines.length === 0) return { ok: false, error: "Declarer and at least one product/quantity line are required." };
+  const declarer = await prisma.declarer.findUnique({ where: { id: input.declarerId } });
+  if (!declarer) return { ok: false, error: "Declarer not found." };
+  const date = new Date(input.date + "T00:00:00");
+
+  let dispatch;
+  try {
+    dispatch = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.declarerId, async (tx) => {
+      const dup = await tx.declarerDispatch.findFirst({
+        where: { declarerId: input.declarerId, date, createdAt: { gte: recentSubmitWindow() } },
+        include: { lines: { select: { productId: true, quantity: true } } },
+      });
+      const incomingFingerprint = lineFingerprint(lines);
+      if (dup && lineFingerprint(dup.lines) === incomingFingerprint) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      return tx.declarerDispatch.create({
+        data: {
+          declarerId: input.declarerId, date, reference: input.reference || "", notes: input.notes || "", createdById: user.id,
+          lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency || "USD" })) },
+        },
+        include: { lines: { include: { product: true } } },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  await audit(user.id, "create", "DeclarerDispatch", `${declarer.name} — ${declarerDispatchDescribeLines(dispatch.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
+  revalidateDeclarers();
+  return { ok: true, id: dispatch.id };
+}
+
+// Replaces this dispatch's own lines outright (delete-then-recreate, same pattern as
+// updateGoodsReceipt) rather than trying to reconcile deltas — only while pending (same rule as
+// approval-gated edits elsewhere): once approved/locked, unapprove first. Since Declarer/Central
+// Stock are both computed live from these rows (never a separately-stored balance), replacing
+// them IS the reversal — no separate "reverse then reapply" step needed, unlike a stored-ledger
+// design would require.
+export async function updateDeclarerDispatch(input: DeclarerDispatchInput & { id: string }) {
+  const user = await requirePermission("inventory", "edit");
+  const lines = input.lines.filter((l) => l.productId && l.quantity > 0);
+  if (!input.declarerId || lines.length === 0) return { ok: false, error: "Declarer and at least one product/quantity are required." };
+  const existing = await prisma.declarerDispatch.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Dispatch not found." };
+  if (existing.locked) return { ok: false, error: "This dispatch is approved and locked — unapprove it first to edit it." };
+  const declarer = await prisma.declarer.findUnique({ where: { id: input.declarerId } });
+  if (!declarer) return { ok: false, error: "Declarer not found." };
+  const date = new Date(input.date + "T00:00:00");
+
+  const dispatch = await prisma.$transaction(async (tx) => {
+    await tx.declarerDispatchLine.deleteMany({ where: { dispatchId: input.id } });
+    return tx.declarerDispatch.update({
+      where: { id: input.id },
+      data: {
+        declarerId: input.declarerId, date, reference: input.reference || "", notes: input.notes || "",
+        lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency || "USD" })) },
+      },
+      include: { lines: { include: { product: true } } },
+    });
+  });
+  await audit(user.id, "update", "DeclarerDispatch", `${declarer.name} — ${declarerDispatchDescribeLines(dispatch.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
+  revalidateDeclarers();
+  return { ok: true, id: dispatch.id };
+}
+
+// Only while pending, same rule as edit — an approved/locked dispatch already counts toward
+// Central Stock; deleting it out from under that would silently vanish inventory a branch
+// dispatch may already have drawn against. Unapprove first (see unapproveDeclarerDispatch).
+export async function deleteDeclarerDispatch(id: string, password: string) {
+  const user = await requirePermission("inventory", "edit");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.declarerDispatch.findUnique({ where: { id }, include: { declarer: true, lines: { include: { product: true } } } });
+  if (!existing) return { ok: false, error: "Dispatch not found." };
+  if (existing.locked) return { ok: false, error: "This dispatch is approved and locked — unapprove it first to delete it." };
+  await prisma.declarerDispatch.delete({ where: { id } });
+  await audit(user.id, "delete", "DeclarerDispatch", `${existing.declarer.name} — ${declarerDispatchDescribeLines(existing.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
+  revalidateDeclarers();
+  return { ok: true };
+}
+
+// Pending -> approved lifecycle for DeclarerDispatch (see schema.prisma) — only lines on an
+// APPROVED dispatch count toward Central Stock or reduce Declarer Stock (see
+// getWarehouseStockMaps/lib/declarers.ts). Nothing else about this record changes.
+export async function approveDeclarerDispatch(id: string) {
+  const user = await requirePermission("inventory", "approve");
+  const existing = await prisma.declarerDispatch.findUnique({ where: { id }, include: { declarer: true, lines: { include: { product: true } } } });
+  if (!existing) return { ok: false, error: "Dispatch not found." };
+  if (existing.status === "approved") return { ok: false, error: "This dispatch is already approved." };
+  const claim = await prisma.declarerDispatch.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
+  if (claim.count === 0) return { ok: false, error: "This dispatch was already approved by someone else." };
+  await audit(user.id, "approve", "DeclarerDispatch", `${existing.declarer.name} → Central Stock — ${declarerDispatchDescribeLines(existing.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
+  revalidateDeclarers();
+  revalidatePath("/products");
+  return { ok: true };
+}
+
+// Reverses approveDeclarerDispatch — exactly restores the pre-approval state, since Declarer/
+// Central Stock are both computed live from this dispatch's own (still-intact) lines, gated
+// purely by `status`/`dispatch.status` in getDeclarerStockMap/getWarehouseStockMaps. Gated by
+// "inventory:edit" (not "inventory:approve"), same asymmetry as unapproveGoodsReceipt.
+export async function unapproveDeclarerDispatch(id: string) {
+  const user = await requirePermission("inventory", "edit");
+  const existing = await prisma.declarerDispatch.findUnique({ where: { id }, include: { declarer: true } });
+  if (!existing) return { ok: false, error: "Dispatch not found." };
+  if (existing.status === "pending") return { ok: false, error: "This dispatch is already pending." };
+  await prisma.declarerDispatch.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null } });
+  await audit(user.id, "unapprove", "DeclarerDispatch", `${existing.declarer.name} unapproved`);
+  revalidateDeclarers();
+  return { ok: true };
+}
+
+export async function getDeclarerStockOptionsAction(declarerId: string) {
+  await requirePermission("inventory", "view");
+  return getDeclarerStockOptions(declarerId);
 }
 
 export type SupplierPaymentInput = {
@@ -2034,7 +2605,7 @@ export async function getSupplierPurchasesPage(offset: number) {
   await requirePermission("suppliers", "view");
   const [purchases, balanceSupplierIds] = await Promise.all([
     prisma.supplierPurchase.findMany({
-      orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, lines: true },
+      orderBy: { date: "desc" }, include: { supplier: true, declarer: true, createdBy: true, lines: true },
       skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
     }),
     getSupplierIdsWithBalance(),
@@ -2043,8 +2614,8 @@ export async function getSupplierPurchasesPage(offset: number) {
   const items = purchases.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((p) => ({
     id: p.id, version: p.version, supplierId: p.supplierId, supplierName: p.supplier.name, date: fmtDateInput(p.date), invoiceNumber: p.invoiceNumber,
     totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
-    dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
-    lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost })),
+    dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId, declarerId: p.declarerId, declarerName: p.declarer?.name ?? null,
+    lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
     voided: !!p.voidedAt, voidReason: p.voidReason,
   }));
@@ -2079,14 +2650,14 @@ export async function getGoodsReceiptsPage(offset: number) {
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const receipts = await prisma.goodsReceipt.findMany({
     where: branchWhere(access),
-    orderBy: { date: "desc" }, include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
+    orderBy: { date: "desc" }, include: { supplier: true, branch: true, createdBy: true, declarer: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = receipts.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = receipts.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((r) => ({
     id: r.id, date: fmtDateInput(r.date), supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: r.branch.name,
     note: r.note, attachment: r.attachment, createdByName: r.createdBy?.name ?? "—", status: r.status, locked: r.locked,
-    hasLinkedPurchase: r.purchases.length > 0,
+    hasLinkedPurchase: r.purchases.length > 0, linkedPurchaseId: r.purchases[0]?.id ?? null, declarerId: r.declarerId, declarerName: r.declarer?.name ?? null,
     lines: r.receipts.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity })),
   }));
   return { items, hasMore };
@@ -2312,14 +2883,14 @@ export type SupplierPurchasesExportFilters = { q?: string; from?: string; to?: s
 
 export async function getSupplierPurchasesExportData(filters: SupplierPurchasesExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
-  rows: { date: string; supplierName: string; invoiceNumber: string; dueDate: string | null; totalAmount: number; currency: string; exchangeRate: number | null; usdAmount: number; cdfAmount: number; createdByName: string; voided: boolean }[];
+  rows: { date: string; supplierName: string; declarerName: string | null; invoiceNumber: string; dueDate: string | null; totalAmount: number; currency: string; exchangeRate: number | null; usdAmount: number; cdfAmount: number; createdByName: string; voided: boolean }[];
 }> {
   await requirePermission("suppliers", "view");
   const where: Prisma.SupplierPurchaseWhereInput = {
     ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
     ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { invoiceNumber: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
-  const purchases = await prisma.supplierPurchase.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, createdBy: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  const purchases = await prisma.supplierPurchase.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, declarer: true, createdBy: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = purchases.map((p) => {
     // usdAmount/cdfAmount (2026-09-09) — the purchase's REAL dual-currency effect via its own
@@ -2330,7 +2901,7 @@ export async function getSupplierPurchasesExportData(filters: SupplierPurchasesE
     // GoodsSettlementsTable's own dual-currency shape.
     const applied = applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate);
     if (!p.voidedAt) { totalCdf += applied.cdf; totalUsd += applied.usd; }
-    return { date: fmtDateInput(p.date), supplierName: p.supplier.name, invoiceNumber: p.invoiceNumber, dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, usdAmount: applied.usd, cdfAmount: applied.cdf, createdByName: p.createdBy?.name ?? "—", voided: !!p.voidedAt };
+    return { date: fmtDateInput(p.date), supplierName: p.supplier.name, declarerName: p.declarer?.name ?? null, invoiceNumber: p.invoiceNumber, dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, usdAmount: applied.usd, cdfAmount: applied.cdf, createdByName: p.createdBy?.name ?? "—", voided: !!p.voidedAt };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -2360,11 +2931,73 @@ export async function getSupplierPaymentsExportData(filters: SupplierPaymentsExp
   return { totalCdf, totalUsd, rows };
 }
 
+// Declarer Payment — the exact Page/Export pair as getSupplierPaymentsPage/
+// getSupplierPaymentsExportData above, never a second formula/shape. DeclarerPayment has no
+// branch-scoping requirement the way SupplierPayment's branchWhere(access) does (a Declarer
+// Payment's optional branchId is purely descriptive, not an access boundary — see
+// checkBranchAccess's own call sites in createDeclarerPayment/updateDeclarerPayment, which only
+// gate WRITES, not reads), so both of these are unfiltered by branch, matching how
+// getDeclarersWithBalances/getDeclarerStockRows already read company-wide.
+// A payment's own "what am I looking at" summary (§3) — Supplier name + a compact
+// "FROMA (2,400), AFRICA (1,200)" product list, both derived from the linked Purchase, never
+// re-entered on the payment itself. Blank/"—" when no purchase is linked (§8 — still optional).
+function describeDeclarerPaymentPurchase(purchase: { invoiceNumber: string; supplier: { name: string }; lines: { productName: string; quantity: number }[] } | null) {
+  if (!purchase) return { supplierName: null as string | null, products: null as string | null };
+  return {
+    supplierName: purchase.supplier.name,
+    products: purchase.lines.map((l) => `${l.productName} (${fmt(l.quantity)})`).join(", ") || "—",
+  };
+}
+
+const DECLARER_PAYMENT_PURCHASE_INCLUDE = { purchase: { include: { supplier: { select: { name: true } }, lines: { select: { productName: true, quantity: true } } } } } as const;
+
+export async function getDeclarerPaymentsPage(offset: number) {
+  await requirePermission("suppliers", "view");
+  const payments = await prisma.declarerPayment.findMany({
+    orderBy: { date: "desc" }, include: { declarer: true, createdBy: true, branch: true, ...DECLARER_PAYMENT_PURCHASE_INCLUDE },
+    skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
+  });
+  const hasMore = payments.length > SUPPLIER_LIST_PAGE_SIZE;
+  const items = payments.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((p) => {
+    const { supplierName, products } = describeDeclarerPaymentPurchase(p.purchase);
+    return {
+      id: p.id, version: p.version, seq: p.seq, declarerId: p.declarerId, declarerName: p.declarer.name, date: fmtDateInput(p.date),
+      amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate,
+      method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
+      status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,
+      purchaseId: p.purchaseId, supplierName, products,
+    };
+  });
+  return { items, hasMore };
+}
+
+export type DeclarerPaymentsExportFilters = { q?: string; from?: string; to?: string; status?: string };
+
+export async function getDeclarerPaymentsExportData(filters: DeclarerPaymentsExportFilters = {}): Promise<{
+  totalCdf: number; totalUsd: number;
+  rows: { seq: number; date: string; declarerName: string; supplierName: string | null; products: string | null; amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; method: string; referenceNumber: string; branchName: string | null; status: string; createdByName: string }[];
+}> {
+  await requirePermission("suppliers", "view");
+  const where: Prisma.DeclarerPaymentWhereInput = {
+    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.q ? { OR: [{ declarer: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] } : {}),
+  };
+  const payments = await prisma.declarerPayment.findMany({ where, orderBy: { date: "desc" }, include: { declarer: true, createdBy: true, branch: true, ...DECLARER_PAYMENT_PURCHASE_INCLUDE }, take: SUPPLIER_LIST_EXPORT_CAP });
+  let totalCdf = 0, totalUsd = 0;
+  const rows = payments.map((p) => {
+    totalCdf += p.amountCdf; totalUsd += p.amountUsd;
+    const { supplierName, products } = describeDeclarerPaymentPurchase(p.purchase);
+    return { seq: p.seq, date: fmtDateInput(p.date), declarerName: p.declarer.name, supplierName, products, amountCdf: p.amountCdf, amountUsd: p.amountUsd, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, branchName: p.branch?.name ?? null, status: p.status, createdByName: p.createdBy?.name ?? "—" };
+  });
+  return { totalCdf, totalUsd, rows };
+}
+
 export type GoodsReceivedExportFilters = { q?: string };
 
 export async function getGoodsReceivedExportData(filters: GoodsReceivedExportFilters = {}): Promise<{
   totalCount: number;
-  rows: { date: string; supplierName: string; branchName: string; lines: { productName: string; quantity: number }[]; status: string; createdByName: string }[];
+  rows: { date: string; supplierName: string; declarerName: string | null; branchName: string; lines: { productName: string; quantity: number }[]; status: string; createdByName: string }[];
 }> {
   const user = await requirePermission("suppliers", "view");
   // Same branch-scoping requirement as getGoodsReceiptsPage — an export/total must never
@@ -2376,10 +3009,10 @@ export async function getGoodsReceivedExportData(filters: GoodsReceivedExportFil
   };
   const receipts = await prisma.goodsReceipt.findMany({
     where, orderBy: { date: "desc" }, take: SUPPLIER_LIST_EXPORT_CAP,
-    include: { supplier: true, branch: true, createdBy: true, receipts: { include: { product: true } } },
+    include: { supplier: true, declarer: true, branch: true, createdBy: true, receipts: { include: { product: true } } },
   });
   const rows = receipts.map((r) => ({
-    date: fmtDateInput(r.date), supplierName: r.supplier.name, branchName: r.branch.name,
+    date: fmtDateInput(r.date), supplierName: r.supplier.name, declarerName: r.declarer?.name ?? null, branchName: r.branch.name,
     lines: r.receipts.map((l) => ({ productName: l.product.name, quantity: l.quantity })),
     status: r.status, createdByName: r.createdBy?.name ?? "—",
   }));
@@ -3156,6 +3789,630 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
   return { ok: true };
 }
 
+// ============================================================================
+// ---- Customer (2026-09-12) — buyers of Faraj's products/services, a COMPLETELY SEPARATE
+// financial party from Supplier/Declarer/Branch. Customer/CustomerSale/CustomerPayment CRUD
+// mirrors Supplier/SupplierPurchase/SupplierPayment's shape exactly (own "customers" permission
+// module, own foldCustomerBalance in lib/customers.ts — never a competing formula), scoped to its
+// own module rather than reusing "suppliers" — see permissionTypes.ts's own comment on why.
+// ============================================================================
+
+function revalidateCustomers() {
+  revalidatePath("/");
+  revalidatePath("/customers");
+  revalidatePath("/customers/sales");
+  revalidatePath("/customers/payments");
+  revalidatePath("/customers/reports");
+}
+
+export type CustomerInput = {
+  name: string; company: string; phone: string; email: string; address: string; customerType: string; status: string; notes: string;
+  // A customer's balance carried forward as of a date — optional, mirrors SupplierInput's own
+  // opening-balance fields exactly. Never a fake CustomerSale/CustomerPayment; stored as its own
+  // CustomerOpeningBalance row.
+  openingBalanceCdf?: number; openingBalanceUsd?: number; openingBalanceEffectiveDate?: string; openingBalanceNote?: string;
+};
+
+type ParsedCustomerOpeningBalance = { amountCdf: number; amountUsd: number; effectiveDate: Date; effectiveDateStr: string; notes: string };
+
+// Mirrors parseOpeningBalanceInput (Supplier) exactly — pure validation, no DB access.
+function parseCustomerOpeningBalanceInput(input: Pick<CustomerInput, "openingBalanceCdf" | "openingBalanceUsd" | "openingBalanceEffectiveDate" | "openingBalanceNote">): { ok: true; data: ParsedCustomerOpeningBalance | null } | { ok: false; error: string } {
+  const amountCdf = Number(input.openingBalanceCdf) || 0;
+  const amountUsd = Number(input.openingBalanceUsd) || 0;
+  if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid opening balance amounts." };
+  const effectiveDateStr = input.openingBalanceEffectiveDate || "";
+  if (amountCdf === 0 && amountUsd === 0 && !effectiveDateStr) return { ok: true, data: null };
+  if (!effectiveDateStr) return { ok: false, error: "Opening balance effective date is required." };
+  const effectiveDate = new Date(effectiveDateStr + "T00:00:00");
+  if (Number.isNaN(effectiveDate.getTime())) return { ok: false, error: "Enter a valid opening balance effective date." };
+  return { ok: true, data: { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes: input.openingBalanceNote || "" } };
+}
+
+function customerOpeningBalanceSnapshot(row: { customerId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string }) {
+  return { customerId: row.customerId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
+}
+
+// Upserts (never duplicates — customerId is @unique) the one opening-balance row for a customer —
+// mirrors saveSupplierOpeningBalance/saveDeclarerOpeningBalance exactly.
+async function saveCustomerOpeningBalance(userId: string, customerId: string, customerName: string, data: ParsedCustomerOpeningBalance) {
+  const { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes } = data;
+  const existing = await prisma.customerOpeningBalance.findUnique({ where: { customerId } });
+  await prisma.customerOpeningBalance.upsert({
+    where: { customerId },
+    create: { customerId, amountCdf, amountUsd, effectiveDate, notes, createdById: userId },
+    update: { amountCdf, amountUsd, effectiveDate, notes, updatedById: userId },
+  });
+  await auditChange(
+    userId, existing ? "update" : "create", "CustomerOpeningBalance",
+    `${customerName}: ${amountCdf.toLocaleString()} CDF / $${amountUsd.toLocaleString()} · effective ${effectiveDateStr}`,
+    existing ? customerOpeningBalanceSnapshot(existing) : null,
+    customerOpeningBalanceSnapshot({ customerId, amountCdf, amountUsd, effectiveDate, notes }),
+  );
+}
+
+export async function createCustomer(input: CustomerInput) {
+  const user = await requirePermission("customers", "create");
+  if (!input.name.trim()) return { ok: false, error: "Customer name is required." };
+  const parsedOpening = parseCustomerOpeningBalanceInput(input);
+  if (!parsedOpening.ok) return parsedOpening;
+
+  const c = await prisma.customer.create({
+    data: {
+      name: input.name.trim(), company: input.company.trim(), phone: input.phone.trim(), email: input.email.trim(), address: input.address.trim(),
+      customerType: input.customerType || "Individual", status: input.status || "Active", notes: input.notes || "",
+    },
+  });
+  if (parsedOpening.data) await saveCustomerOpeningBalance(user.id, c.id, c.name, parsedOpening.data);
+  await audit(user.id, "create", "Customer", c.name);
+  revalidateCustomers();
+  return { ok: true, id: c.id };
+}
+
+export type CustomerUpdateInput = CustomerInput & { id: string };
+
+export async function updateCustomer(input: CustomerUpdateInput) {
+  const user = await requirePermission("customers", "edit");
+  if (!input.name.trim()) return { ok: false, error: "Customer name is required." };
+  const parsedOpening = parseCustomerOpeningBalanceInput(input);
+  if (!parsedOpening.ok) return parsedOpening;
+
+  const c = await prisma.customer.update({
+    where: { id: input.id },
+    data: {
+      name: input.name.trim(), company: input.company.trim(), phone: input.phone.trim(), email: input.email.trim(), address: input.address.trim(),
+      customerType: input.customerType || "Individual", status: input.status || "Active", notes: input.notes || "",
+    },
+  });
+  if (parsedOpening.data) await saveCustomerOpeningBalance(user.id, c.id, c.name, parsedOpening.data);
+  await audit(user.id, "update", "Customer", c.name);
+  revalidateCustomers();
+  return { ok: true, id: c.id };
+}
+
+// hasHistory must cover EVERY Customer relation that onDelete:Cascade would silently destroy —
+// mirrors deleteSupplier's own philosophy exactly (see that function's own comment).
+async function getCustomerDependents(id: string) {
+  const c = await prisma.customer.findUnique({
+    where: { id },
+    include: { _count: { select: { sales: true, payments: true } }, openingBalance: { select: { id: true } } },
+  });
+  if (!c) return null;
+  const dependents = [
+    { label: "Sales", count: c._count.sales },
+    { label: "Payments", count: c._count.payments },
+    { label: "Opening Balance", count: c.openingBalance ? 1 : 0 },
+  ].filter((d) => d.count > 0);
+  return { name: c.name, dependents };
+}
+
+// Every dependent counted above is Cascade-linked financial/accounting history, so it's never
+// safe to hard-delete a Customer once any exist.
+export async function getCustomerDeletionPreview(id: string): Promise<{ ok: true; preview: EntityDeletionPreview } | { ok: false; error: string }> {
+  await requirePermission("customers", "delete");
+  const c = await getCustomerDependents(id);
+  if (!c) return { ok: false, error: "Customer not found." };
+  return { ok: true, preview: { name: c.name, hasDependents: c.dependents.length > 0, canHardDelete: false, dependents: c.dependents } };
+}
+
+export async function markCustomerInactive(id: string, password: string) {
+  const user = await requirePermission("customers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const c = await prisma.customer.findUnique({ where: { id }, select: { id: true, name: true } });
+  if (!c) return { ok: false, error: "Customer not found." };
+  await prisma.customer.update({ where: { id }, data: { status: "Inactive" } });
+  await audit(user.id, "update", "Customer", `${c.name} marked Inactive`);
+  revalidateCustomers();
+  return { ok: true };
+}
+
+export async function deleteCustomer(id: string, password: string) {
+  const user = await requirePermission("customers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const c = await getCustomerDependents(id);
+  if (!c) return { ok: false, error: "Customer not found." };
+  if (c.dependents.length > 0) return { ok: false, error: `${c.name} has ${c.dependents.map((d) => d.label.toLowerCase()).join("/")} history — mark it Inactive instead of deleting.` };
+  await prisma.customer.delete({ where: { id } });
+  await audit(user.id, "delete", "Customer", c.name);
+  revalidateCustomers();
+  return { ok: true };
+}
+
+// ---- Customer Sale ----
+
+export type CustomerSaleLineInput = { productId?: string; productName: string; quantity: number; unit?: string; unitPrice: number };
+export type CustomerSaleInput = {
+  customerId: string; date: string; referenceNumber: string;
+  // Which currency the product lines' own Unit Price/Total are denominated in — display/
+  // interpretation only as of the 2026-09-13 dual-currency redesign (see CustomerSale's own
+  // schema comment). Drives which of amountCdf/amountUsd below is server-computed from the
+  // lines (never trusted from the client for that side).
+  currency: string; exchangeRate?: number | null; notes: string;
+  // The dual sale amount, same shape as CustomerPaymentInput's own amountCdf/amountUsd — a sale
+  // can carry a genuine amount in EITHER or BOTH currencies. Whichever one matches `currency` is
+  // ALWAYS overwritten server-side with the real product-line total; the other is trusted as a
+  // genuinely independent amount with no line-level detail behind it (mirrors how a Payment's
+  // dual amounts are both trusted, since neither has "lines").
+  amountCdf?: number; amountUsd?: number;
+  lines: CustomerSaleLineInput[];
+};
+
+// The product lines ALWAYS determine the sale amount in their OWN pricing currency (never an
+// independently-entered figure for that side — the spec's own worked example, FROMA 100×$20 +
+// AFRICA 50×$10 = Sale Total $2,500, has no other total to enter for USD here). Computed
+// server-side, never trusted from the client for the line-matching currency.
+function customerSaleLineTotal(lines: { quantity: number; unitPrice: number }[]): number {
+  return lines.reduce((a, l) => a + calculateLineTotal(l.quantity, l.unitPrice), 0);
+}
+
+// Shared by createCustomerSale/updateCustomerSale — the line-matching currency's amount is
+// ALWAYS the real product-line total (server-authoritative); the other currency's amount is
+// whatever the client sent (a genuinely independent value, same trust level as a Payment's own
+// dual amounts, which have no lines to validate against either).
+function resolveCustomerSaleAmounts(currency: string, lines: { quantity: number; unitPrice: number }[], clientCdf: number, clientUsd: number): { amountCdf: number; amountUsd: number } {
+  const lineTotal = customerSaleLineTotal(lines);
+  return {
+    amountCdf: currency === "CDF" ? lineTotal : clientCdf,
+    amountUsd: currency === "USD" ? lineTotal : clientUsd,
+  };
+}
+
+export async function createCustomerSale(input: CustomerSaleInput) {
+  const user = await requirePermission("customers", "create");
+  if (!input.customerId) return { ok: false, error: "Customer is required." };
+  if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
+  const rateError = validateOptionalExchangeRate(input.exchangeRate ?? null);
+  if (rateError) return { ok: false, error: rateError };
+  const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
+  if (lines.length === 0) return { ok: false, error: "At least one product line with a quantity greater than zero is required." };
+  if (lines.some((l) => l.unitPrice < 0)) return { ok: false, error: "Selling price can't be negative." };
+  const customer = await prisma.customer.findUnique({ where: { id: input.customerId } });
+  if (!customer) return { ok: false, error: "Customer not found." };
+  const currency = input.currency || "CDF";
+  const { amountCdf, amountUsd } = resolveCustomerSaleAmounts(currency, lines, Number(input.amountCdf) || 0, Number(input.amountUsd) || 0);
+
+  let sale;
+  try {
+    sale = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.customerId, async (tx) => {
+      const dup = await tx.customerSale.findFirst({
+        where: { customerId: input.customerId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
+      });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      return tx.customerSale.create({
+        data: {
+          customerId: input.customerId, date: new Date(input.date + "T00:00:00"), referenceNumber: input.referenceNumber || "",
+          currency, amountCdf, amountUsd, exchangeRate: input.exchangeRate ?? null, notes: input.notes || "", createdById: user.id,
+          lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unit: l.unit || "", unitPrice: l.unitPrice, lineTotal: calculateLineTotal(l.quantity, l.unitPrice) })) },
+        },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  await audit(user.id, "create", "CustomerSale", `${customer.name} · ${input.referenceNumber || "no reference"} · ${lines.length} product${lines.length === 1 ? "" : "s"} · ${describePaymentAmounts(amountUsd, amountCdf, true, input.exchangeRate ?? null, true)}`);
+  revalidateCustomers();
+  return { ok: true, id: sale.id };
+}
+
+export type CustomerSaleUpdateInput = CustomerSaleInput & { id: string; version: number };
+
+export async function updateCustomerSale(input: CustomerSaleUpdateInput) {
+  const user = await requirePermission("customers", "edit");
+  if (!input.customerId) return { ok: false, error: "Customer is required." };
+  if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
+  const rateError = validateOptionalExchangeRate(input.exchangeRate ?? null);
+  if (rateError) return { ok: false, error: rateError };
+  const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
+  if (lines.length === 0) return { ok: false, error: "At least one product line with a quantity greater than zero is required." };
+  if (lines.some((l) => l.unitPrice < 0)) return { ok: false, error: "Selling price can't be negative." };
+  const customer = await prisma.customer.findUnique({ where: { id: input.customerId } });
+  if (!customer) return { ok: false, error: "Customer not found." };
+  const voidCheck = await prisma.customerSale.findUnique({ where: { id: input.id }, select: { voidedAt: true } });
+  if (!voidCheck) return { ok: false, error: "Sale not found." };
+  if (voidCheck.voidedAt) return { ok: false, error: "This sale has been voided and can no longer be edited." };
+  const currency = input.currency || "CDF";
+  const { amountCdf, amountUsd } = resolveCustomerSaleAmounts(currency, lines, Number(input.amountCdf) || 0, Number(input.amountUsd) || 0);
+
+  let sale;
+  try {
+    sale = await prisma.$transaction(async (tx) => {
+      const claim = await tx.customerSale.updateMany({
+        where: { id: input.id, version: input.version },
+        data: {
+          customerId: input.customerId, date: new Date(input.date + "T00:00:00"), referenceNumber: input.referenceNumber || "",
+          currency, amountCdf, amountUsd, exchangeRate: input.exchangeRate ?? null, notes: input.notes || "", version: { increment: 1 },
+        },
+      });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+      await tx.customerSaleLine.deleteMany({ where: { saleId: input.id } });
+      await tx.customerSaleLine.createMany({ data: lines.map((l) => ({ saleId: input.id, productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unit: l.unit || "", unitPrice: l.unitPrice, lineTotal: calculateLineTotal(l.quantity, l.unitPrice) })) });
+      return tx.customerSale.findUniqueOrThrow({ where: { id: input.id } });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  await audit(user.id, "update", "CustomerSale", `${customer.name} · ${sale.referenceNumber || "no reference"} · ${lines.length} product${lines.length === 1 ? "" : "s"} · ${describePaymentAmounts(amountUsd, amountCdf, true, input.exchangeRate ?? null, true)}`);
+  revalidateCustomers();
+  return { ok: true, id: sale.id };
+}
+
+// Same "hard delete only after voiding" convention as deleteSupplierPurchase — a sale is live the
+// instant it's created, so deleting one that hasn't been voided first would silently erase real
+// accounting history.
+export async function deleteCustomerSale(id: string, password: string) {
+  const user = await requirePermission("customers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const s = await prisma.customerSale.findUnique({ where: { id }, include: { customer: true } });
+  if (!s) return { ok: false, error: "Sale not found." };
+  if (!s.voidedAt) return { ok: false, error: "This sale has already affected the customer's balance — void it first to preserve accounting history, then it can be deleted." };
+  await prisma.customerSale.delete({ where: { id } });
+  await audit(user.id, "delete", "CustomerSale", `${s.customer.name} · ${s.referenceNumber || "no reference"} (previously voided: ${s.voidReason})`);
+  revalidateCustomers();
+  return { ok: true };
+}
+
+// The safe alternative to deleting a sale that's already affected the customer's balance — never
+// removes the row (history stays intact and queryable), just marks it excluded from every
+// balance/statement calculation going forward (see foldCustomerBalance's callers, all of which
+// filter `voidedAt: null`). Mirrors voidSupplierPurchase's soft-void convention exactly. No stock
+// reversal here — CustomerSale never touched stock in the first place (see that model's own
+// comment on the deliberate v1 scope boundary).
+export async function voidCustomerSale(id: string, reason: string, password: string) {
+  const user = await requirePermission("customers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  if (!reason.trim()) return { ok: false, error: "A reason is required to void a sale." };
+  const existing = await prisma.customerSale.findUnique({ where: { id }, include: { customer: true } });
+  if (!existing) return { ok: false, error: "Sale not found." };
+  if (existing.voidedAt) return { ok: false, error: "This sale has already been voided." };
+  await prisma.customerSale.update({ where: { id }, data: { voidedAt: new Date(), voidedById: user.id, voidReason: reason.trim() } });
+  await audit(user.id, "void", "CustomerSale", `${existing.customer.name} · ${existing.referenceNumber || "no reference"} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)} · reason: ${reason.trim()}`);
+  revalidateCustomers();
+  return { ok: true };
+}
+
+// ---- Customer Payment ----
+
+export type CustomerPaymentInput = {
+  customerId: string; date: string; amountUsd: number; amountCdf: number; exchangeRate: number | null;
+  method: string; referenceNumber: string; notes: string; branchId?: string;
+  // Which Sale this payment settles — optional (a customer may carry a single running balance
+  // across several sales), but when set must belong to THIS customer — re-checked server-side,
+  // never trusted from the client. Mirrors validateDeclarerPaymentPurchase exactly.
+  saleId?: string;
+};
+
+async function validateCustomerPaymentSale(customerId: string, saleId: string | undefined): Promise<string | null> {
+  if (!saleId) return null;
+  const sale = await prisma.customerSale.findUnique({ where: { id: saleId }, select: { customerId: true } });
+  if (!sale) return "Selected sale not found.";
+  if (sale.customerId !== customerId) return "That sale belongs to a different customer.";
+  return null;
+}
+
+export async function createCustomerPayment(input: CustomerPaymentInput) {
+  const user = await requirePermission("customers", "create");
+  const amountUsd = Number(input.amountUsd) || 0;
+  const amountCdf = Number(input.amountCdf) || 0;
+  const exchangeRate = Number(input.exchangeRate) || 0;
+  // Every new payment uses the "both" settlement direction, same standard as every other payment
+  // type in this app (see applyCurrencySettlementDirection's own comment).
+  const usdSettlesCdf = true;
+  const cdfSettlesUsd = true;
+  if (!input.customerId) return { ok: false, error: "Customer is required." };
+  const amountError = validatePaymentAmounts(amountUsd, amountCdf, exchangeRate);
+  if (amountError) return { ok: false, error: amountError };
+  const customer = await prisma.customer.findUnique({ where: { id: input.customerId } });
+  if (!customer) return { ok: false, error: "Customer not found." };
+  const saleError = await validateCustomerPaymentSale(input.customerId, input.saleId);
+  if (saleError) return { ok: false, error: saleError };
+  // A branchId=null payment is "company-wide" — same rule as SupplierPayment/DeclarerPayment.
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
+  if (branchError) return branchError;
+
+  let p;
+  try {
+    p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.customerId, async (tx) => {
+      const dup = await tx.customerPayment.findFirst({
+        where: { customerId: input.customerId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, createdAt: { gte: recentSubmitWindow() } },
+      });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      // A customer payment is always allowed regardless of the current outstanding balance — an
+      // advance/overpayment is a valid credit, never blocked, clamped, or silently adjusted. Same
+      // rule as createSupplierPayment/createDeclarerPayment.
+      return tx.customerPayment.create({
+        data: {
+          customerId: input.customerId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate,
+          method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "",
+          branchId: input.branchId || null, saleId: input.saleId || null, createdById: user.id,
+        },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  await audit(user.id, "create", "CustomerPayment", `${customer.name} · ${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate, cdfSettlesUsd)}`);
+  revalidateCustomers();
+
+  // Deliberately NOT wired into Available Cash/Cash Collection (§27 of the feature spec:
+  // "Customer money must NEVER be mixed with... Cash Collection unless there is an explicit
+  // existing accounting transaction that connects them" — no such transaction exists here). A
+  // pending Customer Payment only reaches the customer's own receivable once approved (see
+  // foldCustomerBalance's callers, which all filter status:"approved") — this notification is
+  // purely the same "awaiting approval" queue every other payment type already has.
+  const admins = await resolveAdminTierUserIds();
+  await notifyUsers(admins, {
+    type: "customer-payment-pending",
+    title: `Customer payment awaiting approval — ${customer.name}`,
+    body: `${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate, cdfSettlesUsd)} received, not yet applied to the customer's balance.`,
+    href: "/customers/payments",
+  });
+  return { ok: true, id: p.id };
+}
+
+export type CustomerPaymentUpdateInput = CustomerPaymentInput & { id: string; version: number };
+
+export async function updateCustomerPayment(input: CustomerPaymentUpdateInput) {
+  const user = await requirePermission("customers", "edit");
+  const amountUsd = Number(input.amountUsd) || 0;
+  const amountCdf = Number(input.amountCdf) || 0;
+  const exchangeRate = Number(input.exchangeRate) || 0;
+  const usdSettlesCdf = true;
+  const cdfSettlesUsd = true;
+  if (!input.customerId) return { ok: false, error: "Customer is required." };
+  const amountError = validatePaymentAmounts(amountUsd, amountCdf, exchangeRate);
+  if (amountError) return { ok: false, error: amountError };
+  const customer = await prisma.customer.findUnique({ where: { id: input.customerId } });
+  if (!customer) return { ok: false, error: "Customer not found." };
+  const existing = await prisma.customerPayment.findUnique({ where: { id: input.id } });
+  if (existing?.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
+  const saleError = await validateCustomerPaymentSale(input.customerId, input.saleId);
+  if (saleError) return { ok: false, error: saleError };
+  if (existing) {
+    const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+    if (existingBranchError) return existingBranchError;
+  }
+  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
+  if (newBranchError) return newBranchError;
+  const claim = await prisma.customerPayment.updateMany({
+    where: { id: input.id, version: input.version },
+    data: { customerId: input.customerId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, saleId: input.saleId || null, version: { increment: 1 } },
+  });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  const p = await prisma.customerPayment.findUniqueOrThrow({ where: { id: input.id } });
+  await audit(user.id, "update", "CustomerPayment", `${customer.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`);
+  revalidateCustomers();
+  return { ok: true, id: p.id };
+}
+
+export async function deleteCustomerPayment(id: string, password: string) {
+  const user = await requirePermission("customers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const p = await prisma.customerPayment.findUnique({ where: { id }, include: { customer: true } });
+  if (!p) return { ok: false, error: "Payment not found." };
+  if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, p.branchId);
+  if (branchError) return branchError;
+  await prisma.customerPayment.delete({ where: { id } });
+  await audit(user.id, "delete", "CustomerPayment", `${p.customer.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`);
+  revalidateCustomers();
+  return { ok: true };
+}
+
+// Approving is what actually applies a Customer Payment to the receivable (see
+// foldCustomerBalance's callers) — recording one only puts it in the pending queue. No advisory
+// lock/Available Cash interaction needed here (unlike approveSupplierPayment) — mirrors
+// approveDeclarerPayment's simpler shape exactly, since Customer Payment doesn't touch Available
+// Cash either (§27 — see createCustomerPayment's own comment).
+export async function approveCustomerPayment(id: string) {
+  const user = await requirePermission("customers", "approve");
+  const existing = await prisma.customerPayment.findUnique({ where: { id }, include: { customer: true } });
+  if (!existing) return { ok: false, error: "Payment not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  const claim = await prisma.customerPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date() } });
+  if (claim.count === 0) return { ok: false, error: "This payment was already approved by someone else." };
+  await audit(user.id, "approve", "CustomerPayment", `${existing.customer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)}`);
+  revalidateCustomers();
+  return { ok: true };
+}
+
+export async function unapproveCustomerPayment(id: string) {
+  const user = await requirePermission("customers", "edit");
+  const existing = await prisma.customerPayment.findUnique({ where: { id }, include: { customer: true } });
+  if (!existing) return { ok: false, error: "Payment not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  await prisma.customerPayment.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null } });
+  await audit(user.id, "unapprove", "CustomerPayment", `${existing.customer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)}`);
+  revalidateCustomers();
+  return { ok: true };
+}
+
+// ---- Customer read/detail/pagination actions ----
+
+export async function getCustomerDetailAction(customerId: string) {
+  await requirePermission("customers", "view");
+  return getCustomerDetail(customerId);
+}
+
+export async function getCustomerSaleOptionsAction(customerId: string) {
+  await requirePermission("customers", "view");
+  if (!customerId) return [];
+  return getCustomerSaleOptions(customerId);
+}
+
+export async function getSaleLinesForSaleAction(saleId: string) {
+  await requirePermission("customers", "view");
+  return getSaleLinesForSale(saleId);
+}
+
+const CUSTOMER_LIST_PAGE_SIZE = 300;
+const CUSTOMER_LIST_EXPORT_CAP = 50_000;
+
+export async function getCustomerSalesPage(offset: number) {
+  await requirePermission("customers", "view");
+  const sales = await prisma.customerSale.findMany({
+    orderBy: { date: "desc" }, include: { customer: true, createdBy: true, lines: true },
+    skip: offset, take: CUSTOMER_LIST_PAGE_SIZE + 1,
+  });
+  const hasMore = sales.length > CUSTOMER_LIST_PAGE_SIZE;
+  const items = sales.slice(0, CUSTOMER_LIST_PAGE_SIZE).map((s) => ({
+    id: s.id, version: s.version, seq: s.seq, customerId: s.customerId, customerName: s.customer.name, date: fmtDateInput(s.date),
+    referenceNumber: s.referenceNumber, amountCdf: s.amountCdf, amountUsd: s.amountUsd, currency: s.currency, exchangeRate: s.exchangeRate, notes: s.notes,
+    createdByName: s.createdBy?.name ?? "—",
+    lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unit: l.unit, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
+    voided: !!s.voidedAt, voidReason: s.voidReason,
+  }));
+  return { items, hasMore };
+}
+
+export async function getCustomerPaymentsPage(offset: number) {
+  await requirePermission("customers", "view");
+  const payments = await prisma.customerPayment.findMany({
+    orderBy: { date: "desc" }, include: { customer: true, createdBy: true, branch: true, sale: { select: { referenceNumber: true, lines: { select: { productName: true, quantity: true } } } } },
+    skip: offset, take: CUSTOMER_LIST_PAGE_SIZE + 1,
+  });
+  const hasMore = payments.length > CUSTOMER_LIST_PAGE_SIZE;
+  const items = payments.slice(0, CUSTOMER_LIST_PAGE_SIZE).map((p) => ({
+    id: p.id, version: p.version, seq: p.seq, customerId: p.customerId, customerName: p.customer.name, date: fmtDateInput(p.date),
+    amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate,
+    method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
+    status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,
+    saleId: p.saleId, saleReference: p.sale?.referenceNumber ?? null,
+    products: p.sale ? p.sale.lines.map((l) => `${l.productName} (${fmt(l.quantity)})`).join(", ") || "—" : null,
+  }));
+  return { items, hasMore };
+}
+
+export type CustomerSalesExportFilters = { q?: string; from?: string; to?: string };
+
+export async function getCustomerSalesExportData(filters: CustomerSalesExportFilters = {}): Promise<{
+  totalCdf: number; totalUsd: number;
+  rows: { date: string; customerName: string; referenceNumber: string; products: string; currency: string; exchangeRate: number | null; usdAmount: number; cdfAmount: number; createdByName: string; voided: boolean; lines: { productName: string; quantity: number; unit: string; unitPrice: number; lineTotal: number }[] }[];
+}> {
+  await requirePermission("customers", "view");
+  const where: Prisma.CustomerSaleWhereInput = {
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.q ? { OR: [{ customer: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }] } : {}),
+  };
+  const sales = await prisma.customerSale.findMany({ where, orderBy: { date: "desc" }, include: { customer: true, createdBy: true, lines: true }, take: CUSTOMER_LIST_EXPORT_CAP });
+  let totalCdf = 0, totalUsd = 0;
+  const rows = sales.map((s) => {
+    // usdAmount/cdfAmount — the sale's REAL dual-currency effect via its own stored exchangeRate
+    // (never today's), the exact same shared applyCurrencySettlementDirection "both" formula
+    // settleSales (lib/customers.ts) uses — never a second formula. A sale now carries genuine
+    // dual amounts directly (2026-09-13 redesign), same shape as a Payment — no more
+    // currency-conditional single-amount trick.
+    const applied = applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate);
+    if (!s.voidedAt) { totalCdf += applied.cdf; totalUsd += applied.usd; }
+    return {
+      date: fmtDateInput(s.date), customerName: s.customer.name, referenceNumber: s.referenceNumber,
+      products: s.lines.map((l) => `${l.productName} (${fmt(l.quantity)})`).join(", ") || "—",
+      currency: s.currency, exchangeRate: s.exchangeRate, usdAmount: applied.usd, cdfAmount: applied.cdf,
+      createdByName: s.createdBy?.name ?? "—", voided: !!s.voidedAt,
+      lines: s.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unit: l.unit, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
+    };
+  });
+  return { totalCdf, totalUsd, rows };
+}
+
+// The New Sale form's own live "before/after" balance preview (§8/§9 of the 2026-09-13
+// dual-currency redesign) — same "fold every prior transaction as of this sale's own date, then
+// apply this sale's own effect" method as getCustomerPaymentBalanceContext, via the ONE canonical
+// foldCustomerBalance. A Sale SUBTRACTS (matches foldCustomerBalance's own "opening - sold + paid"
+// convention) — the mirror image of a Payment's own "after = before + applied".
+export async function getCustomerSaleBalanceContext(saleId: string): Promise<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null> {
+  await requirePermission("customers", "view");
+  const sale = await prisma.customerSale.findUnique({ where: { id: saleId } });
+  if (!sale) return null;
+  const customer = await prisma.customer.findUnique({
+    where: { id: sale.customerId },
+    include: {
+      sales: { where: { voidedAt: null, date: { lte: sale.date }, id: { not: saleId } }, select: { amountCdf: true, amountUsd: true, exchangeRate: true, date: true } },
+      payments: { where: { status: "approved", date: { lte: sale.date } }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
+      openingBalance: true,
+    },
+  });
+  if (!customer) return null;
+  const before = foldCustomerBalance(relevantSinceCustomer(customer.sales, customer.openingBalance), relevantSinceCustomer(customer.payments, customer.openingBalance), customer.openingBalance);
+  const applied = applyCurrencySettlementDirection(sale.amountCdf, sale.amountUsd, "both", sale.exchangeRate);
+  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf - applied.cdf, afterUsd: before.balanceUsd - applied.usd };
+}
+
+export type CustomerPaymentsExportFilters = { q?: string; from?: string; to?: string; status?: string };
+
+export async function getCustomerPaymentsExportData(filters: CustomerPaymentsExportFilters = {}): Promise<{
+  totalCdf: number; totalUsd: number;
+  rows: { seq: number; date: string; customerName: string; saleReference: string | null; amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; usdEffect: number; cdfEffect: number; method: string; referenceNumber: string; branchName: string | null; status: string; createdByName: string }[];
+}> {
+  await requirePermission("customers", "view");
+  const where: Prisma.CustomerPaymentWhereInput = {
+    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.q ? { OR: [{ customer: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] } : {}),
+  };
+  const payments = await prisma.customerPayment.findMany({ where, orderBy: { date: "desc" }, include: { customer: true, createdBy: true, branch: true, sale: { select: { referenceNumber: true } } }, take: CUSTOMER_LIST_EXPORT_CAP });
+  let totalCdf = 0, totalUsd = 0;
+  const rows = payments.map((p) => {
+    const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, direction, p.exchangeRate);
+    if (p.status === "approved") { totalCdf += applied.cdf; totalUsd += applied.usd; }
+    return {
+      seq: p.seq, date: fmtDateInput(p.date), customerName: p.customer.name, saleReference: p.sale?.referenceNumber ?? null,
+      amountCdf: p.amountCdf, amountUsd: p.amountUsd, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate,
+      usdEffect: applied.usd, cdfEffect: applied.cdf,
+      method: p.method, referenceNumber: p.referenceNumber, branchName: p.branch?.name ?? null, status: p.status, createdByName: p.createdBy?.name ?? "—",
+    };
+  });
+  return { totalCdf, totalUsd, rows };
+}
+
+// The Receive Payment form's own live "before/after" balance preview (§10/§11) — same "fold every
+// prior transaction as of this payment's own date, then apply this payment's own effect" method
+// as getSupplierPaymentBalanceContext/getDeclarerPaymentBalanceContext, via the ONE canonical
+// foldCustomerBalance. Customer follows Supplier's (and, since the 2026-09-14 accounting fix,
+// Declarer's) "after = before + applied" convention — a payment always ADDS.
+export async function getCustomerPaymentBalanceContext(paymentId: string): Promise<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null> {
+  await requirePermission("customers", "view");
+  const payment = await prisma.customerPayment.findUnique({ where: { id: paymentId } });
+  if (!payment) return null;
+  const customer = await prisma.customer.findUnique({
+    where: { id: payment.customerId },
+    include: {
+      sales: { where: { voidedAt: null, date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, exchangeRate: true, date: true } },
+      payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
+      openingBalance: true,
+    },
+  });
+  if (!customer) return null;
+  const before = foldCustomerBalance(relevantSinceCustomer(customer.sales, customer.openingBalance), relevantSinceCustomer(customer.payments, customer.openingBalance), customer.openingBalance);
+  const direction: SettlementDirection = payment.usdSettlesCdf && payment.cdfSettlesUsd ? "both" : payment.usdSettlesCdf ? "usd_to_cdf" : payment.cdfSettlesUsd ? "cdf_to_usd" : "none";
+  const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, direction, payment.exchangeRate);
+  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf + applied.cdf, afterUsd: before.balanceUsd + applied.usd };
+}
+
 // ---- Branch Selling Prices ----
 // Each branch sets its own selling price per product — separate from Inventory's Unit Cost/Stock
 // Value, which is always valued at cost, never at what a branch chooses to sell for.
@@ -3305,9 +4562,13 @@ export async function reactivateExpenseCategory(id: string) {
 export async function deleteExpenseCategory(id: string, password: string) {
   const user = await requirePermission("expense-management", "delete");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
-  const c = await prisma.expenseCategory.findUnique({ where: { id }, include: { _count: { select: { expenses: true } } } });
+  const c = await prisma.expenseCategory.findUnique({ where: { id }, include: { _count: { select: { expenses: true, openingBalances: true } } } });
   if (!c) return { ok: false, error: "Category not found." };
-  if (c._count.expenses > 0) return { ok: false, error: `${c.name} has expense history — archive it instead of deleting.` };
+  // ExpenseOpeningBalance.categoryId is onDelete: Restrict (unlike expenses' own Cascade) —
+  // previously uncounted here, so a category with zero expenses but an opening balance passed
+  // this check and the delete below then failed with a raw, unhandled FK-constraint error
+  // instead of this clean message.
+  if (c._count.expenses > 0 || c._count.openingBalances > 0) return { ok: false, error: `${c.name} has expense or opening-balance history — archive it instead of deleting.` };
   await prisma.expenseCategory.delete({ where: { id } });
   await audit(user.id, "delete", "ExpenseCategory", c.name);
   revalidateExpenseManagement();
@@ -4027,6 +5288,34 @@ export async function getSupplierPaymentBalanceContext(paymentId: string): Promi
   const before = foldOpeningBalance(supplier.purchases, supplier.payments, supplier.goodsSettlements, supplier.openingBalance);
   const direction: SettlementDirection = payment.usdSettlesCdf && payment.cdfSettlesUsd ? "both" : payment.usdSettlesCdf ? "usd_to_cdf" : payment.cdfSettlesUsd ? "cdf_to_usd" : "none";
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, direction, payment.exchangeRate);
+  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf + applied.cdf, afterUsd: before.balanceUsd + applied.usd };
+}
+
+// Declarer counterpart to getSupplierPaymentBalanceContext above — same shape, same "fold every
+// prior transaction as of this payment's own date, then apply this payment's own effect" method,
+// via the ONE canonical foldDeclarerBalance (never a second Declarer balance formula).
+export async function getDeclarerPaymentBalanceContext(paymentId: string): Promise<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null> {
+  await requirePermission("suppliers", "view");
+  const payment = await prisma.declarerPayment.findUnique({ where: { id: paymentId } });
+  if (!payment) return null;
+  const declarer = await prisma.declarer.findUnique({
+    where: { id: payment.declarerId },
+    include: {
+      purchases: { where: { voidedAt: null, date: { lte: payment.date } }, select: { date: true, currency: true, exchangeRate: true, lines: { select: { quantity: true, declarationFee: true } } } },
+      payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { date: true, amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true } },
+      openingBalance: true,
+    },
+  });
+  if (!declarer) return null;
+  const purchasesForFold = relevantSince(declarer.purchases, declarer.openingBalance);
+  const paymentsForFold = relevantSince(declarer.payments, declarer.openingBalance);
+  const fees = purchasesForFold.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
+  const before = foldDeclarerBalance(fees, paymentsForFold, declarer.openingBalance);
+  const direction: SettlementDirection = payment.usdSettlesCdf && payment.cdfSettlesUsd ? "both" : payment.usdSettlesCdf ? "usd_to_cdf" : payment.cdfSettlesUsd ? "cdf_to_usd" : "none";
+  const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, direction, payment.exchangeRate);
+  // Add, matching foldDeclarerBalance's corrected `opening − fees + paid` convention (2026-09-14
+  // accounting fix) — a payment reduces what the Declarer owes us, so it ADDS to the balance,
+  // same direction as Supplier's own foldOpeningBalance ("opening − purchased + paid").
   return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf + applied.cdf, afterUsd: before.balanceUsd + applied.usd };
 }
 
@@ -4795,6 +6084,46 @@ export async function getSupplierStatementAction(input: { supplierId?: string; p
     periodLabel: statementPeriodLabel(input.preset, input.customFrom, input.customTo, from, to),
     currencyLabel: input.currency ?? "Both", filters, snapshot: result, userId: user.id,
   });
+  return result;
+}
+
+// Declarer Statement (§16-19 of the 2026-09-12 spec) — same live generate/view path as
+// getSupplierStatementAction, reusing the exact same getDeclarerStatement/getAllDeclarersStatement
+// balance math (lib/statementReport.ts → lib/declarers.ts's foldDeclarerBalance). Deliberately
+// does NOT call saveStatementSnapshot — Saved Statements/history (lib/statementHistory.ts) and
+// the dedicated PDF/Excel export route (app/api/statement/export/route.ts) are still
+// Supplier/Branch-only; a Declarer statement is view-only (on-screen + browser Print) until that
+// history/export wiring is extended. Documented as a known scope gap, not an oversight.
+export async function getDeclarerStatementAction(input: { declarerId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
+  await requirePermission("suppliers", "view");
+  const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
+  const result = input.declarerId
+    ? await (async () => {
+        const data = await getDeclarerStatement({ declarerId: input.declarerId!, from, to, currency: input.currency });
+        if (!data) return { error: "Declarer not found." } as const;
+        return { from, to, generatedAt: data.generatedAt, declarers: [data] };
+      })()
+    : await getAllDeclarersStatement({ from, to, currency: input.currency });
+  return result;
+}
+
+// Customer Statement (2026-09-12) — same live generate/view path as getDeclarerStatementAction,
+// reusing the exact same getCustomerStatement/getAllCustomersStatement balance math
+// (lib/statementReport.ts → lib/customers.ts's foldCustomerBalance). Deliberately does NOT call
+// saveStatementSnapshot, for the same reason as Declarer — Saved Statements/history and the
+// dedicated PDF/Excel export route are still Supplier/Branch-only; a Customer statement is
+// view-only (on-screen + browser Print) until that history/export wiring is extended. Documented
+// as a known scope gap, not an oversight.
+export async function getCustomerStatementAction(input: { customerId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
+  await requirePermission("customers", "view");
+  const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
+  const result = input.customerId
+    ? await (async () => {
+        const data = await getCustomerStatement({ customerId: input.customerId!, from, to, currency: input.currency });
+        if (!data) return { error: "Customer not found." } as const;
+        return { from, to, generatedAt: data.generatedAt, customers: [data] };
+      })()
+    : await getAllCustomersStatement({ from, to, currency: input.currency });
   return result;
 }
 

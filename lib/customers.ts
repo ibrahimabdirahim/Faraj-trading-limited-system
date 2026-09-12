@@ -1,0 +1,216 @@
+import type { Prisma } from "@prisma/client";
+import { prisma } from "./db";
+import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
+import { fmtDateInput } from "./format";
+
+// Customer — a buyer of Faraj's products/services (2026-09-12). A COMPLETELY SEPARATE financial
+// party from Supplier/Declarer/Branch — see Customer's own schema comment. This file is the one
+// authoritative place Customer receivable balance is computed, mirroring lib/metrics.ts's
+// Supplier balance functions (getSuppliersWithBalances/getSupplierBalanceOnly/getSupplierDetail)
+// shape-for-shape, never a second formula. A Sale increases what the customer owes (the mirror of
+// how a SupplierPurchase increases what Faraj owes); a Payment reduces it — confirmed against the
+// Customer feature spec's own worked example: Outstanding -$2,500 + Payment effect $850 = -$1,650
+// (payment ADDS, same direction as Supplier's own foldOpeningBalance, NOT Declarer's
+// opening+fees-paid convention — the two existing conventions in this codebase disagree with each
+// other, and Customer's own spec confirms it follows Supplier's, not Declarer's).
+
+type PrismaOrTxClient = typeof prisma | Prisma.TransactionClient;
+
+// A sale now carries a genuine dual-currency amount (amountCdf/amountUsd — 2026-09-13 redesign),
+// same shape as a CustomerPayment, never a single totalAmount+currency pair — mirrors
+// settleCustomerPayments exactly (never a shared formula across business domains — see
+// lib/declarers.ts's own header comment for why).
+function settleSales(rows: { amountCdf: number; amountUsd: number; exchangeRate: number | null }[]): { cdf: number; usd: number } {
+  let cdf = 0, usd = 0;
+  for (const s of rows) {
+    const applied = applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate);
+    cdf += applied.cdf; usd += applied.usd;
+  }
+  return { cdf, usd };
+}
+
+// Mirrors settleSupplierPayments/settleDeclarerPayments exactly (never a shared formula across
+// business domains — see lib/declarers.ts's own header comment for why).
+function settleCustomerPayments(rows: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null }[]): { cdf: number; usd: number } {
+  let cdf = 0, usd = 0;
+  for (const p of rows) {
+    const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, direction, p.exchangeRate);
+    cdf += applied.cdf; usd += applied.usd;
+  }
+  return { cdf, usd };
+}
+
+// THE canonical Customer balance formula ("opening − sold + paid", confirmed against the spec's
+// own worked example above) — every function below calls this instead of re-deriving it, so they
+// can never disagree. NEGATIVE = the customer owes Faraj (a receivable), ZERO = fully settled,
+// POSITIVE = the customer has a credit/overpayment — the mirror image of Supplier's own
+// convention (there, negative = Faraj owes the supplier). `opening` mirrors
+// SupplierOpeningBalance/DeclarerOpeningBalance exactly: a balance carried forward as of a date,
+// never a fake sale/payment — callers filter sales/payments to dates on/after
+// opening.effectiveDate before calling this (see relevantSince below), same convention as
+// foldOpeningBalance/foldDeclarerBalance.
+export function foldCustomerBalance(
+  sales: { amountCdf: number; amountUsd: number; exchangeRate?: number | null; date: Date }[],
+  payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; date: Date }[],
+  opening?: { amountCdf: number; amountUsd: number } | null,
+): { balanceCdf: number; balanceUsd: number; soldCdf: number; soldUsd: number; paidCdf: number; paidUsd: number; openingCdf: number; openingUsd: number } {
+  const sold = settleSales(sales.map((s) => ({ amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate ?? null })));
+  const paid = settleCustomerPayments(payments);
+  const openingCdf = opening?.amountCdf ?? 0;
+  const openingUsd = opening?.amountUsd ?? 0;
+  return {
+    balanceCdf: openingCdf - sold.cdf + paid.cdf, balanceUsd: openingUsd - sold.usd + paid.usd,
+    soldCdf: sold.cdf, soldUsd: sold.usd, paidCdf: paid.cdf, paidUsd: paid.usd,
+    openingCdf, openingUsd,
+  };
+}
+
+// Same "opening filters out anything dated before its own effectiveDate" rule as
+// foldOpeningBalance/relevantSince (lib/declarers.ts) — sales/payments before that date are
+// assumed already folded into the opening figure, never double-counted on top of it.
+export function relevantSinceCustomer<T extends { date: Date }>(rows: T[], opening: { effectiveDate: Date } | null): T[] {
+  return opening ? rows.filter((r) => r.date >= opening.effectiveDate) : rows;
+}
+
+export type CustomerBalance = {
+  id: string; name: string; company: string; phone: string; email: string; address: string;
+  customerType: string; status: string; notes: string;
+  balanceCdf: number; balanceUsd: number; soldCdf: number; soldUsd: number; paidCdf: number; paidUsd: number;
+  openingCdf: number; openingUsd: number; openingEffectiveDate: string | null; openingNote: string;
+  lastSaleAt: string | null; saleCount: number;
+};
+
+const SALE_FOLD_SELECT = { amountCdf: true, amountUsd: true, exchangeRate: true, date: true } as const;
+
+export async function getCustomersWithBalances(): Promise<CustomerBalance[]> {
+  const customers = await prisma.customer.findMany({
+    orderBy: { name: "asc" },
+    include: {
+      // A voided sale (see voidCustomerSale) is excluded — its financial effect is reversed, not
+      // just its record hidden; the row itself stays in the database untouched.
+      sales: { where: { voidedAt: null }, select: SALE_FOLD_SELECT },
+      payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
+      openingBalance: true,
+    },
+  });
+  return customers.map((c) => {
+    const sales = relevantSinceCustomer(c.sales, c.openingBalance);
+    const payments = relevantSinceCustomer(c.payments, c.openingBalance);
+    const { balanceCdf, balanceUsd, soldCdf, soldUsd, paidCdf, paidUsd, openingCdf, openingUsd } = foldCustomerBalance(sales, payments, c.openingBalance);
+    const lastSale = c.sales.reduce<Date | null>((latest, s) => (!latest || s.date > latest ? s.date : latest), null);
+    return {
+      id: c.id, name: c.name, company: c.company, phone: c.phone, email: c.email, address: c.address,
+      customerType: c.customerType, status: c.status, notes: c.notes,
+      balanceCdf, balanceUsd, soldCdf, soldUsd, paidCdf, paidUsd, openingCdf, openingUsd,
+      openingEffectiveDate: c.openingBalance ? fmtDateInput(c.openingBalance.effectiveDate) : null,
+      openingNote: c.openingBalance?.notes ?? "",
+      lastSaleAt: lastSale ? fmtDateInput(lastSale) : null, saleCount: c.sales.length,
+    };
+  });
+}
+
+// Lean, single-customer balance — used by the Receive Payment/New Sale forms' live "outstanding
+// balance" display and by approveCustomerPayment's advisory-lock re-check (re-read via the
+// `client` param, same pattern as getSupplierBalanceOnly/getDeclarerBalanceOnly).
+export async function getCustomerBalanceOnly(customerId: string, client: PrismaOrTxClient = prisma): Promise<{ balanceCdf: number; balanceUsd: number } | null> {
+  const c = await client.customer.findUnique({
+    where: { id: customerId },
+    select: {
+      sales: { where: { voidedAt: null }, select: SALE_FOLD_SELECT },
+      payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
+      openingBalance: true,
+    },
+  });
+  if (!c) return null;
+  const sales = relevantSinceCustomer(c.sales, c.openingBalance);
+  const payments = relevantSinceCustomer(c.payments, c.openingBalance);
+  const { balanceCdf, balanceUsd } = foldCustomerBalance(sales, payments, c.openingBalance);
+  return { balanceCdf, balanceUsd };
+}
+
+// ---- Customer Payment ↔ Sale linking ----
+
+export type SaleLine = { productId: string | null; productName: string; quantity: number; unit: string; unitPrice: number; lineTotal: number };
+export type CustomerSaleOption = {
+  id: string; referenceNumber: string; date: string; currency: string; exchangeRate: number | null;
+  amountCdf: number; amountUsd: number; lines: SaleLine[];
+};
+
+// The Receive Payment form's own "Related Sale" picker — every non-voided sale for THIS customer,
+// each with its own real Product/Qty/Price breakdown (never re-derived client-side). Mirrors
+// getDeclarerPurchaseOptions exactly. Ordered newest-first.
+export async function getCustomerSaleOptions(customerId: string): Promise<CustomerSaleOption[]> {
+  const sales = await prisma.customerSale.findMany({
+    where: { customerId, voidedAt: null },
+    orderBy: { date: "desc" },
+    include: { lines: true },
+  });
+  return sales.map((s) => ({
+    id: s.id, referenceNumber: s.referenceNumber, date: fmtDateInput(s.date), currency: s.currency, exchangeRate: s.exchangeRate,
+    amountCdf: s.amountCdf, amountUsd: s.amountUsd,
+    lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unit: l.unit, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
+  }));
+}
+
+// Lean lookup for a single sale's own product breakdown (payment detail view, statement rows) —
+// same shape as one entry of getCustomerSaleOptions, without fetching every other sale.
+export async function getSaleLinesForSale(saleId: string): Promise<{ referenceNumber: string; currency: string; amountCdf: number; amountUsd: number; lines: SaleLine[] } | null> {
+  const s = await prisma.customerSale.findUnique({ where: { id: saleId }, include: { lines: true } });
+  if (!s) return null;
+  return {
+    referenceNumber: s.referenceNumber, currency: s.currency, amountCdf: s.amountCdf, amountUsd: s.amountUsd,
+    lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unit: l.unit, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
+  };
+}
+
+// ---- Customer profile (Overview/Sales/Payments/Statement) ----
+// Mirrors getSupplierDetail (lib/metrics.ts)/getDeclarerDetail (lib/declarers.ts) exactly: one
+// batched read powering a single detail modal, same "sales/payments, all real rows, nothing
+// re-derived" shape.
+export type CustomerDetail = {
+  id: string; name: string; company: string; phone: string; email: string; address: string;
+  customerType: string; status: string; notes: string;
+  openingCdf: number; openingUsd: number; openingEffectiveDate: string | null; openingNote: string;
+  soldCdf: number; soldUsd: number; paidCdf: number; paidUsd: number; balanceCdf: number; balanceUsd: number;
+  sales: {
+    id: string; seq: number; date: string; referenceNumber: string; currency: string; exchangeRate: number | null;
+    amountCdf: number; amountUsd: number; voided: boolean; voidReason: string; lines: SaleLine[];
+  }[];
+  payments: {
+    id: string; seq: number; date: string; amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean;
+    exchangeRate: number | null; method: string; referenceNumber: string; status: string; saleId: string | null;
+  }[];
+};
+
+export async function getCustomerDetail(customerId: string): Promise<CustomerDetail | null> {
+  const c = await prisma.customer.findUnique({
+    where: { id: customerId },
+    include: {
+      sales: { orderBy: { date: "desc" }, include: { lines: true } },
+      payments: { orderBy: { date: "desc" } },
+      openingBalance: true,
+    },
+  });
+  if (!c) return null;
+
+  const salesForFold = relevantSinceCustomer(c.sales.filter((s) => !s.voidedAt), c.openingBalance);
+  const paymentsForFold = relevantSinceCustomer(c.payments.filter((p) => p.status === "approved"), c.openingBalance);
+  const { balanceCdf, balanceUsd, soldCdf, soldUsd, paidCdf, paidUsd, openingCdf, openingUsd } = foldCustomerBalance(salesForFold, paymentsForFold, c.openingBalance);
+
+  return {
+    id: c.id, name: c.name, company: c.company, phone: c.phone, email: c.email, address: c.address,
+    customerType: c.customerType, status: c.status, notes: c.notes,
+    openingCdf, openingUsd, openingEffectiveDate: c.openingBalance ? fmtDateInput(c.openingBalance.effectiveDate) : null, openingNote: c.openingBalance?.notes ?? "",
+    soldCdf, soldUsd, paidCdf, paidUsd, balanceCdf, balanceUsd,
+    sales: c.sales.map((s) => ({
+      id: s.id, seq: s.seq, date: fmtDateInput(s.date), referenceNumber: s.referenceNumber, currency: s.currency, exchangeRate: s.exchangeRate,
+      amountCdf: s.amountCdf, amountUsd: s.amountUsd, voided: !!s.voidedAt, voidReason: s.voidReason,
+      lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unit: l.unit, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
+    })),
+    payments: c.payments.map((p) => ({
+      id: p.id, seq: p.seq, date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd,
+      exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, status: p.status, saleId: p.saleId,
+    })),
+  };
+}

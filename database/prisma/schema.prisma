@@ -44,6 +44,9 @@ model User {
   purchasesCreated                  SupplierPurchase[]          @relation("SupplierPurchaseCreatedBy")
   purchasesVoided                   SupplierPurchase[]          @relation("SupplierPurchaseVoidedBy")
   paymentsCreated                   SupplierPayment[]
+  declarerPaymentsCreated           DeclarerPayment[]
+  declarerDispatchesCreated         DeclarerDispatch[]          @relation("DeclarerDispatchCreatedBy")
+  declarerDispatchesApproved        DeclarerDispatch[]          @relation("DeclarerDispatchApprovedBy")
   openingBalancesCreated            OpeningCashBalance[]        @relation("OpeningBalanceCreatedBy")
   openingBalancesUpdated            OpeningCashBalance[]        @relation("OpeningBalanceUpdatedBy")
   productsUpdated                   Product[]                   @relation("ProductUpdatedBy")
@@ -75,6 +78,13 @@ model User {
   branchOpeningBalancesUpdated      BranchOpeningBalance[]      @relation("BranchOpeningBalanceUpdatedBy")
   supplierOpeningBalancesCreated    SupplierOpeningBalance[]    @relation("SupplierOpeningBalanceCreatedBy")
   supplierOpeningBalancesUpdated    SupplierOpeningBalance[]    @relation("SupplierOpeningBalanceUpdatedBy")
+  declarerOpeningBalancesCreated    DeclarerOpeningBalance[]    @relation("DeclarerOpeningBalanceCreatedBy")
+  declarerOpeningBalancesUpdated    DeclarerOpeningBalance[]    @relation("DeclarerOpeningBalanceUpdatedBy")
+  customerSalesCreated              CustomerSale[]              @relation("CustomerSaleCreatedBy")
+  customerSalesVoided               CustomerSale[]              @relation("CustomerSaleVoidedBy")
+  customerPaymentsCreated           CustomerPayment[]
+  customerOpeningBalancesCreated    CustomerOpeningBalance[]    @relation("CustomerOpeningBalanceCreatedBy")
+  customerOpeningBalancesUpdated    CustomerOpeningBalance[]    @relation("CustomerOpeningBalanceUpdatedBy")
   goodsSettlementsCreated           SupplierGoodsSettlement[]   @relation("GoodsSettlementCreatedBy")
   goodsSettlementsApproved          SupplierGoodsSettlement[]   @relation("GoodsSettlementApprovedBy")
   goodsSettlementsRejected          SupplierGoodsSettlement[]   @relation("GoodsSettlementRejectedBy")
@@ -192,6 +202,8 @@ model Branch {
   movements              StockMovement[]
   goodsReceipts          GoodsReceipt[]
   supplierPayments       SupplierPayment[]
+  declarerPayments       DeclarerPayment[]
+  customerPayments       CustomerPayment[]
   distributionsFrom      Distribution[]             @relation("DistributionFromWarehouse")
   distributionLines      DistributionLine[]         @relation("DistributionLineToBranch")
   companyExpenses        CompanyExpense[]
@@ -252,6 +264,8 @@ model Product {
   goodsSettlementLines    SupplierGoodsSettlementLine[]
   branchDispatchLines     BranchGoodsDispatchLine[]
   dailyReportReceiptLines DailyReportReceiptLine[]
+  declarerDispatchLines   DeclarerDispatchLine[]
+  customerSaleLines       CustomerSaleLine[]
 }
 
 // Each branch sets its own selling price per product
@@ -625,6 +639,16 @@ model GoodsReceipt {
   approvedById String?
   approvedBy   User?     @relation("GoodsReceiptApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
 
+  // Purely informational/traceability (2026-09-11 — "who handled customs clearance for THIS
+  // delivery"), mirroring the old Declaration feature's own GoodsReceipt.declarationId in spirit:
+  // a GoodsReceipt has no unitCost/declarationFee fields anywhere (StockReceipt itself has no
+  // cost concept at all — see getWarehouseStockMaps' own comment in lib/distribution.ts), so this
+  // is never fed into Declarer Stock/Declarer accounting — that lives entirely on
+  // SupplierPurchase.declarerId, which DOES carry real cost data. onDelete: SetNull — deleting a
+  // Declarer must never delete or corrupt real receiving history, only unlink it.
+  declarerId String?
+  declarer   Declarer? @relation(fields: [declarerId], references: [id], onDelete: SetNull)
+
   receipts  StockReceipt[]
   movements StockMovement[]
   purchases SupplierPurchase[]
@@ -633,6 +657,7 @@ model GoodsReceipt {
   @@index([branchId])
   @@index([status])
   @@index([date])
+  @@index([declarerId])
 }
 
 // ---- Product Distribution (Main Warehouse -> Branches) ----
@@ -1164,6 +1189,16 @@ model SupplierPurchase {
   attachment     String?
   goodsReceiptId String?
   goodsReceipt   GoodsReceipt? @relation(fields: [goodsReceiptId], references: [id], onDelete: SetNull)
+  // Opt-in customs/import declaration routing (2026-09-11) — null (every purchase before this
+  // field existed, and any new purchase that doesn't need one) means this purchase's stock
+  // contributes directly to Central Stock exactly as it always has (see getWarehouseStockMaps'
+  // own comment in lib/distribution.ts). Set: this purchase's goods land in DECLARER STOCK
+  // instead — see lib/declarers.ts — and only move into Central Stock once a DeclarerDispatch
+  // for them is approved. Deliberately per-PURCHASE, not per-line: one purchase invoice is
+  // cleared through customs as one shipment, under one declarer. onDelete: SetNull — deleting a
+  // Declarer must never delete or corrupt real purchase/financial history, only unlink it.
+  declarerId     String?
+  declarer       Declarer?     @relation(fields: [declarerId], references: [id], onDelete: SetNull)
   createdById    String?
   createdBy      User?         @relation("SupplierPurchaseCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt      DateTime      @default(now())
@@ -1181,33 +1216,199 @@ model SupplierPurchase {
   voidedBy   User?     @relation("SupplierPurchaseVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
   voidReason String    @default("")
 
-  lines SupplierPurchaseLine[]
+  lines            SupplierPurchaseLine[]
+  declarerPayments DeclarerPayment[]
 
   @@index([supplierId])
   @@index([date])
   @@index([goodsReceiptId])
   @@index([dueDate])
+  @@index([declarerId])
 }
 
-// A purely descriptive breakdown of a SupplierPurchase's total — see the comment on
-// SupplierPurchase for why this never touches StockReceipt/StockMovement/warehouse stock.
-// `productName` is free text, typed directly and never validated against the Products table
-// (same convention as DailyReportReceiptLine) — productId is optional and unused by this
-// feature's own UI. quantity × unitCost still auto-fills the purchase's total as a convenience
-// (unchanged, workflow-specific behavior — unrelated to whether the product is registered).
+// A descriptive breakdown of a SupplierPurchase's total — never blended into
+// SupplierPurchase.totalAmount/currency, which stay exactly what was entered (see that model's
+// own comment). `productName` is free text, typed directly and never validated against the
+// Products table (same convention as DailyReportReceiptLine) — productId is optional and unused
+// by this feature's own UI unless a real StockReceipt.declarerId is needed for it, in which case
+// it must resolve to a real Product. A line with a registered productId, not voided, not linked
+// to a GoodsReceipt, DOES contribute quantity directly to warehouse stock (see
+// getWarehouseStockMaps in lib/distribution.ts) — to Central Stock when purchase.declarerId is
+// null, or to Declarer Stock (lib/declarers.ts) when it's set (2026-09-11) — never both.
+// declarationFee is the PER-UNIT customs/import fee owed to the declarer, purely informational
+// (never blended into unitCost/lineTotal, which stay the supplier's own price) — see the
+// Declarer model's own comment for the full Supplier-vs-Declarer accounting split. Read only
+// when purchase.declarerId is set; ignored (and left at its 0 default) otherwise.
 // onDelete: SetNull (not Cascade) — deleting a Product must never delete purchase history.
 model SupplierPurchaseLine {
-  id          String           @id @default(cuid())
-  purchaseId  String
-  purchase    SupplierPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
-  productId   String?
-  product     Product?         @relation(fields: [productId], references: [id], onDelete: SetNull)
-  productName String
-  quantity    Float
-  unitCost    Float            @default(0)
-  lineTotal   Float
+  id             String           @id @default(cuid())
+  purchaseId     String
+  purchase       SupplierPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  productId      String?
+  product        Product?         @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productName    String
+  quantity       Float
+  unitCost       Float            @default(0)
+  lineTotal      Float
+  declarationFee Float            @default(0)
 
   @@index([purchaseId])
+  @@index([productId])
+}
+
+// ---- Declarer (customs/import declaration agent) ----
+// A SEPARATE party from Supplier, with its own debt — same "two independent ledgers, one
+// purchase, never double-counted" shape as the old Declaration feature this replaces (2026-09-11),
+// but now tied to a real physical inventory stage rather than a purely financial reference. See
+// SupplierPurchase.declarerId/SupplierPurchaseLine.declarationFee's own comments for exactly how
+// a purchase splits between the two: Supplier debt = quantity × unitCost (unchanged); Declarer
+// debt = quantity × declarationFee; inventory landed cost = unitCost + declarationFee (see
+// lib/declarers.ts, the one canonical place both are computed). Mirrors Supplier's own shape —
+// deliberately no separate trash/soft-delete model of its own (see deleteDeclarer in
+// app/actions.ts, same hasHistory-blocks-delete rule as deleteSupplier).
+model Declarer {
+  id            String   @id @default(cuid())
+  name          String
+  company       String   @default("")
+  contactPerson String   @default("")
+  phone         String   @default("")
+  status        String   @default("Active") // Active | Inactive
+  notes         String   @default("")
+  createdAt     DateTime @default(now())
+
+  purchases      SupplierPurchase[]
+  payments       DeclarerPayment[]
+  dispatches     DeclarerDispatch[]
+  goodsReceipts  GoodsReceipt[]
+  openingBalance DeclarerOpeningBalance?
+}
+
+// A declarer's balance carried forward as of a given date — same shape/purpose as
+// SupplierOpeningBalance (2026-09-12): not a fake purchase/payment, never affects inventory or
+// Supplier balance. See foldDeclarerBalance (lib/declarers.ts) — the outstanding balance is this
+// opening figure plus every declaration fee/payment dated on or after effectiveDate.
+model DeclarerOpeningBalance {
+  id            String   @id @default(cuid())
+  declarerId    String   @unique
+  declarer      Declarer @relation(fields: [declarerId], references: [id], onDelete: Cascade)
+  amountCdf     Float    @default(0)
+  amountUsd     Float    @default(0)
+  effectiveDate DateTime
+  notes         String   @default("")
+  createdById   String?
+  createdBy     User?    @relation("DeclarerOpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById   String?
+  updatedBy     User?    @relation("DeclarerOpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+// A payment toward a Declarer's own outstanding balance (quantity × declarationFee across every
+// purchase under this declarer, minus every approved payment here) — deliberately mirrors
+// SupplierPayment's exact shape/fields (including the "both" cross-currency settlement
+// convention — see that model's own comment for the full reasoning), not a new pattern, so the
+// two features share identical validation, approval, and audit behavior.
+model DeclarerPayment {
+  id              String            @id @default(cuid())
+  version         Int               @default(1)
+  seq             Int               @default(autoincrement())
+  declarerId      String
+  declarer        Declarer          @relation(fields: [declarerId], references: [id], onDelete: Cascade)
+  // Which Purchase/Declaration this payment is settling (2026-09-12) — optional (a declarer may
+  // carry a single running balance across several purchases, same as Supplier), but when set it
+  // must belong to THIS declarer (validated in createDeclarerPayment/updateDeclarerPayment, never
+  // trusted from the client) and lets the Payment table/detail view show the real Supplier +
+  // Products + Declaration Fee breakdown behind the amount, instead of a bare figure. onDelete:
+  // SetNull — voiding/deleting the underlying purchase must never delete real payment history,
+  // only unlink the reference.
+  purchaseId      String?
+  purchase        SupplierPurchase? @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
+  date            DateTime
+  amountUsd       Float             @default(0)
+  amountCdf       Float             @default(0)
+  usdSettlesCdf   Boolean           @default(false)
+  cdfSettlesUsd   Boolean           @default(false)
+  exchangeRate    Float?
+  method          String            @default("Cash") // Cash | Bank Transfer | Mobile Money | Cheque | Other
+  referenceNumber String            @default("")
+  notes           String            @default("")
+  status          String            @default("pending") // pending | approved
+  locked          Boolean           @default(false)
+  approvedAt      DateTime?
+  createdById     String?
+  createdBy       User?             @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  // Which branch this payment is associated with, if any — same optional, purely descriptive
+  // field as SupplierPayment.branchId (a Declarer Payment is a company-wide financial
+  // transaction by default, not branch-scoped).
+  branchId        String?
+  branch          Branch?           @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  createdAt       DateTime          @default(now())
+
+  @@index([declarerId])
+  @@index([status, date])
+  @@index([branchId])
+  @@index([purchaseId])
+}
+
+// The one and only path that moves physical goods OUT of Declarer Stock and INTO Central Stock
+// (see lib/declarers.ts/lib/distribution.ts) — a PURE inventory transfer, never a financial
+// transaction of its own (see §20 of the 2026-09-11 spec: it must never create Supplier debt,
+// Declarer debt, or any payment — the originating Purchase already did that). Pending -> approved
+// lifecycle, same convention as GoodsReceipt: only an APPROVED dispatch's lines count toward
+// Central Stock (see getWarehouseStockMaps in lib/distribution.ts) or reduce Declarer Stock (see
+// getDeclarerStockRows in lib/declarers.ts) — a pending dispatch has zero stock effect either
+// side, same as a pending GoodsReceipt. Destination is always THE canonical Central Branch
+// (getCentralBranch in lib/distribution.ts) — deliberately no destination field on this model at
+// all, since the UI never offers a choice (see §7 of the spec: "Do not allow the user to select
+// arbitrary warehouse destinations").
+model DeclarerDispatch {
+  id           String    @id @default(cuid())
+  seq          Int       @default(autoincrement())
+  declarerId   String
+  declarer     Declarer  @relation(fields: [declarerId], references: [id], onDelete: Cascade)
+  date         DateTime
+  reference    String    @default("")
+  notes        String    @default("")
+  status       String    @default("pending") // pending | approved
+  locked       Boolean   @default(false)
+  createdById  String?
+  createdBy    User?     @relation("DeclarerDispatchCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt    DateTime  @default(now())
+  approvedAt   DateTime?
+  approvedById String?
+  approvedBy   User?     @relation("DeclarerDispatchApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  lines DeclarerDispatchLine[]
+
+  @@index([declarerId])
+  @@index([status])
+  @@index([date])
+}
+
+// unitCost/currency together are a LANDED COST snapshot (Supplier Price + Declaration Fee, in
+// whatever currency that purchase was recorded in), taken at dispatch-create time from that
+// declarer/product's own current Declarer Stock valuation (see getDeclarerStockRows) — never
+// recalculated later, so editing/voiding this dispatch always reverses the exact value it
+// originally moved (§19/§2 of the spec: "moving goods... does not change total inventory value"),
+// even if a later purchase changes the declarer's current landed cost or today's exchange rate.
+// This is what lets Central Stock's own valuation (getWarehouseStockRowsForWarehouses in
+// lib/distribution.ts) value declarer-dispatched quantity at its REAL historical landed cost
+// instead of silently falling back to Product.baseCost the instant it crosses into Central Stock
+// (2026-09-11 audit fix) — currency travels WITH the cost, never assumed to match Product.currency.
+// onDelete: Restrict on productId (not SetNull/Cascade) — this is real, approved inventory
+// history; a product with dispatch lines against it can never be deleted (mirrors the existing
+// Product-delete dependency check's treatment of StockReceipt/BranchGoodsDispatchLine).
+model DeclarerDispatchLine {
+  id         String           @id @default(cuid())
+  dispatchId String
+  dispatch   DeclarerDispatch @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product          @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity   Float
+  unitCost   Float            @default(0)
+  currency   String           @default("USD")
+
+  @@index([dispatchId])
   @@index([productId])
 }
 
@@ -1278,6 +1479,182 @@ model SupplierPayment {
   @@index([supplierId])
   @@index([status, date])
   @@index([branchId])
+}
+
+// ============================================================================
+// ---- Customer (2026-09-12) — buyers of Faraj's products/services, a COMPLETELY SEPARATE
+// financial party from Supplier/Declarer/Branch. Suppliers are who Faraj owes; Customers owe
+// Faraj (a receivable, the mirror image) — same "opening ∓ transactions ± payments" shape as
+// Supplier's own foldOpeningBalance (see lib/customers.ts's foldCustomerBalance: opening − sales
+// + payments), never a competing convention. Deliberately mirrors Supplier's own model shape
+// (own OpeningBalance row, own Payment with the standard "both" cross-currency settlement
+// fields) rather than inventing a new one. A Sale is its own transaction type (not a reused
+// SupplierPurchase) since it needs its own selling-price line items and never touches
+// Supplier/Declarer accounting or the Supplier→Declarer→Central→Branch inventory flow at all —
+// see CustomerSale's own comment for the deliberate scope boundary on inventory.
+// ============================================================================
+model Customer {
+  id           String   @id @default(cuid())
+  name         String
+  company      String   @default("")
+  phone        String   @default("")
+  email        String   @default("")
+  address      String   @default("")
+  customerType String   @default("Individual") // Individual | Business
+  status       String   @default("Active") // Active | Inactive
+  notes        String   @default("")
+  createdAt    DateTime @default(now())
+
+  sales          CustomerSale[]
+  payments       CustomerPayment[]
+  openingBalance CustomerOpeningBalance?
+}
+
+// A customer's balance carried forward as of a given date — not a fake sale/payment. See
+// foldCustomerBalance (lib/customers.ts): the outstanding balance is this opening figure plus
+// every sale/payment dated on or after effectiveDate (sales/payments before that date are
+// assumed already included in the opening figure — same convention as SupplierOpeningBalance).
+model CustomerOpeningBalance {
+  id            String   @id @default(cuid())
+  customerId    String   @unique
+  customer      Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  amountCdf     Float    @default(0)
+  amountUsd     Float    @default(0)
+  effectiveDate DateTime
+  notes         String   @default("")
+  createdById   String?
+  createdBy     User?    @relation("CustomerOpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById   String?
+  updatedBy     User?    @relation("CustomerOpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+// A sale of products/services to a customer — increases the customer's receivable (what they
+// owe Faraj), the exact mirror of how a SupplierPurchase increases what Faraj owes the supplier.
+// Same "no draft/approval lifecycle, live the instant it's created, void-only reversal" shape as
+// SupplierPurchase — see voidCustomerSale in app/actions.ts.
+//
+// Deliberately does NOT touch inventory/stock (2026-09-12 v1 — see the Customer feature spec's
+// own §15 escape hatch: "if the current Sales architecture does not yet have inventory
+// deduction, document that clearly rather than inventing behavior"). This is a brand-new
+// transaction type with no prior stock-deduction behavior to preserve, and wiring it into the
+// existing Supplier→Declarer→Central→Branch stock engine (lib/distribution.ts) would require
+// deciding which stock location a sale draws from, per-line availability checks, and void/edit
+// stock reversal — a real, separate follow-up, not invented here. A CustomerSale is purely a
+// financial receivable transaction; Product/quantity lines are recorded for traceability and
+// reporting only and never call any stock-movement function.
+model CustomerSale {
+  id              String   @id @default(cuid())
+  // Optimistic-concurrency token — see SupplierPayment.version's comment.
+  version         Int      @default(1)
+  // A real, stable, sequential display number ("Sale #1025") — see SupplierPayment.seq's comment.
+  seq             Int      @default(autoincrement())
+  customerId      String
+  customer        Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  date            DateTime
+  referenceNumber String   @default("") // Invoice/Reference, free text
+  // `currency` (2026-09-13 dual-currency redesign) is now ONLY the product lines' own pricing
+  // currency (which currency Unit Price/Line Total on CustomerSaleLine are denominated in) —
+  // display/interpretation only, no longer the sale's sole accounting amount. The REAL
+  // receivable effect is amountCdf/amountUsd below, mirroring CustomerPayment's own shape
+  // exactly (never a single totalAmount+currency pair like the old design, or like
+  // SupplierPurchase) — a sale can carry a genuine amount in EITHER or BOTH currencies at once,
+  // same as a payment can. See createCustomerSale/updateCustomerSale (app/actions.ts): the
+  // amount matching `currency` is ALWAYS server-computed from the product lines (never trusted
+  // from the client — "the product lines determine/validate the sale total"), while the OTHER
+  // currency's amount is a genuinely independent value with no line-level detail behind it,
+  // exactly like a Payment's own dual amount fields.
+  currency        String   @default("CDF")
+  amountCdf       Float    @default(0)
+  amountUsd       Float    @default(0)
+  // Snapshotted at entry time, never recalculated from a later current rate — same convention as
+  // SupplierPurchase.exchangeRate/CustomerPayment.exchangeRate. Drives this sale's cross-currency
+  // effect between amountCdf/amountUsd (see settleSales in lib/customers.ts, via the same
+  // canonical applyCurrencySettlementDirection "both" formula CustomerPayment already uses).
+  exchangeRate    Float?
+  notes           String   @default("")
+  createdById     String?
+  createdBy       User?    @relation("CustomerSaleCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime @default(now())
+
+  // Same soft-void convention as SupplierPurchase (see that model's own comment) — a sale has no
+  // safe "not yet live" state, so deleting one outright is only ever permitted after it's been
+  // voided (deleteCustomerSale in app/actions.ts).
+  voidedAt   DateTime?
+  voidedById String?
+  voidedBy   User?     @relation("CustomerSaleVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+  voidReason String    @default("")
+
+  lines    CustomerSaleLine[]
+  payments CustomerPayment[]
+
+  @@index([customerId])
+  @@index([date])
+}
+
+// A descriptive breakdown of a CustomerSale's total — never blended into
+// CustomerSale.totalAmount/currency, which stay exactly what was entered (mirrors
+// SupplierPurchaseLine's own comment). productId is optional/informational only (see
+// CustomerSale's own comment on why this never touches stock) — onDelete: SetNull so deleting a
+// Product never deletes sale history.
+model CustomerSaleLine {
+  id          String       @id @default(cuid())
+  saleId      String
+  sale        CustomerSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  productId   String?
+  product     Product?     @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productName String
+  quantity    Float
+  unit        String       @default("")
+  unitPrice   Float        @default(0)
+  lineTotal   Float
+
+  @@index([saleId])
+  @@index([productId])
+}
+
+// A payment received toward a customer's outstanding receivable — deliberately mirrors
+// SupplierPayment's exact shape/fields (including the "both" cross-currency settlement
+// convention — see that model's own comment for the full reasoning), not a new pattern. Reduces
+// the receivable (see foldCustomerBalance in lib/customers.ts), the mirror image of how a
+// SupplierPayment reduces what Faraj owes.
+model CustomerPayment {
+  id              String        @id @default(cuid())
+  version         Int           @default(1)
+  seq             Int           @default(autoincrement())
+  customerId      String
+  customer        Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  // Which Sale this payment is settling, if any (optional — a customer may carry a single
+  // running balance across several sales, same as Supplier/Declarer Payment's own purchaseId).
+  // onDelete: SetNull — deleting/voiding the underlying sale must never delete real payment
+  // history, only unlink the reference.
+  saleId          String?
+  sale            CustomerSale? @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  date            DateTime
+  amountUsd       Float         @default(0)
+  amountCdf       Float         @default(0)
+  usdSettlesCdf   Boolean       @default(false)
+  cdfSettlesUsd   Boolean       @default(false)
+  exchangeRate    Float?
+  method          String        @default("Cash") // Cash | Bank Transfer | Mobile Money | Cheque | Other
+  referenceNumber String        @default("")
+  notes           String        @default("")
+  status          String        @default("pending") // pending | approved
+  locked          Boolean       @default(false)
+  approvedAt      DateTime?
+  createdById     String?
+  createdBy       User?         @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  // Which branch received this payment, if any — same optional, company-wide-by-default
+  // convention as SupplierPayment.branchId.
+  branchId        String?
+  branch          Branch?       @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  createdAt       DateTime      @default(now())
+
+  @@index([customerId])
+  @@index([status, date])
+  @@index([branchId])
+  @@index([saleId])
 }
 
 // ---- System ----

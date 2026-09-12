@@ -20,13 +20,14 @@ import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 const FILTER_DEFAULTS = { q: "", from: "", to: "" };
 
 type Supplier = { id: string; name: string };
-type GoodsReceiptOption = { id: string; supplierId: string; date: string; branchName: string };
+type Declarer = { id: string; name: string };
+type GoodsReceiptOption = { id: string; supplierId: string; date: string; branchName: string; declarerId?: string | null };
 
 export type PurchaseRow = {
   id: string; version: number; supplierId: string; supplierName: string; date: string; invoiceNumber: string;
   totalAmount: number; currency: string; exchangeRate: number | null; notes: string; createdByName: string;
-  dueDate: string | null; attachment: string | null; goodsReceiptId: string | null;
-  lines: { productId: string | null; productName: string; quantity: number; unitCost: number }[];
+  dueDate: string | null; attachment: string | null; goodsReceiptId: string | null; declarerId: string | null; declarerName: string | null;
+  lines: { productId: string | null; productName: string; quantity: number; unitCost: number; declarationFee: number }[];
   supplierHasBalance: boolean;
   voided: boolean; voidReason: string;
 };
@@ -72,8 +73,8 @@ async function unifiedDeletePurchase(row: PurchaseRow, password: string) {
   return voidSupplierPurchase(row.id, "Deleted via Purchases page", password);
 }
 
-function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, products, canCreateProduct, onDeleted }: {
-  row: PurchaseRow; suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean;
+function RowActions({ row, suppliers, declarers, goodsReceipts, canEdit, canDelete, products, canCreateProduct, onDeleted }: {
+  row: PurchaseRow; suppliers: Supplier[]; declarers: Declarer[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
   // Updates this table's own client-side row state directly instead of router.refresh() — see
   // PurchasesTable's own comment on why: a full route refresh re-suspends this page under
@@ -87,11 +88,11 @@ function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, product
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {!row.voided && canEdit && (
         <RecordPurchaseForm
-          suppliers={suppliers} goodsReceipts={goodsReceipts} products={products} canCreateProduct={canCreateProduct}
+          suppliers={suppliers} declarers={declarers} goodsReceipts={goodsReceipts} products={products} canCreateProduct={canCreateProduct}
           purchase={{
             id: row.id, version: row.version, supplierId: row.supplierId, date: row.date, invoiceNumber: row.invoiceNumber,
             totalAmount: row.totalAmount, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes,
-            dueDate: row.dueDate, attachment: row.attachment, goodsReceiptId: row.goodsReceiptId,
+            dueDate: row.dueDate, attachment: row.attachment, goodsReceiptId: row.goodsReceiptId, declarerId: row.declarerId,
             lines: row.lines,
           }}
         />
@@ -111,8 +112,8 @@ function RowActions({ row, suppliers, goodsReceipts, canEdit, canDelete, product
   );
 }
 
-export default function PurchasesTable({ rows: initialRows, suppliers, goodsReceipts, canEdit, canDelete, canExport, products, canCreateProduct }: {
-  rows: PurchaseRow[]; suppliers: Supplier[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+export default function PurchasesTable({ rows: initialRows, suppliers, declarers = [], goodsReceipts, canEdit, canDelete, canExport, products, canCreateProduct }: {
+  rows: PurchaseRow[]; suppliers: Supplier[]; declarers?: Declarer[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
 }) {
   const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<PurchaseRow>({
@@ -163,16 +164,16 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
   const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
   const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
-  const exportColumns = ["Date", "Supplier", "Invoice #", "Due Date", "USD Amount", "CDF Amount", "Exchange Rate", "Recorded By"];
+  const exportColumns = ["Date", "Supplier", "Declarer", "Invoice #", "Due Date", "USD Amount", "CDF Amount", "Exchange Rate", "Recorded By"];
   const exportRows = sorted.map((r) => {
     const eff = purchaseEffectOf(r);
-    return [fmtDate(r.date), r.supplierName, r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", eff.usd, eff.cdf, r.exchangeRate ?? "—", r.createdByName];
+    return [fmtDate(r.date), r.supplierName, r.declarerName ?? "—", r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", eff.usd, eff.cdf, r.exchangeRate ?? "—", r.createdByName];
   });
   // Never exports just `sorted` (whatever's currently loaded) — fetches the complete filtered
   // dataset fresh, on every export click, so CSV/Excel/PDF always match the real total.
   const fetchAllExportRows = async () => {
     const data = await getSupplierPurchasesExportData({ q: q || undefined, from: from || undefined, to: to || undefined });
-    return data.rows.map((r) => [fmtDate(r.date), r.supplierName, r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", r.usdAmount, r.cdfAmount, r.exchangeRate ?? "—", r.createdByName]);
+    return data.rows.map((r) => [fmtDate(r.date), r.supplierName, r.declarerName ?? "—", r.invoiceNumber || "—", r.dueDate ? fmtDate(r.dueDate) : "—", r.usdAmount, r.cdfAmount, r.exchangeRate ?? "—", r.createdByName]);
   };
 
   if (rows.length === 0) {
@@ -206,7 +207,7 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
           <table>
             <thead><tr>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Supplier</th><th>Invoice #</th><th>Due Date</th>
+              <th>Supplier</th><th>Declarer</th><th>Invoice #</th><th>Due Date</th>
               <SortableHeader label="USD Amount" sortKey="amount" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>CDF Amount</th><th>Rate</th><th>Recorded By</th><th></th>
             </tr></thead>
@@ -230,19 +231,20 @@ export default function PurchasesTable({ rows: initialRows, suppliers, goodsRece
                         </span>
                       )}
                     </td>
+                    <td className="t-sub">{r.declarerName ?? "—"}</td>
                     <td className="t-sub">{r.invoiceNumber || "—"}</td>
                     <td className="t-sub">{r.dueDate ? fmtDate(r.dueDate) : "—"}</td>
                     <td className="num">{eff.usd > 0 ? `$${fmt(eff.usd, 2)}` : "—"}</td>
                     <td className="num">{eff.cdf > 0 ? `${fmt(eff.cdf)} FC` : "—"}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                     <td className="t-sub">{r.createdByName}</td>
-                    <td><RowActions row={r} suppliers={suppliers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
+                    <td><RowActions row={r} suppliers={suppliers} declarers={declarers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
                   </tr>
                 );
               })}
             </tbody>
             <tfoot><tr className="report-totals-row">
-              <td colSpan={4}>TOTAL PURCHASE VALUE</td>
+              <td colSpan={5}>TOTAL PURCHASE VALUE</td>
               <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
               <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : "—"}</td>
               <td colSpan={3}></td>

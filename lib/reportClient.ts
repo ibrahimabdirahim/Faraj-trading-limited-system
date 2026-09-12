@@ -6,7 +6,7 @@ import { toast } from "@/lib/toast";
 // myBranches is a plain string ("1" or "") rather than boolean so this type stays a flat
 // Record<string,string> — ReportWorkspaceClient passes it straight into the generateReport
 // Server Action, which builds a URLSearchParams from it exactly like every other field.
-export type ReportFilterState = { from: string; to: string; branchId: string; myBranches: string; supplierId: string; status: string; currency: string; includeInactive: string };
+export type ReportFilterState = { from: string; to: string; branchId: string; myBranches: string; supplierId: string; declarerId: string; customerId: string; status: string; currency: string; includeInactive: string };
 
 export function toQueryString(filters?: ReportFilterState): string {
   if (!filters) return "";
@@ -16,6 +16,8 @@ export function toQueryString(filters?: ReportFilterState): string {
   if (filters.branchId) p.set("branchId", filters.branchId);
   if (filters.myBranches) p.set("myBranches", filters.myBranches);
   if (filters.supplierId) p.set("supplierId", filters.supplierId);
+  if (filters.declarerId) p.set("declarerId", filters.declarerId);
+  if (filters.customerId) p.set("customerId", filters.customerId);
   if (filters.status) p.set("status", filters.status);
   if (filters.currency) p.set("currency", filters.currency);
   if (filters.includeInactive) p.set("includeInactive", filters.includeInactive);

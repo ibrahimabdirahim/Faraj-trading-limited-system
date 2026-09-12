@@ -6,6 +6,12 @@ export const MODULES = [
   "dashboard", "daily-reports", "products", "inventory",
   "branches", "finance", "reports", "suppliers", "settings", "user-management",
   "expense-management", "monthly-branch-profit", "audit-log",
+  // Customers (2026-09-12) — its OWN module, not folded into "suppliers": a Customer is the
+  // mirror-image financial party (a receivable, not a payable) and its own independent
+  // operation per the feature spec ("Customers are NOT branches/stores... its own independent
+  // operation"), so a role can be granted Supplier access without automatically seeing Customer
+  // financial data, and vice versa.
+  "customers",
   // Deliberately its OWN module, not folded into "products" or "inventory" — both of those
   // already grant inventory_officer (the warehouse-side role) create/edit access, and the
   // business rule for this feature is that the Warehouse Manager must never see or touch branch
@@ -88,6 +94,10 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     // action level via the same UserBranch/allBranches check every other branch-scoped action
     // uses, not by this permission matrix, which only knows "can edit prices," not "which branch."
     "branch-pricing": ["view", "create", "edit"],
+    // Branch Managers record day-to-day customer sales/payments at their own branch — same
+    // create/edit access as their Supplier grant, minus "approve" (payment approval stays an
+    // accountant/admin-tier action, same split as every other financial module here).
+    "customers": ["view", "create", "edit"],
     "tasks": ["view", "create", "edit", "approve"],
     "goals": ["view"],
   },
@@ -99,6 +109,7 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "products": ["view"],
     "inventory": ["view"],
     "suppliers": ["view", "create", "edit", "approve"],
+    "customers": ["view", "create", "edit", "approve"],
     // No "approve"/"export" by default — deliberately permission-driven rather than
     // role-hardcoded: specific users are granted those via the per-user Permission Matrix
     // (User Management) as needed, rather than every accountant getting them automatically.
@@ -131,6 +142,7 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "finance": ["view"],
     "reports": ["view"],
     "suppliers": ["view"],
+    "customers": ["view"],
     "expense-management": ["view"],
     "branch-pricing": ["view"],
     "tasks": ["view"],

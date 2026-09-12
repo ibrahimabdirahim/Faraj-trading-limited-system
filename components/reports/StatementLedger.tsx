@@ -119,14 +119,14 @@ function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: st
 export default function StatementLedger({
   kind, entities, companyName, companyLogo, periodLabel, generatedAt, usedFilters, savedStatementId,
 }: {
-  kind: "supplier" | "branch";
+  kind: "supplier" | "branch" | "declarer" | "customer";
   entities: LedgerEntity[];
   companyName: string; companyLogo: string; periodLabel: string; generatedAt: Date;
   usedFilters: UsedFilters;
   savedStatementId?: string;
 }) {
-  const entityLabel = kind === "supplier" ? "Supplier" : "Branch";
-  const entityLabelPlural = kind === "supplier" ? "Suppliers" : "Branches";
+  const entityLabel = kind === "supplier" ? "Supplier" : kind === "branch" ? "Branch" : kind === "declarer" ? "Declarer" : "Customer";
+  const entityLabelPlural = kind === "supplier" ? "Suppliers" : kind === "branch" ? "Branches" : kind === "declarer" ? "Declarers" : "Customers";
   const reportType = `${entityLabel} Statement`;
   const isSingle = !!usedFilters.entityId;
   const entityLine = isSingle

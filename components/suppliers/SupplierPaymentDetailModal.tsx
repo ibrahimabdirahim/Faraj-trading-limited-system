@@ -49,6 +49,12 @@ export default function SupplierPaymentDetailModal({ row, onClose }: { row: Paym
           <div className="review-block" style={{ marginTop: 10 }}>
             <div className="review-line"><span className="rl">Outstanding Before (CDF)</span><span className="rv num">{ctx ? fmt(ctx.beforeCdf) : "…"}</span></div>
             <div className="review-line"><span className="rl">Outstanding Before (USD)</span><span className="rv num">{ctx ? `$${fmt(ctx.beforeUsd, 2)}` : "…"}</span></div>
+            {/* USD/CDF Effect — same "Payment Detail must show the payment's own effect, not just
+                before/after" standard Declarer/Customer Payment Detail already use (2026-09-13
+                Declarer/Customer/Supplier/Branch consistency standardization) — derived from the
+                exact same ctx already fetched above, never a second calculation. */}
+            <div className="review-line"><span className="rl">USD Effect</span><span className="rv num">{ctx ? `$${fmt(ctx.afterUsd - ctx.beforeUsd, 2)}` : "…"}</span></div>
+            <div className="review-line"><span className="rl">CDF Effect</span><span className="rv num">{ctx ? fmt(ctx.afterCdf - ctx.beforeCdf) : "…"}</span></div>
             <div className="review-line"><span className="rl">Balance After Payment (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{ctx ? fmt(ctx.afterCdf) : "…"}</span></div>
             <div className="review-line"><span className="rl">Balance After Payment (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{ctx ? `$${fmt(ctx.afterUsd, 2)}` : "…"}</span></div>
           </div>

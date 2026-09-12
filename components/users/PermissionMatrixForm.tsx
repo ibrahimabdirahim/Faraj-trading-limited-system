@@ -9,7 +9,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 const MODULE_LABELS: Record<Module, string> = {
   "dashboard": "Dashboard", "daily-reports": "Daily Reports", "products": "Products", "inventory": "Inventory",
-  "branches": "Branches", "finance": "Finance", "reports": "Reports", "suppliers": "Suppliers", "settings": "Settings", "user-management": "User Management",
+  "branches": "Branches", "finance": "Finance", "reports": "Reports", "suppliers": "Suppliers", "customers": "Customers", "settings": "Settings", "user-management": "User Management",
   "expense-management": "Expenses",
   "monthly-branch-profit": "Monthly Branch Profit", "audit-log": "Audit Log",
   "branch-pricing": "Branch Selling Prices",

@@ -20,29 +20,32 @@ export default async function PurchasesPage() {
     hasPermission(user.id, "products", "create"),
   ]);
 
-  const [purchases, allSuppliers, goodsReceipts, balanceSupplierIds, products] = await Promise.all([
-    prisma.supplierPurchase.findMany({ orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, lines: true }, take: 300 }),
+  const [purchases, allSuppliers, allDeclarers, goodsReceipts, balanceSupplierIds, products] = await Promise.all([
+    prisma.supplierPurchase.findMany({ orderBy: { date: "desc" }, include: { supplier: true, declarer: true, createdBy: true, lines: true }, take: 300 }),
     // Fetched unfiltered — a purchase already tied to a since-deactivated supplier still needs
     // that supplier to appear in its edit dropdown. Only the "record new" form below is narrowed
     // to Active suppliers (activeSuppliers); the table (and its per-row edit forms) gets every
     // supplier so an inactive one already on a record doesn't vanish from its own dropdown.
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
-    prisma.goodsReceipt.findMany({ orderBy: { date: "desc" }, take: 300, select: { id: true, supplierId: true, date: true, branch: { select: { name: true } } } }),
+    // Same unfiltered/Active split as suppliers above.
+    prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
+    prisma.goodsReceipt.findMany({ orderBy: { date: "desc" }, take: 300, select: { id: true, supplierId: true, date: true, declarerId: true, branch: { select: { name: true } } } }),
     getSupplierIdsWithBalance(),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
   ]);
   const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");
+  const activeDeclarers = allDeclarers.filter((d) => d.status === "Active");
 
   const rows: PurchaseRow[] = purchases.map((p) => ({
     id: p.id, version: p.version, supplierId: p.supplierId, supplierName: p.supplier.name, date: fmtDateInput(p.date), invoiceNumber: p.invoiceNumber,
     totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
-    dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId,
-    lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost })),
+    dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId, declarerId: p.declarerId, declarerName: p.declarer?.name ?? null,
+    lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
     voided: !!p.voidedAt, voidReason: p.voidReason,
   }));
 
-  const goodsReceiptOptions = goodsReceipts.map((g) => ({ id: g.id, supplierId: g.supplierId, date: fmtDateInput(g.date), branchName: g.branch.name }));
+  const goodsReceiptOptions = goodsReceipts.map((g) => ({ id: g.id, supplierId: g.supplierId, date: fmtDateInput(g.date), branchName: g.branch.name, declarerId: g.declarerId }));
 
   return (
     // .wide-page (app/globals.css) lets this page use the full workspace width next to the
@@ -52,10 +55,10 @@ export default async function PurchasesPage() {
     <div className="wide-page">
       <div className="page-head">
         <div><div className="page-title">Purchases</div><div className="page-sub">Supplier invoices &amp; outstanding balance</div></div>
-        <div className="head-actions">{canCreate && <RecordPurchaseForm suppliers={activeSuppliers} goodsReceipts={goodsReceiptOptions} products={products} canCreateProduct={canCreateProduct} />}</div>
+        <div className="head-actions">{canCreate && <RecordPurchaseForm suppliers={activeSuppliers} declarers={activeDeclarers} goodsReceipts={goodsReceiptOptions} products={products} canCreateProduct={canCreateProduct} />}</div>
       </div>
       <SupplierTabs />
-      <PurchasesTable rows={rows} suppliers={allSuppliers} goodsReceipts={goodsReceiptOptions} canEdit={canEdit} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} />
+      <PurchasesTable rows={rows} suppliers={allSuppliers} declarers={allDeclarers} goodsReceipts={goodsReceiptOptions} canEdit={canEdit} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} />
     </div>
   );
 }

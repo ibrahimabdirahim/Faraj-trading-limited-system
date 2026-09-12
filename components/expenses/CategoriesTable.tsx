@@ -18,7 +18,7 @@ const FILTER_DEFAULTS = { q: "", status: "all" };
 
 export type CategoryRow = {
   id: string; name: string; code: string | null; description: string; icon: string | null; color: string | null;
-  status: string; createdByName: string; createdAt: Date; expenseCount: number;
+  status: string; createdByName: string; createdAt: Date; expenseCount: number; openingBalanceCount: number;
 };
 
 function RowActions({ row, canEdit, canDelete }: { row: CategoryRow; canEdit: boolean; canDelete: boolean }) {
@@ -61,7 +61,7 @@ function RowActions({ row, canEdit, canDelete }: { row: CategoryRow; canEdit: bo
       ) : (
         <button className="icon-btn" title="Reactivate" aria-label="Reactivate" disabled={busy} onClick={doReactivate}><Icon name="unlock" size={15} /></button>
       ))}
-      {canDelete && row.expenseCount === 0 && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setShowDelete(true)}><Icon name="trash" size={15} /></button>}
+      {canDelete && row.expenseCount === 0 && row.openingBalanceCount === 0 && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setShowDelete(true)}><Icon name="trash" size={15} /></button>}
       {showDelete && (
         <ConfirmDeleteModal
           title={`Delete "${row.name}"?`}

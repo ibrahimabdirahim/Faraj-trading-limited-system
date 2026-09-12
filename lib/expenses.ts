@@ -10,19 +10,24 @@ import { fmtDateInput } from "./format";
 export type ExpenseCategoryRow = {
   id: string; name: string; code: string | null; description: string;
   icon: string | null; color: string | null; status: string;
-  createdByName: string; createdAt: Date; expenseCount: number;
+  createdByName: string; createdAt: Date; expenseCount: number; openingBalanceCount: number;
 };
 
 export async function getExpenseCategories(includeInactive = true): Promise<ExpenseCategoryRow[]> {
   const rows = await prisma.expenseCategory.findMany({
     where: includeInactive ? {} : { status: "Active" },
-    include: { createdBy: true, _count: { select: { expenses: true } } },
+    include: { createdBy: true, _count: { select: { expenses: true, openingBalances: true } } },
     orderBy: { name: "asc" },
   });
   return rows.map((c) => ({
     id: c.id, name: c.name, code: c.code, description: c.description,
     icon: c.icon, color: c.color, status: c.status,
     createdByName: c.createdBy?.name ?? "—", createdAt: c.createdAt, expenseCount: c._count.expenses,
+    // ExpenseOpeningBalance is onDelete: Restrict on ExpenseCategory (unlike expenses' own
+    // Cascade) — the Delete button must be hidden whenever either exists, not just expenseCount,
+    // or deleteExpenseCategory's own defensive check (see app/actions.ts) is the only thing
+    // standing between a click and a raw FK-constraint error.
+    openingBalanceCount: c._count.openingBalances,
   }));
 }
 

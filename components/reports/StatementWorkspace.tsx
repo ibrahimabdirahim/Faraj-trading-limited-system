@@ -3,19 +3,21 @@ import { useState } from "react";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { fmtDate } from "@/lib/format";
-import { getSupplierStatementAction, getBranchStatementAction } from "@/app/actions";
+import { getSupplierStatementAction, getBranchStatementAction, getDeclarerStatementAction, getCustomerStatementAction } from "@/app/actions";
 import StatementLedger, { type LedgerEntity } from "./StatementLedger";
-import type { DateRangePreset, AllSuppliersStatement as AllSuppliersStatementData, AllBranchesStatement as AllBranchesStatementData } from "@/lib/statementReport";
+import type { DateRangePreset, AllSuppliersStatement as AllSuppliersStatementData, AllBranchesStatement as AllBranchesStatementData, AllDeclarersStatement as AllDeclarersStatementData, AllCustomersStatement as AllCustomersStatementData } from "@/lib/statementReport";
 
 type EntityOption = { id: string; name: string };
-type ReportKind = "supplier" | "branch";
+type ReportKind = "supplier" | "branch" | "declarer" | "customer";
 // The exact filters used to generate `data` — captured at generate() time so PDF/Excel (which
 // re-fetches server-side) always matches what's on screen, even if the filter widgets are
 // changed afterward without regenerating.
 export type UsedFilters = { entityId?: string; preset: DateRangePreset; customFrom: string; customTo: string; currency?: "CDF" | "USD" };
 type SupplierResult = { kind: "supplier"; data: AllSuppliersStatementData; usedFilters: UsedFilters };
 type BranchResult = { kind: "branch"; data: AllBranchesStatementData; usedFilters: UsedFilters };
-type Result = SupplierResult | BranchResult;
+type DeclarerResult = { kind: "declarer"; data: AllDeclarersStatementData; usedFilters: UsedFilters };
+type CustomerResult = { kind: "customer"; data: AllCustomersStatementData; usedFilters: UsedFilters };
+type Result = SupplierResult | BranchResult | DeclarerResult | CustomerResult;
 
 const DATE_PRESETS: { key: DateRangePreset; label: string }[] = [
   { key: "today", label: "Today" },
@@ -38,12 +40,12 @@ const DATE_PRESETS: { key: DateRangePreset; label: string }[] = [
 // same ledger to a single entity — same renderer either way, so "all" and "one" can never look
 // or behave differently from each other.
 export default function StatementWorkspace({
-  suppliers, branches, companyName, companyLogo, canSupplier = true, canBranch = true,
+  suppliers, branches, declarers = [], customers = [], companyName, companyLogo, canSupplier = true, canBranch = true, canDeclarer = true, canCustomer = true,
 }: {
-  suppliers: EntityOption[]; branches: EntityOption[]; companyName: string; companyLogo: string;
-  canSupplier?: boolean; canBranch?: boolean;
+  suppliers: EntityOption[]; branches: EntityOption[]; declarers?: EntityOption[]; customers?: EntityOption[]; companyName: string; companyLogo: string;
+  canSupplier?: boolean; canBranch?: boolean; canDeclarer?: boolean; canCustomer?: boolean;
 }) {
-  const [kind, setKind] = useState<ReportKind>(canSupplier ? "supplier" : "branch");
+  const [kind, setKind] = useState<ReportKind>(canSupplier ? "supplier" : canBranch ? "branch" : canDeclarer ? "declarer" : "customer");
   const [entityMode, setEntityMode] = useState<"all" | "one">("all");
   const [entityId, setEntityId] = useState("");
   const [preset, setPreset] = useState<DateRangePreset>("month");
@@ -55,9 +57,9 @@ export default function StatementWorkspace({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const entities = kind === "supplier" ? suppliers : branches;
-  const entityLabel = kind === "supplier" ? "Supplier" : "Branch";
-  const allLabel = kind === "supplier" ? "All Suppliers" : "All Branches";
+  const entities = kind === "supplier" ? suppliers : kind === "branch" ? branches : kind === "declarer" ? declarers : customers;
+  const entityLabel = kind === "supplier" ? "Supplier" : kind === "branch" ? "Branch" : kind === "declarer" ? "Declarer" : "Customer";
+  const allLabel = kind === "supplier" ? "All Suppliers" : kind === "branch" ? "All Branches" : kind === "declarer" ? "All Declarers" : "All Customers";
 
   function changeKind(next: ReportKind) {
     setKind(next); setEntityMode("all"); setEntityId(""); setResult(null); setError(null);
@@ -84,10 +86,18 @@ export default function StatementWorkspace({
         const res = await getSupplierStatementAction({ supplierId: entityId || undefined, preset, customFrom, customTo, currency });
         if ("error" in res) { setError(res.error); setResult(null); return; }
         setResult({ kind: "supplier", data: res, usedFilters });
-      } else {
+      } else if (kind === "branch") {
         const res = await getBranchStatementAction({ branchId: entityId || undefined, preset, customFrom, customTo, currency });
         if ("error" in res) { setError(res.error); setResult(null); return; }
         setResult({ kind: "branch", data: res, usedFilters });
+      } else if (kind === "declarer") {
+        const res = await getDeclarerStatementAction({ declarerId: entityId || undefined, preset, customFrom, customTo, currency });
+        if ("error" in res) { setError(res.error); setResult(null); return; }
+        setResult({ kind: "declarer", data: res, usedFilters });
+      } else {
+        const res = await getCustomerStatementAction({ customerId: entityId || undefined, preset, customFrom, customTo, currency });
+        if ("error" in res) { setError(res.error); setResult(null); return; }
+        setResult({ kind: "customer", data: res, usedFilters });
       }
     } catch {
       setError("Could not generate the statement. Please try again.");
@@ -105,7 +115,11 @@ export default function StatementWorkspace({
   const ledgerEntities: LedgerEntity[] | null = result
     ? result.kind === "supplier"
       ? result.data.suppliers.map((s) => ({ id: s.supplier.id, name: s.supplier.name, statements: s.statements }))
-      : result.data.branches.map((b) => ({ id: b.branch.id, name: b.branch.name, statements: b.statements }))
+      : result.kind === "branch"
+        ? result.data.branches.map((b) => ({ id: b.branch.id, name: b.branch.name, statements: b.statements }))
+        : result.kind === "declarer"
+          ? result.data.declarers.map((d) => ({ id: d.declarer.id, name: d.declarer.name, statements: d.statements }))
+          : result.data.customers.map((c) => ({ id: c.customer.id, name: c.customer.name, statements: c.statements }))
     : null;
 
   return (
@@ -119,6 +133,8 @@ export default function StatementWorkspace({
           <div className="statement-type-toggle">
             {canSupplier && <button type="button" className={`rank-filter-btn ${kind === "supplier" ? "active" : ""}`} onClick={() => changeKind("supplier")}><Icon name="truck" size={14} className="ico" />Supplier Statement</button>}
             {canBranch && <button type="button" className={`rank-filter-btn ${kind === "branch" ? "active" : ""}`} onClick={() => changeKind("branch")}><Icon name="building" size={14} className="ico" />Branch Statement</button>}
+            {canDeclarer && <button type="button" className={`rank-filter-btn ${kind === "declarer" ? "active" : ""}`} onClick={() => changeKind("declarer")}><Icon name="file" size={14} className="ico" />Declarer Statement</button>}
+            {canCustomer && <button type="button" className={`rank-filter-btn ${kind === "customer" ? "active" : ""}`} onClick={() => changeKind("customer")}><Icon name="users" size={14} className="ico" />Customer Statement</button>}
           </div>
 
           <div className="statement-field">

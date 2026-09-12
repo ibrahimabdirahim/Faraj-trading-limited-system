@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { getBranchMetrics } from "@/lib/metrics";
 import { getWarehouseBranches, getWarehouseStockRowsForWarehouses, getBranchStockRowsForBranches } from "@/lib/distribution";
+import { getAllDeclarerStockRows } from "@/lib/declarers";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import { compact, fmt, timeAgo } from "@/lib/format";
@@ -9,6 +10,8 @@ import Link from "next/link";
 import StockAdjustmentForm from "@/components/inventory/StockAdjustmentForm";
 import WarehouseStockTable from "@/components/inventory/WarehouseStockTable";
 import BranchStockTable from "@/components/inventory/BranchStockTable";
+import DeclarerStockTable from "@/components/inventory/DeclarerStockTable";
+import DeclarerDispatchForm from "@/components/suppliers/DeclarerDispatchForm";
 import AddProductForm from "@/components/products/AddProductForm";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
@@ -40,7 +43,7 @@ export default async function InventoryPage() {
   // branch-scoped module (see lib/branchAccess.ts).
   const access = await getBranchAccess(user.id, user.roleRef?.key);
 
-  const [metrics, valuations, movements, allBranches, allProducts, warehouses, regularBranches, categories, receiptProductIds, movementProductIds] = await Promise.all([
+  const [metrics, valuations, movements, allBranches, allProducts, warehouses, regularBranches, categories, receiptProductIds, movementProductIds, declarerStock, activeDeclarers] = await Promise.all([
     getBranchMetrics(access.allBranches ? undefined : access.branchIds),
     // A null branchId is the warehouse's own valuation (see inventoryTable's `v.branchId ?? "wh"`
     // convention in lib/reports.ts) — always visible, same as every other warehouse figure.
@@ -65,6 +68,11 @@ export default async function InventoryPage() {
     // Product.openingQuantity's own schema comment.
     prisma.stockReceipt.groupBy({ by: ["productId"] }),
     prisma.stockMovement.groupBy({ by: ["productId"], where: { productId: { not: null } } }),
+    // Declarer Stock — goods purchased through a declarer, not yet dispatched into Central Stock
+    // (2026-09-11 inventory-flow redesign). See getAllDeclarerStockRows' own comment for why this
+    // is a completely separate figure from Central Stock, never combined into one number.
+    getAllDeclarerStockRows(),
+    prisma.declarer.findMany({ where: { status: "Active" }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
   ]);
   const productsWithActivity = new Set([...receiptProductIds.map((r) => r.productId), ...movementProductIds.map((m) => m.productId)]);
 
@@ -100,13 +108,16 @@ export default async function InventoryPage() {
     <>
       <PageHeader
         title="Inventory"
-        subtitle="Central & branch stock · valuations · movement history"
-        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}</>}
+        subtitle="Declarer, central & branch stock · valuations · movement history"
+        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}{canAdjustStock && <DeclarerDispatchForm declarers={activeDeclarers} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}</>}
       />
 
       <div className="grid mini-stats">
         <SummaryCard icon={<Icon name="finance" size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Total inventory value" compact={false}>
           <div className="kpi-val">{totalUsd ? "$" + compact(totalUsd) : "—"}<span className="unit">central + branches</span></div>
+        </SummaryCard>
+        <SummaryCard icon={<Icon name="file" size={15} />} iconBg="var(--info-soft)" iconColor="var(--info)" label="Declarer Stock" compact={false}>
+          <div className="kpi-val">{fmt(declarerStock.totalQuantity)}<span className="unit">units awaiting dispatch</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="box" size={15} />} iconBg="var(--surface-2)" iconColor="var(--cdf)" label="Central Stock" compact={false}>
           <div className="kpi-val">{warehouse ? "$" + compact(warehouse) : "—"}<span className="unit">Head Office stock</span></div>
@@ -119,6 +130,12 @@ export default async function InventoryPage() {
         </SummaryCard>
       </div>
 
+      <div style={{ marginTop: 16 }}>
+        <DeclarerStockTable
+          rows={declarerStock.rows} totalQuantity={declarerStock.totalQuantity} totalValueByCurrency={declarerStock.totalValueByCurrency}
+          productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct}
+        />
+      </div>
       <div style={{ marginTop: 16 }}>
         <WarehouseStockTable
           warehouses={warehouses} stockByWarehouse={warehouseStockByWarehouse}
