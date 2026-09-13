@@ -1,17 +1,32 @@
 "use client";
+import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, fmtQty, branchGoodsSettlementNumber } from "@/lib/format";
+import { getBranchGoodsSettlementBalanceContext } from "@/app/actions";
+import { isNextRedirectError } from "@/lib/nextRedirect";
 import type { BranchGoodsSettlementRow } from "./BranchGoodsSettlementRowActions";
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 
 // Read-only detail view for a single Branch Goods Settlement — the one place a settlement's full
-// line-item breakdown (Product / Qty / Unit Cost / Total) is visible for any status, without
-// needing an editable form (only available for draft/rejected) or approving/rejecting it just to
-// look. Always available regardless of status. Makes the Branch -> Central Stock direction
-// explicit (§20 of the 2026-09-13 spec), unlike a plain "Branch" line — this is a RETURN, not a
-// receipt.
+// line-item breakdown (Product / Qty / Unit Cost / Total) AND its financial effect (Amount
+// Settled / Outstanding Before / New Outstanding Balance) are both visible for any status,
+// without needing an editable form (only available for draft/rejected) or approving/rejecting it
+// just to look. Outstanding Before/After come from getBranchGoodsSettlementBalanceContext, the
+// exact same canonical foldBranchGoodsBalance/computeBranchPaymentEffect functions everywhere
+// else uses — never a separate calculation, never Math.abs()'d. Makes the Branch -> Central
+// Stock direction explicit — this is a RETURN, not a receipt.
 export default function BranchGoodsSettlementDetailModal({ row, onClose }: { row: BranchGoodsSettlementRow; onClose: () => void }) {
+  const [ctx, setCtx] = useState<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getBranchGoodsSettlementBalanceContext(row.id)
+      .then((c) => { if (!cancelled) setCtx(c); })
+      .catch((err) => { if (isNextRedirectError(err)) throw err; });
+    return () => { cancelled = true; };
+  }, [row.id]);
+
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" style={{ maxWidth: 640 }}>
@@ -23,29 +38,46 @@ export default function BranchGoodsSettlementDetailModal({ row, onClose }: { row
             <div className="review-line"><span className="rl">Destination</span><span className="rv">{row.centralBranchName ?? "Central Stock"}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
             <div className="review-line"><span className="rl">Reference</span><span className="rv">{branchGoodsSettlementNumber(row.seq)}</span></div>
+            <div className="review-line"><span className="rl">Amount Settled (CDF)</span><span className="rv num">{row.amountCdf > 0 ? `${fmt(row.amountCdf)} FC` : "—"}</span></div>
+            <div className="review-line"><span className="rl">Amount Settled (USD)</span><span className="rv num">{row.amountUsd > 0 ? `$${fmt(row.amountUsd, 2)}` : "—"}</span></div>
+            <div className="review-line"><span className="rl">Rate</span><span className="rv num">{row.exchangeRate ?? "—"}</span></div>
             <div className="review-line"><span className="rl">Status</span><span className="rv">{STATUS_LABEL[row.status] ?? row.status}</span></div>
           </div>
 
-          <label className="field-label" style={{ marginTop: 14 }}>Products Returned — Branch → Central Stock</label>
-          <div className="table-wrap" style={{ marginTop: 4 }}>
-            <table>
-              <thead><tr><th>Product</th><th>Qty</th><th>Unit Cost</th><th>Total</th></tr></thead>
-              <tbody>
-                {row.lines.map((l, i) => (
-                  <tr key={i}>
-                    <td className="t-name">{l.productName}</td>
-                    <td className="num">{fmtQty(l.quantity)}</td>
-                    <td className="num">{fmt(l.unitCost, l.unitCost % 1 === 0 ? 0 : 2)}</td>
-                    <td className="num">{fmt(l.lineTotal, l.lineTotal % 1 === 0 ? 0 : 2)}</td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot><tr className="report-totals-row">
-                <td colSpan={3}>TOTAL</td>
-                <td className="num">{fmt(row.totalValue, row.totalValue % 1 === 0 ? 0 : 2)} {row.currency}</td>
-              </tr></tfoot>
-            </table>
+          <div className="review-block" style={{ marginTop: 10 }}>
+            <div className="review-line"><span className="rl">Outstanding Before (CDF)</span><span className="rv num">{ctx ? fmt(ctx.beforeCdf) : "…"}</span></div>
+            <div className="review-line"><span className="rl">Outstanding Before (USD)</span><span className="rv num">{ctx ? `$${fmt(ctx.beforeUsd, 2)}` : "…"}</span></div>
+            {/* ALWAYS the real signed balance — negative = branch owes us, positive = we owe
+                branch, zero = settled, exactly matching foldBranchGoodsBalance (lib/metrics.ts)
+                and the Branch Statement report. Never Math.abs()'d, never softened. */}
+            <div className="review-line"><span className="rl">New Outstanding Balance (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{ctx ? fmt(ctx.afterCdf) : "…"}</span></div>
+            <div className="review-line"><span className="rl">New Outstanding Balance (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{ctx ? `$${fmt(ctx.afterUsd, 2)}` : "…"}</span></div>
           </div>
+
+          {row.lines.length > 0 && (
+            <>
+              <label className="field-label" style={{ marginTop: 14 }}>Products Returned — Branch → Central Stock</label>
+              <div className="table-wrap" style={{ marginTop: 4 }}>
+                <table>
+                  <thead><tr><th>Product</th><th>Qty</th><th>Unit Cost</th><th>Total</th></tr></thead>
+                  <tbody>
+                    {row.lines.map((l, i) => (
+                      <tr key={i}>
+                        <td className="t-name">{l.productName}</td>
+                        <td className="num">{fmtQty(l.quantity)}</td>
+                        <td className="num">{fmt(l.unitCost, l.unitCost % 1 === 0 ? 0 : 2)}</td>
+                        <td className="num">{fmt(l.lineTotal, l.lineTotal % 1 === 0 ? 0 : 2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot><tr className="report-totals-row">
+                    <td colSpan={3}>TOTAL</td>
+                    <td className="num">{fmt(row.totalValue, row.totalValue % 1 === 0 ? 0 : 2)} {row.currency}</td>
+                  </tr></tfoot>
+                </table>
+              </div>
+            </>
+          )}
 
           {row.notes && (<><label className="field-label" style={{ marginTop: 14 }}>Notes</label><p style={{ fontSize: 13 }}>{row.notes}</p></>)}
         </div>

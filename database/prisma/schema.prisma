@@ -80,6 +80,8 @@ model User {
   supplierOpeningBalancesUpdated    SupplierOpeningBalance[]    @relation("SupplierOpeningBalanceUpdatedBy")
   declarerOpeningBalancesCreated    DeclarerOpeningBalance[]    @relation("DeclarerOpeningBalanceCreatedBy")
   declarerOpeningBalancesUpdated    DeclarerOpeningBalance[]    @relation("DeclarerOpeningBalanceUpdatedBy")
+  declarerOpeningStockCreated       DeclarerOpeningStock[]      @relation("DeclarerOpeningStockCreatedBy")
+  declarerOpeningStockUpdated       DeclarerOpeningStock[]      @relation("DeclarerOpeningStockUpdatedBy")
   customerSalesCreated              CustomerSale[]              @relation("CustomerSaleCreatedBy")
   customerSalesVoided               CustomerSale[]              @relation("CustomerSaleVoidedBy")
   customerPaymentsCreated           CustomerPayment[]
@@ -273,6 +275,7 @@ model Product {
   dailyReportReceiptLines DailyReportReceiptLine[]
   declarerDispatchLines   DeclarerDispatchLine[]
   customerSaleLines       CustomerSaleLine[]
+  declarerOpeningStock    DeclarerOpeningStock[]
 }
 
 // Each branch sets its own selling price per product
@@ -1101,19 +1104,17 @@ model BranchGoodsDispatchLine {
   @@index([productId])
 }
 
-// Branch Goods Settlement (2026-09-13) — a RETURN of physical goods, Branch Stock -> Central
-// Stock, the exact mirror-image transfer of BranchGoodsDispatch (Central -> Branch) above, reusing
-// its identical draft/submitted/approved/rejected/cancelled lifecycle shape and StockMovement
-// mechanics verbatim. Unlike SupplierGoodsSettlement (a PURELY FINANCIAL record that settles a
-// Supplier's outstanding balance with goods and never touches inventory at all — see that model's
-// own header comment), this is PURELY AN INVENTORY MOVEMENT: it creates no Branch Payment, no
-// Branch Outstanding effect, no accounting transaction of any kind (§15/§16 of the 2026-09-13
-// spec) — foldBranchGoodsBalance is never touched by this feature. `branchId` is the SOURCE branch
-// stock decreases from; `centralBranchId` is the destination (always the one canonical Central
-// Branch, resolved via getCentralBranch() — never a user choice, same "not a pickable warehouse
-// list" rule getCentralBranch's own comment establishes; stored here purely as an audit-trail
-// snapshot, mirroring BranchGoodsDispatch.warehouseId's own nullable-for-legacy-rows shape even
-// though every row created going forward will always have it set).
+// Branch Goods Settlement (2026-09-13, financial effect added 2026-09-14) — a branch settles what
+// it owes with physical goods instead of cash, Branch Stock -> Central Stock, mirroring
+// SupplierGoodsSettlement's own dual nature exactly: a REAL financial effect on Branch Outstanding
+// (amountCdf/amountUsd/exchangeRate below — optional itemized goods, described by `lines`, are
+// what actually moves inventory when present) reusing BranchGoodsDispatch's identical
+// draft/submitted/approved/rejected/cancelled lifecycle and StockMovement mechanics. `branchId` is
+// the SOURCE branch stock decreases from; `centralBranchId` is the destination (always the one
+// canonical Central Branch, resolved via getCentralBranch() — never a user choice, same "not a
+// pickable warehouse list" rule getCentralBranch's own comment establishes; stored here purely as
+// an audit-trail snapshot, mirroring BranchGoodsDispatch.warehouseId's own nullable-for-legacy-rows
+// shape even though every row created going forward will always have it set).
 model BranchGoodsSettlement {
   id             String  @id @default(cuid())
   seq            Int     @default(autoincrement())
@@ -1124,9 +1125,27 @@ model BranchGoodsSettlement {
   centralBranchId String?
   centralBranch  Branch? @relation("BranchSettlementCentral", fields: [centralBranchId], references: [id], onDelete: SetNull)
   date           DateTime
+  // currency/totalValue/lines describe the itemized GOODS RETURNED (optional — see this model's
+  // own header comment) — which currency they're priced in and the resulting Quantity × Unit Cost
+  // breakdown (BranchGoodsSettlementLine), same convention as SupplierGoodsSettlement's own
+  // currency/totalValue/lines. Never the settlement's real financial effect on its own — that's
+  // always amountCdf/amountUsd below.
   currency       String   @default("CDF") // CDF | USD
   totalValue     Float
   notes          String   @default("")
+  // The ACTUAL settlement effect applied to Branch Outstanding (2026-09-14) — mirrors
+  // SupplierGoodsSettlement.amountUsd/amountCdf exactly: a single settlement can genuinely reduce
+  // BOTH currencies at once, either can be zero but not both. Folded into foldBranchGoodsBalance
+  // (lib/metrics.ts) the SAME way a BranchPayment is — always SUBTRACTED from Outstanding
+  // regardless of its sign (2026-09-14 Branch Payment final correction; this feature deliberately
+  // reuses that identical rule rather than inventing a second one — see foldBranchGoodsBalance's
+  // own comment on the settledCdf/settledUsd term). `exchangeRate` cross-converts each into the
+  // OTHER currency too (applyCurrencySettlementDirection's "both" formula) — required whenever
+  // either amount is set, snapshotted at entry time and never recomputed from a later rate (same
+  // convention as BranchPayment.exchangeRate/BranchGoodsDispatch.exchangeRate).
+  amountUsd      Float    @default(0)
+  amountCdf      Float    @default(0)
+  exchangeRate   Float?
 
   status             String    @default("draft") // draft | submitted | approved | rejected | cancelled
   createdById        String?
@@ -1408,6 +1427,7 @@ model Declarer {
   dispatches     DeclarerDispatch[]
   goodsReceipts  GoodsReceipt[]
   openingBalance DeclarerOpeningBalance?
+  openingStock   DeclarerOpeningStock[]
 }
 
 // The person physically transporting goods on a Declarer Dispatch (2026-09-14 "add driver to
@@ -1449,6 +1469,49 @@ model DeclarerOpeningBalance {
   updatedBy     User?    @relation("DeclarerOpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+}
+
+// A declarer's STARTING PHYSICAL STOCK, as of a given date — a completely SEPARATE concept from
+// DeclarerOpeningBalance above (2026-09-14 "Declarer Opening Goods Balance"): that model is a
+// financial figure (fees owed), this is inventory only. One row per (declarer, product) —
+// @@unique below, upserted as a full-replace set on every Declarer save (createDeclarer/
+// updateDeclarer), same "edit in place, never a second transaction" rule DeclarerOpeningBalance
+// itself follows (there is no separate delete endpoint for either — removing a product's row from
+// the edit form's line list and saving IS the delete, exactly mirroring how clearing
+// DeclarerOpeningBalance's own fields works today). goodsValue = quantity × unitCost, computed
+// and stored at write time from the unitCost ENTERED then — never recalculated from today's
+// catalog cost (mirrors DeclarerDispatchLine.unitCost's own "landed cost snapshot, never
+// recalculated" rule). Folded into Declarer Stock's canonical quantity (getDeclarerStockMap) and
+// weighted-average cost (getDeclarerStockRows) in lib/declarers.ts — the ONE place both are
+// computed — as an additional inflow alongside SupplierPurchaseLine, exactly like a purchase
+// contributes, but WITHOUT ever creating a SupplierPurchase/SupplierPayment/DeclarerPayment or
+// touching Supplier/Declarer financial balance, and WITHOUT ever reaching Central Stock (Central
+// Stock only increases via an approved DeclarerDispatch — this model has no relationship to that
+// path at all, since the goods it describes are already sitting at the declarer, not in transit).
+// onDelete: Restrict on productId (not SetNull/Cascade) — same "real inventory history, product
+// can never be deleted out from under it" rule as DeclarerDispatchLine's own productId.
+model DeclarerOpeningStock {
+  id          String   @id @default(cuid())
+  declarerId  String
+  declarer    Declarer @relation(fields: [declarerId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity    Float
+  unitCost    Float    @default(0)
+  currency    String   @default("CDF")
+  goodsValue  Float    @default(0)
+  date        DateTime
+  notes       String   @default("")
+  createdById String?
+  createdBy   User?    @relation("DeclarerOpeningStockCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById String?
+  updatedBy   User?    @relation("DeclarerOpeningStockUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([declarerId, productId])
+  @@index([declarerId])
+  @@index([productId])
 }
 
 // A payment toward a Declarer's own outstanding balance (quantity × declarationFee across every

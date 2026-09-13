@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { getBranchGoodsDetailAction } from "@/app/actions";
-import { fmt, fmtDate, branchDispatchNumber, branchPaymentNumber } from "@/lib/format";
+import { fmt, fmtDate, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber } from "@/lib/format";
 import type { BranchGoodsDetail } from "@/lib/metrics";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
 
@@ -39,6 +39,16 @@ function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") {
     const amt = currency === "CDF" ? applied.cdf : applied.usd;
     if (!amt) continue;
     txns.push({ date: p.date, type: "Payment", reference: branchPaymentNumber(p.seq), description: p.method, amount: amt, status: p.status });
+  }
+  for (const s of detail.settlements) {
+    if (s.status !== "approved") continue;
+    // Goods Settlement (2026-09-14) — a branch settling what it owes with physical goods instead
+    // of cash. Always SUBTRACTS (same rule as a reverse Payment/a Goods Dispatch — see
+    // foldBranchGoodsBalance's own comment), never a second formula.
+    const applied = applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate);
+    const amt = currency === "CDF" ? applied.cdf : applied.usd;
+    if (!amt) continue;
+    txns.push({ date: s.date, type: "Goods Settlement", reference: branchGoodsSettlementNumber(s.seq), description: "Goods returned", amount: -amt, status: s.status });
   }
   // Plain string comparison — never round-tripped through Date (see the Txn type's own comment).
   txns.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
@@ -127,6 +137,26 @@ export default function BranchGoodsDetailModal({ branchId, onClose }: { branchId
                             {p.settlementDirection === "usd_to_cdf" && <span style={{ display: "block", fontSize: 10.5, color: "var(--muted)", fontWeight: 500 }}>→ {fmt(p.amountUsd * (p.exchangeRate ?? 0))} FC</span>}
                           </span>
                         )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <label className="field-label">Goods Settlement history</label>
+              {detail.settlements.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No goods settlements recorded yet.</div>
+              ) : (
+                <div className="review-block">
+                  {detail.settlements.map((s) => (
+                    <div className="review-line" key={s.id}>
+                      <span className="rl">
+                        <b>{branchGoodsSettlementNumber(s.seq)}</b> · {fmtDate(s.date)}
+                        {" "}<span className={`status ${s.status === "approved" ? "locked" : s.status === "rejected" || s.status === "cancelled" ? "blocked" : "pending"}`} style={{ marginLeft: 6 }}><i />{s.status.charAt(0).toUpperCase() + s.status.slice(1)}</span>
+                      </span>
+                      <span className="rv num" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+                        {s.amountCdf > 0 && <span>{fmt(s.amountCdf)} FC</span>}
+                        {s.amountUsd > 0 && <span>${fmt(s.amountUsd, 2)}</span>}
                       </span>
                     </div>
                   ))}

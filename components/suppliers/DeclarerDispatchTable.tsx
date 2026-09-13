@@ -6,7 +6,7 @@ import { toast } from "@/lib/toast";
 import EmptyState from "@/components/shared/EmptyState";
 import StatusBadge from "@/components/shared/StatusBadge";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
-import { fmt, fmtDate } from "@/lib/format";
+import { fmt, fmtDate, money } from "@/lib/format";
 import { approveDeclarerDispatch, unapproveDeclarerDispatch, deleteDeclarerDispatch } from "@/app/actions";
 import DeclarerDispatchForm from "./DeclarerDispatchForm";
 import DeclarerDispatchDetailModal from "./DeclarerDispatchDetailModal";
@@ -86,6 +86,16 @@ function RowActions({ row, declarers, drivers, canApprove, canEdit, canDelete }:
   );
 }
 
+// Every line's own quantity × unitCost, grouped by the currency it was actually snapshotted in
+// (never assumed single-currency — a dispatch can in theory mix declarer-stock currencies across
+// its lines) — the SAME figure the Detail modal/Print/Report all compute from these same stored
+// fields, never a second valuation formula.
+function goodsValueOf(lines: { quantity: number; unitCost: number; currency: string }[]): string {
+  const totalsByCurrency = new Map<string, number>();
+  for (const l of lines) totalsByCurrency.set(l.currency, (totalsByCurrency.get(l.currency) ?? 0) + l.quantity * l.unitCost);
+  return [...totalsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—";
+}
+
 export default function DeclarerDispatchTable({ rows, declarers, drivers, canApprove, canEdit, canDelete }: {
   rows: DeclarerDispatchRow[]; declarers: Declarer[]; drivers: Driver[]; canApprove: boolean; canEdit: boolean; canDelete: boolean;
 }) {
@@ -96,7 +106,7 @@ export default function DeclarerDispatchTable({ rows, declarers, drivers, canApp
     <div className="card table-wrap">
       <table>
         <thead><tr>
-          <th>Date</th><th>Reference</th><th>Declarer</th><th>Driver</th><th>Products</th><th>Destination</th><th>Status</th><th></th>
+          <th>Date</th><th>Reference</th><th>Declarer</th><th>Driver</th><th>Products</th><th className="num">Goods Value</th><th>Destination</th><th>Status</th><th></th>
         </tr></thead>
         <tbody>
           {rows.map((r) => (
@@ -106,6 +116,7 @@ export default function DeclarerDispatchTable({ rows, declarers, drivers, canApp
               <td className="t-name">{r.declarerName}</td>
               <td className="t-sub">{r.driverName || "—"}{r.driverNo ? ` (${r.driverNo})` : ""}</td>
               <td className="t-sub">{r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</td>
+              <td className="num" style={{ fontWeight: 600 }}>{goodsValueOf(r.lines)}</td>
               <td className="t-sub">Central Stock</td>
               <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
               <td><RowActions row={r} declarers={declarers} drivers={drivers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>

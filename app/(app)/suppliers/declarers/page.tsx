@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getDeclarersWithBalances } from "@/lib/declarers";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
@@ -13,13 +14,21 @@ export const dynamic = "force-dynamic";
 export default async function DeclarersPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Declarers" />;
-  const [canCreate, canEdit, canDelete] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canCreateProduct] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
+    hasPermission(user.id, "products", "create"),
   ]);
 
-  const declarers = await getDeclarersWithBalances();
+  // `products` powers the Opening Goods Balance section's product picker (2026-09-14) — every
+  // registered product, same unfiltered full-catalog list RecordPurchaseForm's own page uses,
+  // since a declarer's opening stock could be any product, not just ones it already has purchase
+  // history for.
+  const [declarers, products] = await Promise.all([
+    getDeclarersWithBalances(),
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
+  ]);
 
   return (
     <>
@@ -29,12 +38,12 @@ export default async function DeclarersPage() {
         actions={
           <>
             <Link href="/suppliers/declarers/reports" className="btn"><Icon name="report" size={15} className="ico" />Declarer Reports</Link>
-            {canCreate && <DeclarerForm />}
+            {canCreate && <DeclarerForm products={products} canCreateProduct={canCreateProduct} />}
           </>
         }
       />
       <SupplierTabs />
-      <DeclarersTable rows={declarers} canEdit={canEdit} canDelete={canDelete} canPay={canCreate} />
+      <DeclarersTable rows={declarers} canEdit={canEdit} canDelete={canDelete} canPay={canCreate} products={products} canCreateProduct={canCreateProduct} />
     </>
   );
 }

@@ -112,6 +112,20 @@ export default function DeclarerDetailModal({ declarerId, onClose }: { declarerI
                 </div>
               )}
 
+              {detail.openingStock.length > 0 && (
+                <>
+                  <label className="field-label">Opening Goods Balance</label>
+                  <div className="review-block">
+                    {detail.openingStock.map((r) => (
+                      <div className="review-line" key={r.id}>
+                        <span className="rl">{r.productName} <span style={{ color: "var(--muted)" }}>({fmtDate(r.date)})</span></span>
+                        <span className="rv num">{fmt(r.quantity)} {r.unit} × {unitMoney(r.unitCost, r.currency as "CDF" | "USD")} = {money(r.goodsValue, r.currency as "CDF" | "USD")}</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
               <label className="field-label">Stock</label>
               {detail.stock.length === 0 ? (
                 <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No stock held.</div>

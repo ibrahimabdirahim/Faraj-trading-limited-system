@@ -159,7 +159,16 @@ export async function getDeclarerStockMap(declarerIds: string[], client: PrismaO
   for (const id of declarerIds) maps.set(id, new Map());
   if (declarerIds.length === 0) return maps;
 
-  const [purchaseIn, dispatchOut] = await Promise.all([
+  // Declarer Stock Quantity = Opening Goods + eligible Purchases − Approved Dispatches (2026-09-14
+  // "Declarer Opening Goods Balance" — see DeclarerOpeningStock's own schema comment). Opening
+  // Goods is an unconditional starting quantity, never date-filtered against anything (unlike
+  // DeclarerOpeningBalance, which only matters for fees/payments dated on/after its own
+  // effectiveDate) — it simply IS part of the running total, the same way a purchase is.
+  const [openingIn, purchaseIn, dispatchOut] = await Promise.all([
+    client.declarerOpeningStock.findMany({
+      where: { declarerId: { in: declarerIds } },
+      select: { declarerId: true, productId: true, quantity: true },
+    }),
     client.supplierPurchaseLine.findMany({
       where: { productId: { not: null }, purchase: { voidedAt: null, declarerId: { in: declarerIds } } },
       select: { productId: true, quantity: true, purchase: { select: { declarerId: true } } },
@@ -176,6 +185,7 @@ export async function getDeclarerStockMap(declarerIds: string[], client: PrismaO
     if (!map) return;
     map.set(productId, (map.get(productId) ?? 0) + qty);
   };
+  for (const o of openingIn) add(o.declarerId, o.productId, o.quantity);
   for (const l of purchaseIn) add(l.purchase.declarerId, l.productId, l.quantity);
   for (const l of dispatchOut) add(l.dispatch.declarerId, l.productId, -l.quantity);
   return maps;
@@ -266,11 +276,15 @@ export type DeclarerStockRow = {
 // genuinely mixed-currency single-product declarer stock is rare enough that this is flagged via
 // the function's own reasoning rather than invented cross-currency math.
 export async function getDeclarerStockRows(declarerId: string): Promise<DeclarerStockRow[]> {
-  const [stockMaps, lines] = await Promise.all([
+  const [stockMaps, lines, opening] = await Promise.all([
     getDeclarerStockMap([declarerId]),
     prisma.supplierPurchaseLine.findMany({
       where: { productId: { not: null }, purchase: { voidedAt: null, declarerId } },
       select: { productId: true, quantity: true, unitCost: true, declarationFee: true, purchase: { select: { currency: true } }, product: { select: { name: true, unit: true } } },
+    }),
+    prisma.declarerOpeningStock.findMany({
+      where: { declarerId },
+      select: { productId: true, quantity: true, unitCost: true, currency: true, product: { select: { name: true, unit: true } } },
     }),
   ]);
   const stockMap = stockMaps.get(declarerId) ?? new Map<string, number>();
@@ -288,6 +302,21 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     pool.feeValue += l.quantity * l.declarationFee;
     byCurrency.set(l.purchase.currency, pool);
     poolsByProduct.set(l.productId, byCurrency);
+  }
+  // Opening Goods joins the SAME weighted-average pool a purchase line would — its unitCost is
+  // already a full landed cost (no separate declaration fee of its own, since it never passed
+  // through a real customs declaration), so it contributes to the "supplier price" side only,
+  // feeValue 0 — landedCost (supplierPrice+declarationFee, below) still comes out correct once
+  // blended with any real purchases of the same product.
+  for (const o of opening) {
+    if (o.quantity <= 0) continue;
+    if (!metaByProduct.has(o.productId)) metaByProduct.set(o.productId, { productName: o.product.name, unit: o.product.unit });
+    const byCurrency = poolsByProduct.get(o.productId) ?? new Map<string, CurrencyPool>();
+    const pool = byCurrency.get(o.currency) ?? { qty: 0, costValue: 0, feeValue: 0 };
+    pool.qty += o.quantity;
+    pool.costValue += o.quantity * o.unitCost;
+    byCurrency.set(o.currency, pool);
+    poolsByProduct.set(o.productId, byCurrency);
   }
 
   const rows: DeclarerStockRow[] = [];
@@ -474,6 +503,30 @@ export async function getDeclarationLinesForPurchase(purchaseId: string): Promis
   };
 }
 
+// ---- Declarer Opening Goods Balance (2026-09-14) ----
+// A completely separate concept from DeclarerOpeningBalance (financial) — see
+// DeclarerOpeningStock's own schema comment for the full reasoning. This is the one place these
+// rows are read back for display (Declarer profile) and for the edit form's own prefill; saving
+// them (create/update/full-replace) is in app/actions.ts, same "reads here, auth-gated writes
+// there" split every other Declarer function in this file follows.
+export type DeclarerOpeningStockRow = {
+  id: string; productId: string; productName: string; unit: string;
+  quantity: number; unitCost: number; currency: string; goodsValue: number; date: string; notes: string;
+};
+
+export async function getDeclarerOpeningStockRows(declarerId: string): Promise<DeclarerOpeningStockRow[]> {
+  const rows = await prisma.declarerOpeningStock.findMany({
+    where: { declarerId },
+    include: { product: { select: { name: true, unit: true } } },
+    orderBy: { createdAt: "asc" },
+  });
+  return rows.map((r) => ({
+    id: r.id, productId: r.productId, productName: r.product.name, unit: r.product.unit,
+    quantity: r.quantity, unitCost: r.unitCost, currency: r.currency, goodsValue: r.goodsValue,
+    date: fmtDateInput(r.date), notes: r.notes,
+  }));
+}
+
 // ---- Declarer profile (Overview/Declarations/Payments/Stock/Dispatch — §14/§15) ----
 // Mirrors getSupplierDetail (lib/metrics.ts) exactly: one batched read powering a single detail
 // modal, same "purchases/payments/stock/dispatches, all real rows, nothing re-derived" shape.
@@ -491,6 +544,7 @@ export type DeclarerDetail = {
   }[];
   stock: DeclarerStockRow[];
   stockTotals: DeclarerTotals;
+  openingStock: DeclarerOpeningStockRow[];
   dispatches: { id: string; seq: number; date: string; reference: string; status: string; lines: { productName: string; quantity: number }[] }[];
 };
 
@@ -515,12 +569,12 @@ export async function getDeclarerDetail(declarerId: string): Promise<DeclarerDet
   const fees = purchasesForFold.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
   const { balanceCdf, balanceUsd, feesCdf, feesUsd, paidCdf, paidUsd, openingCdf, openingUsd } = foldDeclarerBalance(fees, paymentsForFold, d.openingBalance);
 
-  const stock = await getDeclarerStockRows(declarerId);
+  const [stock, openingStock] = await Promise.all([getDeclarerStockRows(declarerId), getDeclarerOpeningStockRows(declarerId)]);
 
   return {
     id: d.id, name: d.name, company: d.company, contactPerson: d.contactPerson, phone: d.phone, status: d.status, notes: d.notes,
     openingCdf, openingUsd, openingEffectiveDate: d.openingBalance ? fmtDateInput(d.openingBalance.effectiveDate) : null, openingNote: d.openingBalance?.notes ?? "",
-    feesCdf, feesUsd, paidCdf, paidUsd, balanceCdf, balanceUsd,
+    feesCdf, feesUsd, paidCdf, paidUsd, balanceCdf, balanceUsd, openingStock,
     purchases: d.purchases.map((p) => ({
       id: p.id, date: fmtDateInput(p.date), invoiceNumber: p.invoiceNumber, supplierName: p.supplier.name, currency: p.currency, exchangeRate: p.exchangeRate,
       totalAmount: p.totalAmount, declarationTotal: purchaseDeclarationFeeTotal(p.lines), voided: !!p.voidedAt,

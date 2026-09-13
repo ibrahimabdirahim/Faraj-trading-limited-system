@@ -11,6 +11,7 @@ import { deleteDeclarer, getDeclarerDeletionPreview, markDeclarerInactive } from
 import DeclarerForm from "./DeclarerForm";
 import DeclarerDetailModal from "./DeclarerDetailModal";
 import PayDeclarerForm from "./PayDeclarerForm";
+import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 
 export type DeclarerRow = {
   id: string; name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
@@ -20,7 +21,9 @@ export type DeclarerRow = {
 
 function negColor(n: number) { return n < 0 ? "var(--crit)" : n > 0 ? "var(--good)" : "var(--muted)"; }
 
-function RowActions({ row, canEdit, canDelete, canPay }: { row: DeclarerRow; canEdit: boolean; canDelete: boolean; canPay: boolean }) {
+function RowActions({ row, canEdit, canDelete, canPay, products, canCreateProduct }: {
+  row: DeclarerRow; canEdit: boolean; canDelete: boolean; canPay: boolean; products: ProductOption[]; canCreateProduct: boolean;
+}) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showView, setShowView] = useState(false);
@@ -35,7 +38,7 @@ function RowActions({ row, canEdit, canDelete, canPay }: { row: DeclarerRow; can
         />
       )}
       {canEdit && (
-        <DeclarerForm declarer={row} trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>} />
+        <DeclarerForm declarer={row} products={products} canCreateProduct={canCreateProduct} trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>} />
       )}
       {canDelete && <button type="button" className="icon-btn" title="Delete declarer" aria-label="Delete declarer" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
       {confirmDelete && (
@@ -61,7 +64,9 @@ function RowActions({ row, canEdit, canDelete, canPay }: { row: DeclarerRow; can
 // Current (Outstanding) USD/CDF, Stock, Status, Actions. Never mixes in a Supplier balance — every
 // figure here comes from getDeclarersWithBalances (lib/declarers.ts), the one canonical Declarer
 // balance/stock source, same as every other Declarer surface in this app.
-export default function DeclarersTable({ rows, canEdit, canDelete, canPay }: { rows: DeclarerRow[]; canEdit: boolean; canDelete: boolean; canPay: boolean }) {
+export default function DeclarersTable({ rows, canEdit, canDelete, canPay, products, canCreateProduct }: {
+  rows: DeclarerRow[]; canEdit: boolean; canDelete: boolean; canPay: boolean; products: ProductOption[]; canCreateProduct: boolean;
+}) {
   if (rows.length === 0) {
     return <EmptyState icon="file" title="No declarers yet" description="Add a customs/import declaration agent to route purchases through Declarer Stock." />;
   }
@@ -88,7 +93,7 @@ export default function DeclarersTable({ rows, canEdit, canDelete, canPay }: { r
               <td className="num" style={{ fontWeight: 700, color: negColor(r.balanceUsd) }}>{money(r.balanceUsd, "USD")}</td>
               <td className="num">{fmt(r.stockQuantity)}</td>
               <td><StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : "missing"} /></td>
-              <td><RowActions row={r} canEdit={canEdit} canDelete={canDelete} canPay={canPay} /></td>
+              <td><RowActions row={r} canEdit={canEdit} canDelete={canDelete} canPay={canPay} products={products} canCreateProduct={canCreateProduct} /></td>
             </tr>
           ))}
         </tbody>

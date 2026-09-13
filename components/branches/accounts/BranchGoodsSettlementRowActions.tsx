@@ -16,6 +16,10 @@ export type BranchGoodsSettlementRow = {
   id: string; version: number; seq: number; branchId: string; branchName: string; date: string;
   centralBranchId: string | null; centralBranchName: string | null;
   currency: string; totalValue: number; notes: string; status: string;
+  // The ACTUAL settlement effect applied to Branch Outstanding (2026-09-14) — mirrors
+  // GoodsSettlementRow's own amountCdf/amountUsd/exchangeRate exactly; never the itemized goods'
+  // own currency/totalValue above, which describe the RETURNED PRODUCTS only.
+  amountCdf: number; amountUsd: number; exchangeRate: number | null;
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number; lineTotal: number }[];
 };
 
@@ -131,7 +135,7 @@ export default function BranchGoodsSettlementRowActions({
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordBranchGoodsSettlementForm
           branches={branches}
-          settlement={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, lines: row.lines }}
+          settlement={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, lines: row.lines }}
         />
       )}
       {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}

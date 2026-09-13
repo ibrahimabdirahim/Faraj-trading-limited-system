@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createDeclarerDispatch, updateDeclarerDispatch, getDeclarerStockOptionsAction } from "@/app/actions";
-import { fmt, fmtDateInput, unitMoney } from "@/lib/format";
+import { fmt, fmtDateInput, unitMoney, money } from "@/lib/format";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import DriverForm from "@/components/inventory/DriverForm";
 import DriverDetailModal from "@/components/inventory/DriverDetailModal";
@@ -231,6 +231,8 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                 {lines.map((l, i) => {
                   const opt = rows?.find((r) => r.productId === l.productId);
                   const over = exceedingLine(l);
+                  const qty = parseNum(l.quantity);
+                  const goodsValue = opt && qty > 0 ? qty * opt.landedCost : 0;
                   return (
                     <div key={i} className="card" style={{ padding: 10, marginBottom: 8, background: "var(--surface-2)", ...(over ? { borderColor: "var(--crit)" } : {}) }}>
                       <div style={{ display: "grid", gridTemplateColumns: "1fr 110px 30px", gap: 8, alignItems: "center" }}>
@@ -249,13 +251,30 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                         </div>
                       ) : opt && (
                         <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 6 }}>
-                          Available Declarer Stock: {fmt(opt.available)} {opt.unit} · Landed cost: {unitMoney(opt.landedCost, opt.currency as "CDF" | "USD")}/unit
+                          Available Declarer Stock: {fmt(opt.available)} {opt.unit} · Unit Cost: {unitMoney(opt.landedCost, opt.currency as "CDF" | "USD")}
+                          {qty > 0 && <> · Goods Value: <b style={{ color: "var(--text)" }}>{money(goodsValue, opt.currency as "CDF" | "USD")}</b></>}
                         </div>
                       )}
                     </div>
                   );
                 })}
                 <button type="button" className="add-line" onClick={() => setLines((p) => [...p, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
+                {(() => {
+                  const totalsByCurrency = new Map<string, number>();
+                  for (const l of lines) {
+                    const opt = rows?.find((r) => r.productId === l.productId);
+                    const qty = parseNum(l.quantity);
+                    if (!opt || qty <= 0) continue;
+                    totalsByCurrency.set(opt.currency, (totalsByCurrency.get(opt.currency) ?? 0) + qty * opt.landedCost);
+                  }
+                  if (totalsByCurrency.size === 0) return null;
+                  return (
+                    <div className="review-line" style={{ marginTop: 8, fontWeight: 700 }}>
+                      <span className="rl">TOTAL GOODS VALUE</span>
+                      <span className="rv num">{[...totalsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ")}</span>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="field-row" style={{ marginTop: 14 }}>

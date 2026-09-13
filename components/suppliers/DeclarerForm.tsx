@@ -1,16 +1,25 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createDeclarer, updateDeclarer } from "@/app/actions";
+import { createDeclarer, updateDeclarer, getDeclarerOpeningStockAction } from "@/app/actions";
+import { fmt } from "@/lib/format";
+import { calculateLineTotal } from "@/lib/calc";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 
 const EMPTY = { name: "", company: "", contactPerson: "", phone: "", status: "Active", notes: "", openingBalanceCdf: "", openingBalanceUsd: "", openingBalanceEffectiveDate: "", openingBalanceNote: "" };
 type Declarer = {
   id: string; name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
   openingCdf?: number; openingUsd?: number; openingEffectiveDate?: string | null; openingNote?: string;
 };
+
+// One product row of the Opening Goods Balance section below — deliberately its own local shape
+// (not DeclarerOpeningStockLineInput directly), since the UI needs a display productName and
+// string-typed inputs the same way every other line-editor form in this app works.
+type StockLine = { productId: string | null; productName: string; quantity: string; unitCost: string };
+const EMPTY_STOCK_LINE: StockLine = { productId: null, productName: "", quantity: "", unitCost: "" };
 
 // A declarer's balance carried forward as of a date can legitimately be negative (Faraj owes the
 // declarer — see AddSupplierForm's own parseNum for the identical reasoning on the Supplier side).
@@ -21,12 +30,23 @@ function parseNum(s: string): number {
   const n = Number(digits) || 0;
   return negative ? -n : n;
 }
+const parseQty = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
 // Create/edit for a Declarer (customs/import declaration agent) — mirrors AddSupplierForm's own
 // opening-balance section (§12 of the 2026-09-12 spec), now covering both create AND edit in one
 // form (Supplier splits this across two components; Declarer's own create/edit form was already
 // unified, so the opening-balance fields join it here rather than forking a second form).
-export default function DeclarerForm({ declarer, trigger }: { declarer?: Declarer; trigger?: React.ReactNode }) {
+//
+// Opening Goods Balance (2026-09-14) is a SEPARATE section below OPENING BALANCE — deliberately
+// never merged into it: OPENING BALANCE above is money the declarer owes/is owed (folded into
+// foldDeclarerBalance); this is a starting PHYSICAL quantity (folded into getDeclarerStockMap/
+// getDeclarerStockRows, lib/declarers.ts), and the two must never be confused (see
+// DeclarerOpeningStock's own schema comment). Saved as one full-replace set on every save — the
+// same mechanism serves as this feature's Edit (change a line's quantity in place) AND Delete
+// (remove a line from the list before saving) — see saveDeclarerOpeningStock in app/actions.ts.
+export default function DeclarerForm({ declarer, products, canCreateProduct, trigger }: {
+  declarer?: Declarer; products: ProductOption[]; canCreateProduct: boolean; trigger?: React.ReactNode;
+}) {
   const router = useRouter();
   const editing = !!declarer;
   const [open, setOpen] = useState(false);
@@ -39,6 +59,47 @@ export default function DeclarerForm({ declarer, trigger }: { declarer?: Declare
   } : EMPTY);
   const set = (k: keyof typeof EMPTY, v: string) => setF((p) => ({ ...p, [k]: v }));
 
+  const [stockCurrency, setStockCurrency] = useState<"CDF" | "USD">("CDF");
+  const [stockDate, setStockDate] = useState("");
+  const [stockLines, setStockLines] = useState<StockLine[]>([{ ...EMPTY_STOCK_LINE }]);
+  const [stockLoaded, setStockLoaded] = useState(!editing);
+
+  // Lazy-loaded on open (never bundled into the declarer list load — see
+  // getDeclarerOpeningStockAction's own comment). Guarded by `stockLoaded` so a save that clears
+  // this declarer down to zero opening-goods lines doesn't get silently re-populated by a stale
+  // fetch if the modal is closed and reopened without a full page refresh in between.
+  useEffect(() => {
+    if (!open || !editing || stockLoaded) return;
+    let cancelled = false;
+    getDeclarerOpeningStockAction(declarer.id)
+      .then((rows) => {
+        if (cancelled) return;
+        if (rows.length > 0) {
+          setStockCurrency(rows[0].currency as "CDF" | "USD");
+          setStockDate(rows[0].date);
+          setStockLines(rows.map((r) => ({ productId: r.productId, productName: r.productName, quantity: String(r.quantity), unitCost: String(r.unitCost) })));
+        }
+        setStockLoaded(true);
+      })
+      .catch((err) => { if (isNextRedirectError(err)) throw err; });
+    return () => { cancelled = true; };
+  }, [open, editing, declarer?.id, stockLoaded]);
+
+  function updateStockLine(i: number, patch: Partial<StockLine>) {
+    setStockLines((p) => p.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  }
+  function removeStockLine(i: number) {
+    setStockLines((p) => p.filter((_, j) => j !== i));
+  }
+
+  const validStockLines = stockLines.filter((l) => l.productId && parseQty(l.quantity) > 0);
+  const totalOpeningGoodsValue = validStockLines.reduce((a, l) => a + calculateLineTotal(parseQty(l.quantity), parseNum(l.unitCost)), 0);
+
+  function reset() {
+    setF(EMPTY);
+    setStockCurrency("CDF"); setStockDate(""); setStockLines([{ ...EMPTY_STOCK_LINE }]); setStockLoaded(true);
+  }
+
   async function save() {
     setSaving(true);
     setError(null);
@@ -47,11 +108,19 @@ export default function DeclarerForm({ declarer, trigger }: { declarer?: Declare
         name: f.name, company: f.company, contactPerson: f.contactPerson, phone: f.phone, status: f.status, notes: f.notes,
         openingBalanceCdf: parseNum(f.openingBalanceCdf), openingBalanceUsd: parseNum(f.openingBalanceUsd),
         openingBalanceEffectiveDate: f.openingBalanceEffectiveDate, openingBalanceNote: f.openingBalanceNote,
+        // Only sent once the (possibly async) existing lines have loaded — never a premature
+        // empty array that would wipe out real Opening Goods on an edit form that hasn't
+        // finished fetching yet (see saveDeclarerOpeningStock's own "undefined leaves it
+        // untouched" comment in app/actions.ts).
+        openingStockLines: stockLoaded
+          ? validStockLines.map((l) => ({ productId: l.productId!, quantity: parseQty(l.quantity), unitCost: parseNum(l.unitCost), currency: stockCurrency }))
+          : undefined,
+        openingStockDate: stockDate,
       };
       const res = editing ? await updateDeclarer({ id: declarer.id, ...input }) : await createDeclarer(input);
       if (res.ok) {
         setOpen(false);
-        if (!editing) setF(EMPTY);
+        if (!editing) reset();
         toast(editing ? "Declarer updated" : "Declarer added", f.name);
         router.refresh();
       } else setError(res.error ?? "Could not save declarer.");
@@ -73,7 +142,7 @@ export default function DeclarerForm({ declarer, trigger }: { declarer?: Declare
       )}
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 460 }}>
+          <div className="modal" style={{ maxWidth: 620 }}>
             <div className="modal-head"><Icon name="file" size={20} stroke={2} /><h3>{editing ? "Edit Declarer" : "Add Declarer"}</h3>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
@@ -93,7 +162,7 @@ export default function DeclarerForm({ declarer, trigger }: { declarer?: Declare
               <textarea className="field" rows={2} value={f.notes} onChange={(e) => set("notes", e.target.value)} />
 
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", margin: "16px 0 6px", letterSpacing: ".04em" }}>
-                OPENING BALANCE (optional) — balance carried forward from before this declarer was entered into Faraj OS
+                OPENING ACCOUNT BALANCE (optional) — balance carried forward from before this declarer was entered into Faraj OS
               </div>
               <div className="field-row">
                 <div className="fg"><label className="field-label">CDF</label>
@@ -107,6 +176,61 @@ export default function DeclarerForm({ declarer, trigger }: { declarer?: Declare
               </div>
               <label className="field-label">Opening balance note (optional)</label>
               <input className="field" value={f.openingBalanceNote} onChange={(e) => set("openingBalanceNote", e.target.value)} placeholder="e.g. Balance carried forward" />
+
+              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", margin: "18px 0 6px", letterSpacing: ".04em" }}>
+                OPENING GOODS BALANCE (optional) — physical stock the declarer already held before entering Faraj OS
+              </div>
+              <div className="notice" style={{ background: "var(--surface-2)", borderColor: "var(--border)" }}>
+                <Icon name="info" className="ico" size={16} />
+                <div>Inventory only — separate from the account balance above. Never creates a Supplier Purchase, never affects Supplier/Declarer balance. Adds directly to Declarer Stock.</div>
+              </div>
+              <div className="field-row" style={{ marginTop: 8 }}>
+                <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Effective date</label>
+                  <input type="date" className="field num" value={stockDate} onChange={(e) => setStockDate(e.target.value)} /></div>
+                <div className="fg" style={{ maxWidth: 120 }}><label className="field-label">Currency</label>
+                  <select className="field" value={stockCurrency} onChange={(e) => setStockCurrency(e.target.value as "CDF" | "USD")}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>
+              </div>
+
+              {!stockLoaded ? (
+                <div style={{ fontSize: 12.5, color: "var(--muted)", padding: "8px 0" }}>Loading opening goods…</div>
+              ) : (
+                <div style={{ marginTop: 4 }}>
+                  {stockLines.map((l, i) => {
+                    const qty = parseQty(l.quantity);
+                    const cost = parseNum(l.unitCost);
+                    const value = calculateLineTotal(qty, cost);
+                    return (
+                      <div key={i} className="card" style={{ padding: 10, marginBottom: 8, background: "var(--surface-2)" }}>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 90px 110px 30px", gap: 8, alignItems: "center" }}>
+                          <ProductQuickEntry
+                            products={products}
+                            value={{ productId: l.productId, productName: l.productName }}
+                            onChange={(v) => updateStockLine(i, { productId: v.productId, productName: v.productName })}
+                            canCreateProduct={canCreateProduct}
+                            requireSelection
+                            placeholder="Select product…"
+                          />
+                          <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateStockLine(i, { quantity: e.target.value })} />
+                          <div className="cur-input"><span className="pre">{stockCurrency === "CDF" ? "FC" : "$"}</span><input className="num" inputMode="numeric" placeholder="Unit cost" value={l.unitCost} onChange={(e) => updateStockLine(i, { unitCost: e.target.value })} /></div>
+                          <button type="button" className="rm-line" onClick={() => removeStockLine(i)}><Icon name="x" size={15} /></button>
+                        </div>
+                        {qty > 0 && (
+                          <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 6 }}>
+                            Goods Value: {fmt(value, value % 1 === 0 ? 0 : 2)} {stockCurrency}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <button type="button" className="add-line" onClick={() => setStockLines((p) => [...p, { ...EMPTY_STOCK_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add Product</button>
+                  {validStockLines.length > 0 && (
+                    <div className="review-line" style={{ marginTop: 8, fontWeight: 700 }}>
+                      <span className="rl">TOTAL OPENING GOODS VALUE</span>
+                      <span className="rv num">{fmt(totalOpeningGoodsValue, totalOpeningGoodsValue % 1 === 0 ? 0 : 2)} {stockCurrency}</span>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>

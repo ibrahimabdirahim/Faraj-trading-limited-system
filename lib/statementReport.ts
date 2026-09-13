@@ -29,7 +29,7 @@ import { foldOpeningBalance, foldBranchGoodsBalance, resolveDateRange, type Date
 import { foldDeclarerBalance, purchaseDeclarationFeeTotal } from "./declarers";
 import { foldCustomerBalance } from "./customers";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
-import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, fmtQty, fmt } from "./format";
+import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, fmtQty, fmt } from "./format";
 
 export { resolveDateRange, type DateRangePreset };
 
@@ -690,6 +690,7 @@ export type BranchStatement = {
 const BRANCH_INCLUDE = {
   goodsDispatches: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitPrice: true } } } },
   payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
+  branchGoodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
   goodsOpeningBalance: true,
 } as const;
 type BranchWithLedger = Prisma.BranchGetPayload<{ include: typeof BRANCH_INCLUDE }>;
@@ -702,6 +703,7 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     branch.goodsDispatches.filter((d) => d.date < from),
     branch.payments.filter((p) => p.date < from),
     branch.goodsOpeningBalance,
+    branch.branchGoodsSettlements.filter((s) => s.date < from),
   );
 
   const cdfEntries: Entry[] = [];
@@ -785,6 +787,21 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     if (applied.usd !== 0) usdEntries.push(isReverse
       ? { date: p.date, reference: ref, description: usdDesc, debit: applied.usd, credit: 0, delta: -applied.usd, kind: "payment", exchangeRate: p.exchangeRate }
       : { date: p.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: p.exchangeRate });
+  }
+  // Goods Settlements (2026-09-14) — a branch settling what it owes with physical goods instead
+  // of cash. Same shared applyCurrencySettlementDirection math foldBranchGoodsBalance itself uses
+  // for this feature, and the SAME sign as a reverse ("us_to_branch") Payment / a Goods Dispatch —
+  // shown under Debit, SUBTRACTS unconditionally (deriveBranchPaymentFlowDirection's own rule,
+  // deliberately reused rather than a second formula — see BranchGoodsSettlement.amountCdf's own
+  // schema comment).
+  for (const s of branch.branchGoodsSettlements) {
+    if (s.date < from || s.date >= to) continue;
+    const ref = branchGoodsSettlementNumber(s.seq);
+    const applied = applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate);
+    const cdfDesc = s.amountUsd > 0 ? `Goods Settlement (incl. $${s.amountUsd})` : "Goods Settlement";
+    const usdDesc = s.amountCdf > 0 ? `Goods Settlement (incl. ${s.amountCdf} CDF)` : "Goods Settlement";
+    if (applied.cdf !== 0) cdfEntries.push({ date: s.date, reference: ref, description: cdfDesc, debit: applied.cdf, credit: 0, delta: -applied.cdf, kind: "goods", exchangeRate: s.exchangeRate });
+    if (applied.usd !== 0) usdEntries.push({ date: s.date, reference: ref, description: usdDesc, debit: applied.usd, credit: 0, delta: -applied.usd, kind: "goods", exchangeRate: s.exchangeRate });
   }
 
   return {

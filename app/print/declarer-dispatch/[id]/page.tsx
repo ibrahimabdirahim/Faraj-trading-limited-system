@@ -28,6 +28,7 @@ export default async function PrintDeclarerDispatchPage({ params }: { params: Pr
 
   const totalsByCurrency = new Map<string, number>();
   for (const l of d.lines) totalsByCurrency.set(l.currency, (totalsByCurrency.get(l.currency) ?? 0) + l.value);
+  const totalQuantity = d.lines.reduce((a, l) => a + l.quantity, 0);
   const now = new Date();
 
   return (
@@ -93,7 +94,9 @@ export default async function PrintDeclarerDispatchPage({ params }: { params: Pr
           </tbody>
           <tfoot>
             <tr style={{ borderTop: `2px solid ${DOC_THEME.brand}`, fontWeight: 700 }}>
-              <td style={{ padding: "8px 4px" }} colSpan={3}>TOTAL</td>
+              <td style={{ padding: "8px 4px" }}>TOTAL</td>
+              <td style={{ padding: "8px 4px", textAlign: "right" }}>{fmt(totalQuantity)} Units</td>
+              <td style={{ padding: "8px 4px" }}></td>
               <td style={{ padding: "8px 4px", textAlign: "right" }}>{[...totalsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—"}</td>
             </tr>
           </tfoot>

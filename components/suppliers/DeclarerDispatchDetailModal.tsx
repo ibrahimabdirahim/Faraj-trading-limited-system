@@ -14,6 +14,7 @@ import type { DeclarerDispatchRow } from "./DeclarerDispatchTable";
 export default function DeclarerDispatchDetailModal({ row, onClose }: { row: DeclarerDispatchRow; onClose: () => void }) {
   const totalsByCurrency = new Map<string, number>();
   for (const l of row.lines) totalsByCurrency.set(l.currency, (totalsByCurrency.get(l.currency) ?? 0) + l.quantity * l.unitCost);
+  const totalQuantity = row.lines.reduce((a, l) => a + l.quantity, 0);
 
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -51,7 +52,9 @@ export default function DeclarerDispatchDetailModal({ row, onClose }: { row: Dec
                 ))}
               </tbody>
               <tfoot><tr className="report-totals-row">
-                <td colSpan={3}>TOTAL</td>
+                <td>TOTAL</td>
+                <td className="num">{fmt(totalQuantity)} Units</td>
+                <td></td>
                 <td className="num">{[...totalsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—"}</td>
               </tr></tfoot>
             </table>

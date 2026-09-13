@@ -2,7 +2,7 @@ import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances } from "./expenses";
-import { fmt, fmtDate, fmtQty, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchGoodsSettlementNumber, paymentNumber } from "./format";
+import { fmt, fmtDate, fmtQty, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -40,6 +40,7 @@ export const REPORTS: ReportMeta[] = [
   { slug: "profit-annual", title: "Annual Profit Summary", subtitle: "Every branch, every month, one year", color: "var(--cdf)" },
   { slug: "declaration", title: "Declaration Report", subtitle: "Declarer declarations, with Supplier & Purchase detail", color: "var(--warn)" },
   { slug: "declarer-payment", title: "Declarer Payment Report", subtitle: "Declarer payment history, with Supplier & Products", color: "var(--good)" },
+  { slug: "declarer-dispatch", title: "Declarer Dispatch Report", subtitle: "Goods dispatched, Declarer Stock → Central Stock", color: "var(--cdf)" },
   { slug: "customer-sales", title: "Customer Sales Report", subtitle: "Sales invoices, with product detail", color: "var(--warn)" },
   { slug: "customer-payment", title: "Customer Payment Report", subtitle: "Customer payment history, with Related Sale", color: "var(--good)" },
 ];
@@ -64,7 +65,7 @@ export const BRANCH_ACCOUNTS_REPORT_SLUGS = ["branch-settlement", "branch-goods-
 // Declarer is a financial party in the same domain as Suppliers" governs the PERMISSION it's
 // gated on, not which page it appears on — Supplier and Declarer reports must never be mixed
 // into one list, per the ticket's own explicit instruction).
-export const DECLARER_REPORT_SLUGS = ["declaration", "declarer-payment"];
+export const DECLARER_REPORT_SLUGS = ["declaration", "declarer-payment", "declarer-dispatch"];
 
 // Customer reports live in their OWN dedicated section — /customers/reports — same carve-out
 // pattern as SUPPLIER_REPORT_SLUGS/DECLARER_REPORT_SLUGS, gated on the "customers" module (a
@@ -951,6 +952,53 @@ async function declarerPaymentTable(filters: ReportFilters): Promise<ReportTable
   };
 }
 
+// Declarer Dispatch Report (2026-09-14 "Declarer Goods Value" ticket) — the missing report for the
+// one path that moves physical goods out of Declarer Stock into Central Stock (§Reports of that
+// ticket). One row per product line, same "every line is a real row" convention as
+// purchaseTable/declarationTable, reading each line's own stored unitCost/currency — the exact
+// same landed-cost snapshot getDeclarerDispatchDetail/DeclarerDispatchDetailModal/the print page
+// all read, never a second valuation. Never declarationFee (that is the DECLARATION report's own
+// figure, a completely different amount — see purchaseTable/declarationTable's own split).
+async function declarerDispatchTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const statusWhere = filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: "pending" } : {};
+  const dispatches = await prisma.declarerDispatch.findMany({
+    where: {
+      date: { gte: from, lt: to },
+      ...(filters.declarerId ? { declarerId: filters.declarerId } : {}),
+      ...statusWhere,
+    },
+    include: { declarer: true, lines: { include: { product: { select: { name: true, unit: true } } } } },
+    orderBy: { date: "desc" },
+  });
+  const columns = ["Date", "Reference", "Declarer", "Product", "Quantity", "Unit", "Unit Cost", "Goods Value", "Status"];
+  const rows: (string | number)[][] = [];
+  for (const d of dispatches) {
+    const ref = d.reference || declarerDispatchNumber(d.seq);
+    const dateStr = fmtDate(d.date);
+    const status = d.status === "approved" ? "Approved" : "Pending";
+    if (d.lines.length === 0) {
+      rows.push([dateStr, ref, d.declarer.name, "—", "—", "—", "—", "—", status]);
+      continue;
+    }
+    for (const l of d.lines) {
+      rows.push([dateStr, ref, d.declarer.name, l.product.name, l.quantity, l.product.unit, money(l.unitCost, l.currency as "CDF" | "USD"), money(l.quantity * l.unitCost, l.currency as "CDF" | "USD"), status]);
+    }
+  }
+  const approved = dispatches.filter((d) => d.status === "approved");
+  const totalQuantity = approved.reduce((a, d) => a + d.lines.reduce((b, l) => b + l.quantity, 0), 0);
+  const totalValueByCurrency = new Map<string, number>();
+  for (const d of approved) for (const l of d.lines) totalValueByCurrency.set(l.currency, (totalValueByCurrency.get(l.currency) ?? 0) + l.quantity * l.unitCost);
+  const totalValueLabel = [...totalValueByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—";
+  const totals = ["Total (approved)", "", "", "", totalQuantity, "", "", totalValueLabel, ""];
+  return {
+    slug: "declarer-dispatch", title: "Declarer Dispatch Report",
+    subtitle: unboundedSubtitle("Goods dispatched per declarer, Declarer Stock → Central Stock", from, to, defaulted),
+    generatedAt: new Date(), columns, rows, totals, numericCols: [4, 6, 7],
+    resolvedFrom: from, resolvedTo: to,
+  };
+}
+
 // Customer Sales Report (2026-09-12) — mirrors purchaseTable exactly (own dual-currency effect
 // via the sale's own stored exchangeRate, one row per product line, §17 of the feature spec:
 // "For multiple products, show the actual products. Do NOT show only one generic total").
@@ -1163,12 +1211,14 @@ async function goodsSettlementTable(filters: ReportFilters): Promise<ReportTable
   };
 }
 
-// Branch Goods Settlement (2026-09-13) — a RETURN of physical goods, Branch Stock -> Central
-// Stock. One row per PRODUCT LINE (same convention goodsSettlementTable/purchaseTable already
-// use), every one of a settlement's product rows sharing that same branchGoodsSettlementNumber
-// reference. Unlike goodsSettlementTable above (a purely financial record with an OPTIONAL,
-// itemized goods section), this feature is a real inventory movement and every settlement always
-// has at least one line — never a blank-goods row.
+// Branch Goods Settlement (2026-09-13, financial effect added 2026-09-14) — a branch settles what
+// it owes with physical goods instead of cash, Branch Stock -> Central Stock. Mirrors
+// goodsSettlementTable above exactly: one row per PRODUCT LINE sharing the same
+// branchGoodsSettlementNumber reference, PLUS the settlement's own Amount Settled CDF/USD/Rate
+// columns on every one of those rows (same "blank-goods row when lines is empty" handling too,
+// since a settlement's itemized goods are now optional — see BranchGoodsSettlementInput's own
+// comment in app/actions.ts). Never a second calculation of Amount Settled — these are the exact
+// stored amountCdf/amountUsd/exchangeRate fields, the same ones foldBranchGoodsBalance folds.
 async function branchGoodsSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { from, to, defaulted } = resolveUnboundedRange(filters);
   // Same 3-way status mapping goodsSettlementTable/companyExpenseTable already use — this feature
@@ -1184,25 +1234,38 @@ async function branchGoodsSettlementTable(filters: ReportFilters): Promise<Repor
     orderBy: { date: "desc" },
   });
 
-  const columns = ["Date", "Reference", "Branch", "Product", "Quantity", "Unit", "Unit Cost", "Value", "Status"];
+  const columns = ["Date", "Reference", "Branch", "Product", "Quantity", "Unit", "Unit Cost", "Goods Value", "Amount Settled USD", "Amount Settled CDF", "Exchange Rate", "Status"];
   const rows: (string | number)[][] = [];
   for (const s of settlements) {
     const ref = branchGoodsSettlementNumber(s.seq);
     const dateStr = fmtDate(s.date);
+    const rate = s.exchangeRate ?? "—";
+    if (s.lines.length === 0) {
+      rows.push([dateStr, ref, s.branch.name, "—", "—", "—", "—", "—", s.amountUsd, s.amountCdf, rate, s.status]);
+      continue;
+    }
     for (const l of s.lines) {
-      rows.push([dateStr, ref, s.branch.name, l.productName, l.quantity, l.product?.unit ?? "Unit", money(l.unitCost, s.currency as "CDF" | "USD"), money(l.lineTotal, s.currency as "CDF" | "USD"), s.status]);
+      rows.push([
+        dateStr, ref, s.branch.name, l.productName, l.quantity, l.product?.unit ?? "Unit",
+        money(l.unitCost, s.currency as "CDF" | "USD"), money(l.lineTotal, s.currency as "CDF" | "USD"),
+        s.amountUsd, s.amountCdf, rate, s.status,
+      ]);
     }
   }
   // "Total (approved)" mirrors goodsSettlementTable/paymentTable's own convention — always
   // approved-only regardless of which status filter is currently narrowing the visible rows.
+  // Amount Settled USD/CDF summed straight from the stored fields (never re-derived), same as
+  // goodsSettlementTable's own totalPaidUsd/totalPaidCdf. Goods Value has no total for the same
+  // reason goodsSettlementTable's Goods Amount doesn't — rows can mix CDF- and USD-itemized goods.
   const approved = settlements.filter((s) => s.status === "approved");
-  const totalValue = approved.reduce((a, s) => a + s.totalValue, 0);
+  const totalUsd = approved.reduce((a, s) => a + s.amountUsd, 0);
+  const totalCdf = approved.reduce((a, s) => a + s.amountCdf, 0);
   const totalQuantity = approved.reduce((a, s) => a + s.lines.reduce((b, l) => b + l.quantity, 0), 0);
-  const totals = ["Total (approved)", "", "", "", totalQuantity, "", "", totalValue, ""];
+  const totals = ["Total (approved)", "", "", "", totalQuantity, "", "", "", totalUsd, totalCdf, "", ""];
   return {
     slug: "branch-goods-settlement", title: "Branch Goods Settlement Report",
     subtitle: unboundedSubtitle("Goods returned per branch, Branch Stock → Central Stock", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, totals, numericCols: [4, 6, 7],
+    generatedAt: new Date(), columns, rows, totals, numericCols: [4, 6, 7, 8, 9],
     resolvedFrom: from, resolvedTo: to,
   };
 }
@@ -1834,6 +1897,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     case "profit-annual": table = await profitAnnualTable(filters); break;
     case "declaration": table = await declarationTable(filters); break;
     case "declarer-payment": table = await declarerPaymentTable(filters); break;
+    case "declarer-dispatch": table = await declarerDispatchTable(filters); break;
     case "customer-sales": table = await customerSalesTable(filters); break;
     case "customer-payment": table = await customerPaymentTable(filters); break;
     default: table = await dailyTable(filters);

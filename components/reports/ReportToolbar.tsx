@@ -129,7 +129,7 @@ export default function ReportToolbar({
         {/* Every report type before Customer's own genuinely supported a Supplier narrow (even
             Declarer Payment, via its linked Purchase's Supplier) — Customer Sales/Payment are the
             first that don't, so this is the first slug this filter is conditionally hidden for. */}
-        {slug !== "customer-sales" && slug !== "customer-payment" && (
+        {slug !== "customer-sales" && slug !== "customer-payment" && slug !== "declarer-dispatch" && (
           <div className="fg" style={{ minWidth: 170 }}>
             <label className="field-label">Supplier</label>
             <select className="field" value={filters.supplierId} onChange={(e) => onFiltersChange({ ...filters, supplierId: e.target.value })}>
@@ -138,10 +138,10 @@ export default function ReportToolbar({
             </select>
           </div>
         )}
-        {/* Declarer Payment Report only (§22) — the Declarer this report is filtered to, distinct
-            from the Supplier filter above (a payment can be narrowed by either or both — the
-            linked Purchase's own Supplier for the latter). */}
-        {slug === "declarer-payment" && (
+        {/* Declarer Payment Report (§22) and Declarer Dispatch Report (2026-09-14) — the Declarer
+            this report is filtered to, distinct from the Supplier filter above (a payment can be
+            narrowed by either or both — the linked Purchase's own Supplier for the latter). */}
+        {(slug === "declarer-payment" || slug === "declarer-dispatch") && (
           <div className="fg" style={{ minWidth: 170 }}>
             <label className="field-label">Declarer</label>
             <select className="field" value={filters.declarerId} onChange={(e) => onFiltersChange({ ...filters, declarerId: e.target.value })}>

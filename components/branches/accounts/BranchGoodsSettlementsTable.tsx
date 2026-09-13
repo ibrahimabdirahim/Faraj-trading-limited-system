@@ -24,9 +24,10 @@ const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
 // r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
 // zero-padded ISO dates is chronological order), never via `new Date(r.date)` (see
 // lib/format.ts's fmtDate comment for why that shifts by a day for some browser timezones).
-const SORTERS = { date: (r: BranchGoodsSettlementRow) => r.date, value: (r: BranchGoodsSettlementRow) => r.totalValue, qty: (r: BranchGoodsSettlementRow) => r.lines.reduce((a, l) => a + l.quantity, 0) };
+const SORTERS = { date: (r: BranchGoodsSettlementRow) => r.date, cdf: (r: BranchGoodsSettlementRow) => r.amountCdf, usd: (r: BranchGoodsSettlementRow) => r.amountUsd };
 
-// Compact "Product ×Qty" summary of what a settlement actually returns — mirrors
+// Compact "Product ×Qty" summary of what a settlement actually returns (purely descriptive —
+// never the settlement's own financial effect, which is always amountCdf/amountUsd) — mirrors
 // getBranchGoodsSettlementsExportData's own goodsSummary field (app/actions.ts) so the on-screen
 // table and its "export everything" path always agree.
 function goodsSummaryOf(r: { lines: { productName: string; quantity: number }[] }): string {
@@ -56,34 +57,39 @@ export default function BranchGoodsSettlementsTable({
     return true;
   }), [rows, status, q, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<BranchGoodsSettlementRow, "date" | "value" | "qty">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<BranchGoodsSettlementRow, "date" | "cdf" | "usd">(filtered, SORTERS, { key: "date", dir: "desc" });
 
   // Totals over the currently visible (filtered/sorted) rows — an instant fallback while the
   // accurate server-verified total (below) is in flight, same convention every other paginated
   // table in this app follows.
-  const clientTotalQty = useMemo(() => sorted.reduce((a, r) => a + r.lines.reduce((b, l) => b + l.quantity, 0), 0), [sorted]);
+  const clientTotalCdf = useMemo(() => sorted.reduce((a, r) => a + r.amountCdf, 0), [sorted]);
+  const clientTotalUsd = useMemo(() => sorted.reduce((a, r) => a + r.amountUsd, 0), [sorted]);
 
-  const [serverTotals, setServerTotals] = useState<{ totalQuantity: number } | null>(null);
+  const [serverTotals, setServerTotals] = useState<{ totalCdf: number; totalUsd: number } | null>(null);
   useEffect(() => {
     let cancelled = false;
     const t = setTimeout(async () => {
       const data = await getBranchGoodsSettlementsExportData({ q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined });
-      if (!cancelled) setServerTotals({ totalQuantity: data.totalQuantity });
+      if (!cancelled) setServerTotals({ totalCdf: data.totalCdf, totalUsd: data.totalUsd });
     }, 250);
     return () => { cancelled = true; clearTimeout(t); };
   }, [q, status, from, to]);
-  const totalQty = serverTotals?.totalQuantity ?? clientTotalQty;
+  const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
+  const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
-  const exportColumns = ["Reference", "Date", "Branch", "Products", "Quantity", "Value (CDF)", "Status", "Notes"];
-  const exportRows = sorted.map((r) => [branchGoodsSettlementNumber(r.seq), fmtDate(r.date), r.branchName, goodsSummaryOf(r), r.lines.reduce((a, l) => a + l.quantity, 0), fmt(r.totalValue), STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]);
+  // CDF Settled/USD Settled/Rate as explicit real-amount columns — both are the settlement's OWN
+  // actual amounts (never one converted into the other), mirroring GoodsSettlementsTable's own
+  // export shape exactly.
+  const exportColumns = ["Reference", "Date", "Branch", "Goods Returned", "CDF Settled", "USD Settled", "Rate", "Status", "Notes"];
+  const exportRows = sorted.map((r) => [branchGoodsSettlementNumber(r.seq), fmtDate(r.date), r.branchName, goodsSummaryOf(r), r.amountCdf || "—", r.amountUsd || "—", r.exchangeRate ?? "—", STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]);
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching GoodsSettlementsTable/BranchDispatchesTable.
   const fetchAllExportRows = () => getBranchGoodsSettlementsExportData({ q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined }).then((data) =>
-    data.rows.map((r) => [branchGoodsSettlementNumber(r.seq), fmtDate(r.date), r.branchName, r.goodsSummary, r.lineCount, fmt(r.totalValue), STATUS_LABEL[r.status] ?? r.status, r.notes || "—"])
+    data.rows.map((r) => [branchGoodsSettlementNumber(r.seq), fmtDate(r.date), r.branchName, r.goodsSummary, r.amountCdf || "—", r.amountUsd || "—", r.exchangeRate ?? "—", STATUS_LABEL[r.status] ?? r.status, r.notes || "—"])
   );
 
   if (rows.length === 0) {
-    return <EmptyState icon="truck" title="No goods settlements yet" description="Record a Goods Settlement when a branch returns physical goods to Central Stock." />;
+    return <EmptyState icon="truck" title="No goods settlements yet" description="Record a Goods Settlement when a branch settles what it owes with physical goods returned to Central Stock." />;
   }
 
   return (
@@ -109,9 +115,10 @@ export default function BranchGoodsSettlementsTable({
               <th>Reference</th>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Branch</th>
-              <th>Products</th>
-              <SortableHeader label="Qty" sortKey="qty" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <SortableHeader label="Value (CDF)" sortKey="value" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Goods Returned</th>
+              <SortableHeader label="CDF Settled" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <SortableHeader label="USD Settled" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th>Rate</th>
               <th>Status</th><th></th>
             </tr></thead>
             <tbody>
@@ -121,17 +128,19 @@ export default function BranchGoodsSettlementsTable({
                   <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-sub">{r.branchName}</td>
                   <td className="t-sub">{goodsSummaryOf(r)}</td>
-                  <td className="num">{fmtQty(r.lines.reduce((a, l) => a + l.quantity, 0))}</td>
-                  <td className="num" style={{ fontWeight: 600 }}>{fmt(r.totalValue)}</td>
+                  <td className="num" style={{ fontWeight: 600 }}>{r.amountCdf > 0 ? `${fmt(r.amountCdf)} FC` : "—"}</td>
+                  <td className="num" style={{ fontWeight: 600 }}>{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>
+                  <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
                   <td><BranchGoodsSettlementRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} /></td>
                 </tr>
               ))}
             </tbody>
             <tfoot><tr className="report-totals-row">
-              <td colSpan={4}>TOTAL RETURNED</td>
-              <td className="num">{fmtQty(totalQty)}</td>
-              <td colSpan={3}></td>
+              <td colSpan={4}>TOTAL SETTLED</td>
+              <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : "—"}</td>
+              <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
+              <td colSpan={2}></td>
             </tr></tfoot>
           </table>
         </div>

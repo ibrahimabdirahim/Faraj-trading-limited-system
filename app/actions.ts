@@ -11,7 +11,7 @@ import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, foldBranchGoodsBalance, foldOpeningBalance, type ConversionType } from "@/lib/metrics";
-import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
+import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchPaymentEffect, type SettlementDirection } from "@/lib/currencySettlementMath";
 import {
   findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
   TASK_CATEGORY_LABELS,
@@ -23,7 +23,7 @@ import {
 } from "@/lib/goals";
 import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
 import { getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, getBranchStockOptions, checkBranchGoodsSettlementStock } from "@/lib/distribution";
-import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince } from "@/lib/declarers";
+import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
@@ -1648,12 +1648,24 @@ function revalidateDeclarers() {
   revalidatePath("/inventory");
 }
 
+// One product line of a Declarer's Opening Goods Balance (2026-09-14) — a STARTING PHYSICAL
+// QUANTITY the declarer already held before entering Faraj OS, completely separate from
+// openingBalanceCdf/Usd below (that is money owed; this is inventory — see DeclarerOpeningStock's
+// own schema comment). unitCost here is a real, user-entered landed cost (never looked up from
+// today's catalog price), preserved exactly as entered.
+export type DeclarerOpeningStockLineInput = { productId: string; quantity: number; unitCost: number; currency: string };
+
 export type DeclarerInput = {
   name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
   // A declarer's balance carried forward as of a date — optional, mirrors SupplierInput's own
   // opening-balance fields exactly (§12 of the 2026-09-12 spec). Never a fake purchase/payment;
   // stored as its own DeclarerOpeningBalance row.
   openingBalanceCdf?: number; openingBalanceUsd?: number; openingBalanceEffectiveDate?: string; openingBalanceNote?: string;
+  // Opening Goods Balance (2026-09-14) — optional, a full-replace set of DeclarerOpeningStock rows
+  // (see saveDeclarerOpeningStock's own comment for why "full replace" is also this feature's own
+  // Edit AND Delete mechanism, no separate endpoint for either).
+  openingStockLines?: DeclarerOpeningStockLineInput[];
+  openingStockDate?: string;
 };
 
 type ParsedDeclarerOpeningBalance = { amountCdf: number; amountUsd: number; effectiveDate: Date; effectiveDateStr: string; notes: string };
@@ -1694,17 +1706,77 @@ async function saveDeclarerOpeningBalance(userId: string, declarerId: string, de
   );
 }
 
+// Pure validation for Opening Goods lines — mirrors parseDeclarerOpeningBalanceInput's own "never
+// touch the DB from validation" shape. Every line needs a real product and a positive quantity;
+// unitCost/currency default to 0/CDF rather than erroring (a declarer might genuinely record a
+// starting quantity with cost "unknown yet" — same tolerance createBranchGoodsSettlement's own
+// resolveBranchSettlementLineCosts extends elsewhere, just without a lookup to fall back on here
+// since this IS the source of the cost).
+function parseDeclarerOpeningStockLines(lines: DeclarerOpeningStockLineInput[] | undefined): { ok: true; data: { productId: string; quantity: number; unitCost: number; currency: string; goodsValue: number }[] } | { ok: false; error: string } {
+  const data: { productId: string; quantity: number; unitCost: number; currency: string; goodsValue: number }[] = [];
+  const seen = new Set<string>();
+  for (const l of lines ?? []) {
+    if (!l.productId) continue;
+    const quantity = Number(l.quantity);
+    if (!Number.isFinite(quantity) || quantity <= 0) return { ok: false, error: "Opening Goods quantity must be greater than zero for every product." };
+    if (seen.has(l.productId)) return { ok: false, error: "Each product can only appear once in Opening Goods Balance — combine the quantities into one line." };
+    seen.add(l.productId);
+    const unitCost = Number(l.unitCost) || 0;
+    const currency = l.currency === "USD" ? "USD" : "CDF";
+    data.push({ productId: l.productId, quantity, unitCost, currency, goodsValue: calculateLineTotal(quantity, unitCost) });
+  }
+  return { ok: true, data };
+}
+
+// Full-replace save of a declarer's Opening Goods Balance (2026-09-14) — deletes every existing
+// DeclarerOpeningStock row for this declarer not present in the new set, then upserts each
+// provided line by its @@unique([declarerId, productId]). This single mechanism IS this feature's
+// Edit (change 100→80 on an existing product: upserted in place, same row, no new transaction)
+// AND its Delete (omit a product that used to be there: its row is simply removed from the
+// replace set) — deliberately never a separate delete endpoint, mirroring how
+// DeclarerOpeningBalance itself has no delete action either (see this function's own caller,
+// createDeclarer/updateDeclarer, for the exact same "one save call reconciles everything" shape).
+// A no-op (nothing deleted, nothing upserted) when `lines` is empty AND the declarer never had any
+// — never a spurious audit entry for a declarer with no Opening Goods at all.
+async function saveDeclarerOpeningStock(userId: string, declarerId: string, declarerName: string, dateStr: string, lines: { productId: string; quantity: number; unitCost: number; currency: string; goodsValue: number }[]) {
+  const existing = await prisma.declarerOpeningStock.findMany({ where: { declarerId } });
+  if (existing.length === 0 && lines.length === 0) return;
+  const date = new Date((dateStr || fmtDateInput(new Date())) + "T00:00:00");
+  const keepIds = new Set(lines.map((l) => l.productId));
+  const toDelete = existing.filter((e) => !keepIds.has(e.productId));
+  await prisma.$transaction([
+    ...(toDelete.length > 0 ? [prisma.declarerOpeningStock.deleteMany({ where: { id: { in: toDelete.map((e) => e.id) } } })] : []),
+    ...lines.map((l) =>
+      prisma.declarerOpeningStock.upsert({
+        where: { declarerId_productId: { declarerId, productId: l.productId } },
+        create: { declarerId, productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, goodsValue: l.goodsValue, date, createdById: userId },
+        update: { quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, goodsValue: l.goodsValue, date, updatedById: userId },
+      })
+    ),
+  ]);
+  const totalValue = lines.reduce((a, l) => a + l.goodsValue, 0);
+  await audit(userId, "update", "DeclarerOpeningStock", `${declarerName}: ${lines.length} product${lines.length === 1 ? "" : "s"}, opening goods value ${totalValue.toLocaleString()}`);
+}
+
 export async function createDeclarer(input: DeclarerInput) {
   const user = await requirePermission("suppliers", "create");
   if (!input.name.trim()) return { ok: false, error: "Declarer name is required." };
   const parsedOpening = parseDeclarerOpeningBalanceInput(input);
   if (!parsedOpening.ok) return parsedOpening;
+  const parsedStock = parseDeclarerOpeningStockLines(input.openingStockLines);
+  if (!parsedStock.ok) return parsedStock;
   const d = await prisma.declarer.create({
     data: { name: input.name.trim(), company: input.company.trim(), contactPerson: input.contactPerson.trim(), phone: input.phone.trim(), status: input.status || "Active", notes: input.notes || "" },
   });
   if (parsedOpening.data) await saveDeclarerOpeningBalance(user.id, d.id, d.name, parsedOpening.data);
+  // `openingStockLines` undefined (never provided at all) means "leave Opening Goods untouched" —
+  // distinct from an explicit empty array, which means "clear it" (see saveDeclarerOpeningStock's
+  // own comment on why an empty replace-set is this feature's Delete). Protects any future caller
+  // that doesn't know about this field from silently wiping out existing Opening Goods.
+  if (input.openingStockLines !== undefined) await saveDeclarerOpeningStock(user.id, d.id, d.name, input.openingStockDate ?? "", parsedStock.data);
   await audit(user.id, "create", "Declarer", d.name);
   revalidateDeclarers();
+  revalidatePath("/products");
   return { ok: true, id: d.id };
 }
 
@@ -1715,13 +1787,17 @@ export async function updateDeclarer(input: DeclarerUpdateInput) {
   if (!input.name.trim()) return { ok: false, error: "Declarer name is required." };
   const parsedOpening = parseDeclarerOpeningBalanceInput(input);
   if (!parsedOpening.ok) return parsedOpening;
+  const parsedStock = parseDeclarerOpeningStockLines(input.openingStockLines);
+  if (!parsedStock.ok) return parsedStock;
   const d = await prisma.declarer.update({
     where: { id: input.id },
     data: { name: input.name.trim(), company: input.company.trim(), contactPerson: input.contactPerson.trim(), phone: input.phone.trim(), status: input.status || "Active", notes: input.notes || "" },
   });
   if (parsedOpening.data) await saveDeclarerOpeningBalance(user.id, d.id, d.name, parsedOpening.data);
+  if (input.openingStockLines !== undefined) await saveDeclarerOpeningStock(user.id, d.id, d.name, input.openingStockDate ?? "", parsedStock.data);
   await audit(user.id, "update", "Declarer", d.name);
   revalidateDeclarers();
+  revalidatePath("/products");
   return { ok: true, id: d.id };
 }
 
@@ -1733,7 +1809,7 @@ export async function updateDeclarer(input: DeclarerUpdateInput) {
 async function getDeclarerDependents(id: string) {
   const d = await prisma.declarer.findUnique({
     where: { id },
-    include: { _count: { select: { purchases: true, payments: true, dispatches: true } }, openingBalance: { select: { id: true } } },
+    include: { _count: { select: { purchases: true, payments: true, dispatches: true, openingStock: true } }, openingBalance: { select: { id: true } } },
   });
   if (!d) return null;
   const dependents = [
@@ -1741,6 +1817,7 @@ async function getDeclarerDependents(id: string) {
     { label: "Payments", count: d._count.payments },
     { label: "Dispatches", count: d._count.dispatches },
     { label: "Opening Balance", count: d.openingBalance ? 1 : 0 },
+    { label: "Opening Goods Balance", count: d._count.openingStock },
   ].filter((dep) => dep.count > 0);
   return { name: d.name, dependents };
 }
@@ -1787,6 +1864,14 @@ export async function getDeclarersAction() {
 export async function getActiveDeclarersAction() {
   await requirePermission("suppliers", "view");
   return prisma.declarer.findMany({ where: { status: "Active" }, orderBy: { name: "asc" }, select: { id: true, name: true } });
+}
+
+// DeclarerForm's own lazy fetch of a declarer's Opening Goods Balance lines, on edit-open only
+// (never bundled into getDeclarersWithBalances' own list load, which every declarer's row needs
+// regardless of whether its edit form is ever opened).
+export async function getDeclarerOpeningStockAction(declarerId: string) {
+  await requirePermission("suppliers", "view");
+  return getDeclarerOpeningStockRows(declarerId);
 }
 
 // The Declarer Payment form's own "Related Purchase / Declaration" picker (§6) — every purchase
@@ -5406,11 +5491,12 @@ export async function getBranchPaymentBalanceContext(paymentId: string): Promise
     include: {
       goodsDispatches: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
       payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
+      branchGoodsSettlements: { where: { status: "approved", date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       goodsOpeningBalance: true,
     },
   });
   if (!branch) return null;
-  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance);
+  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance, branch.branchGoodsSettlements);
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, (payment.settlementDirection ?? "none") as SettlementDirection, payment.exchangeRate);
   // Same flowDirection sign as foldBranchGoodsBalance itself (lib/metrics.ts) — never a second
   // formula for which way this specific payment moves the balance.
@@ -5785,18 +5871,27 @@ export async function deleteBranchGoodsDispatch(id: string, password: string) {
 }
 
 // ---- Branch Goods Settlement ----
-// A RETURN of physical goods, Branch Stock -> Central Stock (2026-09-13) — the exact mirror-image
-// transfer of Branch Goods Dispatch above (Central -> Branch), reusing its identical
-// draft/submitted/approved/rejected/cancelled lifecycle and StockMovement mechanics verbatim.
-// Unlike Supplier Goods Settlement (a PURELY FINANCIAL record — see that feature's own header
-// comment: it settles a Supplier's outstanding balance with goods and never touches inventory at
-// all), this is PURELY AN INVENTORY MOVEMENT: it creates no Branch Payment, no Branch Outstanding
-// effect, no accounting transaction of any kind — foldBranchGoodsBalance is never read or written
-// by anything in this section. Gated on "branches" permissions (not "suppliers"), same module as
-// Branch Goods Dispatch.
+// A branch settling what it owes with physical goods instead of cash (2026-09-14 — mirrors
+// SupplierGoodsSettlement's own dual nature exactly): a REAL financial effect on Branch
+// Outstanding (amountCdf/amountUsd/exchangeRate — see BranchGoodsSettlement.amountCdf's own
+// schema comment for the exact fold, which reuses Branch Payment's just-finalized "always
+// subtracts, regardless of sign" rule rather than inventing a second formula), with OPTIONAL
+// itemized goods (`lines`) that move real inventory (Branch Stock -> Central Stock, the exact
+// mirror-image transfer of Branch Goods Dispatch) only when present — same optional-goods
+// pattern SupplierGoodsSettlement's own line items already use. Reuses Branch Goods Dispatch's
+// identical draft/submitted/approved/rejected/cancelled lifecycle and StockMovement mechanics
+// verbatim. Gated on "branches" permissions (not "suppliers"), same module as Branch Goods
+// Dispatch.
 export type BranchGoodsSettlementLineInput = { productId: string; productName: string; quantity: number };
 export type BranchGoodsSettlementInput = {
   branchId: string; date: string; currency: string; notes: string;
+  // The ACTUAL settlement effect applied to Branch Outstanding (2026-09-14) — mirrors
+  // SupplierGoodsSettlementInput's own amountCdf/amountUsd/exchangeRate exactly; see
+  // BranchGoodsSettlement.amountCdf's own schema comment.
+  amountCdf: number; amountUsd: number; exchangeRate?: number;
+  // Optional (2026-09-14) — itemizes the physical goods this settlement actually returns to
+  // Central Stock; a settlement can be saved with no line items at all (a pure financial
+  // settlement, no inventory movement), exactly like a plain Supplier Goods Settlement.
   lines: BranchGoodsSettlementLineInput[];
 };
 
@@ -5839,8 +5934,17 @@ async function validateBranchSettlementInput(input: BranchGoodsSettlementInput) 
   if (!input.branchId) return { error: "Branch is required." };
   if (!input.date) return { error: "Date is required." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
+  const amountCdf = Number.isFinite(input.amountCdf) ? input.amountCdf : 0;
+  const amountUsd = Number.isFinite(input.amountUsd) ? input.amountUsd : 0;
+  if (amountCdf < 0 || amountUsd < 0) return { error: "Amount settled can't be negative." };
+  if (amountCdf === 0 && amountUsd === 0) return { error: "Enter a CDF amount, a USD amount, or both." };
+  // Same rule RecordBranchPaymentForm/PaySupplierForm already enforce for their own "both" model
+  // — the settlement's cross-currency effect always needs a rate, even when only one side is
+  // nonzero (the other side's cross-term is simply 0 in that case, never blocked on the rate).
+  if (!input.exchangeRate || input.exchangeRate <= 0) return { error: "Enter the exchange rate." };
+  const rateError = validateOptionalExchangeRate(input.exchangeRate);
+  if (rateError) return { error: rateError };
   const lines = (input.lines ?? []).filter((l) => l.productId && l.productName?.trim());
-  if (lines.length === 0) return { error: "Add at least one product." };
   for (const l of lines) {
     if (!Number.isFinite(l.quantity) || l.quantity <= 0) return { error: "Quantity must be greater than zero for every product." };
   }
@@ -5849,7 +5953,13 @@ async function validateBranchSettlementInput(input: BranchGoodsSettlementInput) 
   if (branch.type !== "branch") return { error: "Goods settlements can only be recorded against a regular branch, not Central Stock." };
   const central = await getCentralBranch();
   if (!central) return { error: "No Central Stock location is configured yet — ask an administrator to set one up." };
-  return { date: new Date(input.date + "T00:00:00"), lines, branch, central };
+  // currency describes the itemized goods (see the type's own comment) — the real line items'
+  // own currency when present; otherwise derived from whichever amount is actually being settled,
+  // same fallback Supplier Goods Settlement's own validateGoodsSettlementInput uses. totalValue
+  // is computed by the caller AFTER resolveBranchSettlementLineCosts (real per-line cost isn't
+  // known yet here) — summed from real costed lines when present, else this same amount fallback.
+  const currency = lines.length > 0 ? input.currency : (amountCdf > 0 ? "CDF" : "USD");
+  return { date: new Date(input.date + "T00:00:00"), lines, amountCdf, amountUsd, currency, branch, central };
 }
 
 export async function getBranchStockOptionsAction(branchId: string) {
@@ -5864,7 +5974,9 @@ export async function createBranchGoodsSettlement(input: BranchGoodsSettlementIn
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
   if (branchError) return branchError;
   const lines = await resolveBranchSettlementLineCosts(input.branchId, v.lines);
-  const totalValue = lines.reduce((a, l) => a + l.lineTotal, 0);
+  // totalValue: summed from real costed lines when present, else the same amount fallback
+  // validateBranchSettlementInput's own currency derivation uses (see that function's comment).
+  const totalValue = lines.length > 0 ? lines.reduce((a, l) => a + l.lineTotal, 0) : (v.amountCdf > 0 ? v.amountCdf : v.amountUsd);
 
   let s;
   try {
@@ -5875,18 +5987,20 @@ export async function createBranchGoodsSettlement(input: BranchGoodsSettlementIn
     // either one (mirrors createDeclarerDispatch's identical two-lock shape).
     s = await withAdvisoryLocks([[LOCK.CREATE_DEDUP, input.branchId], [LOCK.BRANCH_STOCK, input.branchId]], async (tx) => {
       const dup = await tx.branchGoodsSettlement.findFirst({
-        where: { branchId: input.branchId, date: v.date, currency: input.currency, createdAt: { gte: recentSubmitWindow() } },
+        where: { branchId: input.branchId, date: v.date, amountCdf: v.amountCdf, amountUsd: v.amountUsd, createdAt: { gte: recentSubmitWindow() } },
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       // Server is the final authority (§4/§1) — re-validates against THIS transaction's own live
       // read of Branch Stock, never the browser's possibly-stale snapshot, and never a second
       // stock formula (checkBranchGoodsSettlementStock reuses getBranchStockRowsForBranches, the
-      // same source the Branch Stock UI/Central Stock/Inventory reports already read).
+      // same source the Branch Stock UI/Central Stock/Inventory reports already read). A no-op
+      // when there are no lines at all (a pure financial settlement, no inventory to check).
       const stockCheck = await checkBranchGoodsSettlementStock(input.branchId, v.lines, { client: tx });
       if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
       const created = await tx.branchGoodsSettlement.create({
         data: {
-          branchId: input.branchId, centralBranchId: v.central.id, date: v.date, currency: input.currency, totalValue, notes: input.notes || "",
+          branchId: input.branchId, centralBranchId: v.central.id, date: v.date, currency: v.currency, totalValue, notes: input.notes || "",
+          amountCdf: v.amountCdf, amountUsd: v.amountUsd, exchangeRate: input.exchangeRate ?? null,
           createdById: user.id,
           lines: { create: lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })) },
         },
@@ -5901,15 +6015,16 @@ export async function createBranchGoodsSettlement(input: BranchGoodsSettlementIn
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(s.seq)}: ${v.branch.name} → Central Stock · ${money(totalValue, input.currency as "CDF" | "USD")} (draft) · ${describeBranchSettlementLines(lines)}`);
+  await audit(user.id, "create", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(s.seq)}: ${v.branch.name} · ${describeBranchPaymentAmounts(v.amountCdf, v.amountUsd)} (draft)${lines.length ? ` · ${describeBranchSettlementLines(lines)}` : ""}`);
   revalidateBranchAccounts();
   revalidatePath("/products");
   return { ok: true, id: s.id };
 }
 
-function branchGoodsSettlementSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; notes: string; lines: { productId: string | null; productName: string; quantity: number; unitCost: number; lineTotal: number }[] }) {
+function branchGoodsSettlementSnapshot(row: { branchId: string; date: Date; currency: string; totalValue: number; notes: string; amountCdf: number; amountUsd: number; exchangeRate: number | null; lines: { productId: string | null; productName: string; quantity: number; unitCost: number; lineTotal: number }[] }) {
   return {
     branchId: row.branchId, date: fmtDateInput(row.date), currency: row.currency, totalValue: row.totalValue, notes: row.notes,
+    amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate,
     lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
   };
 }
@@ -5926,7 +6041,7 @@ export async function updateBranchGoodsSettlement(input: BranchGoodsSettlementIn
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
   if (newBranchError) return newBranchError;
   const lines = await resolveBranchSettlementLineCosts(input.branchId, v.lines);
-  const totalValue = lines.reduce((a, l) => a + l.lineTotal, 0);
+  const totalValue = lines.length > 0 ? lines.reduce((a, l) => a + l.lineTotal, 0) : (v.amountCdf > 0 ? v.amountCdf : v.amountUsd);
 
   let s;
   try {
@@ -5940,7 +6055,8 @@ export async function updateBranchGoodsSettlement(input: BranchGoodsSettlementIn
       const claim = await tx.branchGoodsSettlement.updateMany({
         where: { id: input.id, version: input.version },
         data: {
-          branchId: input.branchId, centralBranchId: v.central.id, date: v.date, currency: input.currency, totalValue, notes: input.notes || "",
+          branchId: input.branchId, centralBranchId: v.central.id, date: v.date, currency: v.currency, totalValue, notes: input.notes || "",
+          amountCdf: v.amountCdf, amountUsd: v.amountUsd, exchangeRate: input.exchangeRate ?? null,
           status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
           version: { increment: 1 },
         },
@@ -5962,7 +6078,7 @@ export async function updateBranchGoodsSettlement(input: BranchGoodsSettlementIn
   }
   await auditChange(
     user.id, "update", "BranchGoodsSettlement",
-    `${branchGoodsSettlementNumber(s.seq)}: ${v.branch.name} → Central Stock · ${money(totalValue, input.currency as "CDF" | "USD")} · ${describeBranchSettlementLines(lines)}`,
+    `${branchGoodsSettlementNumber(s.seq)}: ${v.branch.name} · ${describeBranchPaymentAmounts(v.amountCdf, v.amountUsd)}${lines.length ? ` · ${describeBranchSettlementLines(lines)}` : ""}`,
     branchGoodsSettlementSnapshot(existing), branchGoodsSettlementSnapshot(s),
   );
   revalidateBranchAccounts();
@@ -5999,6 +6115,7 @@ export async function approveBranchGoodsSettlement(id: string) {
   if (!existing) return { ok: false, error: "Settlement not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
+  let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
   try {
     await withAdvisoryLock(LOCK.BRANCH_STOCK, existing.branchId, async (tx) => {
       const current = await tx.branchGoodsSettlement.findUnique({ where: { id } });
@@ -6009,6 +6126,7 @@ export async function approveBranchGoodsSettlement(id: string) {
         { excludeSettlementId: existing.id, client: tx },
       );
       if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
+      balanceBefore = await getBranchGoodsBalanceOnly(existing.branchId, tx);
       const claim = await tx.branchGoodsSettlement.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This settlement was already processed by someone else.");
     });
@@ -6017,7 +6135,11 @@ export async function approveBranchGoodsSettlement(id: string) {
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await audit(user.id, "approve", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(existing.seq)}: ${existing.branch.name} → Central Stock · ${money(existing.totalValue, existing.currency as "CDF" | "USD")} · ${describeBranchSettlementLines(existing.lines)}`);
+  const balanceAfter = await getBranchGoodsBalanceOnly(existing.branchId);
+  await audit(
+    user.id, "approve", "BranchGoodsSettlement",
+    `${branchGoodsSettlementNumber(existing.seq)}: ${existing.branch.name} · ${describeBranchPaymentAmounts(existing.amountCdf, existing.amountUsd)}${existing.lines.length ? ` · → Central Stock: ${describeBranchSettlementLines(existing.lines)}` : ""} · Outstanding CDF: ${money(balanceBefore.balanceCdf, "CDF")} → ${money(balanceAfter.balanceCdf, "CDF")}`,
+  );
   revalidateBranchAccounts();
   revalidatePath("/products");
   return { ok: true };
@@ -6102,6 +6224,7 @@ export async function getBranchGoodsSettlementsPage(offset: number) {
     id: s.id, version: s.version, seq: s.seq, branchId: s.branchId, branchName: s.branch.name,
     centralBranchId: s.centralBranchId, centralBranchName: s.centralBranch?.name ?? null,
     date: fmtDateInput(s.date), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
+    amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
   }));
   return { items, hasMore };
@@ -6114,8 +6237,8 @@ export type BranchGoodsSettlementExportFilters = { q?: string; status?: string; 
 // on-screen paginated list itself. Filter semantics mirror the table's own client-side filter
 // exactly, same convention as getBranchGoodsDispatchesExportData.
 export async function getBranchGoodsSettlementsExportData(filters: BranchGoodsSettlementExportFilters = {}): Promise<{
-  totalQuantity: number;
-  rows: { seq: number; date: Date; branchName: string; totalValue: number; currency: string; lineCount: number; goodsSummary: string; status: string; notes: string }[];
+  totalQuantity: number; totalCdf: number; totalUsd: number;
+  rows: { seq: number; date: Date; branchName: string; totalValue: number; currency: string; amountCdf: number; amountUsd: number; exchangeRate: number | null; lineCount: number; goodsSummary: string; status: string; notes: string }[];
 }> {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -6126,14 +6249,49 @@ export async function getBranchGoodsSettlementsExportData(filters: BranchGoodsSe
     ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
   const settlements = await prisma.branchGoodsSettlement.findMany({ where, orderBy: { date: "desc" }, include: { branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
-  let totalQuantity = 0;
+  let totalQuantity = 0, totalCdf = 0, totalUsd = 0;
   const rows = settlements.map((s) => {
     const qty = s.lines.reduce((a, l) => a + l.quantity, 0);
     totalQuantity += qty;
+    totalCdf += s.amountCdf;
+    totalUsd += s.amountUsd;
     const goodsSummary = s.lines.length > 0 ? s.lines.map((l) => `${l.productName} ×${fmtQty(l.quantity)}`).join(", ") : "—";
-    return { seq: s.seq, date: s.date, branchName: s.branch.name, totalValue: s.totalValue, currency: s.currency, lineCount: s.lines.length, goodsSummary, status: s.status, notes: s.notes };
+    return { seq: s.seq, date: s.date, branchName: s.branch.name, totalValue: s.totalValue, currency: s.currency, amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate, lineCount: s.lines.length, goodsSummary, status: s.status, notes: s.notes };
   });
-  return { totalQuantity, rows };
+  return { totalQuantity, totalCdf, totalUsd, rows };
+}
+
+// Powers the Branch Goods Settlement form's live "Current Outstanding Balance" display — the
+// exact same canonical balance function every other Branch Accounts screen reads
+// (getBranchGoodsBalanceOnly), never a separate calculation. Reused verbatim from Branch Payment's
+// own equivalent action (getBranchGoodsBalanceForForm) rather than a second copy.
+export async function getBranchGoodsBalanceForSettlementForm(branchId: string) {
+  return getBranchGoodsBalanceForForm(branchId);
+}
+
+// Powers Branch Goods Settlement Detail's "Outstanding Before" / "New Outstanding Balance" (same
+// day-only "before = every other approved transaction on-or-before this date" definition
+// getBranchPaymentBalanceContext already uses) — folded via the exact same foldBranchGoodsBalance,
+// then applies THIS settlement's own amountCdf/amountUsd the exact same way
+// foldBranchGoodsBalance's own settledCdf/settledUsd term does (always subtracts — see that
+// function's own comment), never a second formula.
+export async function getBranchGoodsSettlementBalanceContext(settlementId: string): Promise<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null> {
+  await requirePermission("branches", "view");
+  const settlement = await prisma.branchGoodsSettlement.findUnique({ where: { id: settlementId } });
+  if (!settlement) return null;
+  const branch = await prisma.branch.findUnique({
+    where: { id: settlement.branchId },
+    include: {
+      goodsDispatches: { where: { status: "approved", date: { lte: settlement.date } }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
+      payments: { where: { status: "approved", date: { lte: settlement.date } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
+      branchGoodsSettlements: { where: { status: "approved", date: { lte: settlement.date }, id: { not: settlementId } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
+      goodsOpeningBalance: true,
+    },
+  });
+  if (!branch) return null;
+  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance, branch.branchGoodsSettlements);
+  const effect = computeBranchPaymentEffect(before.balanceCdf, before.balanceUsd, settlement.amountCdf, settlement.amountUsd, settlement.exchangeRate);
+  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: effect.afterCdf, afterUsd: effect.afterUsd };
 }
 
 // ---- Branch Payment ----
