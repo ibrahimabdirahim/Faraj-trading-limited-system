@@ -52,7 +52,18 @@ function effectsOf(r: { amountCdf: number; amountUsd: number; settlementDirectio
   return applyCurrencySettlementDirection(r.amountCdf, r.amountUsd, r.settlementDirection, r.exchangeRate);
 }
 
-function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentRow; branches: Branch[]; canEdit: boolean; canDelete: boolean }) {
+// canApprove (2026-09-14 root-cause fix) — the Approve button below used to be gated on canEdit,
+// the only Branch Accounts table that did (BranchDispatchRowActions/BranchGoodsSettlementRowActions
+// both already used a real canApprove). approveBranchPayment (app/actions.ts) has always required
+// "branches:approve" server-side, so a role holding "branches:approve" without "branches:edit"
+// (or the reverse) could never actually approve a payment through this UI — the button either
+// didn't render at all, or rendered and threw a permission error on click. Since ONLY an approved
+// BranchPayment counts toward foldBranchGoodsBalance (lib/metrics.ts), a payment stuck in
+// "pending" for exactly this reason looks identical to "the saved payment isn't affecting the
+// balance" from the outside — the persistence and ledger math were never broken, the button that
+// finishes the transaction just wasn't reachable by the person who needed to click it. Unapprove
+// stays gated on canEdit (unapproveBranchPayment itself requires "branches:edit", not "approve").
+function RowActions({ row, branches, canEdit, canApprove, canDelete }: { row: BranchPaymentRow; branches: Branch[]; canEdit: boolean; canApprove: boolean; canDelete: boolean }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showView, setShowView] = useState(false);
@@ -100,7 +111,7 @@ function RowActions({ row, branches, canEdit, canDelete }: { row: BranchPaymentR
           }}
         />
       )}
-      {row.status === "pending" && canEdit && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
+      {row.status === "pending" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
       {row.locked ? (
         canEdit && <button className="icon-btn" title="Unapprove to edit/delete" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>
       ) : (
@@ -135,8 +146,8 @@ async function fetchBranchPaymentsPage(offset: number): Promise<{ items: BranchP
   return { items: page.items as BranchPaymentRow[], hasMore: page.hasMore };
 }
 
-export default function BranchPaymentsTable({ rows: initialRows, branches, canEdit, canDelete, canExport }: {
-  rows: BranchPaymentRow[]; branches: Branch[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+export default function BranchPaymentsTable({ rows: initialRows, branches, canEdit, canApprove, canDelete, canExport }: {
+  rows: BranchPaymentRow[]; branches: Branch[]; canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
 }) {
   // useLoadMore gives "Load more" pagination past the page's own capped initial query (both
   // merged sources were previously hard-capped at 300 with no way to see the rest).
@@ -260,7 +271,7 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
                     {r.isReference ? "Via Daily Report" : r.reportingStatus === "approved" ? "Reported · Approved" : r.reportingStatus === "pending" ? "Reported · Pending" : "—"}
                   </td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td>{!r.isReference && <RowActions row={r} branches={branches} canEdit={canEdit} canDelete={canDelete} />}</td>
+                  <td>{!r.isReference && <RowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} />}</td>
                 </tr>
                 );
               })}

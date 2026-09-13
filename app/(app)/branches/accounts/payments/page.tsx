@@ -13,9 +13,17 @@ export const dynamic = "force-dynamic";
 export default async function BranchPaymentsPage() {
   const { user, allowed } = await checkPageAccess("branches", "view");
   if (!allowed) return <AccessDenied module="Branch Payments" />;
-  const [canCreate, canEdit, canDelete, canExport] = await Promise.all([
+  // canApprove was previously missing entirely from this page — BranchPaymentsTable's own
+  // "Approve" action was silently gated on canEdit instead (2026-09-14 root-cause fix, see that
+  // component's own comment). A role with "branches:approve" but not "branches:edit" (or vice
+  // versa) is exactly how a Branch Payment can sit in "pending" forever with no way for its actual
+  // approver to see the Approve action, which is what makes a correctly-signed, correctly-saved
+  // payment look like it "isn't affecting the balance" — it never got past pending in the first
+  // place. Mirrors the Branch Dispatch/Goods Settlement pages' own canApprove wiring exactly.
+  const [canCreate, canEdit, canApprove, canDelete, canExport] = await Promise.all([
     hasPermission(user.id, "branches", "create"),
     hasPermission(user.id, "branches", "edit"),
+    hasPermission(user.id, "branches", "approve"),
     hasPermission(user.id, "branches", "delete"),
     hasPermission(user.id, "branches", "export"),
   ]);
@@ -75,7 +83,7 @@ export default async function BranchPaymentsPage() {
         <div className="head-actions">{canCreate && <RecordBranchPaymentForm branches={branches} />}</div>
       </div>
       <BranchAccountsTabs />
-      <BranchPaymentsTable rows={rows} branches={branches} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
+      <BranchPaymentsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} />
     </>
   );
 }

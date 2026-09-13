@@ -10,12 +10,14 @@ import { applyCurrencySettlementDirection, type SettlementDirection } from "@/li
 // lib/metrics.ts for why (never a Date object crossing into this client component).
 type Txn = { date: string; type: string; reference: string; description: string; amount: number; status: string };
 
-// Merges approved dispatches (−) and approved payments (+) into one running-balance ledger, CDF
-// and USD kept as separate running totals — exactly the "Transaction History" shape the spec
-// describes (Date/Type/Reference/Debit-Increase/Credit-Decrease/Balance After), built from the
-// same canonical figures getBranchGoodsDetail already returns, never re-derived independently.
-// Negative = owed (see foldBranchGoodsBalance in lib/metrics.ts) — a dispatch deepens the debt,
-// a payment reduces it.
+// Merges approved dispatches (always −), approved payments (sign depends on flowDirection — see
+// that loop's own comment), and approved goods settlements (always −) into one running-balance
+// ledger, CDF and USD kept as separate running totals — exactly the "Transaction History" shape
+// the spec describes (Date/Type/Reference/Change/Balance After), built from the same canonical
+// figures getBranchGoodsDetail already returns, never re-derived independently. Negative = owed
+// (see foldBranchGoodsBalance in lib/metrics.ts) — this running balance must always land on the
+// exact same final number as detail.balanceCdf/balanceUsd (the "Outstanding balance" shown above
+// it in this same modal), since both trace back to the identical canonical fold.
 function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") {
   const txns: Txn[] = [];
   if (currency === "CDF" ? detail.openingCdf !== 0 : detail.openingUsd !== 0) {
@@ -32,11 +34,19 @@ function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") {
   }
   for (const p of detail.payments) {
     if (p.status !== "approved") continue;
-    // Same fold the server uses (applyCurrencySettlementDirection) — a settled payment credits
-    // only ONE currency's ledger, matching foldBranchGoodsBalance exactly (never both). ADDS
-    // (reduces what's owed, moves the balance back toward/through zero).
+    // Same fold the server uses (applyCurrencySettlementDirection) for the cross-currency amount,
+    // THEN the same flowDirection sign flip foldBranchGoodsBalance itself applies (2026-09-14
+    // root-cause fix — this loop used to always ADD, a stale copy of the pre-"2026-09-14 FINAL
+    // CORRECTION" rule that predates BranchPayment.flowDirection existing at all, which made this
+    // modal's own "Transaction history" running balance silently disagree with the "Outstanding
+    // balance" figure shown right above it in the SAME modal — exactly the kind of second-formula
+    // drift this app's canonical-calculation rule exists to prevent). "us_to_branch" (every new/
+    // edited payment — see deriveBranchPaymentFlowDirection's own comment) SUBTRACTS, deepening a
+    // negative balance; "branch_to_us" (every historical payment before that field existed) ADDS,
+    // unchanged from before.
     const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, p.settlementDirection as SettlementDirection, p.exchangeRate);
-    const amt = currency === "CDF" ? applied.cdf : applied.usd;
+    const sign = p.flowDirection === "us_to_branch" ? -1 : 1;
+    const amt = sign * (currency === "CDF" ? applied.cdf : applied.usd);
     if (!amt) continue;
     txns.push({ date: p.date, type: "Payment", reference: branchPaymentNumber(p.seq), description: p.method, amount: amt, status: p.status });
   }
