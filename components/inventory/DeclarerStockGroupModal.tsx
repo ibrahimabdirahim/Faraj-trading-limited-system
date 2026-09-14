@@ -1,0 +1,69 @@
+"use client";
+import { useState } from "react";
+import { fmt, unitMoney } from "@/lib/format";
+import Icon from "@/components/shared/Icon";
+import StatusBadge from "@/components/shared/StatusBadge";
+import EditProductForm from "@/components/products/EditProductForm";
+import DeclarerStockDetailModal from "./DeclarerStockDetailModal";
+import type { ProductRow } from "@/components/products/ProductsTable";
+import type { DeclarerStockGroup } from "@/lib/declarers";
+
+type Option = { id: string; name: string };
+
+// 2026-09-14 "Declarer Stock — compact grouped view" — the full per-product table for ONE
+// Declarer, opened from that declarer's own "View All" summary row (DeclarerStockTable.tsx),
+// instead of every declarer's products being expanded on the main Inventory page at once. Same
+// data, same columns, same canonical `group` (getDeclarerStockByDeclarer, lib/declarers.ts) this
+// table already rendered inline before — only WHERE it renders moved, never a second calculation.
+export default function DeclarerStockGroupModal({
+  group, productCatalog, categories, canEdit, onClose,
+}: {
+  group: DeclarerStockGroup; productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean; onClose: () => void;
+}) {
+  const [viewingProductId, setViewingProductId] = useState<string | null>(null);
+  const productById = new Map(productCatalog.map((p) => [p.id, p]));
+
+  return (
+    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal modal-lg" style={{ maxWidth: 820 }}>
+        <div className="modal-head"><Icon name="file" size={20} stroke={2} /><h3>Declarer: {group.declarerName}</h3>
+          <button className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
+        <div className="modal-body" style={{ maxHeight: "70vh", overflowY: "auto" }}>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Product</th><th>Category</th><th className="num">Quantity</th><th className="num">Unit Cost</th><th className="num">Stock Value</th><th>Status</th><th></th></tr></thead>
+              <tbody>
+                {group.rows.map((r) => {
+                  const product = productById.get(r.productId);
+                  return (
+                    <tr key={r.productId}>
+                      <td className="t-name">{r.productName}</td>
+                      <td><span className="prod-cat">{r.category ?? "—"}</span></td>
+                      <td className="num" style={r.deficit ? { color: "var(--crit)", fontWeight: 700 } : undefined}>{fmt(r.quantity)} {r.unit}{r.deficit ? " (Deficit)" : ""}</td>
+                      <td className="num t-sub">{unitMoney(r.landedCost, r.currency as "CDF" | "USD")}</td>
+                      <td className="num" style={{ fontWeight: 640 }}>{fmt(r.stockValue)} {r.currency}</td>
+                      <td>{r.deficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} />}</td>
+                      <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
+                        <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewingProductId(r.productId)}><Icon name="eye" size={15} /></button>
+                        {canEdit && product && <EditProductForm product={product} categories={categories} />}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot><tr className="report-totals-row">
+                <td colSpan={2}>Total — {group.declarerName}</td><td className="num">{fmt(group.totalQuantity)} units</td><td></td>
+                <td className="num">{[...group.totalValueByCurrency.entries()].map(([cur, v]) => `${fmt(v)} ${cur}`).join(" · ") || "—"}</td>
+                <td colSpan={2}></td>
+              </tr></tfoot>
+            </table>
+          </div>
+        </div>
+        <div className="modal-foot"><button className="btn btn-primary" onClick={onClose}>Close</button></div>
+      </div>
+      {viewingProductId && (
+        <DeclarerStockDetailModal key={viewingProductId} declarerId={group.declarerId} productId={viewingProductId} onClose={() => setViewingProductId(null)} />
+      )}
+    </div>
+  );
+}

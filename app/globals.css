@@ -304,6 +304,16 @@ input,select,textarea{font-family:inherit}
 .ai-body .hl{background:var(--brand-soft);color:var(--brand-2);padding:0 4px;border-radius:4px;font-weight:600}
 
 .table-wrap{overflow-x:auto}
+
+/* Declarer Stock — one section per Declarer (2026-09-14 "keep every Declarer's stock separate"
+   fix), components/inventory/DeclarerStockTable.tsx. Same section-label formula
+   .reports-center-section-label already uses, for visual consistency across the app; a top
+   border (skipped on the first section) is the only separator between declarers, matching this
+   app's existing thin-line, no-shadow accounting aesthetic rather than introducing nested cards. */
+.declarer-stock-group{padding-top:16px;margin-top:6px;border-top:1px solid var(--border)}
+.declarer-stock-group:first-of-type{border-top:none;margin-top:0}
+.declarer-stock-group-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;
+  color:var(--muted);padding:0 18px 10px}
 table{width:100%;border-collapse:collapse;font-size:13px}
 thead th{text-align:left;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;
   color:var(--muted);padding:11px 16px;border-bottom:1px solid var(--border);white-space:nowrap;background:var(--surface-2)}

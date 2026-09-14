@@ -23,7 +23,7 @@ import {
 } from "@/lib/goals";
 import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
 import { getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, getBranchStockOptions, checkBranchGoodsSettlementStock } from "@/lib/distribution";
-import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows } from "@/lib/declarers";
+import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
@@ -2301,6 +2301,14 @@ export async function unapproveDeclarerDispatch(id: string) {
 export async function getDeclarerStockOptionsAction(declarerId: string, includeProductIds: string[] = []) {
   await requirePermission("inventory", "view");
   return getDeclarerStockOptions(declarerId, includeProductIds);
+}
+
+// Powers DeclarerStockDetailModal's "View" action on the Inventory page's Declarer Stock section
+// (2026-09-14 "Declarer Stock — complete fix", §10) — the full Opening/Purchases/Dispatches audit
+// trail behind ONE declarer's ONE product, never a second stock calculation.
+export async function getDeclarerProductStockDetailAction(declarerId: string, productId: string) {
+  await requirePermission("inventory", "view");
+  return getDeclarerProductStockDetail(declarerId, productId);
 }
 
 export type SupplierPaymentInput = {

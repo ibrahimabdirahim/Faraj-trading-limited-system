@@ -457,6 +457,109 @@ export async function getAllDeclarerStockRows(): Promise<{ rows: DeclarerStockTo
   return { rows, totalQuantity: rows.reduce((a, r) => a + r.quantity, 0), totalValueByCurrency };
 }
 
+export type DeclarerStockGroup = {
+  declarerId: string; declarerName: string;
+  rows: (DeclarerStockRow & { category: string | null; status: string; deficit: boolean })[];
+  totalQuantity: number; totalValueByCurrency: Map<string, number>;
+};
+
+// THE canonical per-Declarer stock breakdown (2026-09-14 "Declarer Stock — complete fix") — for
+// the Inventory page's own Declarer Stock section, which must show each declarer's stock
+// SEPARATELY (never merged into one shared per-product pool the way getAllDeclarerStockRows'
+// own company-wide total intentionally does — that function still exists, unchanged, purely for
+// the single "Declarer Stock" VALUE figure the Inventory KPI card and General Report show; it was
+// never wrong, it's a deliberately different, allowed "consolidated" aggregate, not a per-product
+// quantity table). Reuses getDeclarerStockRows (this file, above) for every declarer — the SAME
+// weighted-average-per-declarer+product calculation the Declarer Dispatch form and the Declarer
+// Stock Report (lib/reports.ts) already call — never a second, hand-rolled stock formula. A
+// declarer with zero current rows (nothing purchased-through-them-and-not-yet-dispatched) is
+// simply omitted — nothing to show, not an error.
+export async function getDeclarerStockByDeclarer(): Promise<DeclarerStockGroup[]> {
+  const declarers = await prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } });
+  const [perDeclarerRows, products] = await Promise.all([
+    Promise.all(declarers.map((d) => getDeclarerStockRows(d.id))),
+    prisma.product.findMany({ select: { id: true, status: true, category: { select: { name: true } } } }),
+  ]);
+  const productById = new Map(products.map((p) => [p.id, p]));
+
+  const groups: DeclarerStockGroup[] = [];
+  declarers.forEach((d, i) => {
+    // getDeclarerStockRows already excludes exactly-zero quantity (see its own `if (!quantity)
+    // continue`) — a negative (deficit) row stays visible, same convention as
+    // getAllDeclarerStockRows' own DeclarerStockTotalRow.deficit.
+    const rows = perDeclarerRows[i].map((r) => {
+      const p = productById.get(r.productId);
+      return { ...r, category: p?.category?.name ?? null, status: p?.status ?? "Active", deficit: r.quantity < 0 };
+    });
+    if (rows.length === 0) return;
+    // Never a single blended total across currencies (§21 of the 2026-09-13 standardization
+    // spec: "Never do USD + CDF as one total") — same convention as every other stock total.
+    const totalValueByCurrency = new Map<string, number>();
+    for (const r of rows) totalValueByCurrency.set(r.currency, (totalValueByCurrency.get(r.currency) ?? 0) + r.stockValue);
+    groups.push({
+      declarerId: d.id, declarerName: d.name, rows,
+      totalQuantity: rows.reduce((a, r) => a + r.quantity, 0), totalValueByCurrency,
+    });
+  });
+  return groups;
+}
+
+export type DeclarerProductStockDetail = {
+  declarerId: string; declarerName: string;
+  productId: string; productName: string; unit: string; category: string | null; status: string;
+  openingQuantity: number; openingUnitCost: number; openingCurrency: string;
+  purchases: { id: string; date: Date; supplierName: string; invoiceNumber: string; quantity: number; unitCost: number; declarationFee: number; currency: string }[];
+  dispatches: { id: string; date: Date; reference: string; status: string; quantity: number; unitCost: number; currency: string }[];
+  purchasedQuantity: number; approvedDispatchedQuantity: number;
+  quantity: number; landedCost: number; stockValue: number; currency: string;
+};
+
+// The full audit trail behind ONE Declarer's ONE product's current stock figure (2026-09-14
+// "Declarer Stock — complete fix", §10: "show the complete calculation... so we can audit where
+// the current quantity came from") — every line item this declarer+product's quantity/landedCost
+// is actually built from: Opening Stock, every non-voided Purchase line routed through this
+// declarer, and every Declarer Dispatch line (pending AND approved — approval status shown per
+// row, since only approved lines actually subtract, but a pending one is still real, visible
+// history, never hidden). The summary figures (quantity/landedCost/stockValue/currency) are read
+// straight from getDeclarerStockRows — the SAME canonical calculation every other consumer uses —
+// never recomputed a second way here; this function only adds the line-item detail behind it.
+export async function getDeclarerProductStockDetail(declarerId: string, productId: string): Promise<DeclarerProductStockDetail | null> {
+  const [declarer, product, opening, purchaseLines, dispatchLines, stockRows] = await Promise.all([
+    prisma.declarer.findUnique({ where: { id: declarerId }, select: { id: true, name: true } }),
+    prisma.product.findUnique({ where: { id: productId }, select: { id: true, name: true, unit: true, status: true, currency: true, category: { select: { name: true } } } }),
+    prisma.declarerOpeningStock.findUnique({ where: { declarerId_productId: { declarerId, productId } } }),
+    prisma.supplierPurchaseLine.findMany({
+      where: { productId, purchase: { declarerId, voidedAt: null } },
+      select: { id: true, quantity: true, unitCost: true, declarationFee: true, purchase: { select: { date: true, invoiceNumber: true, currency: true, supplier: { select: { name: true } } } } },
+      orderBy: { purchase: { date: "asc" } },
+    }),
+    prisma.declarerDispatchLine.findMany({
+      where: { productId, dispatch: { declarerId } },
+      select: { id: true, quantity: true, unitCost: true, currency: true, dispatchId: true, dispatch: { select: { date: true, reference: true, status: true } } },
+      orderBy: { dispatch: { date: "asc" } },
+    }),
+    getDeclarerStockRows(declarerId),
+  ]);
+  if (!declarer || !product) return null;
+  const row = stockRows.find((r) => r.productId === productId);
+  const approvedDispatchedQuantity = dispatchLines.filter((l) => l.dispatch.status === "approved").reduce((a, l) => a + l.quantity, 0);
+  return {
+    declarerId, declarerName: declarer.name,
+    productId, productName: product.name, unit: product.unit, category: product.category?.name ?? null, status: product.status,
+    openingQuantity: opening?.quantity ?? 0, openingUnitCost: opening?.unitCost ?? 0, openingCurrency: opening?.currency ?? product.currency,
+    purchases: purchaseLines.map((l) => ({
+      id: l.id, date: l.purchase.date, supplierName: l.purchase.supplier.name, invoiceNumber: l.purchase.invoiceNumber,
+      quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, currency: l.purchase.currency,
+    })),
+    dispatches: dispatchLines.map((l) => ({
+      id: l.dispatchId, date: l.dispatch.date, reference: l.dispatch.reference, status: l.dispatch.status,
+      quantity: l.quantity, unitCost: l.unitCost, currency: l.currency,
+    })),
+    purchasedQuantity: purchaseLines.reduce((a, l) => a + l.quantity, 0), approvedDispatchedQuantity,
+    quantity: row?.quantity ?? 0, landedCost: row?.landedCost ?? 0, stockValue: row?.stockValue ?? 0, currency: row?.currency ?? product.currency,
+  };
+}
+
 // ---- Declarer Payment ↔ Purchase/Declaration linking (2026-09-12) ----
 
 export type DeclarationLine = { productId: string | null; productName: string; quantity: number; declarationFee: number; declarationAmount: number };

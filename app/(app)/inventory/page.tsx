@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db";
 import { getBranchMetrics } from "@/lib/metrics";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses, getBranchStockRowsForBranches } from "@/lib/distribution";
-import { getAllDeclarerStockRows } from "@/lib/declarers";
+import { getDeclarerStockByDeclarer } from "@/lib/declarers";
 import { getActiveDrivers } from "@/lib/drivers";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
@@ -44,7 +44,7 @@ export default async function InventoryPage() {
   // branch-scoped module (see lib/branchAccess.ts).
   const access = await getBranchAccess(user.id, user.roleRef?.key);
 
-  const [metrics, valuations, movements, allBranches, allProducts, centralBranch, regularBranches, categories, receiptProductIds, movementProductIds, declarerStock, activeDeclarers, activeDrivers] = await Promise.all([
+  const [metrics, valuations, movements, allBranches, allProducts, centralBranch, regularBranches, categories, receiptProductIds, movementProductIds, declarerStockGroups, activeDeclarers, activeDrivers] = await Promise.all([
     getBranchMetrics(access.allBranches ? undefined : access.branchIds),
     // A null branchId is the warehouse's own valuation (see inventoryTable's `v.branchId ?? "wh"`
     // convention in lib/reports.ts) — always visible, same as every other warehouse figure.
@@ -74,9 +74,11 @@ export default async function InventoryPage() {
     prisma.stockReceipt.groupBy({ by: ["productId"] }),
     prisma.stockMovement.groupBy({ by: ["productId"], where: { productId: { not: null } } }),
     // Declarer Stock — goods purchased through a declarer, not yet dispatched into Central Stock
-    // (2026-09-11 inventory-flow redesign). See getAllDeclarerStockRows' own comment for why this
-    // is a completely separate figure from Central Stock, never combined into one number.
-    getAllDeclarerStockRows(),
+    // (2026-09-11 inventory-flow redesign; regrouped per-declarer 2026-09-14 — see
+    // getDeclarerStockByDeclarer's own comment for why each declarer's stock must stay separate,
+    // never merged into one shared per-product pool). A completely separate figure from Central
+    // Stock, never combined into one number.
+    getDeclarerStockByDeclarer(),
     prisma.declarer.findMany({ where: { status: "Active" }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
     getActiveDrivers(),
   ]);
@@ -104,6 +106,11 @@ export default async function InventoryPage() {
   // any branch's prices; everyone else, only branches they're individually assigned to.
   const editableBranchIds = !canEditBranchPricing ? [] : access.allBranches ? regularBranches.map((b) => b.id) : access.branchIds;
 
+  // A plain unit count summed across every declarer's own group — dimensionally safe to add
+  // (quantity, never a currency value), so this can never disagree with what the per-declarer
+  // sections below add up to; never a second "all declarers" calculation.
+  const declarerStockTotalQuantity = declarerStockGroups.reduce((a, g) => a + g.totalQuantity, 0);
+
   const latestMonthly: Record<string, number> = {};
   let warehouse = 0;
   for (const v of valuations) { const k = v.branchId ?? "wh"; if (v.periodType === "monthly" && latestMonthly[k] === undefined) { latestMonthly[k] = v.valueUsd; if (v.branchId === null) warehouse = v.valueUsd; } }
@@ -124,7 +131,7 @@ export default async function InventoryPage() {
           <div className="kpi-val">{totalUsd ? "$" + compact(totalUsd) : "—"}<span className="unit">central + branches</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="file" size={15} />} iconBg="var(--info-soft)" iconColor="var(--info)" label="Declarer Stock" compact={false}>
-          <div className="kpi-val">{fmt(declarerStock.totalQuantity)}<span className="unit">units awaiting dispatch</span></div>
+          <div className="kpi-val">{fmt(declarerStockTotalQuantity)}<span className="unit">units awaiting dispatch</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="box" size={15} />} iconBg="var(--surface-2)" iconColor="var(--cdf)" label="Central Stock" compact={false}>
           <div className="kpi-val">{warehouse ? "$" + compact(warehouse) : "—"}<span className="unit">on hand, at cost</span></div>
@@ -139,7 +146,7 @@ export default async function InventoryPage() {
 
       <div style={{ marginTop: 16 }}>
         <DeclarerStockTable
-          rows={declarerStock.rows} totalQuantity={declarerStock.totalQuantity} totalValueByCurrency={declarerStock.totalValueByCurrency}
+          groups={declarerStockGroups}
           productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct}
         />
       </div>
