@@ -8,6 +8,14 @@ import { isNextRedirectError } from "@/lib/nextRedirect";
 
 const EMPTY_FILTERS: ReportFilterState = { from: "", to: "", branchId: "", myBranches: "", supplierId: "", declarerId: "", customerId: "", status: "", currency: "", includeInactive: "" };
 
+// "YYYY-MM-DD" (fmtDateInput's own shape, already what `from`/`to` state holds) -> "DD/MM/YYYY"
+// for the compact filter caption (§2) — a trivial inline reslice of a string already in a known
+// format, never a new date-formatting utility (nothing here parses or re-derives the date).
+function ddmmyyyy(s: string): string {
+  const [y, m, d] = s.split("-");
+  return y && m && d ? `${d}/${m}/${y}` : s;
+}
+
 export type CashFlowRow = {
   date: string; type: string; description: string;
   inCdf: number; outCdf: number; inUsd: number; outUsd: number;
@@ -71,7 +79,7 @@ export default function CashFlowPanel({
   return (
     <div className="mgmt-sheet">
       <div className="mgmt-sheet-title">Faraj Cash Flow</div>
-      <div className="mgmt-sheet-subtitle">All cash movements in USD and CDF</div>
+      <div className="mgmt-sheet-subtitle">Cash movements and running balances in USD and CDF</div>
       <hr className="mgmt-sheet-rule" />
 
       <div className="mgmt-sheet-date-row" style={{ justifyContent: "center" }}>
@@ -82,6 +90,9 @@ export default function CashFlowPanel({
         <button className="btn btn-primary" style={{ padding: "5px 12px", fontSize: 11.5 }} disabled={loading} onClick={generate}>
           {loading ? "Loading…" : "Generate Report"}
         </button>
+      </div>
+      <div style={{ textAlign: "center", fontSize: 11, color: "var(--muted)", marginTop: -8, marginBottom: 10 }}>
+        FROM: {ddmmyyyy(from)} &nbsp;&nbsp; TO: {ddmmyyyy(to)}
       </div>
 
       <div className="mgmt-sheet-actions">
@@ -100,11 +111,11 @@ export default function CashFlowPanel({
               <tr>
                 <th>Date</th>
                 <th className="mgmt-desc-col">Description</th>
-                <th className="num">Debit $</th>
+                <th className="num">Debit USD</th>
                 <th className="num">Debit CDF</th>
-                <th className="num">Credit $</th>
+                <th className="num">Credit USD</th>
                 <th className="num">Credit CDF</th>
-                <th className="num">Balance $</th>
+                <th className="num">Balance USD</th>
                 <th className="num">Balance CDF</th>
               </tr>
             </thead>

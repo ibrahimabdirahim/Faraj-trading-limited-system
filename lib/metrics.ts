@@ -1975,21 +1975,28 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
   // only surface it in the unfiltered, whole-company view, and only if its date actually falls
   // inside the requested window (so a ledger scoped to "this week" doesn't show a balance dated
   // last year, same as any other entry would be excluded).
+  // 2026-09-14 "Faraj Cash Flow presentation" — description wording only (never the type union,
+  // amounts, or direction below): each row's own already-real source now reads as a plain
+  // accounting cash-book sentence ("Cash from Branch — X", "Cash to Supplier — Y") instead of a
+  // bare entity/method pair. Never invents a direction a row doesn't already have — an entry here
+  // only ever comes from one of these four real sources (Opening Balance/Daily Report revenue/
+  // Daily Report expense/Supplier Payment), so "Cash from"/"Cash to" always matches this
+  // function's own real inCdf/outCdf/inUsd/outUsd split, never guessed.
   if (!filters.branchId && !filters.supplierId) {
     const opening = await getOpeningCashBalance();
     if (opening && (!filters.from || !filters.to || (opening.effectiveDate >= filters.from && opening.effectiveDate < filters.to))) {
       entries.push({
-        date: opening.effectiveDate, type: "Opening Balance", description: "Company opening cash balance",
+        date: opening.effectiveDate, type: "Opening Balance", description: "Opening Cash Balance",
         inCdf: opening.amountCdf, outCdf: 0, inUsd: opening.amountUsd, outUsd: 0,
       });
     }
   }
 
   for (const r of reports) {
-    entries.push({ date: r.date, type: "Revenue", description: `${r.branch.name} — Daily Report`, inCdf: r.cashCdf, outCdf: 0, inUsd: r.cashUsd, outUsd: 0 });
+    entries.push({ date: r.date, type: "Revenue", description: `Cash from Branch — ${r.branch.name}`, inCdf: r.cashCdf, outCdf: 0, inUsd: r.cashUsd, outUsd: 0 });
     for (const e of r.expenses) {
       entries.push({
-        date: r.date, type: "Expense", description: e.description || "Expense",
+        date: r.date, type: "Expense", description: e.description ? `Expense — ${e.description}` : "Expense",
         inCdf: 0, outCdf: e.currency === "CDF" ? e.amount : 0, inUsd: 0, outUsd: e.currency === "USD" ? e.amount : 0,
       });
     }
@@ -1998,7 +2005,7 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     // One payment can move both currencies at once — a single ledger row with both outCdf
     // and outUsd set (rather than splitting into two rows) mirrors it being one transaction.
     entries.push({
-      date: p.date, type: "Supplier Payment", description: `${p.supplier.name} — ${p.method}`,
+      date: p.date, type: "Supplier Payment", description: `Cash to Supplier — ${p.supplier.name}`,
       inCdf: 0, outCdf: p.amountCdf, inUsd: 0, outUsd: p.amountUsd,
     });
   }

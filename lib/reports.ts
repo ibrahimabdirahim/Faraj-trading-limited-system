@@ -1408,18 +1408,25 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
     if (opening) from = opening.effectiveDate;
   }
   const ledger = await getCashLedger({ from, to, branchId: filters.branchId, supplierId: filters.supplierId });
-  const columns = ["Date", "Type", "Description", "In CDF", "Out CDF", "In USD", "Out USD", "Balance CDF", "Balance USD"];
-  const rows = ledger.map((e) => [fmtDate(e.date), e.type, e.description, e.inCdf, e.outCdf, e.inUsd, e.outUsd, e.balanceCdf, e.balanceUsd]);
+  // 2026-09-14 "Faraj Cash Flow presentation" — column set/order/labels/title now match the
+  // on-screen worksheet (CashFlowPanel.tsx) exactly: Debit/Credit (the traditional cash-book
+  // terms, a relabeling of the exact same inCdf/outCdf/inUsd/outUsd this table always read),
+  // USD before CDF in every pair, explicit "USD" (never "$"), and no separate Type column (its
+  // own already-reworded Description line already says what kind of entry this is — see
+  // getCashLedger's own comment). Never a second calculation — every value below is still read
+  // straight off the same ledger rows getCashLedger already computed.
+  const columns = ["Date", "Description", "Debit USD", "Debit CDF", "Credit USD", "Credit CDF", "Balance USD", "Balance CDF"];
+  const rows = ledger.map((e) => [fmtDate(e.date), e.description || e.type, e.inUsd, e.inCdf, e.outUsd, e.outCdf, e.balanceUsd, e.balanceCdf]);
   const last = ledger[ledger.length - 1];
   const totals: (string | number)[] = [
-    "Total", "", "",
-    ledger.reduce((a, e) => a + e.inCdf, 0), ledger.reduce((a, e) => a + e.outCdf, 0),
-    ledger.reduce((a, e) => a + e.inUsd, 0), ledger.reduce((a, e) => a + e.outUsd, 0),
-    last?.balanceCdf ?? 0, last?.balanceUsd ?? 0,
+    "Cash at Hand", "",
+    ledger.reduce((a, e) => a + e.inUsd, 0), ledger.reduce((a, e) => a + e.inCdf, 0),
+    ledger.reduce((a, e) => a + e.outUsd, 0), ledger.reduce((a, e) => a + e.outCdf, 0),
+    last?.balanceUsd ?? 0, last?.balanceCdf ?? 0,
   ];
   return {
-    slug: "cash", title: "Cash Report", subtitle: unboundedSubtitle("Ledger of every cash movement", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, totals, numericCols: [3, 4, 5, 6, 7, 8],
+    slug: "cash", title: "Faraj Cash Flow", subtitle: unboundedSubtitle("Cash movements and running balances in USD and CDF", from, to, defaulted),
+    generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7],
     resolvedFrom: from, resolvedTo: to,
   };
 }
