@@ -4,7 +4,9 @@ import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { listSavedStatements } from "@/lib/statementHistory";
 import { fmtDate, fmtTime } from "@/lib/format";
+import Link from "next/link";
 import Icon from "@/components/shared/Icon";
+import ReportsTabs from "@/components/reports/ReportsTabs";
 import SavedStatementRowActions from "@/components/reports/SavedStatementRowActions";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -33,7 +35,9 @@ export default async function StatementHistoryPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Saved Statements</div><div className="page-sub">Every generated Statement of Account, locked exactly as it was at generation time</div></div>
+        <div className="head-actions"><Link href="/reports/history" className="btn"><Icon name="report" className="ico" size={15} />Saved Reports</Link></div>
       </div>
+      <ReportsTabs />
 
       {rows.length === 0 ? (
         <div className="empty" style={{ padding: "36px 20px" }}><Icon name="history" className="ico" size={40} stroke={1.5} /><div>No saved statements yet — generate a Supplier or Branch Statement to see it here.</div></div>

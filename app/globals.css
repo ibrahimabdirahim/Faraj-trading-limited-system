@@ -787,6 +787,46 @@ tbody tr:hover td{background:var(--surface-2)}
 @media (max-width:900px){ .report-kpi-grid{grid-template-columns:1fr 1fr} }
 @media (max-width:560px){ .report-kpi-grid{grid-template-columns:1fr} }
 
+/* Management Reports — Faraj General Report / Faraj Cash Flow (2026-09-14 "match the reference
+   accounting worksheet" redesign). Deliberately its OWN plain class family, distinct from the
+   rest of the app's card/shadow/rounded-corner language — the reference is a printable accounting
+   worksheet, not a dashboard: white background, thin single-color borders, no shadow, minimal
+   radius, compact monospace-leaning numerals. Scoped entirely to these two report sections; no
+   other page uses these classes. */
+.mgmt-sheet{background:var(--surface);border:1px solid var(--border);border-radius:6px;box-shadow:none;padding:20px 22px}
+.mgmt-sheet + .mgmt-sheet{margin-top:20px}
+.mgmt-sheet-title{text-align:center;font-size:16px;font-weight:800;letter-spacing:.04em;color:var(--text);text-transform:uppercase}
+.mgmt-sheet-subtitle{text-align:center;font-size:11.5px;color:var(--muted);margin-top:2px}
+.mgmt-sheet-rule{border:none;border-top:2px solid var(--text);margin:12px 0 16px;opacity:.85}
+.mgmt-sheet-date-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;font-size:12.5px}
+.mgmt-sheet-date-row label{font-weight:700;letter-spacing:.03em;color:var(--muted);text-transform:uppercase;font-size:11px}
+.mgmt-sheet-date-row input[type="date"]{padding:5px 8px;font-size:12.5px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text);width:auto}
+.mgmt-sheet-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-bottom:14px}
+.mgmt-sheet-actions .btn{padding:5px 11px;font-size:11.5px}
+
+.mgmt-worksheet{width:100%;border-collapse:collapse;font-size:12.5px}
+.mgmt-worksheet th{text-align:left;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:var(--muted);padding:6px 8px;border-bottom:2px solid var(--text)}
+.mgmt-worksheet th.num,.mgmt-worksheet td.num{text-align:right;font-variant-numeric:tabular-nums}
+.mgmt-worksheet td{padding:7px 8px;border-bottom:1px solid var(--border);color:var(--text);vertical-align:top}
+.mgmt-worksheet tr:last-of-type td{border-bottom:1px solid var(--text)}
+.mgmt-worksheet .mgmt-neg{color:var(--crit)}
+.mgmt-worksheet .mgmt-secondary{display:block;font-size:10.5px;color:var(--muted);margin-top:1px}
+.mgmt-worksheet .mgmt-view-btn{padding:2px 10px;font-size:10.5px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text);text-decoration:none;display:inline-block}
+.mgmt-worksheet .mgmt-view-btn:hover{border-color:var(--brand);color:var(--brand)}
+.mgmt-worksheet-total-row td{border-top:2px double var(--text);border-bottom:2px double var(--text);font-weight:800;padding-top:10px;padding-bottom:10px}
+.mgmt-worksheet-total-row td:first-child{text-transform:uppercase;letter-spacing:.03em}
+
+.mgmt-table-scroll{overflow-x:auto}
+.mgmt-desc-col{min-width:220px}
+
+/* Reports Center top-level tab bar (§1) — a segmented-pill control (light track, dark filled
+   active pill) rather than the underline style .supplier-tabs uses elsewhere, per the redesign's
+   own reference. A distinct class family so this never affects Supplier/Branch/Customer tabs. */
+.reports-pill-tabs{display:inline-flex;gap:3px;background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:4px;margin-bottom:20px;flex-wrap:wrap}
+.reports-pill-tab{padding:8px 16px;border-radius:9px;font-size:13px;font-weight:650;color:var(--muted);text-decoration:none;white-space:nowrap;transition:background .12s,color .12s}
+.reports-pill-tab:hover{color:var(--text)}
+.reports-pill-tab.active{background:var(--brand);color:#fff}
+
 /* Reuses .rank-badge's gold/silver/bronze gradient (see the Branch Performance widget) and
    .rank-row-progress's bar, just sized down to fit inside a table cell. */
 .rank-badge.report-rank-badge{width:26px;height:26px;border-radius:8px;font-size:11px}

@@ -1,62 +1,71 @@
-import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
-import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
-import { getSettings } from "@/lib/settings";
-import StatementWorkspace from "@/components/reports/StatementWorkspace";
+import { getBranchAccess } from "@/lib/branchAccess";
+import { getManagementSummary } from "@/lib/managementSummary";
+import { getCurrentExchangeRate } from "@/lib/currencySettlement";
+import { getCashLedger, addDays } from "@/lib/metrics";
+import ReportsTabs from "@/components/reports/ReportsTabs";
+import ManagementDashboard from "@/components/reports/ManagementDashboard";
+import ExportGeneralButton from "@/components/reports/ExportGeneralButton";
 import AccessDenied from "@/components/shared/AccessDenied";
+import PageHeader from "@/components/shared/PageHeader";
+import { fmtDate, fmtDateInput } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-// The old multi-type Reports Center (ReportWorkspaceClient + the full REPORTS grid) no longer
-// renders here — this page is now just the Supplier/Branch/Declarer/Customer Statement of
-// Account generator. That component, lib/reports.ts's report builders, their export routes, and
-// Report History (/reports/history) are all untouched and still fully functional —
-// ReportWorkspaceClient still renders live at /suppliers/reports, /branches/accounts/report and
-// /customers/reports (each pre-scoped to their own report subset), and still reads/writes the
-// same GeneratedReport rows Report History lists. Only this page's own rendering of it was
-// removed, per explicit product decision: the other report types (Expense, Cash, Finance,
-// Inventory, Daily/Weekly/Monthly/Annual/Custom, Monthly Profit, ...) have no other in-app entry
-// point to GENERATE a new one right now — intentional, not an oversight.
+// Reports Center — Management Reports (2026-09-15 Reports UI/UX redesign). This is now the
+// default landing tab of the Reports Center (see ReportsTabs); the Statement of Account generator
+// that used to render directly at this URL has moved to /reports/statements — same
+// StatementWorkspace component, same props, same server action calls, just relocated behind its
+// own tab (see that page's own comment). Every figure on this dashboard comes from
+// getManagementSummary (lib/managementSummary.ts), itself pure composition over the exact
+// balance/value functions the Suppliers/Branches/Customers/Inventory/Finance pages already use —
+// nothing here is a new calculation.
 export default async function ReportsPage() {
   const { user, allowed } = await checkPageAccess("reports", "view");
   if (!allowed) return <AccessDenied module="Reports" />;
 
-  const [canSuppliers, canBranches, canCustomers] = await Promise.all([
+  const [canSuppliers, canBranches, canCustomers, canExpense] = await Promise.all([
     hasPermission(user.id, "suppliers", "view"),
     hasPermission(user.id, "branches", "view"),
     hasPermission(user.id, "customers", "view"),
+    hasPermission(user.id, "expense-management", "view"),
   ]);
-  // Declarer Statement reads the same "suppliers" module as Supplier Statement (a Declarer is a
-  // financial party in that same domain — see lib/declarers.ts's own reasoning, established in
-  // the 2026-09-11 spec), so it shares canSuppliers rather than a new permission.
-  const canDeclarers = canSuppliers;
-  // Every Statement type needs its own module permission too (Supplier/Declarer Statement reads
-  // supplier data, Branch Statement reads branch data, Customer Statement reads customer data) —
-  // a role with "reports:view" but none of those has nothing to generate a statement from.
-  if (!canSuppliers && !canBranches && !canCustomers) {
-    return <AccessDenied module="Reports" reason="Statements require access to Suppliers, Branches, or Customers, and your role has none of them." />;
-  }
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [branches, suppliers, declarers, customers, settings] = await Promise.all([
-    prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
-    prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
-    prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
-    prisma.customer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
-    getSettings(),
+  const generatedAt = new Date();
+  const cashFlowFrom = addDays(generatedAt, -13);
+  const [summary, currentRate, cashFlowRows] = await Promise.all([
+    getManagementSummary(access.allBranches ? undefined : access.branchIds),
+    getCurrentExchangeRate(),
+    // Default Cash Flow chart window (last 14 days) — same getCashLedger the "cash" report itself
+    // reads (cashTable, lib/reports.ts); CashFlowPanel's own "Generate Report" re-fetches this same
+    // action for whatever range the user picks, never a second calculation.
+    getCashLedger({ from: cashFlowFrom, to: addDays(generatedAt, 1) }),
   ]);
+  const cashFlowInitialRows = cashFlowRows.map((r) => ({
+    date: fmtDateInput(r.date), type: r.type, description: r.description,
+    inCdf: r.inCdf, outCdf: r.outCdf, inUsd: r.inUsd, outUsd: r.outUsd,
+    balanceCdf: r.balanceCdf, balanceUsd: r.balanceUsd,
+  }));
+
   return (
-    <StatementWorkspace
-      suppliers={canSuppliers ? suppliers : []}
-      branches={canBranches ? branches : []}
-      declarers={canDeclarers ? declarers : []}
-      customers={canCustomers ? customers : []}
-      companyName={settings.companyName}
-      companyLogo={settings.companyLogo}
-      canSupplier={canSuppliers}
-      canBranch={canBranches}
-      canDeclarer={canDeclarers}
-      canCustomer={canCustomers}
-    />
+    <>
+      <PageHeader
+        title="Management Reports"
+        subtitle="Key financial overview and cash flow analysis for Faraj Trading Limited"
+        actions={
+          <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <span className="tag neutral" style={{ fontSize: 12.5, padding: "6px 12px" }}>{fmtDate(generatedAt)}</span>
+            <ExportGeneralButton />
+          </div>
+        }
+      />
+      <ReportsTabs />
+      <ManagementDashboard
+        summary={summary} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canExpense={canExpense}
+        generatedAt={generatedAt} exchangeRate={currentRate?.rate ?? null}
+        cashFlowInitialFrom={fmtDateInput(cashFlowFrom)} cashFlowInitialTo={fmtDateInput(generatedAt)} cashFlowInitialRows={cashFlowInitialRows}
+      />
+    </>
   );
 }

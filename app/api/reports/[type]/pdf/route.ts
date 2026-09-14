@@ -9,17 +9,34 @@ import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
 import { docColor, DOC_THEME, drawColoredCompositeLines, hexToRgb } from "@/lib/docTheme";
-import { fmtDate, fmtTime, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
+import { fmtDate, fmtTime, fmtReportCell, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
 
-function uppercaseTotalsRow(totals: (string | number)[]): string[] {
-  return totals.map((v, i) => String(uppercaseTotalsCell(v, i)));
+// 2026-09-14 global number-formatting fix — every raw number in a numericCols-flagged cell (body
+// or totals/foot row) is formatted via the SAME canonical fmtReportCell (lib/format.ts) the
+// on-screen preview (ReportPreview.tsx's DataTable) uses, so the downloaded PDF can never show
+// unrounded floating-point noise (e.g. -103.4934497816594) or disagree with what's on screen.
+// Non-numeric cells (references, IDs, dates, statuses, already-formatted composite "CDF x · USD
+// y" totals strings) pass through untouched — this never re-derives or rounds anything the
+// report builder didn't already compute, only how a raw number already in the table is displayed.
+function formatPdfRow(row: (string | number)[], numericCols: number[]): string[] {
+  return row.map((v, i) => (numericCols.includes(i) && typeof v === "number" ? fmtReportCell(v) : String(v)));
+}
+
+function uppercaseTotalsRow(totals: (string | number)[], numericCols: number[]): string[] {
+  return totals.map((v, i) => {
+    const u = uppercaseTotalsCell(v, i);
+    return numericCols.includes(i) && typeof u === "number" ? fmtReportCell(u) : String(u);
+  });
 }
 
 // Colors negative numeric cells red (body and foot rows alike), and — for a foot-row cell whose
 // text is a composite "CDF x · USD y" totals label (see lib/reports.ts's totalsLabel-building
 // report types) — colors each currency independently by its own sign instead of the whole cell
 // taking one color. `numericCols` is the same index list already used for right-alignment via
-// columnStyles, so this only ever touches the columns that are actually numeric.
+// columnStyles, so this only ever touches the columns that are actually numeric. Detects a
+// negative cell by either a bare "-" (a composite/legacy cell not yet run through
+// formatPdfRow/uppercaseTotalsRow above) or the accounting parentheses fmtReportCell now produces
+// (e.g. "(103.49)") — both are real negative-value renderings, never just a hyphenated string.
 export function negativeAndCompositeCellHooks(doc: jsPDF, numericCols: number[]) {
   const critHex = "#DC2626";
   return {
@@ -33,7 +50,8 @@ export function negativeAndCompositeCellHooks(doc: jsPDF, numericCols: number[])
           return;
         }
       }
-      if (raw.trim().startsWith("-")) data.cell.styles.textColor = critHex;
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("-") || trimmed.startsWith("(")) data.cell.styles.textColor = critHex;
     },
     didDrawCell: (data: CellHookData) => {
       if (data.section !== "foot" || !numericCols.includes(data.column.index)) return;
@@ -151,8 +169,8 @@ function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: numb
   autoTable(doc, {
     startY: y + 4,
     head: [section.columns],
-    body: section.rows.map((r) => r.map(String)),
-    foot: [uppercaseTotalsRow(section.totals)],
+    body: section.rows.map((r) => formatPdfRow(r, section.numericCols)),
+    foot: [uppercaseTotalsRow(section.totals, section.numericCols)],
     headStyles: { fillColor: brand, textColor: [255, 255, 255], fontStyle: "bold", fontSize: 7.5 },
     footStyles: { fillColor: [226, 241, 237], textColor: brandDark, fontStyle: "bold", fontSize: 7.5 },
     alternateRowStyles: { fillColor: band },
@@ -267,8 +285,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     autoTable(doc, {
       startY: topMargin,
       head: [table.columns],
-      body: table.rows.map((r) => r.map(String)),
-      foot: table.totals ? [uppercaseTotalsRow(table.totals)] : undefined,
+      body: table.rows.map((r) => formatPdfRow(r, table.numericCols)),
+      foot: table.totals ? [uppercaseTotalsRow(table.totals, table.numericCols)] : undefined,
       headStyles: { fillColor: brand, textColor: [255, 255, 255], fontStyle: "bold" },
       footStyles: { fillColor: [226, 241, 237], textColor: brandDark, fontStyle: "bold" },
       alternateRowStyles: { fillColor: band },

@@ -10,7 +10,7 @@ import { requirePermission, hasPermission, ADMIN_TIER_ROLE_KEYS, canManageOpenin
 import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
-import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, foldBranchGoodsBalance, foldOpeningBalance, type ConversionType } from "@/lib/metrics";
+import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, addDays, foldBranchGoodsBalance, foldOpeningBalance, getCashLedger, type ConversionType } from "@/lib/metrics";
 import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchPaymentEffect, type SettlementDirection } from "@/lib/currencySettlementMath";
 import {
   findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
@@ -3902,6 +3902,33 @@ export async function resetSystemData(input: {
   ]) revalidatePath(path);
 
   return { ok: true, preview };
+}
+
+// Management Reports dashboard's own "Faraj Cash Flow" chart (2026-09-15 redesign) — reads
+// getCashLedger (lib/metrics.ts), the EXACT SAME function the "cash" report itself calls
+// (cashTable, lib/reports.ts) — never a second cash calculation. Returns plain-serializable rows
+// (date as "YYYY-MM-DD", never a raw Date — see fmtDateInput's own comment elsewhere in this file
+// for why a Date crossing into a "use client" component can shift by a day) for the dashboard's
+// own day-bucketed Inflow/Outflow chart; the Print/PDF/Excel/CSV buttons on that same card go
+// through the ordinary "cash" report export routes instead, so the on-screen chart and the
+// exported document are never two different calculations of the same period.
+// 2026-09-14 "match the reference accounting worksheet" redesign — now returns the FULL ledger
+// row (type/description/running balances too, not just in/out) so the Faraj Cash Flow worksheet
+// table (Date/Description/Debit $/Debit CDF/Credit $/Credit CDF/Balance $/Balance CDF) can render
+// directly from it. Still the exact same getCashLedger call, never a second cash calculation —
+// "Debit" = inCdf/inUsd (cash received) and "Credit" = outCdf/outUsd (cash paid out), the same
+// traditional cash-book convention the reference report uses; this is a column RELABELING for
+// display, not a new figure.
+export async function getCashFlowChartDataAction(from: string, to: string) {
+  await requirePermission("reports", "view");
+  const fromDate = new Date(from + "T00:00:00");
+  const toExclusive = addDays(new Date(to + "T00:00:00"), 1);
+  const rows = await getCashLedger({ from: fromDate, to: toExclusive });
+  return rows.map((r) => ({
+    date: fmtDateInput(r.date), type: r.type, description: r.description,
+    inCdf: r.inCdf, outCdf: r.outCdf, inUsd: r.inUsd, outUsd: r.outUsd,
+    balanceCdf: r.balanceCdf, balanceUsd: r.balanceUsd,
+  }));
 }
 
 // Generates a report from the Report Toolbar's filter state and immediately files it into

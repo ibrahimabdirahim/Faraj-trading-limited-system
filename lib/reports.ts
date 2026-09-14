@@ -7,6 +7,7 @@ import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
+import { getManagementSummary } from "./managementSummary";
 
 // Distinguishes "requested a branch you're not authorized for" from every other error inside
 // getReportTable, so every caller (the 4 export routes, the print page, generateReport) can
@@ -16,6 +17,7 @@ export class ReportBranchAccessError extends Error {}
 export type ReportMeta = { slug: string; title: string; subtitle: string; color: string };
 
 export const REPORTS: ReportMeta[] = [
+  { slug: "general", title: "Faraj General Report", subtitle: "Current financial and inventory position", color: "var(--brand)" },
   { slug: "daily", title: "Daily report", subtitle: "Full end-of-day snapshot", color: "var(--brand)" },
   { slug: "weekly", title: "Weekly report", subtitle: "Week ending summary", color: "var(--cdf)" },
   { slug: "monthly", title: "Monthly report", subtitle: "Month-end comparison", color: "var(--good)" },
@@ -78,6 +80,16 @@ export const CUSTOMER_REPORT_SLUGS = ["customer-sales", "customer-payment"];
 // which checks this module's own "export" permission instead of the hardcoded admin-tier-only
 // canExportReports() rule every other slug still uses.
 export const MONTHLY_PROFIT_REPORT_SLUGS = ["profit-monthly", "profit-branch", "profit-annual"];
+
+// Reports Center — Inventory Reports / Operational Reports tabs (2026-09-15 Reports UI/UX
+// redesign). Same carve-out pattern as SUPPLIER_REPORT_SLUGS/BRANCH_ACCOUNTS_REPORT_SLUGS/etc
+// above — a curated VIEW of report types that already exist, never a new slug or a new builder.
+// A slug can legitimately appear in more than one list (e.g. "purchase" is both an Inventory
+// movement and a Supplier-domain operational record) — that's the redesign spec's own overlap,
+// not a mistake. Real access to each slug is still enforced per-row by reportRequiredModule/
+// canAccessReportExport exactly as before; these lists only decide what's OFFERED on each tab.
+export const INVENTORY_REPORT_SLUGS = ["inventory", "purchase", "goods-received", "goods-settlement", "branch-goods-settlement", "declarer-dispatch"];
+export const OPERATIONAL_REPORT_SLUGS = ["purchase", "payment", "branch-settlement", "branch-goods-settlement", "declaration", "declarer-payment", "declarer-dispatch", "customer-sales", "customer-payment", "company-expense", "cash"];
 
 export function reportRequiredModule(slug: string): "suppliers" | "reports" | "expense-management" | "monthly-branch-profit" | "branches" | "customers" {
   if (slug === "company-expense") return "expense-management";
@@ -422,6 +434,39 @@ async function branchSummaryTable(opts: { slug: string; title: string; subtitle:
   totals.push("");
 
   return { slug, title, subtitle, generatedAt: new Date(), columns, rows: tableRows, totals, numericCols: [2, 3, 4, 5, 6], resolvedFrom: from, resolvedTo: to };
+}
+
+// Faraj General Report (2026-09-15 Reports UI/UX redesign) — a live, all-time snapshot (no date
+// range — same "As of {today}" convention outstandingBalanceTable already uses), never a new
+// calculation: every figure is read straight from getManagementSummary (lib/managementSummary.ts),
+// itself pure composition over getSuppliersWithBalances/getBranchesWithGoodsBalances/
+// getCustomersWithBalances/getAllDeclarerStockRows/getWarehouseStockRowsForWarehouses/
+// getApprovedCompanyExpensesTotal/getAvailableCash. Exists so the Management Reports dashboard's
+// own "Faraj General Report" card can offer real Print/PDF/Excel/CSV through the SAME generic
+// export pipeline every other report type uses, instead of a one-off export path — see §13's own
+// "must not independently recalculate" rule.
+async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const summary = await getManagementSummary(filters.branchIds);
+  const columns = ["Description", "Value USD", "Value CDF"];
+  const rowDefs: { label: string; usd: number; cdf: number }[] = [
+    { label: "Suppliers", usd: summary.suppliers.usd, cdf: summary.suppliers.cdf },
+    { label: "Branches", usd: summary.branches.usd, cdf: summary.branches.cdf },
+    { label: "Customers", usd: summary.customers.usd, cdf: summary.customers.cdf },
+    { label: "Central Stock", usd: summary.centralStock.usd, cdf: summary.centralStock.cdf },
+    { label: "Declarer Stock", usd: summary.declarerStock.usd, cdf: summary.declarerStock.cdf },
+    { label: "Expenses", usd: summary.expenses.usd, cdf: summary.expenses.cdf },
+    { label: "Cash", usd: summary.cash.usd, cdf: summary.cash.cdf },
+  ];
+  const rows: (string | number)[][] = rowDefs.map((r) => [r.label, r.usd, r.cdf]);
+  // Variance — a plain sum-check across the rows above, never a new accounting rule (see
+  // ManagementDashboard.tsx's own identical comment on this exact figure — this table and that
+  // dashboard card must always agree, since both read the same rowDefs shape from the same summary).
+  const varianceUsd = rowDefs.reduce((a, r) => a + r.usd, 0);
+  const varianceCdf = rowDefs.reduce((a, r) => a + r.cdf, 0);
+  return {
+    slug: "general", title: "Faraj General Report", subtitle: `Current financial and inventory position — as of ${fmtDate(new Date())}`,
+    generatedAt: new Date(), columns, rows, totals: ["Variance", varianceUsd, varianceCdf], numericCols: [1, 2],
+  };
 }
 
 async function dailyTable(filters: ReportFilters): Promise<ReportTableBase> {
@@ -1873,6 +1918,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
   filters = resolveReportBranchFilters(filters, access);
   let table: ReportTableBase;
   switch (slug) {
+    case "general": table = await generalTable(filters); break;
     case "daily": table = await dailyTable(filters); break;
     case "weekly": table = await weeklyTable(filters); break;
     case "monthly": table = await monthlyTable(filters); break;

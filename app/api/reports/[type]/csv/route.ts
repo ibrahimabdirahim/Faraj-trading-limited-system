@@ -11,7 +11,24 @@ import { audit } from "@/lib/audit";
 // auto-executed as a formula the instant the file is opened in Excel/Sheets, and these rows can
 // carry user-entered text (branch names, notes, supplier data). A leading single quote is the
 // standard mitigation both Excel and Sheets render as literal text.
+//
+// 2026-09-14 global number-formatting fix — a genuine `number`-typed cell is rounded to 2
+// decimals here (never more: CSV/spreadsheet numeric cells must stay comma-free and
+// parenthesis-free so they re-import as real numbers, unlike the PDF/on-screen accounting
+// display — see fmtReportCell's own comment for that display-only formatting) purely to strip
+// unrounded floating-point noise (e.g. -103.4934497816594 -> -103.49); the sign and magnitude are
+// unchanged, so the exported figure still reconciles exactly with the report it came from.
+//
+// 2026-09-14 live-verification fix — the formula-injection guard below must NEVER fire for a
+// genuine `number`-typed cell: a real negative figure like -103.49 is not a formula-injection
+// vector (that risk only exists for free-text string cells a user actually typed — branch names,
+// notes, etc.), but the guard was applying uniformly to the stringified form of EVERY cell,
+// prepending a literal "'" to any negative number and turning it into text a spreadsheet can no
+// longer sum or filter (found live: CSV showed `'-103.49` instead of a real numeric -103.49).
+// Restricting the check to non-numeric cells removes that false positive without weakening the
+// mitigation for its actual target (user-entered text).
 function csvField(val: string | number): string {
+  if (typeof val === "number") return String(Math.round(val * 100) / 100);
   let s = String(val);
   if (/^[=+\-@]/.test(s)) s = `'${s}`;
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;

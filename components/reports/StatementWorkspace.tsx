@@ -40,12 +40,20 @@ const DATE_PRESETS: { key: DateRangePreset; label: string }[] = [
 // same ledger to a single entity — same renderer either way, so "all" and "one" can never look
 // or behave differently from each other.
 export default function StatementWorkspace({
-  suppliers, branches, declarers = [], customers = [], companyName, companyLogo, canSupplier = true, canBranch = true, canDeclarer = true, canCustomer = true,
+  suppliers, branches, declarers = [], customers = [], companyName, companyLogo, canSupplier = true, canBranch = true, canDeclarer = true, canCustomer = true, initialKind,
 }: {
   suppliers: EntityOption[]; branches: EntityOption[]; declarers?: EntityOption[]; customers?: EntityOption[]; companyName: string; companyLogo: string;
   canSupplier?: boolean; canBranch?: boolean; canDeclarer?: boolean; canCustomer?: boolean;
+  // Deep-link support (2026-09-15 redesign, §19 drill-down) — lets a "View" button elsewhere in
+  // the Reports Center (e.g. the Management dashboard's Faraj General Report rows) open this
+  // workspace pre-set to the relevant statement type, instead of always landing on the default.
+  // Falls back to the same "first permission the viewer has" rule as before when omitted or when
+  // the viewer can't actually access the requested kind.
+  initialKind?: ReportKind;
 }) {
-  const [kind, setKind] = useState<ReportKind>(canSupplier ? "supplier" : canBranch ? "branch" : canDeclarer ? "declarer" : "customer");
+  const fallbackKind: ReportKind = canSupplier ? "supplier" : canBranch ? "branch" : canDeclarer ? "declarer" : "customer";
+  const requestedAllowed = initialKind === "supplier" ? canSupplier : initialKind === "branch" ? canBranch : initialKind === "declarer" ? canDeclarer : initialKind === "customer" ? canCustomer : false;
+  const [kind, setKind] = useState<ReportKind>(requestedAllowed && initialKind ? initialKind : fallbackKind);
   const [entityMode, setEntityMode] = useState<"all" | "one">("all");
   const [entityId, setEntityId] = useState("");
   const [preset, setPreset] = useState<DateRangePreset>("month");

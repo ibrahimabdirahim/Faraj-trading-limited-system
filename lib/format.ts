@@ -29,6 +29,23 @@ export function unitMoney(n: number, currency: "CDF" | "USD"): string {
   return currency === "USD" ? "$" + fmt(n, n % 1 === 0 ? 0 : 2) : fmt(n, n % 1 === 0 ? 0 : 2) + " FC";
 }
 
+// THE one canonical safety-net formatter (2026-09-14 global number-formatting fix) for a raw
+// JS number landing in a generic report cell whose currency isn't independently known at render
+// time (lib/reports.ts's ReportTable.rows is `(string|number)[]` with only a numericCols index
+// list — no per-column currency type). Reused identically by the on-screen report table
+// (ReportPreview.tsx's DataTable), the PDF route, and the CSV route, so a raw number that slips
+// through un-pre-formatted from ANY report builder still never reaches the user as unrounded
+// floating-point noise (e.g. -103.4934497816594) in any of the three. Same "n % 1 === 0 ? 0 : 2"
+// rule money()/unitMoney()/fmtQty() above already use for exactly this "don't know the real
+// precision" case, PLUS accounting parentheses for negative — never a bare "-" — matching every
+// other financial figure in this app's own established convention. Display-only: never touches
+// the underlying stored/calculated value.
+export function fmtReportCell(n: number): string {
+  const digits = n % 1 === 0 ? 0 : 2;
+  const v = fmt(Math.abs(n), digits);
+  return n < 0 ? `(${v})` : v;
+}
+
 // Goods quantity — whole numbers show no decimals, fractional quantities (e.g. weights) show up
 // to 2. Used by the Statement of Account's Qty column and Goods Summary (never a currency).
 export function fmtQty(n: number): string {

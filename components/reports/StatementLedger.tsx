@@ -9,6 +9,71 @@ import type { UsedFilters } from "./StatementWorkspace";
 
 export type LedgerEntity = { id: string; name: string; statements: CurrencyStatement[] };
 
+// Outstanding-balance meaning caption (2026-09-15 redesign, §9) — PURE presentation over the
+// closing balance's own already-computed sign; never re-derives or re-signs the number itself.
+// Wording mirrors each entity's own established convention elsewhere in the app (e.g.
+// DeclarerDetailModal's own outstandingCaption for Declarer; foldBranchGoodsBalance's schema
+// comment for Branch's negative="owes company" rule).
+function outstandingCaption(kind: "supplier" | "branch" | "declarer" | "customer", closingValue: number): string {
+  if (closingValue === 0) return "Settled";
+  const negative = closingValue < 0;
+  if (kind === "supplier") return negative ? "We Owe Supplier" : "Supplier Credit / Supplier Owes Us";
+  if (kind === "branch") return negative ? "Branch Owes Company" : "Company Owes Branch";
+  if (kind === "declarer") return negative ? "Declarer Owes Us" : "We Owe Declarer";
+  // Customer: foldCustomerBalance's own convention is negative = customer owes us (see
+  // LedgerTable's own comment above on why the customer-facing NUMBER is always shown as a
+  // positive magnitude even though the internal sign — driving this caption — is unchanged).
+  return negative ? "Customer Owes Us" : "Credit Balance — We Owe Customer";
+}
+
+// Statement summary cards (2026-09-15 redesign, §8) — shown only for a single selected entity
+// (matches the redesign's own examples, all single-entity), reading fields that are ALREADY
+// computed by the statement builder (lib/statementReport.ts's CurrencyStatement) — never a new
+// calculation. "All Entities" mode already gets an equivalent opening-balance-per-entity
+// breakdown from the ledger's own per-entity separator rows (§11), so it isn't duplicated here.
+function StatementSummaryCards({ kind, statement }: { kind: "supplier" | "branch" | "declarer" | "customer"; statement: CurrencyStatement }) {
+  const cur = statement.currency;
+  const cards: { label: string; value: number; caption?: string }[] =
+    kind === "branch"
+      ? [
+          { label: "Opening Balance", value: statement.openingBalance },
+          { label: "Payments Received", value: statement.totalPayments },
+          { label: "Payments Made", value: statement.totalGoods },
+          { label: "Closing Balance", value: statement.closingBalance, caption: outstandingCaption(kind, statement.closingBalance) },
+        ]
+      : kind === "customer"
+        ? [
+            { label: "Sales", value: statement.totalGoods },
+            { label: "Payments", value: statement.totalPayments },
+            { label: "Outstanding", value: statement.closingBalance, caption: outstandingCaption(kind, statement.closingBalance) },
+          ]
+        : kind === "declarer"
+          ? [
+              { label: "Declaration Charges", value: statement.totalGoods },
+              { label: "Payments", value: statement.totalPayments },
+              { label: "Outstanding", value: statement.closingBalance, caption: outstandingCaption(kind, statement.closingBalance) },
+            ]
+          : [
+              { label: "Outstanding", value: statement.closingBalance, caption: outstandingCaption(kind, statement.closingBalance) },
+              { label: "Total Purchases", value: statement.totalGoods },
+              { label: "Total Payments", value: statement.totalPayments + statement.totalSettlements },
+              { label: "Opening Balance", value: statement.openingBalance },
+            ];
+  return (
+    <div className="report-kpi-grid" style={{ margin: "14px 18px 0" }}>
+      {cards.map((c) => (
+        <div key={c.label} className="report-kpi-card">
+          <div>
+            <div className="report-kpi-label">{c.label.toUpperCase()}</div>
+            <div className="report-kpi-value" style={{ color: c.value < 0 ? "var(--crit)" : undefined }}>{money(c.value, cur)}</div>
+            {c.caption && <div className="report-kpi-sub">{c.caption}</div>}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // One continuous professional accounting ledger table, rows built by lib/statementExportRows.ts
 // so this component, the PDF, and the Excel export can never disagree about what a row looks
 // like. A statement is always entirely ONE currency (no more mixed "Both Currencies" table) —
@@ -161,11 +226,33 @@ export default function StatementLedger({
       {!hasAnyData ? (
         <div className="empty" style={{ padding: "28px 20px" }}><Icon name="report" className="ico" size={28} stroke={1.5} /><div>No {entityLabelPlural.toLowerCase()} to show.</div></div>
       ) : (
-        <LedgerTable
-          rows={buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency)}
-          entityLabel={entityLabel}
-          isCustomer={kind === "customer"}
-        />
+        <>
+          {isSingle && entities.length === 1 && (() => {
+            const statement = entities[0].statements.find((s) => s.currency === currency);
+            // A single entity that genuinely has zero rows in the SELECTED currency still gets a
+            // real, zeroed statement object from the builder (selectStatements guarantees the
+            // requested currency always appears — see lib/statementReport.ts) — never a missing
+            // section, matching §12's "still maintain the same statement structure" rule.
+            return statement ? <StatementSummaryCards kind={kind} statement={statement} /> : null;
+          })()}
+          <LedgerTable
+            rows={buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency)}
+            entityLabel={entityLabel}
+            isCustomer={kind === "customer"}
+          />
+          {(() => {
+            const noTxn = entities.every((e) => (e.statements.find((s) => s.currency === currency)?.rows.length ?? 0) === 0);
+            return noTxn ? <div style={{ padding: "10px 18px", fontSize: 12.5, color: "var(--muted)" }}>No transactions for the selected period.</div> : null;
+          })()}
+          <div className="notice" style={{ margin: "14px 18px 0", background: "var(--surface-2)", borderColor: "var(--border)" }}>
+            <Icon name="info" className="ico" size={16} />
+            <div>
+              <b>Balance meaning:</b> Negative balance = amount owed according to this account&apos;s
+              established accounting direction. Positive balance = credit, or amount owed in the
+              opposite direction.{kind === "customer" ? " Customer statement amounts are shown as a positive magnitude; color still reflects the true direction." : ""}
+            </div>
+          </div>
+        </>
       )}
 
       <StatementExportButtons kind={kind} usedFilters={usedFilters} savedStatementId={savedStatementId} />

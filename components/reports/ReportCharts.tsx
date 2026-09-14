@@ -50,7 +50,7 @@ function SingleChart({ series }: { series: ChartSeries }) {
           <PieChart margin={{ top: 4, right: 4, bottom: 4, left: 4 }}>
             <Tooltip content={<DonutTooltip total={total} />} />
             <Legend layout="vertical" align="right" verticalAlign="middle" iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11.5, color: "var(--text-2)" }} />
-            <Pie data={series.data} dataKey="value" nameKey="name" outerRadius="80%" paddingAngle={2} strokeWidth={1.5} stroke="var(--surface)">
+            <Pie data={series.data} dataKey="value" nameKey="name" outerRadius="80%" paddingAngle={2} strokeWidth={1} stroke="var(--surface)">
               {series.data.map((d, i) => <Cell key={i} fill={d.color ?? BRAND} />)}
             </Pie>
           </PieChart>
@@ -71,8 +71,8 @@ function SingleChart({ series }: { series: ChartSeries }) {
             <YAxis tick={{ fontSize: 11, fill: AXIS }} axisLine={false} tickLine={false} tickFormatter={(v) => compact(v)} />
             <Tooltip content={<ChartTooltip />} />
             <Legend wrapperStyle={{ fontSize: 11, color: "var(--muted)" }} iconType="plainline" iconSize={10} height={20} />
-            <Bar dataKey="a" name={labelA} fill={colorA} radius={[6, 6, 0, 0]} />
-            <Bar dataKey="b" name={labelB} fill={colorB} radius={[6, 6, 0, 0]} />
+            <Bar dataKey="a" name={labelA} fill={colorA} radius={[4, 4, 0, 0]} />
+            <Bar dataKey="b" name={labelB} fill={colorB} radius={[4, 4, 0, 0]} />
           </BarChart>
         </ResponsiveContainer>
       </div>
@@ -90,7 +90,7 @@ function SingleChart({ series }: { series: ChartSeries }) {
             <XAxis dataKey="name" tick={{ fontSize: 11, fill: AXIS }} axisLine={{ stroke: GRID }} tickLine={false} />
             <YAxis tick={{ fontSize: 11, fill: AXIS }} axisLine={false} tickLine={false} tickFormatter={(v) => compact(v)} />
             <Tooltip content={<ChartTooltip />} />
-            <Line type="monotone" dataKey="value" stroke={BRAND} strokeWidth={2.5} dot={{ r: 3, fill: BRAND }} activeDot={{ r: 5 }} />
+            <Line type="monotone" dataKey="value" stroke={BRAND} strokeWidth={2} dot={{ r: 2.5, fill: BRAND }} activeDot={{ r: 5 }} />
           </LineChart>
         ) : (
           <BarChart data={series.data} margin={{ top: 4, right: 12, left: -18, bottom: 0 }}>
@@ -98,7 +98,7 @@ function SingleChart({ series }: { series: ChartSeries }) {
             <XAxis dataKey="name" tick={{ fontSize: 11, fill: AXIS }} axisLine={{ stroke: GRID }} tickLine={false} interval={0} angle={-18} textAnchor="end" height={46} />
             <YAxis tick={{ fontSize: 11, fill: AXIS }} axisLine={false} tickLine={false} tickFormatter={(v) => compact(v)} />
             <Tooltip content={<ChartTooltip />} />
-            <Bar dataKey="value" fill={BRAND} radius={[6, 6, 0, 0]}>
+            <Bar dataKey="value" fill={BRAND} radius={[4, 4, 0, 0]}>
               {colored && series.data.map((d, i) => <Cell key={i} fill={d.color ?? BRAND} />)}
             </Bar>
           </BarChart>

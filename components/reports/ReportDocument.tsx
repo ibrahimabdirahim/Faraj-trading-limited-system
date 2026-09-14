@@ -1,7 +1,7 @@
 import { DOC_THEME, docColor } from "@/lib/docTheme";
 import type { AppSettings } from "@/lib/settings";
 import type { ReportMeta, ReportTable, StatementSection } from "@/lib/reports";
-import { fmt, fmtDate, fmtTime, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
+import { fmtDate, fmtTime, fmtReportCell, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
 
 // Renders the print view (app/print/[type]/page.tsx) — the printed-on-paper document, using a
 // fixed light-theme palette (lib/docTheme.ts) since exports never follow dark mode. The in-app
@@ -20,7 +20,7 @@ const STATUS_COLOR: Record<string, string> = { approved: DOC_THEME.brand, pendin
 // cells, matching where these composite strings actually occur.
 function CellValue({ val, isNumeric, allowComposite }: { val: string | number; isNumeric: boolean; allowComposite?: boolean }) {
   if (isNumeric && typeof val === "number") {
-    return <span style={{ color: negColor(val) }}>{fmt(val)}</span>;
+    return <span style={{ color: negColor(val) }}>{fmtReportCell(val)}</span>;
   }
   if (allowComposite && typeof val === "string") {
     const parts = splitCurrencyParts(val);

@@ -19,6 +19,18 @@ function negFont(n: unknown, extra: Partial<ExcelJS.Font> = {}): Partial<ExcelJS
   return { ...extra, color: { argb: CRIT_ARGB } };
 }
 
+// 2026-09-14 global number-formatting fix — every report builder's numericCols cell is a REAL
+// JS number (see lib/reports.ts's own convention), never a currency-typed value at this layer,
+// so this can't tell USD from CDF; the one thing it CAN safely tell is whether the figure
+// genuinely carries cents (same "n % 1 === 0 ? 0 : 2" rule lib/format.ts's money()/unitMoney()
+// already use for exactly this "currency unknown at this call site" case) — 0 decimals for a
+// whole amount, 2 for a fractional one, both with thousands separators and the accounting
+// negative-in-parentheses convention (";(...)" — never a bare "-", per the redesign's own rule),
+// so Excel users can still sum/filter real numeric cells instead of getting a text string.
+function excelNumFmt(n: number): string {
+  return Number.isInteger(n) ? "#,##0;(#,##0)" : "#,##0.00;(#,##0.00)";
+}
+
 // Turns independently-signed parts (see lib/format.ts's dualAmountParts/splitCurrencyParts)
 // into ExcelJS rich text runs — each currency's own run gets its own color, instead of the
 // whole cell taking one color (or none).
@@ -71,7 +83,7 @@ function writeSection(ws: ExcelJS.Worksheet, cursor: number, section: StatementS
       const cell = excelRow.getCell(ci + 1);
       cell.value = val;
       if (section.numericCols.includes(ci) && typeof val === "number") {
-        cell.numFmt = "#,##0";
+        cell.numFmt = excelNumFmt(val);
         cell.font = negFont(val);
       }
       if (ri % 2 === 1) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(DOC_THEME.bandFill) } };
@@ -92,7 +104,7 @@ function writeSection(ws: ExcelJS.Worksheet, cursor: number, section: StatementS
       cell.font = negFont(uv, { bold: true });
     }
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2F1ED" } };
-    if (section.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
+    if (section.numericCols.includes(ci) && typeof val === "number") cell.numFmt = excelNumFmt(val);
     cell.border = { top: { style: "thin", color: { argb: argb(brand) } } };
   });
   return cursor + 2;
@@ -283,7 +295,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
       const cell = excelRow.getCell(ci + 1);
       cell.value = val;
       if (table.numericCols.includes(ci) && typeof val === "number") {
-        cell.numFmt = "#,##0";
+        cell.numFmt = excelNumFmt(val);
         cell.font = negFont(val);
       }
       if (ri % 2 === 1) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(DOC_THEME.bandFill) } };
@@ -305,7 +317,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
         cell.font = negFont(uv, { bold: true });
       }
       cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2F1ED" } };
-      if (table.numericCols.includes(ci) && typeof val === "number") cell.numFmt = "#,##0";
+      if (table.numericCols.includes(ci) && typeof val === "number") cell.numFmt = excelNumFmt(val);
       cell.border = { top: { style: "thin", color: { argb: argb(brand) } } };
     });
     cursor += 1;

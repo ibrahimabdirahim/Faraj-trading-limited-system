@@ -1,7 +1,7 @@
 "use client";
 import { useRef, useState } from "react";
 import Icon from "@/components/shared/Icon";
-import { fmt, fmtDate, fmtTime, money, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
+import { fmtDate, fmtTime, fmtReportCell, money, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
 import { profitMarginPct } from "@/lib/reportDerived";
 import type { ReportTable, StatementSection } from "@/lib/reports";
 import type { AppSettings } from "@/lib/settings";
@@ -29,7 +29,7 @@ function DataTable({ columns, rows, totals, numericCols }: { columns: string[]; 
               const isNumeric = numericCols.includes(ci) && typeof val === "number";
               return (
                 <td key={ci} className={numericCols.includes(ci) ? "num" : ""} style={{ textAlign: numericCols.includes(ci) ? "right" : "left", color: isNumeric ? negColor(val as number) : undefined }}>
-                  {isStatus ? <StatusPill value={val as string} /> : isNumeric ? fmt(val as number) : String(val)}
+                  {isStatus ? <StatusPill value={val as string} /> : isNumeric ? fmtReportCell(val as number) : String(val)}
                 </td>
               );
             })}</tr>
@@ -44,7 +44,7 @@ function DataTable({ columns, rows, totals, numericCols }: { columns: string[]; 
               <td key={ci} style={{ textAlign: numericCols.includes(ci) ? "right" : "left", color: isNumeric ? negColor(v as number) : undefined }}>
                 {parts ? parts.map((p, pi) => (
                   <span key={pi} style={{ color: p.negative ? "var(--crit)" : undefined }}>{pi > 0 ? " · " : ""}{p.text}</span>
-                )) : isNumeric ? fmt(v as number) : String(v)}
+                )) : isNumeric ? fmtReportCell(v as number) : String(v)}
               </td>
             );
           })}</tr></tfoot>

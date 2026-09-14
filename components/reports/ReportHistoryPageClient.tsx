@@ -65,7 +65,7 @@ export default function ReportHistoryPageClient({
       <PageHeader
         title="All Reports"
         subtitle="Every report ever generated — reopen, re-download, re-print, or remove it"
-        actions={<Link href="/reports" className="btn"><Icon name="report" className="ico" size={15} />Back to Reports</Link>}
+        actions={<Link href="/reports/statement-history" className="btn"><Icon name="file" className="ico" size={15} />Saved Statements</Link>}
       />
 
       <div className="card" style={{ padding: 16, marginBottom: 16 }}>

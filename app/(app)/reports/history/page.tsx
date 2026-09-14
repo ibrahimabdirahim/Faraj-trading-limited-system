@@ -4,6 +4,7 @@ import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { REPORTS, SUPPLIER_REPORT_SLUGS } from "@/lib/reports";
+import ReportsTabs from "@/components/reports/ReportsTabs";
 import ReportHistoryPageClient from "@/components/reports/ReportHistoryPageClient";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -30,5 +31,10 @@ export default async function ReportHistoryPage() {
 
   const users = await prisma.user.findMany({ where: { active: true }, orderBy: { name: "asc" }, select: { id: true, name: true } });
 
-  return <ReportHistoryPageClient reportTypes={reportTypes} users={users} canDelete={canExportReports(user.roleRef?.key)} />;
+  return (
+    <>
+      <ReportsTabs />
+      <ReportHistoryPageClient reportTypes={reportTypes} users={users} canDelete={canExportReports(user.roleRef?.key)} />
+    </>
+  );
 }

@@ -1,0 +1,80 @@
+// Management Reports dashboard — 2026-09-15 Reports UI/UX redesign. PURE COMPOSITION over the
+// app's existing canonical balance/value functions: every figure below is read from the exact
+// same source every other page already trusts (Suppliers page, Branches page, Customers page,
+// Inventory page, Finance page). Nothing here recalculates a balance, reinterprets a sign, or
+// introduces a second formula — this file only sums/groups numbers that already exist, for one
+// dashboard-level "at a glance" view. See each function's own home file for the real math.
+import { getSuppliersWithBalances, getBranchesWithGoodsBalances, getApprovedCompanyExpensesTotal, getOverallCashCollected, getAvailableCash } from "./metrics";
+import { getCustomersWithBalances } from "./customers";
+import { getAllDeclarerStockRows } from "./declarers";
+import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
+
+export type CurrencyAmount = { cdf: number; usd: number };
+
+export type ManagementSummary = {
+  // Outstanding payable to suppliers — sum of every supplier's own balanceCdf/balanceUsd
+  // (getSuppliersWithBalances, lib/metrics.ts). Sign convention is that function's own
+  // (negative = Faraj owes the supplier) — never re-signed here.
+  suppliers: CurrencyAmount;
+  // Outstanding branch goods balance — sum of every branch's own balanceCdf/balanceUsd
+  // (getBranchesWithGoodsBalances, lib/metrics.ts).
+  branches: CurrencyAmount;
+  // Outstanding receivable from customers — sum of every customer's own balanceCdf/balanceUsd
+  // (getCustomersWithBalances, lib/customers.ts).
+  customers: CurrencyAmount;
+  // Live Central Stock value, grouped by the currency each product's cost is actually recorded
+  // in (never blended into one number — see getWarehouseStockRowsForWarehouses's own
+  // costCurrency field). Empty/zero when no Central Branch is configured yet.
+  centralStock: CurrencyAmount;
+  // Live Declarer Stock value, grouped by currency (getAllDeclarerStockRows, lib/declarers.ts).
+  declarerStock: CurrencyAmount;
+  // All-time approved Head Office/company expenses (getApprovedCompanyExpensesTotal,
+  // lib/metrics.ts) — deliberately NOT branch Daily Report expenses, which are a different figure
+  // already shown elsewhere (Finance page); this dashboard's "Expenses" card mirrors what the
+  // Expenses module itself calls its own total.
+  expenses: CurrencyAmount;
+  // The company's current spendable cash (getAvailableCash(getOverallCashCollected()),
+  // lib/metrics.ts) — the SAME figure the Finance page and Dashboard show, never re-derived.
+  cash: CurrencyAmount;
+};
+
+function currencyMapToAmount(map: Map<string, number>): CurrencyAmount {
+  return { cdf: map.get("CDF") ?? 0, usd: map.get("USD") ?? 0 };
+}
+
+// `branchIds` (optional) narrows the Branches card to a branch-restricted viewer's own assigned
+// branches, same "undefined = all, array = only these" convention getBranchesWithGoodsBalances
+// itself already uses everywhere else (Branch Accounts list page, dashboards, reports) — never a
+// second access-filtering mechanism.
+export async function getManagementSummary(branchIds?: string[]): Promise<ManagementSummary> {
+  const [supplierBalances, branchBalances, customerBalances, declarerStock, centralBranch, expenses, overallCash] = await Promise.all([
+    getSuppliersWithBalances(),
+    getBranchesWithGoodsBalances(branchIds),
+    getCustomersWithBalances(),
+    getAllDeclarerStockRows(),
+    getCentralBranch(),
+    getApprovedCompanyExpensesTotal(),
+    getOverallCashCollected(),
+  ]);
+  const [centralStockRows, cash] = await Promise.all([
+    centralBranch ? getWarehouseStockRowsForWarehouses([centralBranch.id]) : Promise.resolve(new Map()),
+    getAvailableCash(overallCash),
+  ]);
+
+  const suppliers = supplierBalances.reduce((a, s) => ({ cdf: a.cdf + s.balanceCdf, usd: a.usd + s.balanceUsd }), { cdf: 0, usd: 0 });
+  const branches = branchBalances.reduce((a, b) => ({ cdf: a.cdf + b.balanceCdf, usd: a.usd + b.balanceUsd }), { cdf: 0, usd: 0 });
+  const customers = customerBalances.reduce((a, c) => ({ cdf: a.cdf + c.balanceCdf, usd: a.usd + c.balanceUsd }), { cdf: 0, usd: 0 });
+
+  const centralStockByCurrency = new Map<string, number>();
+  for (const rows of centralStockRows.values()) {
+    for (const r of rows) centralStockByCurrency.set(r.costCurrency, (centralStockByCurrency.get(r.costCurrency) ?? 0) + r.stockValue);
+  }
+
+  return {
+    suppliers, branches, customers,
+    centralStock: currencyMapToAmount(centralStockByCurrency),
+    declarerStock: currencyMapToAmount(declarerStock.totalValueByCurrency),
+    expenses: { cdf: expenses.cdf, usd: expenses.usd },
+    cash: { cdf: cash.cdf, usd: cash.usd },
+  };
+}
