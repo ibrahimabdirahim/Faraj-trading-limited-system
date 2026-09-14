@@ -22,10 +22,10 @@ type Row = { key: string; label: string; usd: number; href: string };
 // — the same summary.*.usd figures this table always read, never a new calculation. Faraj Cash
 // Flow below (CashFlowPanel) is unaffected and keeps its own USD+CDF columns exactly as before.
 export default function ManagementDashboard({
-  summary, canSuppliers, canBranches, canCustomers, canExpense, generatedAt,
+  summary, canSuppliers, canBranches, canCustomers, canDeclarers, canExpense, generatedAt,
   cashFlowInitialFrom, cashFlowInitialTo, cashFlowInitialRows,
 }: {
-  summary: ManagementSummary; canSuppliers: boolean; canBranches: boolean; canCustomers: boolean; canExpense: boolean; generatedAt: Date;
+  summary: ManagementSummary; canSuppliers: boolean; canBranches: boolean; canCustomers: boolean; canDeclarers: boolean; canExpense: boolean; generatedAt: Date;
   cashFlowInitialFrom: string; cashFlowInitialTo: string; cashFlowInitialRows: CashFlowRow[];
 }) {
   // 2026-09-14 "True Drill-Down View" fix — every View link now opens a REAL full detail report
@@ -35,14 +35,17 @@ export default function ManagementDashboard({
   // figure comes from (see ManagementSummary's own field comments): Suppliers ->
   // outstanding-balance (getSuppliersWithBalances), Branches -> branch-settlement
   // (getBranchesWithGoodsBalances), Customers -> customer-balance (getCustomersWithBalances),
-  // Central Stock -> central-stock (getWarehouseStockRowsForWarehouses), Declarer Stock ->
-  // declarer-stock (getDeclarerStockRows, per declarer — never the merged company-wide total),
-  // Expenses -> company-expense (getApprovedCompanyExpensesTotal's own underlying transactions),
-  // Cash -> cash (getCashLedger) — never a second/duplicate calculation for any of the seven.
+  // Declarers -> declarer-balance (getDeclarersWithBalances, 2026-09-14 "add Declarers" — the
+  // financial outstanding balance, completely separate from Declarer Stock below), Central Stock
+  // -> central-stock (getWarehouseStockRowsForWarehouses), Declarer Stock -> declarer-stock
+  // (getDeclarerStockRows, per declarer — never the merged company-wide total), Expenses ->
+  // company-expense (getApprovedCompanyExpensesTotal's own underlying transactions), Cash -> cash
+  // (getCashLedger) — never a second/duplicate calculation for any of the eight.
   const rows: Row[] = [
     { key: "suppliers", label: "Suppliers", usd: summary.suppliers.usd, href: "/reports/operations?slug=outstanding-balance&auto=1" },
     { key: "branches", label: "Branches", usd: summary.branches.usd, href: "/reports/operations?slug=branch-settlement&auto=1" },
     { key: "customers", label: "Customers", usd: summary.customers.usd, href: "/reports/operations?slug=customer-balance&auto=1" },
+    { key: "declarers", label: "Declarers", usd: summary.declarers.usd, href: "/reports/operations?slug=declarer-balance&auto=1" },
     { key: "centralStock", label: "Central Stock", usd: summary.centralStock.usd, href: "/reports/inventory?slug=central-stock&auto=1" },
     { key: "declarerStock", label: "Declarer Stock", usd: summary.declarerStock.usd, href: "/reports/inventory?slug=declarer-stock&auto=1" },
     { key: "expenses", label: "Expenses", usd: summary.expenses.usd, href: "/reports/operations?slug=company-expense&auto=1" },
@@ -51,6 +54,7 @@ export default function ManagementDashboard({
     if (r.key === "suppliers") return canSuppliers;
     if (r.key === "branches") return canBranches;
     if (r.key === "customers") return canCustomers;
+    if (r.key === "declarers") return canDeclarers;
     if (r.key === "expenses") return canExpense;
     return true;
   });

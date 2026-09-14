@@ -29,6 +29,10 @@ export default async function ReportsPage() {
     hasPermission(user.id, "customers", "view"),
     hasPermission(user.id, "expense-management", "view"),
   ]);
+  // Declarer is gated on the same "suppliers" module as everywhere else a Declarer financial
+  // figure appears (see StatementWorkspace's own canDeclarer, reportRequiredModule's
+  // DECLARER_REPORT_SLUGS mapping in lib/reports.ts) — never a second permission concept.
+  const canDeclarers = canSuppliers;
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const generatedAt = new Date();
@@ -60,7 +64,7 @@ export default async function ReportsPage() {
       />
       <ReportsTabs />
       <ManagementDashboard
-        summary={summary} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canExpense={canExpense}
+        summary={summary} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} canExpense={canExpense}
         generatedAt={generatedAt}
         cashFlowInitialFrom={fmtDateInput(cashFlowFrom)} cashFlowInitialTo={fmtDateInput(generatedAt)} cashFlowInitialRows={cashFlowInitialRows}
       />

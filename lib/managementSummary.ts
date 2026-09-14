@@ -6,7 +6,7 @@
 // dashboard-level "at a glance" view. See each function's own home file for the real math.
 import { getSuppliersWithBalances, getBranchesWithGoodsBalances, getApprovedCompanyExpensesTotal, getOverallCashCollected, getAvailableCash } from "./metrics";
 import { getCustomersWithBalances } from "./customers";
-import { getAllDeclarerStockRows } from "./declarers";
+import { getAllDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 
 export type CurrencyAmount = { cdf: number; usd: number };
@@ -22,6 +22,13 @@ export type ManagementSummary = {
   // Outstanding receivable from customers — sum of every customer's own balanceCdf/balanceUsd
   // (getCustomersWithBalances, lib/customers.ts).
   customers: CurrencyAmount;
+  // 2026-09-14 "General Report — add Declarers" — outstanding DECLARER FINANCIAL balance (fees
+  // owed minus payments made — foldDeclarerBalance's own sign convention, negative = Declarer
+  // owes us), sum of every declarer's own balanceCdf/balanceUsd (getDeclarersWithBalances,
+  // lib/declarers.ts — the SAME canonical fold the Declarer list page, the new declarer-balance
+  // report, and Declarer Statements of Account all already read). Completely separate from
+  // declarerStock below — a financial balance, never the value of goods on hand.
+  declarers: CurrencyAmount;
   // Live Central Stock value, grouped by the currency each product's cost is actually recorded
   // in (never blended into one number — see getWarehouseStockRowsForWarehouses's own
   // costCurrency field). Empty/zero when no Central Branch is configured yet.
@@ -47,10 +54,11 @@ function currencyMapToAmount(map: Map<string, number>): CurrencyAmount {
 // itself already uses everywhere else (Branch Accounts list page, dashboards, reports) — never a
 // second access-filtering mechanism.
 export async function getManagementSummary(branchIds?: string[]): Promise<ManagementSummary> {
-  const [supplierBalances, branchBalances, customerBalances, declarerStock, centralBranch, expenses, overallCash] = await Promise.all([
+  const [supplierBalances, branchBalances, customerBalances, declarerBalances, declarerStock, centralBranch, expenses, overallCash] = await Promise.all([
     getSuppliersWithBalances(),
     getBranchesWithGoodsBalances(branchIds),
     getCustomersWithBalances(),
+    getDeclarersWithBalances(),
     getAllDeclarerStockRows(),
     getCentralBranch(),
     getApprovedCompanyExpensesTotal(),
@@ -64,6 +72,7 @@ export async function getManagementSummary(branchIds?: string[]): Promise<Manage
   const suppliers = supplierBalances.reduce((a, s) => ({ cdf: a.cdf + s.balanceCdf, usd: a.usd + s.balanceUsd }), { cdf: 0, usd: 0 });
   const branches = branchBalances.reduce((a, b) => ({ cdf: a.cdf + b.balanceCdf, usd: a.usd + b.balanceUsd }), { cdf: 0, usd: 0 });
   const customers = customerBalances.reduce((a, c) => ({ cdf: a.cdf + c.balanceCdf, usd: a.usd + c.balanceUsd }), { cdf: 0, usd: 0 });
+  const declarers = declarerBalances.reduce((a, d) => ({ cdf: a.cdf + d.balanceCdf, usd: a.usd + d.balanceUsd }), { cdf: 0, usd: 0 });
 
   const centralStockByCurrency = new Map<string, number>();
   for (const rows of centralStockRows.values()) {
@@ -71,7 +80,7 @@ export async function getManagementSummary(branchIds?: string[]): Promise<Manage
   }
 
   return {
-    suppliers, branches, customers,
+    suppliers, branches, customers, declarers,
     centralStock: currencyMapToAmount(centralStockByCurrency),
     declarerStock: currencyMapToAmount(declarerStock.totalValueByCurrency),
     expenses: { cdf: expenses.cdf, usd: expenses.usd },
