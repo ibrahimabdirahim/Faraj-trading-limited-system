@@ -266,6 +266,55 @@ export async function checkPurchaseStockReduction(
   return null;
 }
 
+// The Central Stock counterpart to getDeclarerStockRows' own weighted-average pool (lib/
+// declarers.ts) — same reasoning applied to the SUPPLIER -> PURCHASE -> CENTRAL STOCK leg instead
+// of the declarer one: this app has no FIFO/batch depletion tracking (Central Stock's own quantity
+// is already a plain running total, never per-batch — see getWarehouseStockMaps above), so a
+// perpetual quantity-weighted average over every contributing purchase line is the correct match
+// for that same quantity, not a single most-recent price. 2026-09-14 "Purchase -> Central Stock"
+// fix — this DIDN'T EXIST before: getWarehouseStockRowsForWarehouses valued every non-declarer
+// unit at Product.baseCost regardless of what was actually paid for it (baseCost defaults to 0 for
+// a product quick-created from the Purchase form and is never updated by a purchase), so newly
+// purchased stock showed a $0/0 CDF Stock Value even though the quantity itself was already
+// correct — the root cause behind "Purchase → Central Stock not updating".
+//
+// Scoped with the EXACT SAME filter getWarehouseStockMaps' own purchaseStockIn bucket already uses
+// (voidedAt: null, goodsReceiptId: null, declarerId: null) — a line only ever contributes its cost
+// here when its quantity ALSO contributes to Central Stock via that bucket, so the two can never
+// disagree about which lines are "in" (no double counting, no orphaned valuation).
+//
+// `productCurrencyById` narrows each line's cost into that PRODUCT's own catalog currency: a line
+// already in that currency is summed directly (the common case, and the only case the ticket's own
+// reproduction scenario exercises); a line in the OTHER currency converts via that SPECIFIC
+// purchase's own stored historical exchangeRate (SupplierPurchase.exchangeRate) — never today's
+// rate (rule: never fabricate/use a current rate for an old Purchase). A cross-currency line whose
+// own purchase has no stored rate contributes nothing here — its quantity still counts toward
+// Central Stock as always (getWarehouseStockMaps is untouched), it just falls back to
+// Product.baseCost for valuation via the "other" bucket in getWarehouseStockRowsForWarehouses
+// below, exactly like every other un-priceable stock source (opening quantity, Goods Receipts,
+// manual adjustments) already does — never an invented rate.
+export async function getPurchaseCostByProduct(productCurrencyById: Map<string, string>, client: PrismaOrTx = prisma): Promise<Map<string, { quantity: number; costValue: number }>> {
+  const lines = await client.supplierPurchaseLine.findMany({
+    where: { productId: { not: null }, purchase: { voidedAt: null, goodsReceiptId: null, declarerId: null } },
+    select: { productId: true, quantity: true, unitCost: true, purchase: { select: { currency: true, exchangeRate: true } } },
+  });
+  const byProduct = new Map<string, { quantity: number; costValue: number }>();
+  for (const l of lines) {
+    if (!l.productId || l.quantity <= 0) continue;
+    const targetCurrency = productCurrencyById.get(l.productId);
+    if (!targetCurrency) continue;
+    const unitCostInTarget = l.purchase.currency === targetCurrency
+      ? l.unitCost
+      : convertOneWay(l.unitCost, l.purchase.currency as "CDF" | "USD", l.purchase.exchangeRate ?? null);
+    if (unitCostInTarget === null) continue;
+    const entry = byProduct.get(l.productId) ?? { quantity: 0, costValue: 0 };
+    entry.quantity += l.quantity;
+    entry.costValue += l.quantity * unitCostInTarget;
+    byProduct.set(l.productId, entry);
+  }
+  return byProduct;
+}
+
 // unitCost/costCurrency are Product.baseCost/currency, live — this is a CURRENT-STATE view
 // (what's on hand right now, valued at today's catalog cost), unlike a Distribution record's own
 // unitCost/unitCostCurrency, which is a snapshot of what the cost was at the moment that specific
@@ -289,17 +338,22 @@ export type WarehouseStockRow = { productId: string; productName: string; unit: 
 // never to a second/legacy warehouse-type branch, and never more than once regardless of how many
 // warehouse branches are requested.
 //
-// Landed-cost preservation (2026-09-11 audit fix): for the Central Branch specifically, any
-// product with approved-Declarer-Dispatch-sourced quantity gets a BLENDED valuation instead of
-// the plain `available * p.baseCost` every other row (and every non-central warehouse) still
-// uses untouched — the declarer-sourced portion is valued at its own real landed cost (summed
-// from DeclarerDispatchLine.unitCost/currency, see getDeclarerDispatchedValueByProduct), the rest
-// of that same product's quantity keeps using Product.baseCost exactly as before. A cross-currency
-// declarer amount (rare — a product whose catalog currency differs from the currency its
-// declarer-routed purchase was recorded in) is converted for DISPLAY ONLY via the current company
-// exchange rate (same informational-conversion convention as every other "Equivalent" figure in
-// this app, e.g. Purchase's own Converted Value field) — never a second valuation engine, and the
-// underlying DeclarerDispatchLine row itself is never touched or recalculated.
+// Landed-cost preservation (2026-09-11 audit fix, extended 2026-09-14 — see
+// getPurchaseCostByProduct's own header comment above for the second bucket added then): for the
+// Central Branch specifically, any product with approved-Declarer-Dispatch-sourced quantity AND/OR
+// direct-Purchase-sourced quantity gets a BLENDED valuation instead of the plain
+// `available * p.baseCost` every other row (and every non-central warehouse) still uses untouched
+// — each sourced portion is valued at its own real weighted-average cost, and only whatever
+// quantity remains after both (opening quantity, Goods Receipts, manual adjustments, Branch Goods
+// Settlement returns — none of which carry any cost data of their own) falls back to
+// Product.baseCost exactly as before. A cross-currency declarer amount (rare — a product whose
+// catalog currency differs from the currency its declarer-routed purchase was recorded in) is
+// converted for DISPLAY ONLY via the current company exchange rate (same informational-conversion
+// convention as every other "Equivalent" figure in this app, e.g. Purchase's own Converted Value
+// field) — never a second valuation engine, and the underlying DeclarerDispatchLine row itself is
+// never touched or recalculated. The direct-Purchase bucket instead uses each purchase's OWN
+// stored historical rate (getPurchaseCostByProduct), never today's — see that function's own
+// comment for why the two buckets deliberately convert differently.
 export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: string[]): Promise<Map<string, WarehouseStockRow[]>> {
   const [stockMaps, products, centralBranch] = await Promise.all([
     getWarehouseStockMaps(warehouseBranchIds),
@@ -307,9 +361,10 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
     getCentralBranch(),
   ]);
   const centralRequested = warehouseBranchIds.some((id) => id === centralBranch?.id);
-  const [declarerValueByProduct, currentRate] = centralRequested
-    ? await Promise.all([getDeclarerDispatchedValueByProduct(), getCurrentExchangeRate()])
-    : [new Map<string, { quantity: number; valueByCurrency: Map<string, number> }>(), null];
+  const productCurrencyById = new Map(products.map((p) => [p.id, p.currency]));
+  const [declarerValueByProduct, currentRate, purchaseCostByProduct] = centralRequested
+    ? await Promise.all([getDeclarerDispatchedValueByProduct(), getCurrentExchangeRate(), getPurchaseCostByProduct(productCurrencyById)])
+    : [new Map<string, { quantity: number; valueByCurrency: Map<string, number> }>(), null, new Map<string, { quantity: number; costValue: number }>()];
   const result = new Map<string, WarehouseStockRow[]>();
   for (const id of warehouseBranchIds) {
     const stockMap = stockMaps.get(id) ?? new Map();
@@ -317,37 +372,42 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
     result.set(id, products.map((p) => {
       const available = (stockMap.get(p.id) ?? 0) + (isCentral ? p.openingQuantity : 0);
       const declarerInfo = isCentral ? declarerValueByProduct.get(p.id) : undefined;
+      const purchaseInfo = isCentral ? purchaseCostByProduct.get(p.id) : undefined;
+      if ((!declarerInfo || declarerInfo.quantity <= 0) && (!purchaseInfo || purchaseInfo.quantity <= 0)) {
+        return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost: p.baseCost, costCurrency: p.currency, stockValue: available * p.baseCost };
+      }
+      let declarerValue = 0;
       if (declarerInfo && declarerInfo.quantity > 0) {
-        let declarerValue = 0;
         for (const [cur, val] of declarerInfo.valueByCurrency) {
           if (cur === p.currency) { declarerValue += val; continue; }
           const converted = convertOneWay(val, cur as "CDF" | "USD", currentRate?.rate ?? null);
           declarerValue += converted ?? 0; // no company exchange rate recorded yet — that portion's value is 0 until one is, never fabricated.
         }
-        // declarerInfo.quantity/declarerValue are CUMULATIVE all-time approved-dispatch figures
-        // (getDeclarerDispatchedValueByProduct never decreases them when that stock later leaves
-        // Central Stock via a Branch Goods Dispatch) — `available` is the CURRENT quantity, which
-        // can be less than that cumulative figure once some has shipped onward. Bug fixed
-        // 2026-09-12: the old formula (`Math.max(0, available - declarerInfo.quantity)` for the
-        // non-declarer share) implicitly assumed available >= declarerInfo.quantity always; once
-        // it wasn't, nonDeclarerQty clamped to 0 but the FULL cumulative declarerValue still got
-        // divided across only the reduced `available`, overvaluing what's actually left. Since
-        // this app has no FIFO/batch cost tracking (Product.baseCost is already a single "current
-        // figure", not a weighted average per batch — see this function's own header comment), the
-        // correct blend is: the declarer-sourced portion still present is capped at
-        // min(available, declarerInfo.quantity) and valued at ITS OWN weighted-average unit cost
-        // (declarerValue / declarerInfo.quantity); only a genuine EXCESS beyond the cumulative
-        // declarer-dispatched-in quantity (extra stock from non-declarer purchases/receipts) falls
-        // back to the catalog cost. This is a no-op when available >= declarerInfo.quantity (the
-        // only case previously exercised/tested) and only changes the previously-wrong branch.
-        const declarerQtyRemaining = Math.min(available, declarerInfo.quantity);
-        const nonDeclarerQty = Math.max(0, available - declarerInfo.quantity);
-        const avgDeclarerUnitCost = declarerValue / declarerInfo.quantity;
-        const stockValue = nonDeclarerQty * p.baseCost + declarerQtyRemaining * avgDeclarerUnitCost;
-        const unitCost = available > 0 ? stockValue / available : p.baseCost;
-        return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost, costCurrency: p.currency, stockValue };
       }
-      return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost: p.baseCost, costCurrency: p.currency, stockValue: available * p.baseCost };
+      // declarerInfo.quantity/declarerValue and purchaseInfo.quantity/costValue are each
+      // CUMULATIVE all-time figures (getDeclarerDispatchedValueByProduct/getPurchaseCostByProduct
+      // never decrease them when that stock later leaves Central Stock via a Branch Goods
+      // Dispatch) — `available` is the CURRENT quantity, which can be less than either cumulative
+      // figure once some has shipped onward. Bug fixed 2026-09-12 (declarer bucket only, extended
+      // here to the same two-bucket shape): the naive `available - cumulative` formula for the
+      // "remaining" share implicitly assumed available >= that cumulative figure always; once it
+      // wasn't, the remaining share clamped to 0 but the FULL cumulative value still got divided
+      // across only the reduced `available`, overvaluing what's actually left. Since this app has
+      // no FIFO/batch cost tracking (Product.baseCost is already a single "current figure", not a
+      // weighted average per batch — see this function's own header comment), the correct blend
+      // caps EACH bucket at min(available so far, that bucket's own cumulative quantity), declarer
+      // first (matches the pre-existing, already-audited priority), then purchase, then whatever
+      // remains falls back to the catalog cost.
+      const declarerQty = declarerInfo?.quantity ?? 0;
+      const declarerQtyRemaining = Math.min(available, declarerQty);
+      const purchaseQty = purchaseInfo?.quantity ?? 0;
+      const purchaseQtyRemaining = Math.min(Math.max(0, available - declarerQtyRemaining), purchaseQty);
+      const otherQty = Math.max(0, available - declarerQtyRemaining - purchaseQtyRemaining);
+      const avgDeclarerUnitCost = declarerQty > 0 ? declarerValue / declarerQty : 0;
+      const avgPurchaseUnitCost = purchaseQty > 0 ? (purchaseInfo?.costValue ?? 0) / purchaseQty : 0;
+      const stockValue = otherQty * p.baseCost + declarerQtyRemaining * avgDeclarerUnitCost + purchaseQtyRemaining * avgPurchaseUnitCost;
+      const unitCost = available > 0 ? stockValue / available : p.baseCost;
+      return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost, costCurrency: p.currency, stockValue };
     }));
   }
   return result;

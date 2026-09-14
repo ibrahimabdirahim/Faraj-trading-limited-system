@@ -810,7 +810,6 @@ tbody tr:hover td{background:var(--surface-2)}
 .mgmt-worksheet td{padding:7px 8px;border-bottom:1px solid var(--border);color:var(--text);vertical-align:top}
 .mgmt-worksheet tr:last-of-type td{border-bottom:1px solid var(--text)}
 .mgmt-worksheet .mgmt-neg{color:var(--crit)}
-.mgmt-worksheet .mgmt-secondary{display:block;font-size:10.5px;color:var(--muted);margin-top:1px}
 .mgmt-worksheet .mgmt-view-btn{padding:2px 10px;font-size:10.5px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text);text-decoration:none;display:inline-block}
 .mgmt-worksheet .mgmt-view-btn:hover{border-color:var(--brand);color:var(--brand)}
 .mgmt-worksheet-total-row td{border-top:2px double var(--text);border-bottom:2px double var(--text);font-weight:800;padding-top:10px;padding-bottom:10px}
@@ -1170,20 +1169,12 @@ tbody tr:hover td{background:var(--surface-2)}
 .report-type-empty{padding:14px 10px;font-size:12.5px;color:var(--muted);text-align:center}
 
 /* Reports Center — the categorized report picker (replaces the old searchable combobox above).
-   --report-accent is set inline per-card from lib/reportCategories.ts's accent mapping. */
-.reports-center{margin-bottom:18px}
-.reports-center-recent{padding:0 18px 14px}
-.reports-center-recent-label{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:700;
-  text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin-bottom:8px}
-.reports-center-recent-list{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
-.reports-center-recent-item{flex:none;display:flex;flex-direction:column;gap:6px;text-align:left;
-  min-width:160px;padding:8px 12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)}
-.reports-center-recent-item:hover{border-color:var(--cdf)}
-.reports-center-recent-item-select{display:flex;flex-direction:column;gap:2px;text-align:left;
-  background:none;border:none;padding:0;cursor:pointer;width:100%}
-.reports-center-recent-item b{font-size:12px;color:var(--text)}
-.reports-center-recent-item span{font-size:10.5px;color:var(--muted)}
-.reports-center-recent-item-actions{display:flex;gap:4px;justify-content:flex-end}
+   --report-accent is set inline per-card from lib/reportCategories.ts's accent mapping.
+   2026-09-14 "remove the Report Center from individual report pages" cleanup — only ever shown
+   now before a report is picked; the moment one is active this collapses to .reports-breadcrumb
+   below instead (Recent Reports moved entirely to its own /reports/history page, so those rules
+   are gone from here, not just hidden). */
+.reports-center{margin-bottom:18px;padding-top:18px}
 
 .reports-center-section{padding:0 18px 16px}
 .reports-center-section-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;
@@ -1201,10 +1192,15 @@ tbody tr:hover td{background:var(--surface-2)}
 .report-card-body b{font-size:12.5px;font-weight:640;color:var(--text)}
 .report-card-body span{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-.reports-center-collapsed{display:flex;align-items:center;gap:12px;padding:12px 16px;margin-bottom:18px}
-.reports-center-collapsed-body{display:flex;flex-direction:column;gap:1px;flex:1;min-width:0}
-.reports-center-collapsed-body b{font-size:13px;color:var(--text)}
-.reports-center-collapsed-body span{font-size:11px;color:var(--muted)}
+/* Compact "← Reports  /  {Report Title}" breadcrumb — replaces the collapsed Reports Center bar
+   once a report is active (2026-09-14 cleanup). Deliberately minimal: no card background, no
+   icon tile, no subtitle line — just a small back-link and the current report's own title. */
+.reports-breadcrumb{display:flex;align-items:center;gap:8px;margin-bottom:14px;font-size:13px}
+.reports-breadcrumb-back{display:flex;align-items:center;gap:4px;background:none;border:none;
+  padding:0;cursor:pointer;color:var(--muted);font-size:13px;font-weight:600}
+.reports-breadcrumb-back:hover{color:var(--cdf)}
+.reports-breadcrumb-sep{color:var(--border-strong)}
+.reports-breadcrumb-title{font-weight:650;color:var(--text)}
 
 .report-preview{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);
   box-shadow:var(--shadow);overflow:hidden;animation:report-fade-in .22s ease}
@@ -1231,6 +1227,11 @@ tbody tr:hover td{background:var(--surface-2)}
 /* Totals row (report tables' <tfoot>) — bold, a subtle tint, and a top border so a report's
    bottom line is unmistakable at a glance; the label cell itself is upper-cased at render time. */
 .report-totals-row td{font-weight:700;background:var(--brand-soft);border-top:2px solid var(--brand)}
+
+/* Simplified summary tables' per-row "View" link (2026-09-14 "Name + Outstanding Balance only"
+   cleanup) — SimplifiedEntityTable, components/reports/ReportPreview.tsx. */
+.report-view-link{font-size:12px;font-weight:650;color:var(--cdf);text-decoration:none;white-space:nowrap}
+.report-view-link:hover{text-decoration:underline}
 
 .report-chart-card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px 18px 10px;margin-bottom:0}
 .report-charts-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px;margin-bottom:22px}

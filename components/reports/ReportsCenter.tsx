@@ -1,19 +1,29 @@
 "use client";
-import { useMemo, useState } from "react";
-import Link from "next/link";
+import { useMemo } from "react";
 import Icon from "@/components/shared/Icon";
-import { fmtDate, fmtTime } from "@/lib/format";
 import { REPORT_CATEGORIES, REPORT_ACCENTS, reportCategoryEntry, categorizedSlugs, type ReportCategoryKey } from "@/lib/reportCategories";
-import DeleteReportButton from "./DeleteReportButton";
 import type { ReportMetaLite } from "./ReportToolbar";
 
+// Kept for backward compatibility with existing callers (app/(app)/**/reports/page.tsx still
+// fetch and pass this) — Report History itself now lives entirely on its own dedicated page
+// (/reports/history, ReportHistoryPageClient), so this type is no longer rendered here. See this
+// file's own header comment below for why.
 export type RecentReportRow = { id: string; slug: string; title: string; generatedAt: Date };
 
-// The categorized report picker — replaces the old searchable combobox. Built entirely from the
-// `reports` prop, which is ALREADY permission-filtered server-side (app/(app)/reports/page.tsx —
-// supplier-domain and monthly-profit slugs only appear here if the viewer actually has access).
-// A report card only renders if its slug is BOTH category-mapped (lib/reportCategories.ts) AND
-// present in that filtered list — never falls back to the raw, unfiltered report registry.
+// The categorized report picker (2026-09-14 "remove the Report Center from individual report
+// pages" cleanup) — a fully CONTROLLED component now (expanded/onExpandedChange owned by
+// ReportWorkspaceClient), so the parent can force this collapsed the instant a report is active
+// (picked, auto-generated from a General Report drill-down, or successfully generated) instead of
+// this ever showing its own full picker UI above an already-selected report. Collapsed state is
+// now a minimal "← Reports  {Title}" breadcrumb — no "Reports Center" heading, no Recent Reports
+// list (that functionality still fully exists, just on its own dedicated /reports/history page,
+// linked from ReportWorkspaceClient's own header — never duplicated here).
+//
+// Built entirely from the `reports` prop, which is ALREADY permission-filtered server-side
+// (app/(app)/reports/page.tsx — supplier-domain and monthly-profit slugs only appear here if the
+// viewer actually has access). A report card only renders if its slug is BOTH category-mapped
+// (lib/reportCategories.ts) AND present in that filtered list — never falls back to the raw,
+// unfiltered report registry.
 function ReportCard({ report, selected, onClick }: { report: ReportMetaLite; selected: boolean; onClick: () => void }) {
   const entry = reportCategoryEntry(report.slug);
   const accent = entry ? REPORT_ACCENTS[entry.accent] : "var(--muted)";
@@ -31,19 +41,21 @@ function ReportCard({ report, selected, onClick }: { report: ReportMetaLite; sel
 }
 
 export default function ReportsCenter({
-  reports, selectedSlug, onSelect, recentReports, canDeletePurchase = false,
+  reports, selectedSlug, onSelect, expanded, onExpandedChange,
 }: {
   reports: ReportMetaLite[];
   selectedSlug: string;
   onSelect: (slug: string) => void;
-  recentReports: RecentReportRow[];
-  // Scoped narrowly to "purchase" reports specifically — see deleteGeneratedReport's own
-  // comment in app/actions.ts for why the Suppliers Reports workspace gets its own
-  // suppliers:delete permission path instead of the admin-tier-only default every other report
-  // type still uses. Only ever passed true from app/(app)/suppliers/reports/page.tsx.
+  // Controlled by ReportWorkspaceClient — see this file's own header comment.
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
+  // recentReports/canDeletePurchase intentionally no longer accepted here — Report History moved
+  // entirely to /reports/history (see this file's own header comment); a caller that still passes
+  // them (unchanged, per the "keep the database/functionality" instruction) simply has them
+  // ignored by this component now, nothing else reads them.
+  recentReports?: RecentReportRow[];
   canDeletePurchase?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(true);
   const reportBySlug = useMemo(() => new Map(reports.map((r) => [r.slug, r])), [reports]);
   const selected = reportBySlug.get(selectedSlug);
 
@@ -66,56 +78,22 @@ export default function ReportsCenter({
 
   function pick(slug: string) {
     onSelect(slug);
-    setExpanded(false);
+    onExpandedChange(false);
   }
 
   if (!expanded) {
     return (
-      <div className="card reports-center-collapsed">
-        <span className="report-card-ico sm" style={{ background: "var(--cdf-soft)", color: "var(--cdf)" }}>
-          <Icon name={reportCategoryEntry(selectedSlug)?.icon ?? "report"} size={15} />
-        </span>
-        <div className="reports-center-collapsed-body">
-          <b>{selected?.title ?? "Select a report"}</b>
-          <span>{selected?.subtitle}</span>
-        </div>
-        <button type="button" className="btn" onClick={() => setExpanded(true)}>
-          <Icon name="chart" className="ico" size={14} />Reports Center
+      <div className="reports-breadcrumb">
+        <button type="button" className="reports-breadcrumb-back" onClick={() => onExpandedChange(true)}>
+          <Icon name="chevronDown" size={13} style={{ transform: "rotate(90deg)" }} />Reports
         </button>
+        {selected && <><span className="reports-breadcrumb-sep">/</span><span className="reports-breadcrumb-title">{selected.title}</span></>}
       </div>
     );
   }
 
   return (
     <div className="card reports-center">
-      <div className="card-head">
-        <div>
-          <h3>Reports Center</h3>
-          <div className="sub">Select the report you want — nothing generates until you configure filters and click Generate Report</div>
-        </div>
-        {selected && <button type="button" className="icon-btn" title="Collapse" onClick={() => setExpanded(false)} style={{ marginLeft: "auto" }}><Icon name="minimize" size={16} /></button>}
-      </div>
-
-      {recentReports.length > 0 && (
-        <div className="reports-center-recent">
-          <div className="reports-center-recent-label"><Icon name="history" size={12} />Recent Reports</div>
-          <div className="reports-center-recent-list">
-            {recentReports.map((r) => (
-              <div key={r.id} className="reports-center-recent-item">
-                <button type="button" className="reports-center-recent-item-select" onClick={() => pick(r.slug)}>
-                  <b>{r.title}</b>
-                  <span>{fmtDate(r.generatedAt)} · {fmtTime(r.generatedAt)}</span>
-                </button>
-                <div className="reports-center-recent-item-actions">
-                  <Link href={`/reports/history/${r.id}`} className="icon-btn" title="View report" aria-label="View report"><Icon name="eye" size={13} /></Link>
-                  {canDeletePurchase && r.slug === "purchase" && <DeleteReportButton id={r.id} title={r.title} />}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {REPORT_CATEGORIES.map((cat) => {
         const catReports = byCategory.get(cat.key) ?? [];
         if (catReports.length === 0) return null;
@@ -133,7 +111,7 @@ export default function ReportsCenter({
 
       {otherReports.length > 0 && (
         <div className="reports-center-section">
-          <div className="reports-center-section-label">All Reports</div>
+          <div className="reports-center-section-label">More reports</div>
           <div className="reports-center-grid">
             {otherReports.map((r) => (
               <ReportCard key={r.slug} report={r} selected={r.slug === selectedSlug} onClick={() => pick(r.slug)} />

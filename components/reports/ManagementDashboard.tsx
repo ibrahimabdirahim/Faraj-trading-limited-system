@@ -1,19 +1,10 @@
 import Link from "next/link";
 import CashFlowPanel, { type CashFlowRow } from "./CashFlowPanel";
 import GeneralReportActions from "./GeneralReportActions";
-import { fmt, fmtDate } from "@/lib/format";
-import { convertOneWay } from "@/lib/currencySettlementMath";
+import { fmtDate, fmtUsdCell } from "@/lib/format";
 import type { ManagementSummary } from "@/lib/managementSummary";
 
-type Row = { key: string; label: string; usd: number | null; cdf: number; href: string };
-
-// Accounting-style magnitude — negative in parentheses, zero as "—", matching the reference
-// worksheet exactly (never a bare "-" sign, never a meaningless "0.00").
-function acct(n: number | null, digits: number): string {
-  if (n === null || n === 0) return "—";
-  const v = fmt(Math.abs(n), digits);
-  return n < 0 ? `(${v})` : v;
-}
+type Row = { key: string; label: string; usd: number; href: string };
 
 // Management Reports — Faraj General Report / Faraj Cash Flow (2026-09-14 "match the reference
 // accounting worksheet" redesign). Supersedes the earlier dashboard-style pass (KPI card grid,
@@ -22,20 +13,39 @@ function acct(n: number | null, digits: number): string {
 // borders, no shadows, no charts, no donuts. Every figure still comes from ManagementSummary
 // (lib/managementSummary.ts, pure composition over the app's existing canonical balance/value
 // functions) and getCashFlowChartDataAction (getCashLedger) — nothing here is a new calculation.
+//
+// 2026-09-14 "General Report USD-only" fix — Faraj General Report never shows CDF: no Value (CDF)
+// column, no secondary CDF figure under a row's description, and no rate-converted "Cash CDF"
+// estimate (that row used to convert CDF to USD using the CURRENT exchange rate purely for
+// display — exactly the kind of "fabricated/current rate" conversion this report must never do,
+// so it's removed rather than kept). Every row now shows exactly one already-canonical USD value
+// — the same summary.*.usd figures this table always read, never a new calculation. Faraj Cash
+// Flow below (CashFlowPanel) is unaffected and keeps its own USD+CDF columns exactly as before.
 export default function ManagementDashboard({
-  summary, canSuppliers, canBranches, canCustomers, canExpense, generatedAt, exchangeRate,
+  summary, canSuppliers, canBranches, canCustomers, canExpense, generatedAt,
   cashFlowInitialFrom, cashFlowInitialTo, cashFlowInitialRows,
 }: {
-  summary: ManagementSummary; canSuppliers: boolean; canBranches: boolean; canCustomers: boolean; canExpense: boolean; generatedAt: Date; exchangeRate: number | null;
+  summary: ManagementSummary; canSuppliers: boolean; canBranches: boolean; canCustomers: boolean; canExpense: boolean; generatedAt: Date;
   cashFlowInitialFrom: string; cashFlowInitialTo: string; cashFlowInitialRows: CashFlowRow[];
 }) {
+  // 2026-09-14 "True Drill-Down View" fix — every View link now opens a REAL full detail report
+  // (each report's own dedicated ReportWorkspaceClient page, auto-generated on arrival — see
+  // ReportWorkspaceClient's own autoGenerate prop comment), never the module's plain landing page.
+  // Every destination slug already reads the EXACT SAME canonical function this row's own USD
+  // figure comes from (see ManagementSummary's own field comments): Suppliers ->
+  // outstanding-balance (getSuppliersWithBalances), Branches -> branch-settlement
+  // (getBranchesWithGoodsBalances), Customers -> customer-balance (getCustomersWithBalances),
+  // Central Stock -> central-stock (getWarehouseStockRowsForWarehouses), Declarer Stock ->
+  // declarer-stock (getDeclarerStockRows, per declarer — never the merged company-wide total),
+  // Expenses -> company-expense (getApprovedCompanyExpensesTotal's own underlying transactions),
+  // Cash -> cash (getCashLedger) — never a second/duplicate calculation for any of the seven.
   const rows: Row[] = [
-    { key: "suppliers", label: "Suppliers", usd: summary.suppliers.usd, cdf: summary.suppliers.cdf, href: "/reports/statements?kind=supplier" },
-    { key: "branches", label: "Branches", usd: summary.branches.usd, cdf: summary.branches.cdf, href: "/reports/statements?kind=branch" },
-    { key: "customers", label: "Customers", usd: summary.customers.usd, cdf: summary.customers.cdf, href: "/reports/statements?kind=customer" },
-    { key: "centralStock", label: "Central Stock", usd: summary.centralStock.usd, cdf: summary.centralStock.cdf, href: "/reports/inventory" },
-    { key: "declarerStock", label: "Declarer Stock", usd: summary.declarerStock.usd, cdf: summary.declarerStock.cdf, href: "/reports/inventory" },
-    { key: "expenses", label: "Expenses", usd: summary.expenses.usd, cdf: summary.expenses.cdf, href: "/reports/operations?slug=company-expense" },
+    { key: "suppliers", label: "Suppliers", usd: summary.suppliers.usd, href: "/reports/operations?slug=outstanding-balance&auto=1" },
+    { key: "branches", label: "Branches", usd: summary.branches.usd, href: "/reports/operations?slug=branch-settlement&auto=1" },
+    { key: "customers", label: "Customers", usd: summary.customers.usd, href: "/reports/operations?slug=customer-balance&auto=1" },
+    { key: "centralStock", label: "Central Stock", usd: summary.centralStock.usd, href: "/reports/inventory?slug=central-stock&auto=1" },
+    { key: "declarerStock", label: "Declarer Stock", usd: summary.declarerStock.usd, href: "/reports/inventory?slug=declarer-stock&auto=1" },
+    { key: "expenses", label: "Expenses", usd: summary.expenses.usd, href: "/reports/operations?slug=company-expense&auto=1" },
   ];
   const visibleRows = rows.filter((r) => {
     if (r.key === "suppliers") return canSuppliers;
@@ -45,21 +55,15 @@ export default function ManagementDashboard({
     return true;
   });
 
-  // "Cash $" is the real, stored USD cash figure. "Cash CDF (Rate)" is the one place this report
-  // converts a live figure using the CURRENT exchange rate (never a fabricated one — null when no
-  // rate is on file, shown as "—") — informational only, exactly as its own label says, never fed
-  // back into any canonical balance. Reuses convertOneWay (lib/currencySettlementMath.ts), the
-  // SAME one-way display-conversion helper used elsewhere in this app for this exact purpose.
-  const cashUsdRow: Row = { key: "cashUsd", label: "Cash $", usd: summary.cash.usd, cdf: 0, href: "/finance" };
-  const cashCdfInUsd = convertOneWay(summary.cash.cdf, "CDF", exchangeRate);
-  const cashCdfRow: Row = { key: "cashCdf", label: exchangeRate ? `Cash CDF (Rate: ${fmt(exchangeRate)} FC/$1)` : "Cash CDF (Rate)", usd: cashCdfInUsd, cdf: summary.cash.cdf, href: "/finance" };
+  // The real, stored USD cash figure — no CDF equivalent shown here (see this file's own header
+  // comment on why the old rate-converted "Cash CDF" row is gone).
+  const cashRow: Row = { key: "cash", label: "Cash", usd: summary.cash.usd, href: "/reports/operations?slug=cash&auto=1" };
 
-  const allRows = [...visibleRows, cashUsdRow, cashCdfRow];
+  const allRows = [...visibleRows, cashRow];
   // Variance (§3/§12) — a plain arithmetic sum-check across every row above, never a new
-  // accounting rule: every term here is already expressed in USD (either a real stored USD
-  // balance, or Cash CDF's own clearly-labeled rate-converted estimate) — dimensionally
+  // accounting rule: every term here is already a real stored USD balance — dimensionally
   // consistent to sum, never raw CDF added to USD.
-  const varianceUsd = allRows.reduce((a, r) => a + (r.usd ?? 0), 0);
+  const varianceUsd = allRows.reduce((a, r) => a + r.usd, 0);
 
   return (
     <>
@@ -81,15 +85,12 @@ export default function ManagementDashboard({
 
         <div className="mgmt-table-scroll">
           <table className="mgmt-worksheet">
-            <thead><tr><th className="mgmt-desc-col">Description</th><th className="num">Value $</th><th></th></tr></thead>
+            <thead><tr><th className="mgmt-desc-col">Description</th><th className="num">Value (USD)</th><th></th></tr></thead>
             <tbody>
               {allRows.map((r) => (
                 <tr key={r.key}>
-                  <td className="mgmt-desc-col">
-                    {r.label.toUpperCase()}
-                    {r.cdf !== 0 && <span className="mgmt-secondary">{acct(r.cdf, 0)} FC</span>}
-                  </td>
-                  <td className={`num${(r.usd ?? 0) < 0 ? " mgmt-neg" : ""}`}>{acct(r.usd, 2)}</td>
+                  <td className="mgmt-desc-col">{r.label.toUpperCase()}</td>
+                  <td className={`num${r.usd < 0 ? " mgmt-neg" : ""}`}>{fmtUsdCell(r.usd)}</td>
                   <td><Link href={r.href} className="mgmt-view-btn">View</Link></td>
                 </tr>
               ))}
@@ -97,7 +98,7 @@ export default function ManagementDashboard({
             <tfoot>
               <tr className="mgmt-worksheet-total-row">
                 <td>Variance</td>
-                <td className={`num${varianceUsd < 0 ? " mgmt-neg" : ""}`}>{acct(varianceUsd, 2)}</td>
+                <td className={`num${varianceUsd < 0 ? " mgmt-neg" : ""}`}>{fmtUsdCell(varianceUsd)}</td>
                 <td></td>
               </tr>
             </tfoot>

@@ -1603,16 +1603,22 @@ export const getSupplierPaymentsTotal = cache(async (scope: "today" | "all"): Pr
   return sumPayments(rows);
 });
 
-// Total branch payments, all-time, approved only — deducted from Available Cash (getAvailableCash
-// below), mirroring getSupplierPaymentsTotal's own role exactly. Deliberately uses sumPayments
-// (the plain, unconverted amountCdf/amountUsd sum), NOT foldBranchGoodsBalance's settlement-aware
-// fold — a payment's amountCdf/amountUsd always represent the actual physical cash the branch
-// paid, regardless of settlementDirection (see applyCurrencySettlementDirection in
-// lib/currencySettlementMath.ts): settlementDirection only decides which currency's OUTSTANDING
-// BALANCE the payment settles, never which currency's cash physically moved. So a 1,000 USD
-// payment with settlementDirection "usd_to_cdf" (settling the branch's CDF debt) still leaves
-// Head Office holding 1,000 real USD — Available Cash USD drops by 1,000, never by the converted
-// 2,500,000 CDF equivalent, and Available Cash CDF is untouched by that same payment.
+// Total branch payments, all-time, approved only — ADDED to Available Cash (getAvailableCash
+// below). 2026-09-14 "Cash FROM Branch must increase cash" fix: a Branch Payment is money a
+// branch pays TO Head Office (the "Receive Payment" form — see RecordBranchPaymentForm.tsx's own
+// title) — a real cash INFLOW to Head Office, never an outflow. This function's role changed from
+// "deducted from Available Cash" to "added to Available Cash"; the query/exclusion logic below is
+// completely unchanged (still the exact same set of payments, for the exact same double-counting
+// reason), only the SIGN it's applied with in getAvailableCash flipped from `-` to `+` to match.
+// Deliberately uses sumPayments (the plain, unconverted amountCdf/amountUsd sum), NOT
+// foldBranchGoodsBalance's settlement-aware fold — a payment's amountCdf/amountUsd always
+// represent the actual physical cash the branch paid, regardless of settlementDirection (see
+// applyCurrencySettlementDirection in lib/currencySettlementMath.ts): settlementDirection only
+// decides which currency's OUTSTANDING BALANCE the payment settles, never which currency's cash
+// physically moved. So a 1,000 USD payment with settlementDirection "usd_to_cdf" (settling the
+// branch's CDF debt) still hands Head Office 1,000 real USD — Available Cash USD rises by 1,000,
+// never by the converted 2,500,000 CDF equivalent, and Available Cash CDF is untouched by that
+// same payment.
 //
 // EXCLUDES payments whose linked Daily Report is itself already approved AND already covered by
 // reportsNet's own date window (2026-08-28 fix, found during a full cash-flow audit) — see
@@ -1621,24 +1627,25 @@ export const getSupplierPaymentsTotal = cache(async (scope: "today" | "all"): Pr
 // branch/date), that report's cashCdf/cashUsd are the exact sum of its linked payments' own
 // amounts (recomputeLinkedDailyReportTotals) — so the moment that report is approved (in
 // lockstep with its payments, see syncApprovalToLinkedReport), the SAME cash already flows into
-// Available Cash via reportsNet/branchNetApprovedCash. Also subtracting it here would
-// double-count one real cash event as both "+collected" and "-paid", netting to roughly zero
-// instead of the correct "+collected" — the exact "must not be counted twice" failure mode.
+// Available Cash via reportsNet/branchNetApprovedCash (reportsNet already ADDS a report's
+// cashCdf/cashUsd — this was always correctly additive, which is exactly why a LINKED payment
+// never showed this bug). Also adding it here would double-count one real cash event as
+// "+collected" twice — the exact "must not be counted twice" failure mode.
 //
 // `reportsNetFloor` must be the EXACT SAME cutoff getAvailableCash computes for reportsNet
 // (Opening Cash Balance's effectiveDate when set and already active, else null for "no floor,
 // every approved report counts"). A linked-and-approved payment whose OWN date falls before that
 // floor is NOT excluded — reportsNet's own date filter already skips that report, so this is the
-// only place left to subtract that payment's cash; excluding it too would drop it from Available
+// only place left to add that payment's cash; excluding it too would drop it from Available
 // Cash entirely. Passing null here (no Opening Balance active) means reportsNet is fully
 // unbounded, so every linked-and-approved payment is excluded regardless of date, matching it
 // exactly.
 //
 // A payment whose linked report ISN'T approved yet (a sibling payment on the same report is
 // still pending) is NOT excluded either way — that cash hasn't reached reportsNet yet, so it
-// must still be subtracted directly here; excluding it too would silently drop it from Available
+// must still be added directly here; excluding it too would silently drop it from Available
 // Cash until the sibling gets approved. A genuinely UNLINKED payment (dailyReportId null — a
-// manual report already existed for that branch/date) always subtracts normally: it represents
+// manual report already existed for that branch/date) always adds normally: it represents
 // real cash never reflected in any Daily Report at all.
 export const getBranchPaymentsTotal = cache(async (reportsNetFloor: Date | null): Promise<{ cdf: number; usd: number }> => {
   const rows = await prisma.branchPayment.findMany({
@@ -1652,7 +1659,27 @@ export const getBranchPaymentsTotal = cache(async (reportsNetFloor: Date | null)
     },
     select: { amountCdf: true, amountUsd: true },
   });
-  return sumPayments(rows);
+  const total = sumPayments(rows);
+  if (reportsNetFloor) return total;
+  // 2026-09-14 "apply the Branch-inflow fix everywhere, verify reconciliation" audit — found a
+  // real double-count this uncovered specifically in the no-Opening-Balance fallback: when no
+  // floor is set, getAvailableCash's reportsNet falls back to
+  // `overallCash.cashCdf - allTimeExpenses.cdf`, and overallCash (getOverallCashCollected) ALREADY
+  // folds in every TRUE ORPHAN Branch Payment's cash via getOrphanedBranchPaymentsTotal (an
+  // unlinked payment whose branch+date has NO Daily Report at all — see that function's own
+  // "occupied" check). That set is a STRICT SUBSET of this function's own `rows` above (which
+  // includes every unlinked payment regardless of whether some OTHER report happens to exist for
+  // that day) — before this fix, subtracting the full `total` here against that already-orphan-
+  // inclusive reportsNet happened to net to roughly zero for the overlapping subset (the old, now-
+  // corrected "outflow" sign masked this), but adding both now double-counts it instead. Subtract
+  // exactly that overlapping subset back out so it's counted once, via reportsNet, exactly like
+  // the with-a-floor path never counts it here at all (branchNetApprovedCash only reads Daily
+  // Report cashCdf/expenses, never BranchPayment, so it never overlaps with this function).
+  // Non-orphan unlinked payments (a report exists but this payment isn't linked to it) and
+  // not-yet-approved-linked payments are untouched by this subtraction — reportsNet/overallCash
+  // never includes their cash at all, so they still need to flow through this function in full.
+  const orphaned = await getOrphanedBranchPaymentsTotal();
+  return { cdf: total.cdf - orphaned.cdf, usd: total.usd - orphaned.usd };
 });
 
 // All-time expenses on *approved* reports only — mirrors getOverallCashCollected's
@@ -1771,26 +1798,29 @@ export type AvailableCash = { cdf: number; usd: number };
 // Available Cash — the company's current spendable cash. There is exactly ONE such figure;
 // it is NOT split into a "today" and an "overall" version the way Total Cash Collected is.
 //
-// Available Cash = Opening Cash Balance + Overall Cash Collected − every approved Supplier
-// Payment ever − every approved Branch Payment ever − every approved Expense ever + the net
-// effect of every approved currency conversion ever (see getCurrencyConversionCashImpact — each
-// conversion deducts its entered amount from the source currency and adds the converted amount
-// to the destination currency, exactly like a real currency exchange). Without an opening
-// balance set, this is the closed-form equivalent of the day-by-day recursive definition
-// (previous Available Cash + today's collected − today's payments − today's expenses +/− today's
-// conversions) unrolled all the way back to day one: the running total telescopes down to
-// exactly "all cash collected minus all cash paid out," so computing it this way instead of
-// maintaining a running balance is deliberate, not a shortcut — same result, no stored state that
-// could drift out of sync with the underlying reports/payments/expenses/conversions. The opening
-// balance is the one true exception — a real starting point that isn't derived from any
-// report/expense/payment — added in as its own term.
+// Available Cash = Opening Cash Balance + Overall Cash Collected + every approved Branch Payment
+// ever − every approved Supplier Payment ever − every approved Expense ever + the net effect of
+// every approved currency conversion ever (see getCurrencyConversionCashImpact — each conversion
+// deducts its entered amount from the source currency and adds the converted amount to the
+// destination currency, exactly like a real currency exchange). Without an opening balance set,
+// this is the closed-form equivalent of the day-by-day recursive definition (previous Available
+// Cash + today's collected + today's branch payments − today's supplier payments − today's
+// expenses +/− today's conversions) unrolled all the way back to day one: the running total
+// telescopes down to exactly "all cash collected minus all cash paid out," so computing it this
+// way instead of maintaining a running balance is deliberate, not a shortcut — same result, no
+// stored state that could drift out of sync with the underlying reports/payments/expenses/
+// conversions. The opening balance is the one true exception — a real starting point that isn't
+// derived from any report/expense/payment — added in as its own term.
 //
-// Branch Payments (2026-08-28 fix): use getBranchPaymentsTotal — the RAW, unconverted
-// amountCdf/amountUsd sum (see that function's own comment for why settlementDirection never
-// changes which currency actually left). This is entirely separate from Cash Collected Today
-// (Daily Report cashCdf/cashUsd, folded into reportsNet below) — approving/unapproving a Branch
-// Payment never touches its linked Daily Report's own cashCdf/cashUsd totals, so Cash Collected
-// Today is unaffected by this term.
+// Branch Payments (2026-08-28 fix, sign corrected 2026-09-14 — "Cash FROM Branch must increase
+// cash"): use getBranchPaymentsTotal — the RAW, unconverted amountCdf/amountUsd sum (see that
+// function's own comment for why settlementDirection never changes which currency actually
+// moved). A Branch Payment is a branch paying cash TO Head Office (the "Receive Payment" form),
+// so it ADDS to Available Cash, mirroring Supplier Payments' own role but in the opposite
+// direction (Faraj pays suppliers, branches pay Faraj). This is entirely separate from Cash
+// Collected Today (Daily Report cashCdf/cashUsd, folded into reportsNet below) — approving/
+// unapproving a Branch Payment never touches its linked Daily Report's own cashCdf/cashUsd
+// totals, so Cash Collected Today is unaffected by this term.
 //
 // "Other Company Expenses" = all-time approved Expense Management spend (see
 // getApprovedCompanyExpensesTotal above) — Head Office costs like rent/salaries/utilities that
@@ -1847,8 +1877,8 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
     : { cdf: overallCash.cashCdf - allTimeExpenses.cdf, usd: overallCash.cashUsd - allTimeExpenses.usd };
 
   return {
-    cdf: openingCdf + reportsNet.cdf - allTimePayments.cdf - allTimeBranchPayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf,
-    usd: openingUsd + reportsNet.usd - allTimePayments.usd - allTimeBranchPayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd,
+    cdf: openingCdf + reportsNet.cdf + allTimeBranchPayments.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf,
+    usd: openingUsd + reportsNet.usd + allTimeBranchPayments.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd,
   };
 }
 
@@ -2063,13 +2093,16 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     });
   }
   for (const bp of branchPayments) {
-    // Same unconditional-outflow sign getBranchPaymentsTotal/getAvailableCash already use —
-    // never re-derived from flowDirection (see BranchPayment.flowDirection's own schema comment:
-    // it governs the separate Outstanding Goods Balance fold only, not Available Cash), so this
-    // row can never disagree with the exact figure already subtracted from Available Cash.
+    // 2026-09-14 "Cash FROM Branch must increase cash" fix — a Branch Payment is a branch paying
+    // cash TO Head Office (the "Receive Payment" form), a real INFLOW, so this row ADDS
+    // (inCdf/inUsd), never subtracts. Same unconditional-inflow sign getBranchPaymentsTotal/
+    // getAvailableCash now use — never re-derived from flowDirection (see BranchPayment.
+    // flowDirection's own schema comment: it governs the separate Outstanding Goods Balance fold
+    // only, not cash), so this row can never disagree with the exact figure already added to
+    // Available Cash.
     entries.push({
-      date: bp.date, type: "Branch Payment", description: `Cash to Branch — ${bp.branch.name}`,
-      inCdf: 0, outCdf: bp.amountCdf, inUsd: 0, outUsd: bp.amountUsd,
+      date: bp.date, type: "Branch Payment", description: `Cash from Branch — ${bp.branch.name}`,
+      inCdf: bp.amountCdf, outCdf: 0, inUsd: bp.amountUsd, outUsd: 0,
     });
   }
   for (const ce of companyExpenses) {

@@ -2,12 +2,15 @@ import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances } from "./expenses";
-import { fmt, fmtDate, fmtQty, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber } from "./format";
+import { fmt, fmtDate, fmtQty, fmtUsdCell, money, reportNumber, goodsSettlementNumber, branchDispatchNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { getManagementSummary } from "./managementSummary";
+import { getCustomersWithBalances } from "./customers";
+import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
+import { getDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
 
 // Distinguishes "requested a branch you're not authorized for" from every other error inside
 // getReportTable, so every caller (the 4 export routes, the print page, generateReport) can
@@ -34,6 +37,10 @@ export const REPORTS: ReportMeta[] = [
   { slug: "goods-received", title: "Goods received report", subtitle: "Stock received from suppliers", color: "var(--cdf)" },
   { slug: "goods-settlement", title: "Goods Settlement Report", subtitle: "Goods settled per supplier, with payment detail", color: "var(--cdf)" },
   { slug: "outstanding-balance", title: "Outstanding balance report", subtitle: "What's owed, per supplier", color: "var(--brand)" },
+  { slug: "customer-balance", title: "Customer Balance Report", subtitle: "Sales, payments and outstanding, per customer", color: "var(--brand)" },
+  { slug: "central-stock", title: "Central Stock Report", subtitle: "Quantity on hand and valuation, per product", color: "var(--cdf)" },
+  { slug: "declarer-stock", title: "Declarer Stock Report", subtitle: "Quantity on hand and valuation, per declarer", color: "var(--cdf)" },
+  { slug: "declarer-balance", title: "Declarer Balance Report", subtitle: "Outstanding balance, per declarer", color: "var(--brand)" },
   { slug: "branch-settlement", title: "Branch Settlement Report", subtitle: "Goods dispatched, payments & outstanding balance, per branch", color: "var(--cdf)" },
   { slug: "branch-goods-settlement", title: "Branch Goods Settlement Report", subtitle: "Goods returned per branch, Branch Stock → Central Stock", color: "var(--cdf)" },
   { slug: "company-expense", title: "Expenses report", subtitle: "Head Office & company expenses", color: "var(--crit)" },
@@ -67,13 +74,13 @@ export const BRANCH_ACCOUNTS_REPORT_SLUGS = ["branch-settlement", "branch-goods-
 // Declarer is a financial party in the same domain as Suppliers" governs the PERMISSION it's
 // gated on, not which page it appears on — Supplier and Declarer reports must never be mixed
 // into one list, per the ticket's own explicit instruction).
-export const DECLARER_REPORT_SLUGS = ["declaration", "declarer-payment", "declarer-dispatch"];
+export const DECLARER_REPORT_SLUGS = ["declaration", "declarer-payment", "declarer-dispatch", "declarer-balance"];
 
 // Customer reports live in their OWN dedicated section — /customers/reports — same carve-out
 // pattern as SUPPLIER_REPORT_SLUGS/DECLARER_REPORT_SLUGS, gated on the "customers" module (a
 // Customer is its own independent financial party, never folded into Suppliers — see
 // permissionTypes.ts's own comment).
-export const CUSTOMER_REPORT_SLUGS = ["customer-sales", "customer-payment"];
+export const CUSTOMER_REPORT_SLUGS = ["customer-sales", "customer-payment", "customer-balance"];
 
 // "company-expense" is the one deliberate exception to the flat suppliers/reports split — see
 // the export-gate carve-out in each app/api/reports/[type]/*/route.ts and app/print/[type]/page.tsx,
@@ -88,8 +95,8 @@ export const MONTHLY_PROFIT_REPORT_SLUGS = ["profit-monthly", "profit-branch", "
 // movement and a Supplier-domain operational record) — that's the redesign spec's own overlap,
 // not a mistake. Real access to each slug is still enforced per-row by reportRequiredModule/
 // canAccessReportExport exactly as before; these lists only decide what's OFFERED on each tab.
-export const INVENTORY_REPORT_SLUGS = ["inventory", "purchase", "goods-received", "goods-settlement", "branch-goods-settlement", "declarer-dispatch"];
-export const OPERATIONAL_REPORT_SLUGS = ["purchase", "payment", "branch-settlement", "branch-goods-settlement", "declaration", "declarer-payment", "declarer-dispatch", "customer-sales", "customer-payment", "company-expense", "cash"];
+export const INVENTORY_REPORT_SLUGS = ["inventory", "purchase", "goods-received", "goods-settlement", "branch-goods-settlement", "declarer-dispatch", "central-stock", "declarer-stock"];
+export const OPERATIONAL_REPORT_SLUGS = ["purchase", "payment", "branch-settlement", "branch-goods-settlement", "declaration", "declarer-payment", "declarer-dispatch", "declarer-balance", "customer-sales", "customer-payment", "customer-balance", "company-expense", "cash", "outstanding-balance"];
 
 export function reportRequiredModule(slug: string): "suppliers" | "reports" | "expense-management" | "monthly-branch-profit" | "branches" | "customers" {
   if (slug === "company-expense") return "expense-management";
@@ -262,6 +269,14 @@ export type ReportTable = {
   branchGoodsSection?: SupplierSection;
   // Expenses Report only (2026-09-09) — see buildExpenseBalanceSection's own comment.
   expenseBalanceSection?: SupplierSection;
+  // 2026-09-14 "simplify report summary tables to Name + Outstanding Balance" — one id per row,
+  // same order/length as `rows`, so the on-screen simplified renderers (EntityBalanceTable/
+  // StockValueTable/ExpenseSummaryTable in ReportPreview.tsx) can link each row's own "View"
+  // straight to that exact entity's Statement of Account / product / expense detail page,
+  // without re-deriving or guessing an id from the row's own display text. Screen-only: PDF/
+  // Excel/CSV/Print never read this field (a "View" link means nothing on a printed page), so
+  // adding it never changes what those four already-identical exports show.
+  rowIds?: string[];
 };
 
 // What each individual builder returns — documentNo/reportingPeriod/summary are attached once,
@@ -445,27 +460,37 @@ async function branchSummaryTable(opts: { slug: string; title: string; subtitle:
 // own "Faraj General Report" card can offer real Print/PDF/Excel/CSV through the SAME generic
 // export pipeline every other report type uses, instead of a one-off export path — see §13's own
 // "must not independently recalculate" rule.
+// 2026-09-14 "General Report USD-only" fix — Faraj General Report is now a USD-only management
+// summary; it never shows a CDF column, a CDF value under a USD figure, or a rate-converted CDF
+// estimate. Every underlying balance/value calculation is exactly as before (getManagementSummary
+// itself is untouched) — this only drops the CDF figure from what this one table displays. The
+// Faraj Cash Flow report (cashTable, below) is a separate table entirely and keeps its own
+// Debit/Credit USD+CDF columns unchanged. Value (USD) cells are pre-formatted strings (fmtUsdCell:
+// always 2 decimals, "$" prefix, "$0.00" for zero, parentheses for negative) rather than raw
+// numbers — this column's index stays in numericCols purely so the shared table renderers
+// (ReportPreview/ReportDocument/Excel route) still right-align it exactly like any other numeric
+// column; each renderer already falls back to printing a non-number cell's value as-is, so this
+// exact string reaches the screen, Print, PDF, Excel, and CSV identically.
 async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
   const summary = await getManagementSummary(filters.branchIds);
-  const columns = ["Description", "Value USD", "Value CDF"];
-  const rowDefs: { label: string; usd: number; cdf: number }[] = [
-    { label: "Suppliers", usd: summary.suppliers.usd, cdf: summary.suppliers.cdf },
-    { label: "Branches", usd: summary.branches.usd, cdf: summary.branches.cdf },
-    { label: "Customers", usd: summary.customers.usd, cdf: summary.customers.cdf },
-    { label: "Central Stock", usd: summary.centralStock.usd, cdf: summary.centralStock.cdf },
-    { label: "Declarer Stock", usd: summary.declarerStock.usd, cdf: summary.declarerStock.cdf },
-    { label: "Expenses", usd: summary.expenses.usd, cdf: summary.expenses.cdf },
-    { label: "Cash", usd: summary.cash.usd, cdf: summary.cash.cdf },
+  const columns = ["Description", "Value (USD)"];
+  const rowDefs: { label: string; usd: number }[] = [
+    { label: "Suppliers", usd: summary.suppliers.usd },
+    { label: "Branches", usd: summary.branches.usd },
+    { label: "Customers", usd: summary.customers.usd },
+    { label: "Central Stock", usd: summary.centralStock.usd },
+    { label: "Declarer Stock", usd: summary.declarerStock.usd },
+    { label: "Expenses", usd: summary.expenses.usd },
+    { label: "Cash", usd: summary.cash.usd },
   ];
-  const rows: (string | number)[][] = rowDefs.map((r) => [r.label, r.usd, r.cdf]);
+  const rows: (string | number)[][] = rowDefs.map((r) => [r.label, fmtUsdCell(r.usd)]);
   // Variance — a plain sum-check across the rows above, never a new accounting rule (see
   // ManagementDashboard.tsx's own identical comment on this exact figure — this table and that
   // dashboard card must always agree, since both read the same rowDefs shape from the same summary).
   const varianceUsd = rowDefs.reduce((a, r) => a + r.usd, 0);
-  const varianceCdf = rowDefs.reduce((a, r) => a + r.cdf, 0);
   return {
     slug: "general", title: "Faraj General Report", subtitle: `Current financial and inventory position — as of ${fmtDate(new Date())}`,
-    generatedAt: new Date(), columns, rows, totals: ["Variance", varianceUsd, varianceCdf], numericCols: [1, 2],
+    generatedAt: new Date(), columns, rows, totals: ["Variance", fmtUsdCell(varianceUsd)], numericCols: [1],
   };
 }
 
@@ -607,6 +632,87 @@ async function inventoryTable(filters: ReportFilters): Promise<ReportTableBase> 
     return [b.name, l.weeklyUsd ?? 0, l.weeklyCdf ?? 0, l.monthlyUsd ?? 0, l.monthlyCdf ?? 0];
   });
   return { slug: "inventory", title: "Inventory Report", subtitle: `Latest valuations — ${fmtDate(new Date())}`, generatedAt: new Date(), columns, rows, numericCols: [1, 2, 3, 4] };
+}
+
+// Central Stock Report — the Faraj General Report's "Central Stock" drill-down (2026-09-14). ONE
+// canonical source (getWarehouseStockRowsForWarehouses, lib/distribution.ts) — the EXACT SAME
+// function the Inventory page's own Central Stock table and managementSummary.ts's Central Stock
+// figure already read, never a second inventory calculation.
+//
+// 2026-09-14 "simplify report summary tables" — the main table is now Product + Stock Value only
+// (Category/Quantity/Unit/Unit Cost/Status all dropped); every one of those still lives on the
+// Inventory page's own Central Stock table (unchanged) and stays reachable per-row via `rowIds`
+// (this row's productId) — ReportPreview's StockValueTable renders a "View" link to that exact
+// product's own detail modal from this simplified row, never re-deriving the dropped figures.
+// Stock Value stays split into its own USD/CDF column (only the row's own costCurrency is ever
+// populated, the other stays 0 — same "never blend USD+CDF into one number" convention every
+// other report in this file uses) rather than shown as one currency-tagged figure.
+// Signature kept uniform with every other table builder getReportTable's switch calls
+// positionally; Central Stock is a live, company-wide snapshot with no branch/date/currency
+// dimension of its own to filter by (currency narrowing is still applied afterward by
+// getReportTable's own shared applyCurrencyFilter pass).
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+async function centralStockTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const central = await getCentralBranch();
+  const rows_ = central ? (await getWarehouseStockRowsForWarehouses([central.id])).get(central.id) ?? [] : [];
+  const columns = ["Product", "Stock Value USD", "Stock Value CDF"];
+  const rows = rows_.map((r) => [
+    r.productName, r.costCurrency === "USD" ? r.stockValue : 0, r.costCurrency === "CDF" ? r.stockValue : 0,
+  ]);
+  const rowIds = rows_.map((r) => r.productId);
+  const totalUsd = rows.reduce((a, r) => a + (Number(r[1]) || 0), 0);
+  const totalCdf = rows.reduce((a, r) => a + (Number(r[2]) || 0), 0);
+  const totals: (string | number)[] = ["Total", totalUsd, totalCdf];
+  return {
+    slug: "central-stock", title: "Central Stock Report",
+    subtitle: `As of ${fmtDate(new Date())} — Valuation, at inventory cost`,
+    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
+  };
+}
+
+// Declarer Stock Report — the Faraj General Report's "Declarer Stock" drill-down (2026-09-14).
+// ONE canonical source per row: getDeclarerStockRows (lib/declarers.ts) — the SAME
+// quantity-weighted-average function the Declarer Stock tab and getAllDeclarerStockRows (the
+// General Report's own Declarer Stock figure) already call, run once per declarer so a product
+// held by more than one declarer keeps each declarer's own separate row rather than being merged
+// into one company-wide total the way getAllDeclarerStockRows' own aggregate view intentionally
+// does — this is exactly why "Declarer" stays its own column instead of collapsing to a single
+// "Name" alongside Product the way centralStockTable's simplification does: two declarers holding
+// the same product must never read as one unexplained duplicate row.
+//
+// 2026-09-14 "simplify report summary tables" — Category/Quantity/Unit/Unit Cost/Status dropped
+// from the main table (still on the Inventory page's own Declarer Stock tab, unchanged); `rowIds`
+// carries this row's productId so ReportPreview's StockValueTable can still link "View" to that
+// product's own detail. Stock Value split into its own USD/CDF column exactly like
+// centralStockTable above.
+async function declarerStockTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const declarers = await prisma.declarer.findMany({
+    where: filters.declarerId ? { id: filters.declarerId } : {},
+    orderBy: { name: "asc" }, select: { id: true, name: true },
+  });
+  const rows: (string | number)[][] = [];
+  const rowIds: string[] = [];
+  const declarerIds = new Set<string>();
+  const productIds = new Set<string>();
+  for (const d of declarers) {
+    const stockRows = await getDeclarerStockRows(d.id);
+    for (const r of stockRows) {
+      if (!r.quantity) continue;
+      declarerIds.add(d.id);
+      productIds.add(r.productId);
+      rows.push([`${d.name} — ${r.productName}`, r.currency === "USD" ? r.stockValue : 0, r.currency === "CDF" ? r.stockValue : 0]);
+      rowIds.push(r.productId);
+    }
+  }
+  const totalUsd = rows.reduce((a, r) => a + (Number(r[1]) || 0), 0);
+  const totalCdf = rows.reduce((a, r) => a + (Number(r[2]) || 0), 0);
+  const columns = ["Declarer — Product", "Stock Value USD", "Stock Value CDF"];
+  const totals: (string | number)[] = ["Total", totalUsd, totalCdf];
+  return {
+    slug: "declarer-stock", title: "Declarer Stock Report",
+    subtitle: `As of ${fmtDate(new Date())} — Valuation, per declarer (${declarerIds.size} declarer${declarerIds.size === 1 ? "" : "s"}, ${productIds.size} product${productIds.size === 1 ? "" : "s"})`,
+    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
+  };
 }
 
 async function expenseTable(filters: ReportFilters): Promise<ReportTableBase> {
@@ -1320,6 +1426,15 @@ async function branchGoodsSettlementTable(filters: ReportFilters): Promise<Repor
 // toolbar's 3-way status choice (Any/Approved/Pending) maps "pending" to draft+submitted here,
 // since CompanyExpense has a richer 5-state workflow than the toolbar's binary status filter —
 // rejected/cancelled rows are only visible under "Any".
+// 2026-09-14 "simplify report summary tables" — the main table is now Description + Total only
+// (Reference/Date/Category/Vendor/Branch/Payment Method/Recorded By/Status all dropped from
+// here); every one of those still lives on the existing /finance/expenses detail page for that
+// exact expense, reachable per-row via `rowIds` (this row's own CompanyExpense id) — ReportPreview's
+// ExpenseSummaryTable renders a "View" link there. A single expense is always recorded in exactly
+// ONE currency (CompanyExpense.currency), so exactly one of Total USD/Total CDF is ever nonzero
+// per row — split into two columns anyway (rather than one blended "Total") so this table follows
+// the SAME "never combine USD+CDF into one number" convention, and filters.currency's shared
+// column-stripping pass (applyCurrencyFilter) works on this table exactly like every other one.
 async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { from, to, defaulted } = resolveUnboundedRange(filters);
   const statusWhere = filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {};
@@ -1330,29 +1445,24 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
       ...(filters.currency ? { currency: filters.currency } : {}),
       ...statusWhere,
     },
-    include: { category: true, branch: true, createdBy: true },
     orderBy: { date: "desc" },
   });
-  const columns = ["Reference", "Date", "Category", "Description", "Vendor", "Branch", "Currency", "Amount", "Payment Method", "Recorded By", "Status"];
-  const rows = expenses.map((e) => [
-    companyExpenseNumber(e.seq), fmtDate(e.date), e.category.name, e.description, e.vendorName || "—",
-    e.branch?.name ?? "Head Office", e.currency, e.amount, e.paymentMethod, e.createdBy?.name ?? "—", e.status,
-  ]);
+  const columns = ["Description", "Total USD", "Total CDF"];
+  const rows = expenses.map((e) => [e.description, e.currency === "USD" ? e.amount : 0, e.currency === "CDF" ? e.amount : 0]);
+  const rowIds = expenses.map((e) => e.id);
   // "Total" is always approved-only, regardless of which status filter is currently narrowing
   // the visible row list — same "Total (approved)" convention paymentTable already uses, so this
   // figure agrees with the Dashboard/Finance/Available Cash (all approved-only) instead of
   // silently blending in draft/submitted/rejected/cancelled amounts whenever no status filter is
-  // picked. Split by currency (like purchaseTable's totalsByCurrency) rather than summed into one
-  // number — CDF and USD are never blended together anywhere else in this app.
+  // picked.
   const approved = expenses.filter((e) => e.status === "approved");
-  const totalsByCurrency: Record<string, number> = {};
-  for (const e of approved) totalsByCurrency[e.currency] = (totalsByCurrency[e.currency] ?? 0) + e.amount;
-  const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
-  const totals = ["Total (approved)", "", "", "", "", "", "", totalsLabel, "", "", ""];
+  const totalUsd = approved.reduce((a, e) => a + (e.currency === "USD" ? e.amount : 0), 0);
+  const totalCdf = approved.reduce((a, e) => a + (e.currency === "CDF" ? e.amount : 0), 0);
+  const totals = ["Total (approved)", totalUsd, totalCdf];
   return {
     slug: "company-expense", title: "Expenses Report",
     subtitle: unboundedSubtitle("Head Office & company expenses", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, totals, numericCols: [7],
+    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
     resolvedFrom: from, resolvedTo: to,
   };
 }
@@ -1440,72 +1550,105 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
 // so this can only ever mean "oldest invoice whose due date has passed, for a supplier that
 // still carries any balance" — not "this exact invoice is unpaid". Blank when nothing is overdue
 // by that definition (no balance, or no purchase with a past due date).
+// 2026-09-14 "simplify report summary tables" — the main table is now Supplier + Outstanding
+// Balance only (Company/Opening/Purchases/Payments/Goods Settlements/Days Overdue all dropped);
+// every one of those still lives on that exact supplier's own Statement of Account, reachable
+// per-row via `rowIds` (this row's supplierId) — ReportPreview's EntityBalanceTable renders a
+// "View" link there. The balance itself is still getSuppliersWithBalances' own balanceCdf/
+// balanceUsd, completely unchanged — this only stops also displaying the components it's built
+// from in this one table.
 async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
   const balances = (await getSuppliersWithBalances()).filter((b) => !filters.supplierId || b.id === filters.supplierId);
-  // "Has a balance" = we still owe them (negative — see foldOpeningBalance's sign-convention comment).
-  const supplierIdsWithBalance = balances.filter((b) => b.balanceCdf < 0 || b.balanceUsd < 0).map((b) => b.id);
-  const overduePurchases = supplierIdsWithBalance.length
-    ? await prisma.supplierPurchase.findMany({
-        where: { supplierId: { in: supplierIdsWithBalance }, dueDate: { lt: new Date() } },
-        orderBy: { dueDate: "asc" },
-        select: { supplierId: true, dueDate: true },
-      })
-    : [];
-  const oldestOverdueBySupplier = new Map<string, Date>();
-  for (const p of overduePurchases) {
-    if (!oldestOverdueBySupplier.has(p.supplierId)) oldestOverdueBySupplier.set(p.supplierId, p.dueDate!);
-  }
-  // Opening Balance -> Purchases -> Payments -> Goods Settlements -> Outstanding, CDF and USD
-  // each independently — purchasedCdf/Usd are the true lifetime purchase totals (see
-  // SupplierBalance's own comment), never reverse-derived as balance+paid+settled, which would
-  // silently fold a supplier's opening balance back into "purchases" once that supplier has one.
-  const columns = ["Supplier", "Company", "Opening CDF", "Purchases CDF", "Payments CDF", "Goods Settlements CDF", "Outstanding CDF", "Opening USD", "Purchases USD", "Payments USD", "Goods Settlements USD", "Outstanding USD", "Days Overdue (oldest unpaid invoice, approx.)"];
-  const rows = balances.map((b) => {
-    const oldest = oldestOverdueBySupplier.get(b.id);
-    const daysOverdue = oldest ? Math.floor((Date.now() - oldest.getTime()) / 86_400_000) : "";
-    return [b.name, b.company || "—", b.openingCdf, b.purchasedCdf, b.paidCdf, b.settledCdf, b.balanceCdf, b.openingUsd, b.purchasedUsd, b.paidUsd, b.settledUsd, b.balanceUsd, daysOverdue];
-  });
-  const totals: (string | number)[] = ["Total", ""];
-  for (let i = 2; i <= 11; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
-  totals.push("");
+  const columns = ["Supplier", "Outstanding USD", "Outstanding CDF"];
+  const rows = balances.map((b) => [b.name, b.balanceUsd, b.balanceCdf]);
+  const rowIds = balances.map((b) => b.id);
+  const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   return {
     slug: "outstanding-balance", title: "Outstanding Balance Report",
-    subtitle: `As of ${fmtDate(new Date())} — "Days Overdue" is approximate (payments aren't tracked per invoice)`,
-    generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    subtitle: `As of ${fmtDate(new Date())} — Negative = Faraj owes the supplier`,
+    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
 
+// Customer Balance Report — the Faraj General Report's "Customers" drill-down (2026-09-14). Same
+// shape/role as outstandingBalanceTable above (Suppliers' own drill-down), one canonical source
+// (getCustomersWithBalances, lib/customers.ts — the exact function managementSummary.ts already
+// sums for the General Report's own Customers figure, so this report's own Total Outstanding can
+// never disagree with that row).
+//
+// 2026-09-14 "simplify report summary tables" — main table is now Customer + Outstanding Balance
+// only (Company/Sales/Payments/Status all dropped); full detail stays on that customer's own
+// Statement of Account, reachable per-row via `rowIds` (this row's customerId).
+//
+// No date filter — an all-time live snapshot, same "As of {today}" convention
+// outstandingBalanceTable already uses (the General Report itself has no date picker either — see
+// ManagementDashboard.tsx's own comment on why a live snapshot needs none).
+async function customerBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const balances = (await getCustomersWithBalances()).filter((c) => !filters.customerId || c.id === filters.customerId);
+  const columns = ["Customer", "Outstanding USD", "Outstanding CDF"];
+  const rows = balances.map((c) => [c.name, c.balanceUsd, c.balanceCdf]);
+  const rowIds = balances.map((c) => c.id);
+  const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
+  return {
+    slug: "customer-balance", title: "Customer Balance Report",
+    subtitle: `As of ${fmtDate(new Date())} — Negative = customer owes Faraj`,
+    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
+  };
+}
+
+// Declarer Balance Report — the Faraj General Report's financial (not stock) Declarer drill-down
+// (2026-09-14, new — no aggregate Declarer balance report existed before this). ONE canonical
+// source, getDeclarersWithBalances (lib/declarers.ts) — the same fold Declarer Payment/the
+// Declarer detail page already read. Sign convention unchanged and matches this app's own
+// established StatementLedger caption (outstandingCaption, kind "declarer"): negative = Declarer
+// Owes Us, positive = We Owe Declarer, zero = Settled. Main table is Declarer + Outstanding
+// Balance only; full detail (opening balance, fees, payments, running balance) stays on that
+// declarer's own Statement of Account, reachable per-row via `rowIds` (this row's declarerId).
+async function declarerBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const balances = (await getDeclarersWithBalances()).filter((d) => !filters.declarerId || d.id === filters.declarerId);
+  const columns = ["Declarer", "Outstanding USD", "Outstanding CDF"];
+  const rows = balances.map((d) => [d.name, d.balanceUsd, d.balanceCdf]);
+  const rowIds = balances.map((d) => d.id);
+  const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
+  return {
+    slug: "declarer-balance", title: "Declarer Balance Report",
+    subtitle: `As of ${fmtDate(new Date())} — Negative = Declarer owes us, Positive = We owe Declarer`,
+    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
+  };
+}
 
 // Branch Accounts' Settlement Report — one canonical source (getBranchesWithGoodsBalances,
-// same function the Branch List/Branch Detail/dispatch/payment forms all read) for Opening ->
-// Dispatched -> Payments -> Outstanding, CDF and USD each independently. Branch access is
-// already resolved into filters.branchIds by resolveReportBranchFilters before this runs —
-// never trusts a client-supplied branch list.
+// same function the Branch List/Branch Detail/dispatch/payment forms all read) for the branch's
+// Outstanding goods balance.
+//
+// 2026-09-14 "simplify report summary tables" — main table is now Branch + Outstanding Balance
+// only (Opening/Dispatched/Payments all dropped, in both the unranged AND ranged/period modes —
+// the ranged mode's own Opening(before range)/Period Dispatched/Period Payments detail is the
+// SAME figures a Branch Statement of Account already itemizes in full). Full detail stays on that
+// branch's own Statement of Account, reachable per-row via `rowIds` (this row's branchId). The
+// itemized goods-dispatch companion section below (buildBranchGoodsSection) is untouched — this
+// only simplifies the summary table itself, never removes the detail entirely from the page.
 //
 // No date filter picked: an all-time live snapshot, same convention as Suppliers'
-// outstandingBalanceTable ("As of {today}" — clearly not period-scoped, per that same
-// convention). A date filter picked: getBranchesWithGoodsBalances' ranged mode returns the exact
-// same Opening(before range)/Period Dispatched/Period Payments/Closing derivation
-// buildBranchStatement (lib/statementReport.ts) uses for the Branch Statement of Account, so this
-// report can never disagree with a Branch Statement for the same branch+range — column headers
-// and the subtitle are relabeled for that case so the UI honestly signals the different context.
+// outstandingBalanceTable ("As of {today}"). A date filter picked: getBranchesWithGoodsBalances'
+// ranged mode still computes the exact same Opening(before range)/Period Dispatched/Period
+// Payments/Closing derivation buildBranchStatement (lib/statementReport.ts) uses — only the
+// intermediate columns are no longer displayed here, the closing balance itself is identical.
 async function branchSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
   const ranged = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
   let balances = await getBranchesWithGoodsBalances(filters.branchIds, ranged, filters.includeInactive);
   if (filters.branchId) balances = balances.filter((b) => b.id === filters.branchId);
-  const columns = ranged
-    ? ["Branch", "Opening CDF (before range)", "Period Dispatched CDF", "Period Payments CDF", "Closing Balance CDF", "Opening USD (before range)", "Period Dispatched USD", "Period Payments USD", "Closing Balance USD"]
-    : ["Branch", "Opening CDF", "Dispatched CDF", "Payments CDF", "Outstanding CDF", "Opening USD", "Dispatched USD", "Payments USD", "Outstanding USD"];
-  const rows = balances.map((b) => [b.name, b.openingCdf, b.dispatchedCdf, b.paidCdf, b.balanceCdf, b.openingUsd, b.dispatchedUsd, b.paidUsd, b.balanceUsd]);
-  const totals: (string | number)[] = ["Total"];
-  for (let i = 1; i <= 8; i++) totals.push(rows.reduce((a, r) => a + (Number(r[i]) || 0), 0));
+  const columns = ["Branch", ranged ? "Closing Balance USD" : "Outstanding USD", ranged ? "Closing Balance CDF" : "Outstanding CDF"];
+  const rows = balances.map((b) => [b.name, b.balanceUsd, b.balanceCdf]);
+  const rowIds = balances.map((b) => b.id);
+  const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   const baseSubtitle = ranged
-    ? `${rangeLabel(ranged.from, ranged.to)} — Opening (before range) − Period Dispatched + Period Payments = Closing Balance`
-    : `As of ${fmtDate(new Date())} — Opening − Goods Dispatched + Payments = Outstanding Balance`;
+    ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period`
+    : `As of ${fmtDate(new Date())} — Negative = branch owes the company`;
   return {
     slug: "branch-settlement", title: "Branch Settlement Report",
     subtitle: filters.includeInactive ? `${baseSubtitle} (includes inactive branches)` : baseSubtitle,
-    generatedAt: new Date(), columns, rows, totals, numericCols: [1, 2, 3, 4, 5, 6, 7, 8],
+    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
     resolvedFrom: ranged?.from, resolvedTo: ranged?.to,
   };
 }
@@ -1943,6 +2086,10 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     case "goods-settlement": table = await goodsSettlementTable(filters); break;
     case "branch-goods-settlement": table = await branchGoodsSettlementTable(filters); break;
     case "outstanding-balance": table = await outstandingBalanceTable(filters); break;
+    case "declarer-balance": table = await declarerBalanceTable(filters); break;
+    case "customer-balance": table = await customerBalanceTable(filters); break;
+    case "central-stock": table = await centralStockTable(filters); break;
+    case "declarer-stock": table = await declarerStockTable(filters); break;
     case "branch-settlement": table = await branchSettlementTable(filters); break;
     case "company-expense": table = await companyExpenseTable(filters); break;
     case "profit-monthly": table = await profitMonthlyTable(filters); break;

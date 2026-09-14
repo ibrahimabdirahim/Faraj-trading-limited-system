@@ -1,7 +1,8 @@
 "use client";
 import { useRef, useState } from "react";
+import Link from "next/link";
 import Icon from "@/components/shared/Icon";
-import { fmtDate, fmtTime, fmtReportCell, money, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
+import { fmtDate, fmtTime, fmtReportCell, fmtUsdCell, fmtCdfCell, money, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
 import { profitMarginPct } from "@/lib/reportDerived";
 import type { ReportTable, StatementSection } from "@/lib/reports";
 import type { AppSettings } from "@/lib/settings";
@@ -166,38 +167,47 @@ function BranchRankedTable({ table }: { table: ReportTable }) {
   );
 }
 
-// outstandingBalanceTable()'s columns: Supplier, Company, Opening CDF, Purchases CDF,
-// Payments CDF, Outstanding CDF, Opening USD, Purchases USD, Payments USD, Outstanding USD,
-// Days Overdue (see lib/reports.ts) — this on-screen preview stays CDF-only/compact, same as
-// before Opening Balance existed; the full CDF+USD breakdown is in the PDF/Excel/CSV export.
-function SupplierBalanceTable({ table }: { table: ReportTable }) {
+// 2026-09-14 "simplify report summary tables to Name + Outstanding Balance" — ONE shared
+// screen-only renderer for every simplified summary table (outstanding-balance, branch-settlement,
+// customer-balance, declarer-balance, central-stock, declarer-stock, company-expense): each of
+// those table builders (lib/reports.ts) now returns exactly the same shape — a Name-ish first
+// column plus a "… USD"/"… CDF" pair (one or both, depending on filters.currency — see
+// applyCurrencyFilter) — so one generic component handles all seven instead of seven near-
+// identical bespoke ones. Column headers/values come straight from `table.columns`/`table.rows`
+// (never hardcoded), so this still renders correctly when a currency filter has stripped one of
+// the two value columns. `rowIds` (parallel to `rows`, same order — see ReportTable's own comment)
+// supplies each row's real entity/product/expense id for the "View" link; a row with no id (or no
+// `viewHref` at all) simply shows no link, never a broken one. PDF/Excel/CSV/Print never use this
+// component — they read table.columns/rows generically (see ReportDocument.tsx) — so removing a
+// column from a table builder is the ONE place that ever needs to change for every export to agree.
+function SimplifiedEntityTable({ table, viewHref, viewLabel = "View" }: { table: ReportTable; viewHref?: (id: string) => string; viewLabel?: string }) {
   const totals = table.totals;
-  const sorted = [...table.rows].sort((a, b) => Number(b[5]) - Number(a[5]));
+  const rowIds = table.rowIds ?? [];
+  const usdIdx = table.columns.findIndex((c) => c.includes("USD"));
+  const cdfIdx = table.columns.findIndex((c) => c.includes("CDF"));
+  const colCount = 1 + (usdIdx >= 0 ? 1 : 0) + (cdfIdx >= 0 ? 1 : 0) + (viewHref ? 1 : 0);
   return (
     <div className="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Supplier</th>
-            <th style={{ textAlign: "right" }}>Opening (CDF)</th>
-            <th style={{ textAlign: "right" }}>Purchases (CDF)</th>
-            <th style={{ textAlign: "right" }}>Paid (CDF)</th>
-            <th style={{ textAlign: "right" }}>Outstanding (CDF)</th>
+            <th>{table.columns[0]}</th>
+            {usdIdx >= 0 && <th style={{ textAlign: "right" }}>{table.columns[usdIdx]}</th>}
+            {cdfIdx >= 0 && <th style={{ textAlign: "right" }}>{table.columns[cdfIdx]}</th>}
+            {viewHref && <th></th>}
           </tr>
         </thead>
         <tbody>
-          {sorted.length === 0 ? (
-            <tr><td colSpan={5} className="t-sub" style={{ textAlign: "center", padding: "20px 0" }}>No supplier balances for this selection.</td></tr>
-          ) : sorted.map((row, i) => {
-            const opening = Number(row[2]);
-            const outstanding = Number(row[5]);
+          {table.rows.length === 0 ? (
+            <tr><td colSpan={colCount} className="t-sub" style={{ textAlign: "center", padding: "20px 0" }}>No data for this selection.</td></tr>
+          ) : table.rows.map((row, i) => {
+            const id = rowIds[i];
             return (
               <tr key={i}>
                 <td className="t-name">{String(row[0])}</td>
-                <td className="num" style={{ color: opening < 0 ? "var(--crit)" : undefined }}>{money(Math.round(opening), "CDF")}</td>
-                <td className="num">{money(Math.round(Number(row[3])), "CDF")}</td>
-                <td className="num" style={{ color: "var(--good)" }}>{money(Math.round(Number(row[4])), "CDF")}</td>
-                <td className="num" style={{ fontWeight: 700, color: outstanding > 0 ? "var(--crit)" : "var(--good)" }}>{money(Math.round(outstanding), "CDF")}</td>
+                {usdIdx >= 0 && <td className="num">{fmtUsdCell(Number(row[usdIdx]))}</td>}
+                {cdfIdx >= 0 && <td className="num">{fmtCdfCell(Number(row[cdfIdx]))}</td>}
+                {viewHref && <td>{id && <Link href={viewHref(id)} className="report-view-link">{viewLabel}</Link>}</td>}
               </tr>
             );
           })}
@@ -206,10 +216,9 @@ function SupplierBalanceTable({ table }: { table: ReportTable }) {
           <tfoot className="report-totals-row">
             <tr>
               <td>TOTAL</td>
-              <td className="num" style={{ color: Number(totals[2]) < 0 ? "var(--crit)" : undefined }}>{money(Math.round(Number(totals[2])), "CDF")}</td>
-              <td className="num">{money(Math.round(Number(totals[3])), "CDF")}</td>
-              <td className="num" style={{ color: "var(--good)" }}>{money(Math.round(Number(totals[4])), "CDF")}</td>
-              <td className="num" style={{ color: Number(totals[5]) > 0 ? "var(--crit)" : "var(--good)" }}>{money(Math.round(Number(totals[5])), "CDF")}</td>
+              {usdIdx >= 0 && <td className="num">{fmtUsdCell(Number(totals[usdIdx]))}</td>}
+              {cdfIdx >= 0 && <td className="num">{fmtCdfCell(Number(totals[cdfIdx]))}</td>}
+              {viewHref && <td></td>}
             </tr>
           </tfoot>
         )}
@@ -217,6 +226,25 @@ function SupplierBalanceTable({ table }: { table: ReportTable }) {
     </div>
   );
 }
+
+// 2026-09-14 "simplify report summary tables" — one "View" destination per simplified slug,
+// reusing entirely existing pages: the four entity-balance slugs deep-link to that exact entity's
+// own Statement of Account (StatementWorkspace's initialEntityId+autoGenerate — see that file's
+// own comment; opening balance, every transaction, running balance, PDF/Excel/CSV/Print all
+// already live there, never rebuilt here), company-expense links straight to that expense's own
+// existing detail page, and the two stock slugs link to the Inventory page (Central/Declarer
+// Stock's own "View" eye-icon there already opens that exact product's detail modal — this
+// report has no product detail page of its own to link to, and building a second one would be
+// exactly the "duplicate reporting system" this whole cleanup is meant to avoid).
+const SIMPLIFIED_VIEW_HREF: Record<string, (id: string) => string> = {
+  "outstanding-balance": (id) => `/reports/statements?kind=supplier&supplierId=${id}&auto=1`,
+  "branch-settlement": (id) => `/reports/statements?kind=branch&branchId=${id}&auto=1`,
+  "customer-balance": (id) => `/reports/statements?kind=customer&customerId=${id}&auto=1`,
+  "declarer-balance": (id) => `/reports/statements?kind=declarer&declarerId=${id}&auto=1`,
+  "company-expense": (id) => `/finance/expenses/${id}`,
+  "central-stock": () => "/inventory",
+  "declarer-stock": () => "/inventory",
+};
 
 export default function ReportPreview({ data, filterLabel }: { data: ReportPreviewData; filterLabel: string }) {
   const { table, settings, userName } = data;
@@ -231,7 +259,7 @@ export default function ReportPreview({ data, filterLabel }: { data: ReportPrevi
   }
 
   const isBranchComparison = table.slug === "branch";
-  const isSupplierReport = table.slug === "outstanding-balance";
+  const simplifiedViewHref = SIMPLIFIED_VIEW_HREF[table.slug];
   const now = new Date();
   const contactLine = [settings.companyAddress, settings.companyPhone, settings.companyEmail, settings.companyRegistrationNumber && `Reg. No: ${settings.companyRegistrationNumber}`, settings.companyTaxNumber && `Tax No: ${settings.companyTaxNumber}`].filter(Boolean).join(" · ");
 
@@ -286,9 +314,9 @@ export default function ReportPreview({ data, filterLabel }: { data: ReportPrevi
         ) : (
           <>
             {isBranchComparison && <BranchRankedTable table={table} />}
-            {isSupplierReport && <SupplierBalanceTable table={table} />}
+            {!isBranchComparison && simplifiedViewHref && <SimplifiedEntityTable table={table} viewHref={simplifiedViewHref} />}
 
-            {!isBranchComparison && !isSupplierReport && <DataTable columns={table.columns} rows={table.rows} totals={table.totals} numericCols={table.numericCols} />}
+            {!isBranchComparison && !simplifiedViewHref && <DataTable columns={table.columns} rows={table.rows} totals={table.totals} numericCols={table.numericCols} />}
             {table.supplierSection && <SectionBlock section={table.supplierSection} />}
             {table.branchPerformance && <SectionBlock section={table.branchPerformance} />}
             {table.missingReportsPanel && <SectionBlock section={table.missingReportsPanel} />}

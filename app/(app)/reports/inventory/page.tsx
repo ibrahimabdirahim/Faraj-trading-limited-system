@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 // that already exist (INVENTORY_REPORT_SLUGS, lib/reports.ts), rendered through the exact same
 // ReportWorkspaceClient every other Reports Center page already uses. No new report builder, no
 // new export route — this page only decides which of the 26 existing report types to OFFER here.
-export default async function ReportsInventoryPage({ searchParams }: { searchParams: Promise<{ slug?: string }> }) {
+export default async function ReportsInventoryPage({ searchParams }: { searchParams: Promise<{ slug?: string; auto?: string }> }) {
   const { user, allowed } = await checkPageAccess("reports", "view");
   if (!allowed) return <AccessDenied module="Reports" />;
 
@@ -43,7 +43,7 @@ export default async function ReportsInventoryPage({ searchParams }: { searchPar
   }
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const { slug } = await searchParams;
+  const { slug, auto } = await searchParams;
   const [suppliers, declarers, branches, recentReportRows] = await Promise.all([
     canSuppliers ? prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }) : Promise.resolve([]),
     canSuppliers ? prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }) : Promise.resolve([]),
@@ -64,7 +64,7 @@ export default async function ReportsInventoryPage({ searchParams }: { searchPar
       <ReportWorkspaceClient
         reports={reports} suppliers={suppliers} declarers={declarers} branches={branches}
         canExport={canExportReports(user.roleRef?.key)} defaultSlug={defaultSlug} recentReports={recentReportRows}
-        allBranches={access.allBranches}
+        allBranches={access.allBranches} autoGenerate={auto === "1" && defaultSlug === slug}
       />
     </>
   );

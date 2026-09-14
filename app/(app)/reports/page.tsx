@@ -1,7 +1,6 @@
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { getManagementSummary } from "@/lib/managementSummary";
-import { getCurrentExchangeRate } from "@/lib/currencySettlement";
 import { getCashLedger, addDays } from "@/lib/metrics";
 import ReportsTabs from "@/components/reports/ReportsTabs";
 import ManagementDashboard from "@/components/reports/ManagementDashboard";
@@ -34,9 +33,8 @@ export default async function ReportsPage() {
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const generatedAt = new Date();
   const cashFlowFrom = addDays(generatedAt, -13);
-  const [summary, currentRate, cashFlowRows] = await Promise.all([
+  const [summary, cashFlowRows] = await Promise.all([
     getManagementSummary(access.allBranches ? undefined : access.branchIds),
-    getCurrentExchangeRate(),
     // Default Cash Flow chart window (last 14 days) — same getCashLedger the "cash" report itself
     // reads (cashTable, lib/reports.ts); CashFlowPanel's own "Generate Report" re-fetches this same
     // action for whatever range the user picks, never a second calculation.
@@ -63,7 +61,7 @@ export default async function ReportsPage() {
       <ReportsTabs />
       <ManagementDashboard
         summary={summary} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canExpense={canExpense}
-        generatedAt={generatedAt} exchangeRate={currentRate?.rate ?? null}
+        generatedAt={generatedAt}
         cashFlowInitialFrom={fmtDateInput(cashFlowFrom)} cashFlowInitialTo={fmtDateInput(generatedAt)} cashFlowInitialRows={cashFlowInitialRows}
       />
     </>

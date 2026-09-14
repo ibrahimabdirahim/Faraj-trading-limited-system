@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 // at /reports (see that page's own comment for why it moved). Nothing about StatementWorkspace,
 // its data fetch, or its server actions changed — only its URL and the addition of the shared
 // ReportsTabs bar above it.
-export default async function ReportsStatementsPage({ searchParams }: { searchParams: Promise<{ kind?: string }> }) {
+export default async function ReportsStatementsPage({ searchParams }: { searchParams: Promise<{ kind?: string; supplierId?: string; branchId?: string; declarerId?: string; customerId?: string; auto?: string }> }) {
   const { user, allowed } = await checkPageAccess("reports", "view");
   if (!allowed) return <AccessDenied module="Reports" />;
 
@@ -44,8 +44,13 @@ export default async function ReportsStatementsPage({ searchParams }: { searchPa
     prisma.customer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     getSettings(),
   ]);
-  const { kind } = await searchParams;
+  const { kind, supplierId, branchId, declarerId, customerId, auto } = await searchParams;
   const initialKind = kind === "supplier" || kind === "branch" || kind === "declarer" || kind === "customer" ? kind : undefined;
+  // 2026-09-14 "simplify report summary tables" — a simplified summary row's "View" link passes
+  // the specific entity id alongside `kind` (e.g. ?kind=supplier&supplierId=X) so the statement
+  // opens pre-selected to that one entity, not "All Suppliers" — see StatementWorkspace's own
+  // initialEntityId/autoGenerate prop comments.
+  const initialEntityId = initialKind === "supplier" ? supplierId : initialKind === "branch" ? branchId : initialKind === "declarer" ? declarerId : initialKind === "customer" ? customerId : undefined;
 
   return (
     <>
@@ -63,6 +68,8 @@ export default async function ReportsStatementsPage({ searchParams }: { searchPa
         canDeclarer={canDeclarers}
         canCustomer={canCustomers}
         initialKind={initialKind}
+        initialEntityId={initialEntityId}
+        autoGenerate={auto === "1"}
       />
     </>
   );

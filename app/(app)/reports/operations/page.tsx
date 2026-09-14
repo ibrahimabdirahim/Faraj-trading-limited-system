@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 // /reports/inventory (see that page's own comment): OPERATIONAL_REPORT_SLUGS (lib/reports.ts)
 // picks which of the 26 existing report types to offer here, rendered through the same
 // ReportWorkspaceClient, gated per-slug by the same reportRequiredModule every export route uses.
-export default async function ReportsOperationsPage({ searchParams }: { searchParams: Promise<{ slug?: string }> }) {
+export default async function ReportsOperationsPage({ searchParams }: { searchParams: Promise<{ slug?: string; auto?: string }> }) {
   const { user, allowed } = await checkPageAccess("reports", "view");
   if (!allowed) return <AccessDenied module="Reports" />;
 
@@ -43,7 +43,7 @@ export default async function ReportsOperationsPage({ searchParams }: { searchPa
   }
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const { slug } = await searchParams;
+  const { slug, auto } = await searchParams;
   const [suppliers, declarers, branches, customers, recentReportRows] = await Promise.all([
     canSuppliers ? prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }) : Promise.resolve([]),
     canSuppliers ? prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }) : Promise.resolve([]),
@@ -65,7 +65,7 @@ export default async function ReportsOperationsPage({ searchParams }: { searchPa
       <ReportWorkspaceClient
         reports={reports} suppliers={suppliers} declarers={declarers} branches={branches} customers={customers}
         canExport={canExportReports(user.roleRef?.key)} defaultSlug={defaultSlug} recentReports={recentReportRows}
-        allBranches={access.allBranches}
+        allBranches={access.allBranches} autoGenerate={auto === "1" && defaultSlug === slug}
       />
     </>
   );

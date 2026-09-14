@@ -46,6 +46,28 @@ export function fmtReportCell(n: number): string {
   return n < 0 ? `(${v})` : v;
 }
 
+// USD-only accounting cell — always 2 decimals, "$" prefix inside the parentheses for a negative
+// value, and "$0.00" for zero (never blank, never dropped to 0 decimals for a whole number). The
+// Faraj General Report's "Value (USD)" column is the one place this app shows a report figure
+// that's unconditionally USD (2026-09-14 "General Report USD-only" fix) — distinct from
+// fmtReportCell (infers 0-vs-2 decimals from the number and carries no currency symbol, for
+// reports whose column currency isn't independently known at render time) and from money()
+// (drops decimals for a whole USD amount). Display-only: never touches the underlying value.
+export function fmtUsdCell(n: number): string {
+  const v = "$" + fmt(Math.abs(n), 2);
+  return n < 0 ? `(${v})` : v;
+}
+
+// The CDF counterpart to fmtUsdCell — whole francs (this app's own established "CDF is never
+// fractional" convention, same rounding money()'s CDF branch already uses), " FC" suffix,
+// parentheses for a negative value. Used by the simplified entity/stock/expense summary tables
+// (2026-09-14 "Name + Outstanding Balance only" cleanup) so their CDF column formats identically
+// to fmtUsdCell's USD column instead of a bare "-" sign. Display-only: never touches the value.
+export function fmtCdfCell(n: number): string {
+  const v = fmt(Math.round(Math.abs(n))) + " FC";
+  return n < 0 ? `(${v})` : v;
+}
+
 // Goods quantity — whole numbers show no decimals, fractional quantities (e.g. weights) show up
 // to 2. Used by the Statement of Account's Qty column and Goods Summary (never a currency).
 export function fmtQty(n: number): string {

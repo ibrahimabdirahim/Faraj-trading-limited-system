@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { fmtDate } from "@/lib/format";
@@ -40,7 +40,7 @@ const DATE_PRESETS: { key: DateRangePreset; label: string }[] = [
 // same ledger to a single entity — same renderer either way, so "all" and "one" can never look
 // or behave differently from each other.
 export default function StatementWorkspace({
-  suppliers, branches, declarers = [], customers = [], companyName, companyLogo, canSupplier = true, canBranch = true, canDeclarer = true, canCustomer = true, initialKind,
+  suppliers, branches, declarers = [], customers = [], companyName, companyLogo, canSupplier = true, canBranch = true, canDeclarer = true, canCustomer = true, initialKind, initialEntityId, autoGenerate = false,
 }: {
   suppliers: EntityOption[]; branches: EntityOption[]; declarers?: EntityOption[]; customers?: EntityOption[]; companyName: string; companyLogo: string;
   canSupplier?: boolean; canBranch?: boolean; canDeclarer?: boolean; canCustomer?: boolean;
@@ -50,12 +50,24 @@ export default function StatementWorkspace({
   // Falls back to the same "first permission the viewer has" rule as before when omitted or when
   // the viewer can't actually access the requested kind.
   initialKind?: ReportKind;
+  // 2026-09-14 "simplify report summary tables" — a simplified summary row's own "View" link
+  // (e.g. outstanding-balance's Supplier row) now deep-links straight to THAT ONE entity's
+  // statement, not just the right kind — set together with initialKind. Ignored (falls back to
+  // "all") if it doesn't match any id in the relevant `entities` list.
+  initialEntityId?: string;
+  // Auto-runs generate() once on mount when both initialKind and initialEntityId are set and
+  // valid, so a "View" click lands straight on the finished statement instead of one more click
+  // — mirrors ReportWorkspaceClient's own autoGenerate prop exactly (same reasoning, same
+  // "fires once, never re-fires on the user's own later interaction" ref guard).
+  autoGenerate?: boolean;
 }) {
   const fallbackKind: ReportKind = canSupplier ? "supplier" : canBranch ? "branch" : canDeclarer ? "declarer" : "customer";
   const requestedAllowed = initialKind === "supplier" ? canSupplier : initialKind === "branch" ? canBranch : initialKind === "declarer" ? canDeclarer : initialKind === "customer" ? canCustomer : false;
   const [kind, setKind] = useState<ReportKind>(requestedAllowed && initialKind ? initialKind : fallbackKind);
-  const [entityMode, setEntityMode] = useState<"all" | "one">("all");
-  const [entityId, setEntityId] = useState("");
+  const initialEntities = requestedAllowed && initialKind === "supplier" ? suppliers : requestedAllowed && initialKind === "branch" ? branches : requestedAllowed && initialKind === "declarer" ? declarers : requestedAllowed && initialKind === "customer" ? customers : [];
+  const initialEntityValid = !!initialEntityId && initialEntities.some((e) => e.id === initialEntityId);
+  const [entityMode, setEntityMode] = useState<"all" | "one">(initialEntityValid ? "one" : "all");
+  const [entityId, setEntityId] = useState(initialEntityValid ? initialEntityId! : "");
   const [preset, setPreset] = useState<DateRangePreset>("month");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
@@ -113,6 +125,18 @@ export default function StatementWorkspace({
       setLoading(false);
     }
   }
+
+  // Fires exactly once, only when arriving via a simplified summary table's "View" link with a
+  // genuinely valid pre-selected entity (see the autoGenerate/initialEntityId props' own
+  // comments) — a ref guard, same pattern as ReportWorkspaceClient's own autoGenerate effect, so
+  // this can never re-fire on the user's own later kind/entity/date changes within this visit.
+  const autoFired = useRef(false);
+  useEffect(() => {
+    if (!autoGenerate || !initialEntityValid || autoFired.current) return;
+    autoFired.current = true;
+    generate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const periodLabel = result
     ? preset === "custom" && customFrom && customTo
