@@ -1944,20 +1944,41 @@ export async function getBranchOpeningPositionForMonthlyProfit(branchId: string,
 // ---- Cash Ledger ----
 
 export type CashLedgerRow = {
-  date: Date; type: "Opening Balance" | "Revenue" | "Expense" | "Supplier Payment"; description: string;
+  date: Date; type: "Opening Balance" | "Revenue" | "Expense" | "Supplier Payment" | "Branch Payment" | "Company Expense" | "Currency Conversion"; description: string;
   inCdf: number; outCdf: number; inUsd: number; outUsd: number;
   balanceCdf: number; balanceUsd: number;
 };
 
-// A chronological "cash book" combining every cash-affecting event on record — approved Daily
-// Report revenue, expenses on approved reports, and approved Supplier Payments — with a running
+// A chronological "cash book" combining EVERY cash-affecting event on record, with a running
 // balance. Deliberately live-computed rather than a stored ledger table: approving/unapproving a
-// payment or a report immediately changes what shows up here next time it's generated, with no
-// separate write path that could fall out of sync (same philosophy as Outstanding Balance and
-// Available Cash elsewhere in this file). `branchId` narrows the revenue/expense side;
-// `supplierId` narrows the payments side — the two dimensions don't overlap in the schema.
+// payment, expense, report, or conversion immediately changes what shows up here next time it's
+// generated, with no separate write path that could fall out of sync (same philosophy as
+// Outstanding Balance and Available Cash elsewhere in this file). `branchId` narrows the
+// revenue/expense/branch-payment/company-expense side; `supplierId` narrows the supplier-payment
+// side — the two dimensions don't overlap in the schema. Currency Conversions have neither
+// dimension in the schema (company-wide only) and always appear regardless of either filter,
+// exactly like Supplier Payments always appear regardless of `branchId`.
+//
+// 2026-09-14 "canonical cash movements" fix — this is now the EXACT SAME universe of real
+// transactions getAvailableCash (Dashboard/General Report) reads, not a narrower four-source
+// subset of it. Before this fix, Branch Payments, Company Expenses, and Currency Conversions were
+// entirely invisible here even though getAvailableCash already deducted/added them — so Cash Flow
+// Report's closing balance could disagree with Dashboard Available Cash by exactly the net of
+// whatever of those three categories existed, with no way to explain the gap from this report
+// alone. Every added source below reuses the SAME approved/status/exclusion rules its Available
+// Cash counterpart already uses (getBranchPaymentsTotal, getApprovedCompanyExpensesTotal,
+// getCurrencyConversionCashImpact) — never a second, competing definition of "counts" or
+// "double-counted" — so this ledger's closing Balance CDF/USD now telescopes to exactly the same
+// figure getAvailableCash computes (Opening Balance + every real inflow − every real outflow,
+// unrolled day by day instead of collapsed into one closed-form sum).
 export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?: string; supplierId?: string }): Promise<CashLedgerRow[]> {
   const dateWhere = filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {};
+
+  // Fetched once, up front — feeds both the Opening Balance row below (unfiltered view only) and
+  // the Branch Payment exclusion window (reportsNetFloor) a few lines down. `cache()`-wrapped, so
+  // this is free even though getAvailableCash also calls it in the same request.
+  const opening = await getOpeningCashBalance();
+  const reportsNetFloor = opening && opening.effectiveDate <= new Date() ? opening.effectiveDate : null;
 
   const reports = await prisma.dailyReport.findMany({
     where: { status: "approved", deletedAt: null, ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },
@@ -1966,6 +1987,40 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
   const payments = await prisma.supplierPayment.findMany({
     where: { status: "approved", ...dateWhere, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
     include: { supplier: true },
+  });
+  // Same exact exclusion logic as getBranchPaymentsTotal (this file, above) — a payment already
+  // reflected via its linked, approved Daily Report's own cashCdf/cashUsd (the Revenue row above)
+  // is excluded here so it is never counted twice. Never queried when scoped to a single supplier
+  // — a supplier-scoped cash book has nothing to do with Branch Payments, same as it has nothing
+  // to do with Daily Report revenue/expenses (those aren't supplier-filtered either, see `reports`
+  // above).
+  const branchPayments = filters.supplierId ? [] : await prisma.branchPayment.findMany({
+    where: {
+      status: "approved",
+      ...dateWhere,
+      ...(filters.branchId ? { branchId: filters.branchId } : {}),
+      OR: [
+        { dailyReportId: null },
+        { dailyReport: { status: { not: "approved" } } },
+        ...(reportsNetFloor ? [{ date: { lt: reportsNetFloor } }] : []),
+      ],
+    },
+    include: { branch: true },
+  });
+  // Same approved-only rule as getApprovedCompanyExpensesTotal. branchId is nullable on
+  // CompanyExpense (most are company-wide Head Office spend, not tied to one branch) — a
+  // branch-scoped ledger only shows the ones actually tagged to that branch, matching how a
+  // branch-scoped view naturally excludes anything that isn't that branch's.
+  const companyExpenses = filters.supplierId ? [] : await prisma.companyExpense.findMany({
+    where: { status: "approved", ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },
+    include: { category: true },
+  });
+  // Currency Conversions have no branchId/supplierId in the schema (see CurrencyConversion model
+  // — company-wide only) — same approved/not-deleted rule as getCurrencyConversionCashImpact,
+  // and only pulled into a branch- or supplier-scoped ledger's view when neither filter is set,
+  // mirroring how the Opening Balance row below is also whole-company-only.
+  const conversions = (filters.branchId || filters.supplierId) ? [] : await prisma.currencyConversion.findMany({
+    where: { status: "approved", deletedAt: null, type: "CDF_TO_USD", ...dateWhere },
   });
 
   type RawEntry = Omit<CashLedgerRow, "balanceCdf" | "balanceUsd">;
@@ -1978,12 +2033,10 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
   // 2026-09-14 "Faraj Cash Flow presentation" — description wording only (never the type union,
   // amounts, or direction below): each row's own already-real source now reads as a plain
   // accounting cash-book sentence ("Cash from Branch — X", "Cash to Supplier — Y") instead of a
-  // bare entity/method pair. Never invents a direction a row doesn't already have — an entry here
-  // only ever comes from one of these four real sources (Opening Balance/Daily Report revenue/
-  // Daily Report expense/Supplier Payment), so "Cash from"/"Cash to" always matches this
-  // function's own real inCdf/outCdf/inUsd/outUsd split, never guessed.
+  // bare entity/method pair. Never invents a direction a row doesn't already have — "Cash
+  // from"/"Cash to" always matches this function's own real inCdf/outCdf/inUsd/outUsd split,
+  // never guessed.
   if (!filters.branchId && !filters.supplierId) {
-    const opening = await getOpeningCashBalance();
     if (opening && (!filters.from || !filters.to || (opening.effectiveDate >= filters.from && opening.effectiveDate < filters.to))) {
       entries.push({
         date: opening.effectiveDate, type: "Opening Balance", description: "Opening Cash Balance",
@@ -2007,6 +2060,32 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     entries.push({
       date: p.date, type: "Supplier Payment", description: `Cash to Supplier — ${p.supplier.name}`,
       inCdf: 0, outCdf: p.amountCdf, inUsd: 0, outUsd: p.amountUsd,
+    });
+  }
+  for (const bp of branchPayments) {
+    // Same unconditional-outflow sign getBranchPaymentsTotal/getAvailableCash already use —
+    // never re-derived from flowDirection (see BranchPayment.flowDirection's own schema comment:
+    // it governs the separate Outstanding Goods Balance fold only, not Available Cash), so this
+    // row can never disagree with the exact figure already subtracted from Available Cash.
+    entries.push({
+      date: bp.date, type: "Branch Payment", description: `Cash to Branch — ${bp.branch.name}`,
+      inCdf: 0, outCdf: bp.amountCdf, inUsd: 0, outUsd: bp.amountUsd,
+    });
+  }
+  for (const ce of companyExpenses) {
+    entries.push({
+      date: ce.date, type: "Company Expense", description: `Company Expense — ${ce.category.name}`,
+      inCdf: 0, outCdf: ce.currency === "CDF" ? ce.amount : 0, inUsd: 0, outUsd: ce.currency === "USD" ? ce.amount : 0,
+    });
+  }
+  for (const cc of conversions) {
+    // Uses the conversion's own stored amount/convertedAmount — the historical rate it was
+    // actually recorded at, never today's rate (see getCurrencyConversionCashImpact's own
+    // comment). CDF_TO_USD is the only direction the app supports (ConversionType), so this is
+    // always CDF out / USD in — never re-derived, never guessed.
+    entries.push({
+      date: cc.date, type: "Currency Conversion", description: "Currency Conversion — CDF to USD",
+      inCdf: 0, outCdf: cc.amount, inUsd: cc.convertedAmount, outUsd: 0,
     });
   }
 

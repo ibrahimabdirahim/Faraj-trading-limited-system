@@ -124,7 +124,7 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal" style={{ maxWidth: 480 }}>
-            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{editing ? "Edit Payment" : "Pay Branch"}</h3>
+            <div className="modal-head"><Icon name="download" size={20} stroke={2} /><h3>{editing ? "Edit Payment" : "Receive Payment"}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div className="field-row">
@@ -145,12 +145,12 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
               )}
 
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
-                AMOUNT PAID — enter CDF, USD, or both in the same payment
+                AMOUNT RECEIVED — enter CDF, USD, or both in the same payment
               </div>
               <div className="field-row" style={{ marginBottom: 10 }}>
-                <div className="fg"><label className="field-label">Amount Paid (CDF)</label>
+                <div className="fg"><label className="field-label">Amount Received (CDF)</label>
                   <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
-                <div className="fg"><label className="field-label">Amount Paid (USD)</label>
+                <div className="fg"><label className="field-label">Amount Received (USD)</label>
                   <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
               </div>
               <div className="field-row" style={{ marginBottom: 16 }}>
@@ -179,7 +179,7 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Pay Branch"}</button></div>
+            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Receive Payment"}</button></div>
           </div>
         </div>
       )}
