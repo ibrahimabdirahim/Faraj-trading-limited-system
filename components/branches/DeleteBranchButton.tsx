@@ -24,13 +24,14 @@ export default function DeleteBranchButton({ branch, visible }: { branch: { id: 
   const [loading, setLoading] = useState(false);
   const [preview, setPreview] = useState<BranchDependencyPreview | null>(null);
   const [phrase, setPhrase] = useState("");
+  const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!visible) return null;
 
   function close() {
-    setOpen(false); setPreview(null); setPhrase(""); setError(null);
+    setOpen(false); setPreview(null); setPhrase(""); setPassword(""); setError(null);
   }
 
   async function openModal() {
@@ -68,7 +69,7 @@ export default function DeleteBranchButton({ branch, visible }: { branch: { id: 
   async function handleDelete() {
     setSubmitting(true); setError(null);
     try {
-      const res = await deleteBranch(branch.id, phrase);
+      const res = await deleteBranch(branch.id, phrase, password);
       if (!res.ok) { setError(res.error); return; }
       toast("Branch deleted successfully", branch.name);
       close();
@@ -133,6 +134,10 @@ export default function DeleteBranchButton({ branch, visible }: { branch: { id: 
                     <label className="field-label">Type <code>{CONFIRM_PHRASE}</code> to confirm</label>
                     <input className="field" value={phrase} onChange={(e) => setPhrase(e.target.value)} placeholder={CONFIRM_PHRASE} autoFocus />
                   </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
+                    <label className="field-label">Your password</label>
+                    <input className="field" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Enter your password" />
+                  </div>
                   {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
                 </>
               )}
@@ -148,7 +153,7 @@ export default function DeleteBranchButton({ branch, visible }: { branch: { id: 
                 </button>
               )}
               {!loading && preview && !preview.hasDependents && (
-                <button className="btn" style={{ background: "var(--crit)", color: "#fff", borderColor: "var(--crit)" }} disabled={submitting || phrase !== CONFIRM_PHRASE} onClick={handleDelete}>
+                <button className="btn" style={{ background: "var(--crit)", color: "#fff", borderColor: "var(--crit)" }} disabled={submitting || phrase !== CONFIRM_PHRASE || !password} onClick={handleDelete}>
                   {submitting ? "Deleting…" : "Delete Branch"}
                 </button>
               )}

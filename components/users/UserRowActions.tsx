@@ -126,8 +126,8 @@ export default function UserRowActions({ userId, userName, locked, active, isSel
             ) : (
               <>
                 <div className="modal-body">
-                  <div className="field-row"><div className="fg"><label className="field-label">New password</label><input className="field" type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoFocus /></div></div>
-                  <div className="field-row"><div className="fg"><label className="field-label">Confirm password</label><input className="field" type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></div></div>
+                  <div className="field-row"><div className="fg"><label className="field-label">New password</label><input className="field" type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoFocus /></div></div>
+                  <div className="field-row"><div className="fg"><label className="field-label">Confirm password</label><input className="field" type="password" autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></div></div>
                   {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 8 }}>{error}</p>}
                 </div>
                 <div className="modal-foot"><button className="btn" onClick={() => setPasswordStep("choose")}>Back</button><div className="spacer" /><button className="btn btn-primary" disabled={busy || newPassword.length < 8} onClick={doSetSpecific}>{busy ? "Saving…" : "Set password"}</button></div>

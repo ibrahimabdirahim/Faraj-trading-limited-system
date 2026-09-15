@@ -686,10 +686,11 @@ export type EntityDeletionPreview = {
 
 const DELETE_BRANCH_CONFIRM_PHRASE = "DELETE BRANCH";
 
-export async function deleteBranch(branchId: string, confirmPhrase: string): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function deleteBranch(branchId: string, confirmPhrase: string, password: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const user = await requirePermission("branches", "delete");
   if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) return { ok: false, error: "Only Administrators can delete a branch." };
   if (confirmPhrase !== DELETE_BRANCH_CONFIRM_PHRASE) return { ok: false, error: `Type "${DELETE_BRANCH_CONFIRM_PHRASE}" exactly to confirm.` };
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
 
   try {
     const branchName = await prisma.$transaction(async (tx) => {

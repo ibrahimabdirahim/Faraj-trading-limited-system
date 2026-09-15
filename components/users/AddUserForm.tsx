@@ -64,7 +64,7 @@ export default function AddUserForm({ branches, roles }: { branches: { id: strin
               </div>
               <p style={{ fontSize: 12, color: "var(--muted)", margin: "-8px 0 14px" }}>They can sign in with either the username or the email above.</p>
               <div className="field-row">
-                <div className="fg"><label className="field-label">Password</label><input className="field" type="password" value={f.password} onChange={(e) => set("password", e.target.value)} placeholder="Temporary password" /></div>
+                <div className="fg"><label className="field-label">Password</label><input className="field" type="password" autoComplete="new-password" value={f.password} onChange={(e) => set("password", e.target.value)} placeholder="Temporary password" /></div>
               </div>
               <div className="field-row">
                 <div className="fg"><label className="field-label">Role</label><select className="field" value={f.roleId} onChange={(e) => set("roleId", e.target.value)}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>
