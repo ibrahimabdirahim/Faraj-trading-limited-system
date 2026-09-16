@@ -102,6 +102,39 @@ function splitDateOnly(s: string): { y: number; m: number; d: number } | null {
   return m ? { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) } : null;
 }
 
+// THE one canonical way to turn a "YYYY-MM-DD" business-date string (an HTML `<input
+// type="date">` value, a report filter bound, etc.) into a Prisma-storable Date (2026-09-16
+// "Live Date/Time Verification And Fix" — see docs/DATE_TIME_ARCHITECTURE.md). Anchors the
+// instant at UTC midnight via Date.UTC(), which is fully deterministic regardless of
+// process.env.TZ or the server's ambient OS/container timezone — unlike the pattern this
+// replaces everywhere (`new Date(str + "T00:00:00")`), which the ECMAScript spec parses as LOCAL
+// time (no zone suffix = local, unlike a bare "YYYY-MM-DD" alone, which IS always UTC) — so the
+// exact same string could silently resolve to a different stored instant depending on which
+// timezone happened to be running the process at that moment. Throws on anything that isn't a
+// real, well-formed calendar date (including "2026-02-30" — JS's own Date constructor would
+// otherwise silently roll that into March, corrupting the intended date instead of rejecting it).
+export function parseBusinessDate(s: string): Date {
+  const parts = splitDateOnly(s);
+  if (!parts) throw new Error(`parseBusinessDate: "${s}" is not a YYYY-MM-DD date string.`);
+  const { y, m, d } = parts;
+  const date = new Date(Date.UTC(y, m - 1, d));
+  // Date.UTC silently normalizes an out-of-range day/month (e.g. Date.UTC(2026,1,30) becomes
+  // March 2 instead of throwing) — reading the constructed date's own UTC components back out
+  // and comparing catches that instead of storing a quietly-corrupted date.
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) {
+    throw new Error(`parseBusinessDate: "${s}" is not a real calendar date.`);
+  }
+  return date;
+}
+
+// The inclusive end-of-day counterpart to parseBusinessDate — for a `lte`/`<=` upper bound on a
+// business-date range filter (e.g. a report's "to" date). Same UTC-anchored determinism; 23:59:59.999
+// UTC on the given calendar day, never the server's ambient midnight-of-tomorrow.
+export function endOfBusinessDate(s: string): Date {
+  const d = parseBusinessDate(s);
+  return new Date(d.getTime() + 24 * 60 * 60 * 1000 - 1);
+}
+
 export function fmtDate(d: Date | string): string {
   if (typeof d === "string") {
     const parts = splitDateOnly(d);
@@ -111,24 +144,25 @@ export function fmtDate(d: Date | string): string {
     if (parts) return `${String(parts.d).padStart(2, "0")} ${MONTH_ABBR[parts.m - 1]} ${parts.y}`;
   }
   // A real Date object (or an unusual non-date-only string, e.g. a full ISO datetime) — reduce
-  // it to the same "YYYY-MM-DD" shape via fmtDateInput's own local-getter extraction (correct as
-  // long as this runs in the same process/timezone context the Date was built in — true for
-  // every remaining caller, which are all server-side) and format via the identical string path
-  // above, so a Date and its equivalent string can never render differently from each other.
+  // it to the same "YYYY-MM-DD" shape via fmtDateInput's own UTC-getter extraction (deterministic
+  // regardless of which process/timezone happens to be running this code — see fmtDateInput's own
+  // comment) and format via the identical string path above, so a Date and its equivalent string
+  // can never render differently from each other.
   const date = typeof d === "string" ? new Date(d) : d;
   return fmtDate(fmtDateInput(date));
 }
 
-// Local calendar-date components, not UTC — a Date built as local midnight (as report dates
-// are) would otherwise shift a day when the server's timezone isn't UTC (toISOString does).
-// Only ever call this with a Date that was itself constructed in — and is about to be read back
-// in — the SAME process (i.e. server-side, round-tripping through Prisma within one request);
-// never pass its result, or call this, from client-side code that received the Date as a prop
-// from the server — see fmtDate's own comment for why that specific combination is unsafe.
+// UTC calendar-date components (2026-09-16 fix — was local/ambient getters). A business date is
+// always stored anchored at UTC midnight now (see parseBusinessDate above), so extracting it via
+// UTC getters is what makes the write->store->read round-trip deterministic in EVERY environment
+// — local machine, Render, a redeploy, a different container base image, anything — none of
+// which need to agree on an ambient timezone any more. (A Date built the old way, via `new
+// Date(str + "T00:00:00")` under a non-UTC ambient timezone, would NOT be exactly UTC midnight —
+// see docs/DATE_TIME_ARCHITECTURE.md's own note on auditing any such pre-existing records.)
 export function fmtDateInput(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
 

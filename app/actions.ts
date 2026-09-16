@@ -33,7 +33,8 @@ import {
   notifyUsers, resolveAdminTierUserIds, getUnreadCount, getNotificationHistoryPage, markRead, markAllRead,
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
-import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, reportNumber } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate } from "@/lib/format";
+import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime } from "@/lib/timezone";
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
@@ -165,7 +166,7 @@ export async function createDailyReport(input: ReportInput) {
   if (!branch) return { ok: false, error: "Branch not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (branchError) return branchError;
-  const date = new Date(input.date + "T00:00:00");
+  const date = parseBusinessDate(input.date);
 
   const existing = await prisma.dailyReport.findUnique({ where: { branchId_date: { branchId: input.branchId, date } } });
   if (existing?.locked) return { ok: false, error: "This report is already approved and locked." };
@@ -419,7 +420,7 @@ export async function getDailyReportsExportData(filters: DailyReportsExportFilte
     ...branchWhere(access),
     ...(filters.branchId && filters.branchId !== "all" ? { branchId: filters.branchId } : {}),
     ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { branch: { manager: { contains: filters.q, mode: "insensitive" } } }, { createdBy: { name: { contains: filters.q, mode: "insensitive" } } }] } : {}),
   };
   const reports = await prisma.dailyReport.findMany({
@@ -1007,7 +1008,7 @@ export async function saveValuation(input: ValuationInput) {
   // explicit warehouse-type branch: always unrestricted.
   const branchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, branch);
   if (branchError) return branchError;
-  await prisma.inventoryValuation.create({ data: { branchId: input.branchId, periodType: input.periodType, periodEnding: new Date(input.periodEnding + "T00:00:00"), valueCdf: input.valueCdf || 0, valueUsd: input.valueUsd || 0, remarks: input.remarks || "", cashCdf: input.cashCdf ?? null, cashUsd: input.cashUsd ?? null, warehouseValue: input.warehouseValue ?? null, branchValue: input.branchValue ?? null } });
+  await prisma.inventoryValuation.create({ data: { branchId: input.branchId, periodType: input.periodType, periodEnding: parseBusinessDate(input.periodEnding), valueCdf: input.valueCdf || 0, valueUsd: input.valueUsd || 0, remarks: input.remarks || "", cashCdf: input.cashCdf ?? null, cashUsd: input.cashUsd ?? null, warehouseValue: input.warehouseValue ?? null, branchValue: input.branchValue ?? null } });
   await audit(user.id, "create", "InventoryValuation", input.periodType, undefined, branch?.name);
   revalidatePath("/branches");
   revalidatePath("/inventory");
@@ -1048,7 +1049,7 @@ function parseOpeningBalanceInput(input: Pick<SupplierInput, "openingBalanceCdf"
   const effectiveDateStr = input.openingBalanceEffectiveDate || "";
   if (amountCdf === 0 && amountUsd === 0 && !effectiveDateStr) return { ok: true, data: null };
   if (!effectiveDateStr) return { ok: false, error: "Opening balance effective date is required." };
-  const effectiveDate = new Date(effectiveDateStr + "T00:00:00");
+  const effectiveDate = parseBusinessDate(effectiveDateStr);
   if (Number.isNaN(effectiveDate.getTime())) return { ok: false, error: "Enter a valid opening balance effective date." };
   return { ok: true, data: { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes: input.openingBalanceNote || "" } };
 }
@@ -1217,7 +1218,7 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
   const user = await requirePermission("suppliers", "create");
   const lines = input.lines.filter((l) => l.productId && l.quantity > 0);
   if (!input.supplierId || !input.branchId || lines.length === 0) return { ok: false, error: "Supplier, branch and at least one product/quantity line are required." };
-  const date = new Date(input.date + "T00:00:00");
+  const date = parseBusinessDate(input.date);
 
   const [supplier, branch] = await Promise.all([
     prisma.supplier.findUnique({ where: { id: input.supplierId } }),
@@ -1291,7 +1292,7 @@ export async function updateGoodsReceipt(input: GoodsReceiptInput & { id: string
   if (existing.locked) return { ok: false, error: "This goods receipt is approved and locked — unapprove it first to edit it." };
   const existingBranchError = await checkRegularBranchAccess(user.id, user.roleRef?.key, existing.branch);
   if (existingBranchError) return existingBranchError;
-  const date = new Date(input.date + "T00:00:00");
+  const date = parseBusinessDate(input.date);
 
   const [supplier, branch] = await Promise.all([
     prisma.supplier.findUnique({ where: { id: input.supplierId } }),
@@ -1489,15 +1490,15 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
   try {
     p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
       const dup = await tx.supplierPurchase.findFirst({
-        where: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), totalAmount: input.totalAmount, currency: input.currency || "CDF", createdAt: { gte: recentSubmitWindow() } },
+        where: { supplierId: input.supplierId, date: parseBusinessDate(input.date), totalAmount: input.totalAmount, currency: input.currency || "CDF", createdAt: { gte: recentSubmitWindow() } },
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       return tx.supplierPurchase.create({
         data: {
-          supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "",
+          supplierId: input.supplierId, date: parseBusinessDate(input.date), invoiceNumber: input.invoiceNumber || "",
           totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "", createdById: user.id,
           exchangeRate: input.exchangeRate ?? null,
-          dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
+          dueDate: input.dueDate ? parseBusinessDate(input.dueDate) : null,
           attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
           declarerId: input.declarerId || null,
           lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee || 0, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
@@ -1555,9 +1556,9 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
       const claim = await tx.supplierPurchase.updateMany({
         where: { id: input.id, version: input.version },
         data: {
-          supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), invoiceNumber: input.invoiceNumber || "", totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "",
+          supplierId: input.supplierId, date: parseBusinessDate(input.date), invoiceNumber: input.invoiceNumber || "", totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "",
           exchangeRate: input.exchangeRate ?? null,
-          dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null,
+          dueDate: input.dueDate ? parseBusinessDate(input.dueDate) : null,
           attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
           declarerId: input.declarerId || null,
           version: { increment: 1 },
@@ -1680,7 +1681,7 @@ function parseDeclarerOpeningBalanceInput(input: Pick<DeclarerInput, "openingBal
   const effectiveDateStr = input.openingBalanceEffectiveDate || "";
   if (amountCdf === 0 && amountUsd === 0 && !effectiveDateStr) return { ok: true, data: null };
   if (!effectiveDateStr) return { ok: false, error: "Opening balance effective date is required." };
-  const effectiveDate = new Date(effectiveDateStr + "T00:00:00");
+  const effectiveDate = parseBusinessDate(effectiveDateStr);
   if (Number.isNaN(effectiveDate.getTime())) return { ok: false, error: "Enter a valid opening balance effective date." };
   return { ok: true, data: { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes: input.openingBalanceNote || "" } };
 }
@@ -1742,7 +1743,7 @@ function parseDeclarerOpeningStockLines(lines: DeclarerOpeningStockLineInput[] |
 async function saveDeclarerOpeningStock(userId: string, declarerId: string, declarerName: string, dateStr: string, lines: { productId: string; quantity: number; unitCost: number; currency: string; goodsValue: number }[]) {
   const existing = await prisma.declarerOpeningStock.findMany({ where: { declarerId } });
   if (existing.length === 0 && lines.length === 0) return;
-  const date = new Date((dateStr || fmtDateInput(new Date())) + "T00:00:00");
+  const date = parseBusinessDate(dateStr || fmtDateInput(new Date()));
   const keepIds = new Set(lines.map((l) => l.productId));
   const toDelete = existing.filter((e) => !keepIds.has(e.productId));
   await prisma.$transaction([
@@ -1935,12 +1936,12 @@ export async function createDeclarerPayment(input: DeclarerPaymentInput) {
   try {
     p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.declarerId, async (tx) => {
       const dup = await tx.declarerPayment.findFirst({
-        where: { declarerId: input.declarerId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
+        where: { declarerId: input.declarerId, date: parseBusinessDate(input.date), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       return tx.declarerPayment.create({
         data: {
-          declarerId: input.declarerId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf,
+          declarerId: input.declarerId, date: parseBusinessDate(input.date), amountUsd, amountCdf,
           usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: exchangeRate || null,
           method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
           branchId: input.branchId || null, purchaseId: input.purchaseId || null,
@@ -1983,7 +1984,7 @@ export async function updateDeclarerPayment(input: DeclarerPaymentUpdateInput) {
   if (branchError) return branchError;
   const claim = await prisma.declarerPayment.updateMany({
     where: { id: input.id, version: input.version },
-    data: { declarerId: input.declarerId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, exchangeRate: exchangeRate || null, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, purchaseId: input.purchaseId || null, version: { increment: 1 } },
+    data: { declarerId: input.declarerId, date: parseBusinessDate(input.date), amountUsd, amountCdf, exchangeRate: exchangeRate || null, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, purchaseId: input.purchaseId || null, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "update", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(amountUsd, amountCdf, true, exchangeRate, true)}`);
@@ -2142,8 +2143,8 @@ export async function createDeclarerDispatch(input: DeclarerDispatchInput) {
   if (!driverResolved.ok) return driverResolved;
   const declarer = await prisma.declarer.findUnique({ where: { id: input.declarerId } });
   if (!declarer) return { ok: false, error: "Declarer not found." };
-  const date = new Date(input.date + "T00:00:00");
-  const arrivalDate = input.arrivalDate ? new Date(input.arrivalDate + "T00:00:00") : null;
+  const date = parseBusinessDate(input.date);
+  const arrivalDate = input.arrivalDate ? parseBusinessDate(input.arrivalDate) : null;
   const lines = await resolveDeclarerDispatchLineCosts(input.declarerId, requestedLines);
 
   let dispatch;
@@ -2202,8 +2203,8 @@ export async function updateDeclarerDispatch(input: DeclarerDispatchInput & { id
   if (existing.locked) return { ok: false, error: "This dispatch is approved and locked — unapprove it first to edit it." };
   const declarer = await prisma.declarer.findUnique({ where: { id: input.declarerId } });
   if (!declarer) return { ok: false, error: "Declarer not found." };
-  const date = new Date(input.date + "T00:00:00");
-  const arrivalDate = input.arrivalDate ? new Date(input.arrivalDate + "T00:00:00") : null;
+  const date = parseBusinessDate(input.date);
+  const arrivalDate = input.arrivalDate ? parseBusinessDate(input.arrivalDate) : null;
   const lines = await resolveDeclarerDispatchLineCosts(input.declarerId, requestedLines);
 
   let dispatch;
@@ -2378,7 +2379,7 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
   try {
     p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
       const dup = await tx.supplierPayment.findFirst({
-        where: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, createdAt: { gte: recentSubmitWindow() } },
+        where: { supplierId: input.supplierId, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, createdAt: { gte: recentSubmitWindow() } },
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       // A supplier payment is always allowed regardless of the current outstanding balance —
@@ -2388,7 +2389,7 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
       // else in the app.
       return tx.supplierPayment.create({
         data: {
-          supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate,
+          supplierId: input.supplierId, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate,
           method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "",
           branchId: input.branchId || null, createdById: user.id,
         },
@@ -2441,7 +2442,7 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   // Overpayment is always allowed here too — same rule as createSupplierPayment above.
   const claim = await prisma.supplierPayment.updateMany({
     where: { id: input.id, version: input.version },
-    data: { supplierId: input.supplierId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, version: { increment: 1 } },
+    data: { supplierId: input.supplierId, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   const p = await prisma.supplierPayment.findUniqueOrThrow({ where: { id: input.id }, include: { supplier: true } });
@@ -2608,7 +2609,7 @@ async function validateGoodsSettlementInput(input: SupplierGoodsSettlementInput)
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { error: "Branch not found." };
   if (branch.type !== "branch") return { error: "Goods settlements can only be recorded against a regular branch, not a warehouse." };
-  return { date: new Date(input.date + "T00:00:00"), lines, totalValue, currency, amountCdf, amountUsd, supplier, branch };
+  return { date: parseBusinessDate(input.date), lines, totalValue, currency, amountCdf, amountUsd, supplier, branch };
 }
 
 function describeSettlementLines(lines: unknown[]): string {
@@ -2942,7 +2943,7 @@ export async function getGoodsSettlementsExportData(filters: GoodsSettlementsExp
   const where: Prisma.SupplierGoodsSettlementWhereInput = {
     ...branchWhere(access),
     ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
   const settlements = await prisma.supplierGoodsSettlement.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
@@ -3002,7 +3003,7 @@ export async function getBranchGoodsDispatchesExportData(filters: BranchGoodsDis
   const where: Prisma.BranchGoodsDispatchWhereInput = {
     ...branchWhere(access),
     ...(filters.status ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
   const dispatches = await prisma.branchGoodsDispatch.findMany({ where, orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
@@ -3097,8 +3098,8 @@ export async function getBranchPaymentsExportData(filters: BranchPaymentsExportF
   const filtered = merged.filter((r) => {
     if (filters.status && filters.status !== "all" && r.status !== filters.status) return false;
     if (filters.q && !`${r.branchName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(filters.q.toLowerCase())) return false;
-    if (filters.from && new Date(r.date) < new Date(filters.from + "T00:00:00")) return false;
-    if (filters.to && new Date(r.date) > new Date(filters.to + "T23:59:59")) return false;
+    if (filters.from && parseBusinessDate(r.date) < parseBusinessDate(filters.from)) return false;
+    if (filters.to && parseBusinessDate(r.date) > parseBusinessDate(filters.to)) return false;
     return true;
   });
   let totalCdf = 0, totalUsd = 0;
@@ -3130,7 +3131,7 @@ export async function getSupplierPurchasesExportData(filters: SupplierPurchasesE
 }> {
   await requirePermission("suppliers", "view");
   const where: Prisma.SupplierPurchaseWhereInput = {
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { invoiceNumber: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
   const purchases = await prisma.supplierPurchase.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, declarer: true, createdBy: true }, take: SUPPLIER_LIST_EXPORT_CAP });
@@ -3162,7 +3163,7 @@ export async function getSupplierPaymentsExportData(filters: SupplierPaymentsExp
   const where: Prisma.SupplierPaymentWhereInput = {
     ...branchWhere(access),
     ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
   const payments = await prisma.supplierPayment.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, branch: true }, take: SUPPLIER_LIST_EXPORT_CAP });
@@ -3223,7 +3224,7 @@ export async function getDeclarerPaymentsExportData(filters: DeclarerPaymentsExp
   await requirePermission("suppliers", "view");
   const where: Prisma.DeclarerPaymentWhereInput = {
     ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ declarer: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
   const payments = await prisma.declarerPayment.findMany({ where, orderBy: { date: "desc" }, include: { declarer: true, createdBy: true, branch: true, ...DECLARER_PAYMENT_PURCHASE_INCLUDE }, take: SUPPLIER_LIST_EXPORT_CAP });
@@ -3313,7 +3314,7 @@ export async function createOpeningCashBalance(input: OpeningCashBalanceInput) {
   const amountError = validateOpeningBalanceAmounts(amountUsd, amountCdf);
   if (amountError) return { ok: false, error: amountError };
   if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
-  const effectiveDate = new Date(input.effectiveDate + "T00:00:00");
+  const effectiveDate = parseBusinessDate(input.effectiveDate);
   const notes = input.notes || "";
 
   // The singleton check and the create must run inside the SAME advisory lock — a plain
@@ -3350,7 +3351,7 @@ export async function updateOpeningCashBalance(input: OpeningCashBalanceInput & 
   if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
   const existing = await prisma.openingCashBalance.findUnique({ where: { id: input.id } });
   if (!existing) return { ok: false, error: "Opening balance record not found." };
-  const effectiveDate = new Date(input.effectiveDate + "T00:00:00");
+  const effectiveDate = parseBusinessDate(input.effectiveDate);
   const notes = input.notes || "";
   await prisma.openingCashBalance.update({
     where: { id: input.id },
@@ -3413,7 +3414,7 @@ export async function createCurrencyConversion(input: CurrencyConversionInput) {
   const amountError = validateConversionAmounts(amount, exchangeRate, convertedAmount);
   if (amountError) return { ok: false, error: amountError };
   if (!input.date) return { ok: false, error: "Conversion date is required." };
-  const date = new Date(input.date + "T00:00:00");
+  const date = parseBusinessDate(input.date);
 
   // The duplicate check and the create must run inside the SAME advisory lock — a plain
   // findFirst-then-create (no lock) is a check-then-act race: two truly concurrent submissions
@@ -3460,7 +3461,7 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
   const amountError = validateConversionAmounts(amount, exchangeRate, convertedAmount);
   if (amountError) return { ok: false, error: amountError };
   if (!input.date) return { ok: false, error: "Conversion date is required." };
-  const date = new Date(input.date + "T00:00:00");
+  const date = parseBusinessDate(input.date);
 
   // Same duplicate guard as create, excluding this record itself — editing one conversion to
   // exactly match another existing one would otherwise silently create an indistinguishable
@@ -3930,8 +3931,8 @@ export async function resetSystemData(input: {
 // display, not a new figure.
 export async function getCashFlowChartDataAction(from: string, to: string) {
   await requirePermission("reports", "view");
-  const fromDate = new Date(from + "T00:00:00");
-  const toExclusive = addDays(new Date(to + "T00:00:00"), 1);
+  const fromDate = parseBusinessDate(from);
+  const toExclusive = addDays(parseBusinessDate(to), 1);
   const rows = await getCashLedger({ from: fromDate, to: toExclusive });
   return rows.map((r) => ({
     date: fmtDateInput(r.date), type: r.type, description: r.description,
@@ -4093,7 +4094,7 @@ function parseCustomerOpeningBalanceInput(input: Pick<CustomerInput, "openingBal
   const effectiveDateStr = input.openingBalanceEffectiveDate || "";
   if (amountCdf === 0 && amountUsd === 0 && !effectiveDateStr) return { ok: true, data: null };
   if (!effectiveDateStr) return { ok: false, error: "Opening balance effective date is required." };
-  const effectiveDate = new Date(effectiveDateStr + "T00:00:00");
+  const effectiveDate = parseBusinessDate(effectiveDateStr);
   if (Number.isNaN(effectiveDate.getTime())) return { ok: false, error: "Enter a valid opening balance effective date." };
   return { ok: true, data: { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes: input.openingBalanceNote || "" } };
 }
@@ -4264,12 +4265,12 @@ export async function createCustomerSale(input: CustomerSaleInput) {
   try {
     sale = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.customerId, async (tx) => {
       const dup = await tx.customerSale.findFirst({
-        where: { customerId: input.customerId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
+        where: { customerId: input.customerId, date: parseBusinessDate(input.date), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       return tx.customerSale.create({
         data: {
-          customerId: input.customerId, date: new Date(input.date + "T00:00:00"), referenceNumber: input.referenceNumber || "",
+          customerId: input.customerId, date: parseBusinessDate(input.date), referenceNumber: input.referenceNumber || "",
           currency, amountCdf, amountUsd, exchangeRate: input.exchangeRate ?? null, notes: input.notes || "", createdById: user.id,
           lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unit: l.unit || "", unitPrice: l.unitPrice, lineTotal: calculateLineTotal(l.quantity, l.unitPrice) })) },
         },
@@ -4309,7 +4310,7 @@ export async function updateCustomerSale(input: CustomerSaleUpdateInput) {
       const claim = await tx.customerSale.updateMany({
         where: { id: input.id, version: input.version },
         data: {
-          customerId: input.customerId, date: new Date(input.date + "T00:00:00"), referenceNumber: input.referenceNumber || "",
+          customerId: input.customerId, date: parseBusinessDate(input.date), referenceNumber: input.referenceNumber || "",
           currency, amountCdf, amountUsd, exchangeRate: input.exchangeRate ?? null, notes: input.notes || "", version: { increment: 1 },
         },
       });
@@ -4404,7 +4405,7 @@ export async function createCustomerPayment(input: CustomerPaymentInput) {
   try {
     p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.customerId, async (tx) => {
       const dup = await tx.customerPayment.findFirst({
-        where: { customerId: input.customerId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, createdAt: { gte: recentSubmitWindow() } },
+        where: { customerId: input.customerId, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, createdAt: { gte: recentSubmitWindow() } },
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       // A customer payment is always allowed regardless of the current outstanding balance — an
@@ -4412,7 +4413,7 @@ export async function createCustomerPayment(input: CustomerPaymentInput) {
       // rule as createSupplierPayment/createDeclarerPayment.
       return tx.customerPayment.create({
         data: {
-          customerId: input.customerId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate,
+          customerId: input.customerId, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate,
           method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "",
           branchId: input.branchId || null, saleId: input.saleId || null, createdById: user.id,
         },
@@ -4467,7 +4468,7 @@ export async function updateCustomerPayment(input: CustomerPaymentUpdateInput) {
   if (newBranchError) return newBranchError;
   const claim = await prisma.customerPayment.updateMany({
     where: { id: input.id, version: input.version },
-    data: { customerId: input.customerId, date: new Date(input.date + "T00:00:00"), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, saleId: input.saleId || null, version: { increment: 1 } },
+    data: { customerId: input.customerId, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, saleId: input.saleId || null, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   const p = await prisma.customerPayment.findUniqueOrThrow({ where: { id: input.id } });
@@ -4584,7 +4585,7 @@ export async function getCustomerSalesExportData(filters: CustomerSalesExportFil
 }> {
   await requirePermission("customers", "view");
   const where: Prisma.CustomerSaleWhereInput = {
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ customer: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
   const sales = await prisma.customerSale.findMany({ where, orderBy: { date: "desc" }, include: { customer: true, createdBy: true, lines: true }, take: CUSTOMER_LIST_EXPORT_CAP });
@@ -4640,7 +4641,7 @@ export async function getCustomerPaymentsExportData(filters: CustomerPaymentsExp
   await requirePermission("customers", "view");
   const where: Prisma.CustomerPaymentWhereInput = {
     ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ customer: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
   const payments = await prisma.customerPayment.findMany({ where, orderBy: { date: "desc" }, include: { customer: true, createdBy: true, branch: true, sale: { select: { referenceNumber: true } } }, take: CUSTOMER_LIST_EXPORT_CAP });
@@ -4861,7 +4862,7 @@ async function validateCompanyExpenseInput(input: CompanyExpenseInput) {
   const category = await prisma.expenseCategory.findUnique({ where: { id: input.categoryId } });
   if (!category) return { error: "Category not found." };
   if (category.status !== "Active") return { error: "This category is archived — reactivate it or choose another." };
-  return { date: new Date(input.date + "T00:00:00"), category };
+  return { date: parseBusinessDate(input.date), category };
 }
 
 export async function createCompanyExpense(input: CompanyExpenseInput) {
@@ -5114,7 +5115,7 @@ async function validateExpenseOpeningBalanceInput(input: ExpenseOpeningBalanceIn
   // Local midnight, never bare `new Date(input.effectiveDate)` — the exact same convention every
   // other date-only field in this app uses (see setBranchOpeningBalance), so "01 Sep 2026"
   // entered in the form can never shift to "31 Aug 2026" in a negative-UTC-offset timezone.
-  return { amount, effectiveDate: new Date(input.effectiveDate + "T00:00:00"), category, branch };
+  return { amount, effectiveDate: parseBusinessDate(input.effectiveDate), category, branch };
 }
 
 // Scoped to the caller's own branch access, EXACTLY the same rule getCompanyExpenses already
@@ -5417,7 +5418,7 @@ export async function setBranchOpeningBalance(input: BranchOpeningBalanceInput) 
   const amountUsd = Number(input.amountUsd) || 0;
   if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid amounts." };
   if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
-  const effectiveDate = new Date(input.effectiveDate + "T00:00:00");
+  const effectiveDate = parseBusinessDate(input.effectiveDate);
   const notes = input.notes || "";
 
   const existing = await prisma.branchOpeningBalance.findUnique({ where: { branchId: input.branchId } });
@@ -5473,7 +5474,7 @@ export async function setBranchGoodsOpeningBalance(input: BranchGoodsOpeningBala
   const amountUsd = Number(input.amountUsd) || 0;
   if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid amounts." };
   if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
-  const effectiveDate = new Date(input.effectiveDate + "T00:00:00");
+  const effectiveDate = parseBusinessDate(input.effectiveDate);
   const notes = input.notes || "";
 
   const existing = await prisma.branchGoodsOpeningBalance.findUnique({ where: { branchId: input.branchId } });
@@ -5664,7 +5665,7 @@ async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
   // never a user choice, regardless of what input.warehouseId (if anything) was passed.
   const warehouse = await getCentralBranch();
   if (!warehouse) return { error: "No Central Stock location is configured yet — ask an administrator to set one up." };
-  return { date: new Date(input.date + "T00:00:00"), lines, totalValue, branch, warehouse };
+  return { date: parseBusinessDate(input.date), lines, totalValue, branch, warehouse };
 }
 
 export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput) {
@@ -5995,7 +5996,7 @@ async function validateBranchSettlementInput(input: BranchGoodsSettlementInput) 
   // is computed by the caller AFTER resolveBranchSettlementLineCosts (real per-line cost isn't
   // known yet here) — summed from real costed lines when present, else this same amount fallback.
   const currency = lines.length > 0 ? input.currency : (amountCdf > 0 ? "CDF" : "USD");
-  return { date: new Date(input.date + "T00:00:00"), lines, amountCdf, amountUsd, currency, branch, central };
+  return { date: parseBusinessDate(input.date), lines, amountCdf, amountUsd, currency, branch, central };
 }
 
 export async function getBranchStockOptionsAction(branchId: string) {
@@ -6281,7 +6282,7 @@ export async function getBranchGoodsSettlementsExportData(filters: BranchGoodsSe
   const where: Prisma.BranchGoodsSettlementWhereInput = {
     ...branchWhere(access),
     ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lte: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
   const settlements = await prisma.branchGoodsSettlement.findMany({ where, orderBy: { date: "desc" }, include: { branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
@@ -6382,7 +6383,7 @@ export async function createBranchPayment(input: BranchPaymentInput) {
   try {
     ({ p, linkNote, flowDirection } = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
       const dup = await tx.branchPayment.findFirst({
-        where: { branchId: input.branchId, date: new Date(input.date + "T00:00:00"), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
+        where: { branchId: input.branchId, date: parseBusinessDate(input.date), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       // A branch payment is an independent positive transaction — the current outstanding
@@ -6392,7 +6393,7 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       // from negative through zero into positive. No overpay guard here or in
       // updateBranchPayment/approveBranchPayment — see foldBranchGoodsBalance, which has no
       // floor either.
-      const date = new Date(input.date + "T00:00:00");
+      const date = parseBusinessDate(input.date);
       // flowDirection is a constant now (2026-09-14 final correction — a payment always subtracts,
       // regardless of the balance's sign; see deriveBranchPaymentFlowDirection's own comment) —
       // never client-supplied (the earlier "Branch paying us" / "We're paying branch back" radio,
@@ -6471,7 +6472,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (newBranchError) return newBranchError;
 
-  const newDate = new Date(input.date + "T00:00:00");
+  const newDate = parseBusinessDate(input.date);
   // A payment can only be edited while pending/unlocked (guarded above) — and syncApprovalToLinkedPayments
   // always approves every linked payment in lockstep with its report, so an unlocked payment's
   // linked report (if any) is guaranteed unlocked too; recomputing/relinking below never touches
@@ -6693,7 +6694,7 @@ function buildAuditLogWhere(filters: AuditLogFilters) {
     ...(filters.userId ? { userId: filters.userId } : {}),
     ...(filters.action ? { action: filters.action } : {}),
     ...(filters.entity ? { entity: filters.entity } : {}),
-    ...(filters.from || filters.to ? { createdAt: { ...(filters.from ? { gte: new Date(filters.from + "T00:00:00") } : {}), ...(filters.to ? { lt: new Date(filters.to + "T23:59:59") } : {}) } } : {}),
+    ...(filters.from || filters.to ? { createdAt: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lt: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.search ? { OR: [{ detail: { contains: filters.search, mode: "insensitive" as const } }, { entity: { contains: filters.search, mode: "insensitive" as const } }] } : {}),
   };
 }
@@ -6767,7 +6768,7 @@ export async function getAuditLogFilterOptions() {
 // formula exactly, since this now needs to be computed server-side too (for the saved snapshot).
 function statementPeriodLabel(preset: StatementDateRangePreset, customFrom: string | undefined, customTo: string | undefined, from: Date, to: Date): string {
   if (preset === "custom" && customFrom && customTo) {
-    return `${fmtDate(new Date(customFrom + "T00:00:00"))} – ${fmtDate(new Date(customTo + "T00:00:00"))}`;
+    return `${fmtDate(parseBusinessDate(customFrom))} – ${fmtDate(parseBusinessDate(customTo))}`;
   }
   return `${fmtDate(from)} – ${fmtDate(new Date(to.getTime() - 86400000))}`;
 }
@@ -6889,6 +6890,105 @@ export async function getSystemHealthCheck() {
   return { ok: true as const, results };
 }
 
+// ---- Date/Time Production Diagnostic (TEMPORARY — 2026-09-16 "Live Render Date/Time
+// Diagnostic") ----
+// Admin-tier only, same gate as getSystemHealthCheck above. READ-ONLY: no write, no fake/seeded
+// record ever created — it reads the single most recent REAL business-date record that already
+// exists (falls through Purchase -> Dispatch -> Expense so a fresh install with no purchases yet
+// still returns something) plus the most recent real AuditLog row, and reports how each is
+// formatted through both code paths side by side, so the exact point of divergence between
+// Audit Log (reported correct) and an affected business-date display (reported incorrect) can be
+// read directly off this page rather than guessed at. Only an explicit allow-list of
+// non-secret environment facts is ever returned — DATABASE_URL/SESSION_SECRET/every other env
+// var is never read here at all, let alone returned. Intended to be removed (or folded into
+// getSystemHealthCheck permanently) once the root cause is confirmed and fixed — see this
+// ticket's own §19.
+export type DateTimeDiagnostic = {
+  nodeEnv: string;
+  isRender: boolean;
+  renderGitCommit: string | null;
+  nodeVersion: string;
+  serverIsoNow: string;
+  serverAmbientTimezone: string;
+  serverTzEnv: string | null;
+  companyTimezone: string;
+  postgresNow: string | null;
+  postgresTimezone: string | null;
+  sample: {
+    source: string;
+    rawIso: string;
+    viaFmtDate: string;
+    viaFmtDateInput: string;
+    viaAuditLogStyleFormatLocalDate: string;
+  } | null;
+  auditLogSample: {
+    source: string;
+    rawIso: string;
+    viaFormatLocalDateTime: string;
+  } | null;
+};
+
+export async function getDateTimeDiagnostic(): Promise<{ ok: true; data: DateTimeDiagnostic } | { ok: false; error: string }> {
+  const user = await requireUser();
+  if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) {
+    return { ok: false, error: "Only Administrators can run this diagnostic." };
+  }
+
+  const companyTimezone = await getConfiguredTimezone();
+
+  const [purchase, dispatch, expense, latestAudit] = await Promise.all([
+    prisma.supplierPurchase.findFirst({ orderBy: { createdAt: "desc" }, select: { id: true, invoiceNumber: true, date: true } }),
+    prisma.branchGoodsDispatch.findFirst({ orderBy: { createdAt: "desc" }, select: { id: true, seq: true, date: true } }),
+    prisma.companyExpense.findFirst({ orderBy: { createdAt: "desc" }, select: { id: true, seq: true, date: true } }),
+    prisma.auditLog.findFirst({ orderBy: { createdAt: "desc" }, select: { id: true, entity: true, action: true, createdAt: true } }),
+  ]);
+  const businessRecord = purchase
+    ? { label: `SupplierPurchase ${purchase.invoiceNumber || purchase.id}`, date: purchase.date }
+    : dispatch
+    ? { label: `BranchGoodsDispatch ${branchDispatchNumber(dispatch.seq)}`, date: dispatch.date }
+    : expense
+    ? { label: `CompanyExpense ${companyExpenseNumber(expense.seq)}`, date: expense.date }
+    : null;
+
+  let postgresNow: string | null = null;
+  let postgresTimezone: string | null = null;
+  try {
+    const [nowRow] = await prisma.$queryRaw<{ now: Date }[]>`SELECT now()`;
+    const [tzRow] = await prisma.$queryRaw<{ tz: string }[]>`SELECT current_setting('TimeZone') as tz`;
+    postgresNow = nowRow?.now ? new Date(nowRow.now).toISOString() : null;
+    postgresTimezone = tzRow?.tz ?? null;
+  } catch {
+    // Read-only diagnostic — report everything else even if this specific pair of queries fails.
+  }
+
+  const data: DateTimeDiagnostic = {
+    nodeEnv: process.env.NODE_ENV ?? "unknown",
+    isRender: !!process.env.RENDER,
+    renderGitCommit: process.env.RENDER_GIT_COMMIT ?? null,
+    nodeVersion: process.version,
+    serverIsoNow: new Date().toISOString(),
+    serverAmbientTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    serverTzEnv: process.env.TZ ?? null,
+    companyTimezone,
+    postgresNow,
+    postgresTimezone,
+    sample: businessRecord ? {
+      source: businessRecord.label,
+      rawIso: businessRecord.date.toISOString(),
+      viaFmtDate: fmtDate(businessRecord.date),
+      viaFmtDateInput: fmtDateInput(businessRecord.date),
+      viaAuditLogStyleFormatLocalDate: formatLocalDate(businessRecord.date, companyTimezone),
+    } : null,
+    auditLogSample: latestAudit ? {
+      source: `${latestAudit.entity} · ${latestAudit.action}`,
+      rawIso: latestAudit.createdAt.toISOString(),
+      viaFormatLocalDateTime: formatLocalDateTime(latestAudit.createdAt, companyTimezone, { withZone: true }),
+    } : null,
+  };
+
+  return { ok: true, data };
+}
+
 // ============================================================================
 // TASKS & GOALS — management-planning tools, deliberately never a financial record: nothing
 // below writes to a supplier/branch/inventory balance or creates a transaction. Goals'
@@ -6952,7 +7052,7 @@ export async function createTask(input: TaskInput) {
       title: input.title.trim(), description: input.description || "", category: input.category, priority: input.priority,
       status: input.status || "todo",
       createdById: user.id, assignedToId: input.assignedToId || null,
-      dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null, dueTime: input.dueTime || "",
+      dueDate: input.dueDate ? parseBusinessDate(input.dueDate) : null, dueTime: input.dueTime || "",
       reminderDate: input.reminderDate ? new Date(`${input.reminderDate}T${input.reminderTime || "09:00"}:00`) : null, reminderTime: input.reminderTime || "",
       reminderRepeat: input.reminderRepeat || "never", reminderRepeatDays: input.reminderRepeat === "custom" ? (input.reminderRepeatDays ?? null) : null,
       branchId: input.branchId || null, supplierId: input.supplierId || null,
@@ -6994,7 +7094,7 @@ export async function updateTask(input: TaskUpdateInput) {
     where: { id: input.id, version: input.version },
     data: {
       title: input.title.trim(), description: input.description || "", category: input.category, priority: input.priority,
-      dueDate: input.dueDate ? new Date(input.dueDate + "T00:00:00") : null, dueTime: input.dueTime || "",
+      dueDate: input.dueDate ? parseBusinessDate(input.dueDate) : null, dueTime: input.dueTime || "",
       reminderDate: input.reminderDate ? new Date(`${input.reminderDate}T${input.reminderTime || "09:00"}:00`) : null, reminderTime: input.reminderTime || "",
       reminderRepeat: input.reminderRepeat || "never", reminderRepeatDays: input.reminderRepeat === "custom" ? (input.reminderRepeatDays ?? null) : null,
       branchId: input.branchId || null, supplierId: input.supplierId || null,
@@ -7171,7 +7271,23 @@ export async function deleteTask(id: string, password: string) {
 // for why this is called opportunistically from the layout instead of a cron job. Marks each
 // task's own …NotifiedAt the instant its notification is sent, in the SAME pass, so a second
 // concurrent page load can't double-fire it.
+//
+// Throttled to once per THROTTLE_MS (2026-09-16 "Live Interaction & Performance Optimization")
+// — every single page navigation in the app calls this (see app/(app)/layout.tsx), and before
+// this guard it ran its two full Task table scans, unconditionally, on every one of them, for
+// every user, even though the underlying reminderNotifiedAt/dueTodayNotifiedAt guards mean
+// nothing is lost by checking less often. `lastRunAt` is plain module-scope state — safe here
+// because this app runs as a single long-lived Node process (Render `next start`, not a
+// per-request serverless function), so it persists across requests exactly like any other
+// in-memory module singleton this codebase already relies on (e.g. the Prisma client itself,
+// lib/db.ts). A reminder can now fire up to THROTTLE_MS late, never early, and never skipped —
+// the next sweep after the throttle window still finds it via the same reminderDate<=now query.
+const THROTTLE_MS = 60_000;
+let lastRunAt = 0;
 export async function checkTaskNotifications() {
+  const now = Date.now();
+  if (now - lastRunAt < THROTTLE_MS) return;
+  lastRunAt = now;
   const due = await findDueTaskNotifications();
   for (const t of due) {
     if (!t.assignedToId) continue;
@@ -7243,7 +7359,7 @@ export async function createGoal(input: GoalInput) {
       name: input.name.trim(), description: input.description || "", category: input.category, scope: input.scope,
       branchId: input.scope === "branch" ? (input.branchId || null) : null,
       responsibleId: input.responsibleId || null,
-      startDate: new Date(input.startDate + "T00:00:00"), targetDate: new Date(input.targetDate + "T00:00:00"),
+      startDate: parseBusinessDate(input.startDate), targetDate: parseBusinessDate(input.targetDate),
       targetValue: input.targetValue, currency: input.currency || null,
       notes: input.notes || "", createdById: user.id,
     },
@@ -7273,7 +7389,7 @@ export async function updateGoal(input: GoalUpdateInput) {
       name: input.name.trim(), description: input.description || "", category: input.category, scope: input.scope,
       branchId: input.scope === "branch" ? (input.branchId || null) : null,
       responsibleId: input.responsibleId || null,
-      startDate: new Date(input.startDate + "T00:00:00"), targetDate: new Date(input.targetDate + "T00:00:00"),
+      startDate: parseBusinessDate(input.startDate), targetDate: parseBusinessDate(input.targetDate),
       targetValue: input.targetValue, currency: input.currency || null,
       notes: input.notes || "", version: { increment: 1 },
     },

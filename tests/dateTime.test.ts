@@ -6,7 +6,7 @@
 // runs anywhere `tsx --test` runs (locally, in CI, regardless of the machine's own timezone).
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { fmtDate, fmtDateInput } from "../lib/format";
+import { fmtDate, fmtDateInput, parseBusinessDate, endOfBusinessDate } from "../lib/format";
 import { formatLocalDate, formatLocalTime, formatLocalDateTime } from "../lib/timezone";
 
 const LUBUMBASHI = "Africa/Lubumbashi"; // CAT, UTC+2 — this app's default business timezone.
@@ -31,11 +31,77 @@ describe("A. Business Date Preservation — a calendar day must never shift with
     assert.equal(fmtDate("2026-01-01"), "01 Jan 2026");
   });
 
-  test("fmtDateInput -> fmtDate round-trips a Date built the safe way (local midnight, same process)", () => {
-    const businessDate = new Date("2026-09-13T00:00:00");
+  test("fmtDateInput -> fmtDate round-trips a Date built via parseBusinessDate (UTC-anchored)", () => {
+    const businessDate = parseBusinessDate("2026-09-13");
     const iso = fmtDateInput(businessDate);
     assert.equal(iso, "2026-09-13");
     assert.equal(fmtDate(iso), "13 Sep 2026");
+  });
+});
+
+describe("A2. parseBusinessDate / fmtDateInput — deterministic regardless of ambient process timezone (2026-09-16 'Live Date/Time Verification And Fix')", () => {
+  const originalTz = process.env.TZ;
+  const ZONES = ["UTC", "Africa/Nairobi", "Africa/Lubumbashi", "America/New_York", "Asia/Dubai"];
+  // 2026 is NOT itself a leap year (not divisible by 4) — 2026-02-29 is correctly invalid (see
+  // its own dedicated rejection test below); 2028-02-29 is the nearest real leap day, covered here.
+  const CASES = ["2026-01-01", "2026-02-28", "2028-02-29", "2026-09-12", "2026-12-31"];
+
+  test("the exact same YYYY-MM-DD string always round-trips to itself, in every ambient timezone", () => {
+    for (const dateStr of CASES) {
+      const results: string[] = [];
+      for (const tz of ZONES) {
+        process.env.TZ = tz;
+        results.push(fmtDateInput(parseBusinessDate(dateStr)));
+      }
+      process.env.TZ = originalTz;
+      for (const r of results) assert.equal(r, dateStr, `parseBusinessDate("${dateStr}") round-tripped to "${r}" under some ambient TZ`);
+    }
+  });
+
+  test("parseBusinessDate anchors at exact UTC midnight — never depends on process.env.TZ", () => {
+    for (const tz of ZONES) {
+      process.env.TZ = tz;
+      assert.equal(parseBusinessDate("2026-09-12").toISOString(), "2026-09-12T00:00:00.000Z");
+    }
+    process.env.TZ = originalTz;
+  });
+
+  test("2028-02-29 (a real leap year) is accepted and preserved", () => {
+    assert.equal(fmtDateInput(parseBusinessDate("2028-02-29")), "2028-02-29");
+    assert.equal(fmtDate("2028-02-29"), "29 Feb 2028");
+  });
+
+  test("2026-02-29 (2026 is NOT a leap year) is rejected rather than silently rolling to March 1", () => {
+    assert.throws(() => parseBusinessDate("2026-02-29"));
+  });
+
+  test("an out-of-range day (2026-02-30) is rejected rather than silently rolling into March", () => {
+    assert.throws(() => parseBusinessDate("2026-02-30"));
+  });
+
+  test("a malformed string is rejected", () => {
+    assert.throws(() => parseBusinessDate("not-a-date"));
+    assert.throws(() => parseBusinessDate("2026-9-12")); // must be zero-padded
+  });
+
+  test("endOfBusinessDate is the last millisecond of the same calendar day, in every ambient timezone", () => {
+    for (const tz of ZONES) {
+      process.env.TZ = tz;
+      assert.equal(endOfBusinessDate("2026-09-12").toISOString(), "2026-09-12T23:59:59.999Z");
+    }
+    process.env.TZ = originalTz;
+  });
+
+  test("a record 'written' under one ambient timezone and 'read' under a different one still shows the same calendar day", () => {
+    // Simulates the exact production scenario this fix targets: a record created while the
+    // server process happened to be running under one timezone, later displayed by a process
+    // running under a different one (a redeploy, a different container, a local machine).
+    process.env.TZ = "America/New_York"; // UTC-4/-5 — the classic "day shifts backward" zone
+    const stored = parseBusinessDate("2026-09-12");
+    process.env.TZ = "Africa/Nairobi"; // UTC+3 — a completely different ambient, reading it back
+    const displayed = fmtDateInput(stored);
+    process.env.TZ = originalTz;
+    assert.equal(displayed, "2026-09-12");
   });
 });
 

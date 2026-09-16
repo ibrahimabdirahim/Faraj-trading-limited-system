@@ -45,15 +45,16 @@ export default async function BranchPaymentsPage() {
   ]);
 
   const rows: BranchPaymentRow[] = payments.map((p) => ({
-    // fmtDateInput (local calendar-date getters), NOT p.date.toISOString().slice(0, 10) (UTC) —
-    // the stored value itself is local-midnight (see createBranchPayment's own
-    // `new Date(input.date + "T00:00:00")`), so a UTC-based read-back can land on the WRONG
-    // calendar day whenever the server's local timezone isn't UTC. That mismatch used to be
-    // silent (the edit form would just show the wrong date, easy to miss); it stopped being
-    // silent the moment Branch Payment started linking to Daily Reports by branch+date — editing
-    // a payment WITHOUT touching its date field would silently resubmit the wrong date, look
-    // like a genuine date change, and spawn a duplicate linked report instead of updating the
-    // real one. Found live via this feature's own edit test.
+    // fmtDateInput (2026-09-16: now UTC calendar-date getters, matching parseBusinessDate's own
+    // UTC-anchored storage — see createBranchPayment's own `parseBusinessDate(input.date)`,
+    // lib/format.ts) — deterministic regardless of the server's ambient timezone. This used to be
+    // local-getter-based, reading back a local-midnight write (`new Date(input.date +
+    // "T00:00:00")`) — safe only as long as read and write happened to run under the same
+    // ambient timezone. That silently broke once Branch Payment started linking to Daily Reports
+    // by branch+date: editing a payment WITHOUT touching its date field could resubmit a shifted
+    // date, look like a genuine date change, and spawn a duplicate linked report instead of
+    // updating the real one. Found live via this feature's own edit test; root-caused and fixed
+    // at the write layer (see docs/DATE_TIME_ARCHITECTURE.md) rather than patched again here.
     id: p.id, version: p.version, seq: p.seq, branchId: p.branchId, branchName: p.branch.name, date: fmtDateInput(p.date),
     amountCdf: p.amountCdf, amountUsd: p.amountUsd,
     settlementDirection: p.settlementDirection as BranchPaymentRow["settlementDirection"], flowDirection: p.flowDirection, exchangeRate: p.exchangeRate,

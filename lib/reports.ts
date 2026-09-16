@@ -2,7 +2,7 @@ import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances } from "./expenses";
-import { fmt, fmtDate, fmtQty, fmtUsdCell, money, reportNumber, goodsSettlementNumber, branchDispatchNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber } from "./format";
+import { fmt, fmtDate, fmtQty, fmtUsdCell, money, reportNumber, goodsSettlementNumber, branchDispatchNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -160,9 +160,14 @@ export function parseReportFilters(sp: URLSearchParams): ReportFilters {
   const statusRaw = sp.get("status");
   const currencyRaw = sp.get("currency");
   const includeInactive = sp.get("includeInactive") === "1";
+  // Operations Report filters — these bound BUSINESS DATE fields (Purchase.date, Payment.date,
+  // Dispatch.date, ...), not system timestamps, so parseBusinessDate (UTC-anchored, deterministic
+  // regardless of server timezone) is the correct parser — see that function's own comment
+  // (lib/format.ts). "to" stays exclusive-upper-bound (start of the next day), same convention
+  // as before.
   return {
-    from: fromStr ? dayStart(new Date(fromStr + "T00:00:00")) : undefined,
-    to: toStr ? addDays(dayStart(new Date(toStr + "T00:00:00")), 1) : undefined,
+    from: fromStr ? parseBusinessDate(fromStr) : undefined,
+    to: toStr ? addDays(parseBusinessDate(toStr), 1) : undefined,
     branchId,
     myBranches,
     supplierId,
@@ -541,6 +546,12 @@ async function financeTable(filters: ReportFilters): Promise<ReportTableBase> {
 }
 
 async function weeklyTable(filters: ReportFilters): Promise<ReportTableBase> {
+  // dayStart/startOfToday here are this file's own established server-local day-bucketing
+  // convention (lib/metrics.ts), deliberately unchanged by the 2026-09-16 business-date fix —
+  // see that fix's own note in lib/format.ts/lib/timezone.ts on why this specific family of
+  // functions (used consistently for both boundaries AND the row buckets below, so it can never
+  // disagree with itself) stays out of scope here, same as the earlier "Permanent Date/Time
+  // Protection" ticket's own documented decision to leave it untouched.
   const endDay = filters.to ? dayStart(addDays(filters.to, -1)) : startOfToday();
   const startDay = addDays(endDay, -6);
   const columns = ["Date", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD"];

@@ -32,24 +32,38 @@ export default async function FinancePage() {
   const { user, allowed } = await checkPageAccess("finance", "view");
   if (!allowed) return <AccessDenied module="Finance" />;
   const canManageOpening = canManageOpeningBalance(user.roleRef?.key);
-  const canAddConversion = await hasPermission(user.id, "finance", "create");
-  const canEditConversion = await hasPermission(user.id, "finance", "edit");
-  const canDeleteConversion = await hasPermission(user.id, "finance", "delete");
-  const canApproveConversion = await hasPermission(user.id, "finance", "approve");
-  const canExport = await hasPermission(user.id, "finance", "export");
-  // Every DailyReport-based figure on this page (the week's Profit & Loss chart, Month vs
-  // Previous, the Cash/Expenses/Profit "today" cards) must only ever reflect this user's own
-  // authorized branch(es) — same rule as every other branch-scoped surface. Opening Cash
-  // Balance / Available Cash / company expenses stay company-wide, deliberately unrestricted
-  // (same scope decision as the Dashboard — see lib/branchAccess.ts's own design notes).
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  // Five permission checks + branch access, none depending on another (hasPermission() is
+  // React cache()-memoized per userId, so these were never 5 separate DB round-trips, but
+  // batching them still removes 5 unnecessary sequential await-ticks — 2026-09-16 "Live
+  // Interaction & Performance Optimization"). Every DailyReport-based figure on this page (the
+  // week's Profit & Loss chart, Month vs Previous, the Cash/Expenses/Profit "today" cards) must
+  // only ever reflect this user's own authorized branch(es) — same rule as every other
+  // branch-scoped surface. Opening Cash Balance / Available Cash / company expenses stay
+  // company-wide, deliberately unrestricted (same scope decision as the Dashboard — see
+  // lib/branchAccess.ts's own design notes).
+  const [canAddConversion, canEditConversion, canDeleteConversion, canApproveConversion, canExport, access] = await Promise.all([
+    hasPermission(user.id, "finance", "create"),
+    hasPermission(user.id, "finance", "edit"),
+    hasPermission(user.id, "finance", "delete"),
+    hasPermission(user.id, "finance", "approve"),
+    hasPermission(user.id, "finance", "export"),
+    getBranchAccess(user.id, user.roleRef?.key),
+  ]);
 
   const today = startOfToday();
 
-  // last 7 days revenue + expenses — one query covering the whole week, grouped back out per
-  // day below, instead of 7 sequential round-trips.
+  // last 7 days / this month / previous month are three independent DailyReport queries (no
+  // query depends on another's result) — batched into one Promise.all instead of three
+  // sequential round-trips (2026-09-16 "Live Interaction & Performance Optimization"), same
+  // data/filters as before, just fetched concurrently.
   const weekStart = addDays(today, -6);
-  const weekReports = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: weekStart, lt: addDays(today, 1) }, deletedAt: null, ...branchWhere(access) }, include: { expenses: true } });
+  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+  const prevMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+  const [weekReports, thisMonth, prevMonth] = await Promise.all([
+    prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: weekStart, lt: addDays(today, 1) }, deletedAt: null, ...branchWhere(access) }, include: { expenses: true } }),
+    prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: monthStart }, deletedAt: null, ...branchWhere(access) }, include: { expenses: true } }),
+    prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: prevMonthStart, lt: monthStart }, deletedAt: null, ...branchWhere(access) }, include: { expenses: true } }),
+  ]);
   const weekReportsByDay = new Map<number, typeof weekReports>();
   for (const r of weekReports) {
     const key = r.date.getTime();
@@ -66,11 +80,8 @@ export default async function FinancePage() {
   }
   const todayRev = days[6].rev, todayExp = days[6].exp;
 
-  // month vs previous (by report date)
-  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-  const prevMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-  const thisMonth = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: monthStart }, deletedAt: null, ...branchWhere(access) }, include: { expenses: true } });
-  const prevMonth = await prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: prevMonthStart, lt: monthStart }, deletedAt: null, ...branchWhere(access) }, include: { expenses: true } });
+  // month vs previous (by report date) — thisMonth/prevMonth already fetched above, in parallel
+  // with weekReports.
   const sum = (reps: typeof thisMonth) => ({ rev: reps.reduce((a, r) => a + r.cashCdf, 0), exp: reps.reduce((a, r) => a + r.expenses.filter((e) => e.currency === "CDF").reduce((s, e) => s + e.amount, 0), 0) });
   const tm = sum(thisMonth), pm = sum(prevMonth);
   const growth = (c: number, p: number) => (p ? ((c - p) / p) * 100 : c > 0 ? 100 : 0);

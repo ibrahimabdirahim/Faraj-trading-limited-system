@@ -34,29 +34,37 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     user = await getCurrentUser();
     if (!user) redirect("/login");
 
-    // This layout wraps every authenticated page, so these 5 reads run on every single
-    // navigation — none depends on another's result (reportsToday and branches.length are only
-    // combined afterward, for `pending`), so they run concurrently instead of as 5 sequential
-    // round trips, which is what made even the very first page after login feel slow.
+    // This layout wraps every authenticated page, so everything here runs on every single
+    // navigation — reduced to 2 sequential waves instead of 4 (2026-09-16 "Live Interaction &
+    // Performance Optimization"; was: getBranchAccess, then checkTaskNotifications, then a
+    // 5-way Promise.all — 3 blocking round-trips before the KPI-adjacent batch even started).
     const today = startOfToday();
-    // ReportWizard (the global "New Daily Report" launcher) and the sidebar's "N of M
-    // branches reported today" progress must only ever offer/count branches this user is
-    // actually authorized for — same branch-access rule as every other branch-scoped surface.
-    const access = await getBranchAccess(user.id, user.roleRef?.key);
     // Opportunistic sweep for due task reminders/due-today notifications — see
     // findDueTaskNotifications' own comment (lib/tasks.ts) for why this runs here instead of a
-    // cron job. Awaited before getUnreadCount below so a notification created by THIS sweep is
-    // reflected in the bell count on the very same page load, not one request later. Never lets
-    // a failure here take down the whole layout — it's a best-effort maintenance sweep, not
-    // essential to rendering the page.
-    await checkTaskNotifications().catch(() => {});
-    let reportsToday: number;
-    [settings, permissions, branches, reportsToday, unreadNotifications] = await Promise.all([
+    // cron job, and checkTaskNotifications' own comment (app/actions.ts) for its throttle. Never
+    // awaited: it used to block every navigation on 1-2 extra DB round trips for a best-effort
+    // maintenance sweep that's now also throttled to once/minute — a reminder that becomes due in
+    // the same instant a user navigates may show up in the bell count one navigation later
+    // instead of the same one, an acceptable tradeoff. `.catch(() => {})` still applies so an
+    // unhandled rejection from this fire-and-forget call can never surface anywhere.
+    checkTaskNotifications().catch(() => {});
+    // ReportWizard (the global "New Daily Report" launcher) and the sidebar's "N of M branches
+    // reported today" progress must only ever offer/count branches this user is actually
+    // authorized for — same branch-access rule as every other branch-scoped surface. Everything
+    // in this batch is independent of everything else in it (settings/permissions/unread-count
+    // don't need `access`, and `access` doesn't need them) — the only real dependency is the
+    // SECOND batch below, which needs `access` itself.
+    let access;
+    [access, settings, permissions, unreadNotifications] = await Promise.all([
+      getBranchAccess(user.id, user.roleRef?.key),
       getSettings(),
       getEffectivePermissions(user.id),
+      getUnreadCount(user.id),
+    ]);
+    let reportsToday: number;
+    [branches, reportsToday] = await Promise.all([
       prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
       prisma.dailyReport.count({ where: { date: today, deletedAt: null, ...branchWhere(access) } }),
-      getUnreadCount(user.id),
     ]);
     pending = Math.max(0, branches.length - reportsToday);
   } catch (err) {

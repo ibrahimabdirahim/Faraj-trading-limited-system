@@ -128,3 +128,22 @@ export function startOfTodayInZone(tz: string): Date {
   const { y, m, d } = civilDateInZone(new Date(), tz);
   return zonedMidnightToUtc(y, m, d, tz);
 }
+
+// Start/end of a GIVEN "YYYY-MM-DD" calendar day, as real UTC instants, in `tz` (2026-09-16 "Live
+// Date/Time Verification And Fix"). For range-filtering a SYSTEM TIMESTAMP field (createdAt,
+// generatedAt, approvedAt — an actual instant, e.g. GeneratedReport.generatedAt) by a
+// date-picker's "from"/"to" — a viewer picking "12 Sep – 15 Sep" means those calendar days AS
+// LIVED IN THE COMPANY'S OWN TIMEZONE, not raw UTC and not the server's ambient timezone. This is
+// the timestamp-filtering counterpart to lib/format.ts's parseBusinessDate/endOfBusinessDate,
+// which stay UTC-anchored on purpose because a pure BUSINESS DATE (Purchase.date, Payment.date,
+// ...) has no time-of-day or timezone concept at all — never conflate the two: a business date
+// uses parseBusinessDate, a system-timestamp range filter uses these.
+export function startOfDayInZone(dateStr: string, tz: string): Date {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr);
+  if (!m) throw new Error(`startOfDayInZone: "${dateStr}" is not a YYYY-MM-DD date string.`);
+  return zonedMidnightToUtc(Number(m[1]), Number(m[2]), Number(m[3]), tz);
+}
+
+export function endOfDayInZone(dateStr: string, tz: string): Date {
+  return new Date(startOfDayInZone(dateStr, tz).getTime() + 24 * 60 * 60 * 1000 - 1);
+}

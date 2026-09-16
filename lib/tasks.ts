@@ -1,6 +1,7 @@
 import "server-only";
 import { prisma } from "./db";
 import { addDays, startOfToday as metricsStartOfToday } from "./metrics";
+import { parseBusinessDate, endOfBusinessDate } from "./format";
 import type { BranchAccess } from "./branchAccess";
 import { branchWhere } from "./branchAccess";
 import { isTaskOverdue, isTaskDueToday, taskUrgencyRank, type TaskRow } from "./taskTypes";
@@ -119,8 +120,12 @@ export async function getTaskList(userId: string, isAdminTier: boolean, access: 
   if (filters.category) where.category = filters.category;
   if (filters.assignedToId) where.assignedToId = filters.assignedToId;
   if (filters.branchId) where.branchId = filters.branchId;
-  if (filters.from) where.dueDate = { ...(where.dueDate as object ?? {}), gte: new Date(filters.from + "T00:00:00") };
-  if (filters.to) where.dueDate = { ...(where.dueDate as object ?? {}), lte: new Date(filters.to + "T23:59:59") };
+  // Task.dueDate is a pure calendar business date (time-of-day, when set, is tracked separately
+  // in the free-text dueTime field — see the schema's own comment) — parseBusinessDate/
+  // endOfBusinessDate (lib/format.ts), UTC-anchored and deterministic, same as every other
+  // business-date filter in this app.
+  if (filters.from) where.dueDate = { ...(where.dueDate as object ?? {}), gte: parseBusinessDate(filters.from) };
+  if (filters.to) where.dueDate = { ...(where.dueDate as object ?? {}), lte: endOfBusinessDate(filters.to) };
   if (filters.q) {
     where.OR = [
       { title: { contains: filters.q, mode: "insensitive" } },

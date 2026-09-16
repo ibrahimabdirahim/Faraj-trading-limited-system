@@ -4,6 +4,20 @@
 2026-09-16 Date/Time Consistency Audit never has a reason to happen again. Read this before
 adding any new date field, any new date/time display, or any new report/export.
 
+**2026-09-16 "Live Date/Time Verification And Fix" update:** that first audit fixed every genuine
+Event Timestamp display and left Business Dates alone, reasoning that `new Date(input.date +
+"T00:00:00")` (local midnight) round-tripped safely through `fmtDateInput`'s own local getters
+"as long as read and write happen in the same process." That assumption turned out to be false in
+practice — a bare `"...T00:00:00"` string parses as *ambient process-local* time per the
+ECMAScript spec (unlike a bare `"YYYY-MM-DD"` alone, which is always UTC), so the exact same
+input could be stored as a different real instant depending on which server/container/timezone
+happened to write it, and a mismatch between the write-time ambient and the read-time ambient
+silently shifted the displayed calendar day by one — a real, confirmed production bug (see the
+history behind `app/(app)/branches/accounts/payments/page.tsx`'s own `fmtDateInput` comment).
+Business dates are now written via `parseBusinessDate()` (below), anchored at exact UTC midnight
+via `Date.UTC()` — fully deterministic, no ambient timezone involved at any step, in any
+environment, ever.
+
 ## Business timezone
 
 ```
@@ -30,11 +44,14 @@ Examples already in the schema: `BranchGoodsDispatch.date`, `SupplierPurchase.da
 
 - Stored as a `DateTime` column, but the **time-of-day is never meaningful** — only the calendar
   day is real data.
-- Written from a `"YYYY-MM-DD"` form input via `new Date(input.date + "T00:00:00")` — local
-  midnight, constructed and later read back by `fmtDateInput`'s own local getters, in the same
-  server process. That round trip is what makes it timezone-*safe by construction*: nothing here
-  ever calls `.toISOString()` or looks at a timezone at all.
-- Displayed with `fmtDate()` / `fmtDateInput()` (`lib/format.ts`).
+- Written from a `"YYYY-MM-DD"` form input via `parseBusinessDate(input.date)` (`lib/format.ts`)
+  — anchored at exact UTC midnight via `Date.UTC()`. **Never** `new Date(input.date +
+  "T00:00:00")` — see this document's own 2026-09-16 update above for why that's unsafe.
+  For a range filter's inclusive upper bound, use `endOfBusinessDate(toStr)`.
+- Displayed with `fmtDate()` / `fmtDateInput()` (`lib/format.ts`) — `fmtDateInput` reads a Date
+  object back via **UTC** getters (`getUTCFullYear`/`getUTCMonth`/`getUTCDate`), the exact
+  complement to `parseBusinessDate`'s UTC-anchored write, so the round trip is deterministic
+  regardless of which process/timezone happens to run either half.
 - **Never** converted through `getConfiguredTimezone()`, `formatLocalDate()`, or any
   `Intl.DateTimeFormat` timezone logic. There is no "instant" to convert — converting a business
   date through a timezone is a category error, not a fix.
@@ -82,6 +99,10 @@ formatLocalDateTime(date, tz, opts?): string   // compact relative-ish form (Aud
 formatLocalDateLabel(tz): string               // "Friday, 21 August 2026"
 formatLocalWeekday(tz) / formatLocalLongDate(tz)  // the same, split across two lines
 startOfTodayInZone(tz): Date                   // "today" as a real UTC instant, in tz
+startOfDayInZone(dateStr, tz) / endOfDayInZone(dateStr, tz): Date
+  // a GIVEN "YYYY-MM-DD" day's start/end as real UTC instants, in tz — for range-filtering a
+  // SYSTEM TIMESTAMP field (generatedAt, createdAt, ...) by a date-picker's from/to. NOT for a
+  // business date — see parseBusinessDate/endOfBusinessDate (lib/format.ts) for that.
 ```
 
 Every one of these is a **pure function around `Intl.DateTimeFormat` with an explicit
@@ -174,6 +195,14 @@ new Intl.DateTimeFormat(...).format(someDate)   // outside lib/timezone.ts
 // A business date pushed through UTC conversion — shifts the calendar day for some viewers.
 new Date(businessDateString).toISOString()
 someDate.toISOString().split("T")[0]
+
+// A "YYYY-MM-DD" string with a bare, zone-less time suffix appended — parses as AMBIENT PROCESS
+// LOCAL time per the ECMAScript spec (unlike a bare date-only string, which is always UTC), so
+// the exact same input can silently resolve to a different stored instant depending on which
+// timezone happened to be running the process at that moment. This was the actual root cause of
+// the 2026-09-16 "Live Date/Time Verification" production bug.
+new Date(businessDateString + "T00:00:00")
+new Date(`${businessDateString}T${timeString}:00`)   // same issue, for a date+time combination
 ```
 
 Correct replacements:
@@ -183,7 +212,18 @@ formatLocalDate(record.createdAt, tz)         // event timestamp, date only
 formatLocalTime(record.createdAt, tz, { withZone: true })   // event timestamp, time only
 formatLocalDateTime(record.createdAt, tz)     // event timestamp, compact combined form
 fmtDate(record.dispatchDate)                  // business date — no tz involved at all
+parseBusinessDate(input.date)                 // "YYYY-MM-DD" string -> storable Date, UTC-anchored
 ```
+
+**Known remaining gap (2026-09-16, not yet fixed):** `Task.reminderDate`/`dueDate` combined with
+their own free-text `reminderTime`/`dueTime` fields are constructed via
+`` new Date(`${dateStr}T${timeStr}:00`) `` in a few places (`app/actions.ts`'s
+createTask/updateTask, `components/tasksGoals/CreateTaskWizard.tsx`'s offset preview) — a genuine
+DATE+TIME instant (Category C, neither a pure Business Date nor a system-generated timestamp),
+which should be interpreted in the configured company timezone rather than ambient process/browser
+time, the same class of bug as the one this document exists to prevent, just for a combined
+date+time value instead of a pure calendar date. No canonical "parse a date+time string in a given
+IANA zone into a UTC instant" helper exists yet in `lib/timezone.ts` — needs its own follow-up.
 
 **Legitimate exceptions** (never flagged, never "fixed"): `.toISOString()` for API/JSON transport
 or logging (e.g. `lib/aiContext.ts` serializing a date for the AI's own context), and an

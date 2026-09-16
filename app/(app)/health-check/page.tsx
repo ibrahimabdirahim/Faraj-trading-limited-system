@@ -5,6 +5,7 @@ import { getConfiguredTimezone } from "@/lib/timezone";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import HealthCheckPanel from "@/components/healthCheck/HealthCheckPanel";
+import DateTimeDiagnosticPanel from "@/components/healthCheck/DateTimeDiagnosticPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +25,10 @@ export default async function HealthCheckPage() {
     <>
       <PageHeader title="System Health Check" subtitle="Diagnostic reconciliation sweep — read-only, never modifies financial data" />
       <HealthCheckPanel tz={tz} />
+      {/* TEMPORARY (2026-09-16 "Live Render Date/Time Diagnostic") — remove once the root cause
+          of the reported production date discrepancy is confirmed and fixed, or fold permanently
+          into the sweep above (see DateTimeDiagnosticPanel's own comment). */}
+      <DateTimeDiagnosticPanel />
     </>
   );
 }

@@ -63,7 +63,24 @@ const SECURITY_HEADERS = [
 
 const nextConfig: NextConfig = {
   ...(devOrigins.length ? { allowedDevOrigins: devOrigins } : {}),
-  ...(devOrigins.length ? { experimental: { serverActions: { allowedOrigins: devOrigins } } } : {}),
+  experimental: {
+    ...(devOrigins.length ? { serverActions: { allowedOrigins: devOrigins } } : {}),
+    // Next.js 15+ defaults the client-side Router Cache's `dynamic` staleTime to 0 — every
+    // single Link click/router.push, even to a page the user just visited, re-fetches the whole
+    // RSC payload from scratch (re-running app/(app)/layout.tsx's own data fetching every time,
+    // on top of the destination page's own). 30s means clicking Dashboard -> Suppliers -> back to
+    // Dashboard within half a minute reuses the already-fetched payload instead of a full
+    // server round-trip (2026-09-16 "Live Interaction & Performance Optimization"). This is
+    // PURELY a client-side, per-browser-tab, same-session cache — it replays data this exact
+    // user's own request already fetched and was already authorized to see; it never serves one
+    // user's data to another, and it's a completely separate mechanism from proxy.ts's
+    // `Cache-Control: no-store` response header (which governs the browser's HTTP/bfcache layer
+    // for the post-logout-Back-button security concern documented there — untouched by this).
+    // 30s is short enough that a permission change or new data is never stale for long once the
+    // user starts navigating again; every mutation (server actions) still calls revalidatePath
+    // as before, which invalidates this cache immediately regardless of staleTime.
+    staleTimes: { dynamic: 30 },
+  },
   async headers() {
     return [{ source: "/(.*)", headers: SECURITY_HEADERS }];
   },

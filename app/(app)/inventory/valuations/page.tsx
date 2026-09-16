@@ -31,10 +31,9 @@ export default async function InventoryValuationsPage() {
   ]);
 
   const rows: ValuationRow[] = valuations.map((v) => ({
-    // fmtDateInput (local calendar-date getters), NOT v.periodEnding.toISOString().slice(0, 10)
-    // (UTC) — the stored value is local-midnight (see createInventoryValuation's own
-    // `new Date(input.periodEnding + "T00:00:00")`), so a UTC-based read-back lands on the WRONG
-    // calendar day whenever the server's local timezone isn't UTC.
+    // fmtDateInput (2026-09-16: now UTC calendar-date getters, matching parseBusinessDate's own
+    // UTC-anchored storage — see createInventoryValuation's own `parseBusinessDate(input.
+    // periodEnding)`, lib/format.ts) — deterministic regardless of the server's ambient timezone.
     id: v.id, periodEnding: fmtDateInput(v.periodEnding), periodType: v.periodType,
     branchName: v.branch?.name ?? "Warehouse", valueCdf: v.valueCdf, valueUsd: v.valueUsd, remarks: v.remarks,
     cashCdf: v.cashCdf, cashUsd: v.cashUsd, warehouseValue: v.warehouseValue, branchValue: v.branchValue,

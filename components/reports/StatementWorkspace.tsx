@@ -140,7 +140,7 @@ export default function StatementWorkspace({
 
   const periodLabel = result
     ? preset === "custom" && customFrom && customTo
-      ? `${fmtDate(new Date(customFrom + "T00:00:00"))} – ${fmtDate(new Date(customTo + "T00:00:00"))}`
+      ? `${fmtDate(customFrom)} – ${fmtDate(customTo)}`
       : `${fmtDate(result.data.from)} – ${fmtDate(new Date(result.data.to.getTime() - 86400000))}`
     : "";
 

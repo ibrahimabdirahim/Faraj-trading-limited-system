@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { parseBusinessDate } from "./format";
 
 // Unifies Branch Payment and Daily Report into ONE branch/day reporting & approval pipeline,
 // without touching either model's own pre-existing meaning:
@@ -20,11 +21,13 @@ type Tx = Prisma.TransactionClient;
 
 export type LinkOutcome = { dailyReportId: string | null; note: string | null };
 
-// Normalizes a plain "YYYY-MM-DD" input the same way every other create/update action in this
-// codebase already does (createDailyReport, createBranchPayment) — a midnight-local Date used as
-// the business date, matching DailyReport.date's own convention.
+// A plain re-export of THE canonical business-date parser (lib/format.ts) under this module's
+// own established name — every create/update action in this codebase (createDailyReport,
+// createBranchPayment, etc.) constructs its own `date` field via parseBusinessDate directly now,
+// so this function currently has no callers, but is kept (rather than duplicating the parsing
+// logic here) for any future caller that needs a Date matching DailyReport.date's own convention.
 export function businessDate(dateInput: string): Date {
-  return new Date(dateInput + "T00:00:00");
+  return parseBusinessDate(dateInput);
 }
 
 // Called when a NEW Branch Payment is being created for branchId/date, amountCdf/amountUsd
