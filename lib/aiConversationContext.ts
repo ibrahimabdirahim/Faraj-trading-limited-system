@@ -15,7 +15,7 @@ import type { SectionKey } from "./aiContext";
 import type { DateRangePreset } from "./metrics";
 import type { ResolvedPeriod } from "./aiPeriod";
 
-const SECTION_KEYS: SectionKey[] = ["cash", "branches", "suppliers", "goodsSettlements", "inventory", "expenses", "tasks", "goals"];
+const SECTION_KEYS: SectionKey[] = ["cash", "branches", "suppliers", "customers", "goodsSettlements", "inventory", "expenses", "tasks", "goals"];
 export function isSectionKey(v: string): v is SectionKey {
   return (SECTION_KEYS as string[]).includes(v);
 }
@@ -106,12 +106,12 @@ export function resolveSectionsAndPeriod(input: {
 // nothing to match against and falls through to RESET (empty scope), the same as any other
 // no-signal turn.
 export type EntityRef = { id?: string; name: string };
-export type EntityScope = { branch: EntityRef[]; supplier: EntityRef[] };
+export type EntityScope = { branch: EntityRef[]; supplier: EntityRef[]; customer: EntityRef[] };
 
-export const EMPTY_ENTITY_SCOPE: EntityScope = { branch: [], supplier: [] };
+export const EMPTY_ENTITY_SCOPE: EntityScope = { branch: [], supplier: [], customer: [] };
 
 function isEmptyScope(s: EntityScope | null | undefined): boolean {
-  return !s || (s.branch.length === 0 && s.supplier.length === 0);
+  return !s || (s.branch.length === 0 && s.supplier.length === 0 && s.customer.length === 0);
 }
 
 // Matches a candidate's name against the question text in either direction — "Luilu" (question)
@@ -134,19 +134,23 @@ export type EntityAction = "KEEP" | "CHANGE" | "RESET";
 
 export function resolveEntityScope(input: {
   question: string;
-  candidates: { branches: EntityRef[]; suppliers: EntityRef[] };
+  candidates: { branches: EntityRef[]; suppliers: EntityRef[]; customers: EntityRef[] };
   lastScope?: EntityScope | null;
   wasFollowUp: boolean;
 }): { scope: EntityScope; action: EntityAction } {
   const matchedBranches = matchNames(input.question, input.candidates.branches);
   const matchedSuppliers = matchNames(input.question, input.candidates.suppliers);
+  const matchedCustomers = matchNames(input.question, input.candidates.customers);
 
-  if (matchedBranches.length > 0 || matchedSuppliers.length > 0) {
+  if (matchedBranches.length > 0 || matchedSuppliers.length > 0 || matchedCustomers.length > 0) {
     // The question names its own entity — this always wins, follow-up or not. A named branch is
     // never ambiguous, and a genuine topic switch to a newly-named entity (e.g. "Luilu" then
     // "What about Lupundu?") must change scope even when the surrounding module scope (branches)
-    // stays the same.
-    return { scope: { branch: matchedBranches, supplier: matchedSuppliers }, action: "CHANGE" };
+    // stays the same. When more than one candidate matches (e.g. two customers named "Ahmed"),
+    // ALL matches are carried through, never silently narrowed to one — entityScopeHint below
+    // renders an explicit ambiguity warning in that case, and the model is instructed (see
+    // lib/ai.ts's hard rules) to ask the user which one they mean rather than guess.
+    return { scope: { branch: matchedBranches, supplier: matchedSuppliers, customer: matchedCustomers }, action: "CHANGE" };
   }
   if (input.wasFollowUp && !isEmptyScope(input.lastScope)) {
     // No entity named in THIS message, but it's a follow-up and a specific entity was already
@@ -166,6 +170,16 @@ export function entityScopeHint(scope: EntityScope): string | null {
   const parts: string[] = [];
   if (scope.branch.length) parts.push(`branch: ${scope.branch.map((b) => b.name).join(", ")}`);
   if (scope.supplier.length) parts.push(`supplier: ${scope.supplier.map((s) => s.name).join(", ")}`);
+  if (scope.customer.length) parts.push(`customer: ${scope.customer.map((c) => c.name).join(", ")}`);
   if (!parts.length) return null;
-  return `Conversation is currently focused on — ${parts.join("; ")}. This is a carried-over hint, not a fact: verify against the data below and prefer the data if they disagree.`;
+  // A single matched entity of any type is an unambiguous focus; 2+ matches of the SAME type
+  // (e.g. "Ahmed" matching both "Ahmed Ali" and "Ahmed Traders") is a genuine name collision the
+  // model must not silently resolve on its own — surfaced here as an explicit instruction rather
+  // than left implicit in a plain name list, since the model otherwise has no reliable signal that
+  // multiple DIFFERENT real records matched the same fragment.
+  const ambiguousKinds = (["branch", "supplier", "customer"] as const).filter((k) => scope[k].length > 1);
+  const ambiguityNote = ambiguousKinds.length
+    ? ` AMBIGUOUS: more than one ${ambiguousKinds.join("/")} name matched — do not guess which one the user means; ask them to specify (e.g. by full name).`
+    : "";
+  return `Conversation is currently focused on — ${parts.join("; ")}. This is a carried-over hint, not a fact: verify against the data below and prefer the data if they disagree.${ambiguityNote}`;
 }

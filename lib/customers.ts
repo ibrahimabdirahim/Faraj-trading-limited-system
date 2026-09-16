@@ -110,6 +110,19 @@ export async function getCustomersWithBalances(): Promise<CustomerBalance[]> {
   });
 }
 
+// Range-scoped customer payment total — approved CustomerPayments only, dated within [from,to).
+// Mirrors getPaymentsMadeInRange's exact shape/pattern (lib/metrics.ts, the Supplier equivalent)
+// applied to CustomerPayment instead — used by Faraj AI's business context (lib/aiContext.ts) for
+// "payments received this period"; never duplicates getCustomersWithBalances' all-time totals,
+// this is a distinct, narrower window over the same approved-payments-only rule.
+export async function getCustomerPaymentsMadeInRange(from: Date, to: Date): Promise<{ cdf: number; usd: number; count: number }> {
+  const [agg, count] = await Promise.all([
+    prisma.customerPayment.aggregate({ where: { status: "approved", date: { gte: from, lt: to } }, _sum: { amountCdf: true, amountUsd: true } }),
+    prisma.customerPayment.count({ where: { status: "approved", date: { gte: from, lt: to } } }),
+  ]);
+  return { cdf: agg._sum.amountCdf ?? 0, usd: agg._sum.amountUsd ?? 0, count };
+}
+
 // Lean, single-customer balance — used by the Receive Payment/New Sale forms' live "outstanding
 // balance" display and by approveCustomerPayment's advisory-lock re-check (re-read via the
 // `client` param, same pattern as getSupplierBalanceOnly/getDeclarerBalanceOnly).

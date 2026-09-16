@@ -92,6 +92,7 @@ export function detectIncompleteMessage(question: string): IncompleteKind | null
 // finish your question."
 const COMPLETION_SUGGESTIONS: Partial<Record<SectionKey, string[]>> = {
   suppliers: ["Was paid yesterday?", "Has an outstanding balance?", "Was overpaid?", "Has pending payments?"],
+  customers: ["Has an outstanding balance?", "Made a payment recently?", "Bought something this month?"],
   cash: ["How much cash was collected today?", "What's our available cash?"],
   branches: ["Which branch performed best?", "How much did a specific branch collect?"],
   inventory: ["Which products are low in stock?"],
@@ -179,6 +180,13 @@ const SECTION_KEYWORDS: Record<SectionKey, RegExp> = {
   // to "fetch everything authorized" (see detectModules's own comment).
   branches: /\b(branch(es)?|locations?|perform\w*|compare|missing reports?|report status|opening balances?|closing balances?|dispatch\w*)\b/i,
   suppliers: /\b(suppliers?|purchases?|payments?|owe|overpaid?|overpayments?|credit balances?)\b/i,
+  // Deliberately separate from "purchases?" (a Supplier concept — Faraj buying FROM a supplier);
+  // "sales?"/"sold"/"bought" are the Customer-side mirror (a customer buying FROM Faraj). "owe"/
+  // "payments?"/"credit balances?" are already covered by the suppliers regex above and matched
+  // there too when present — a genuinely ambiguous message (e.g. "who owes us money") is expected
+  // to match BOTH suppliers and customers here (same safe-inclusive precedent as the cash/branches
+  // coupling below), never silently dropped from one just because it also matched the other.
+  customers: /\b(customers?|clients?|buyers?|buy|buys|buying|bought|sales?|sell|sells|selling|sold|receivables?)\b/i,
   goodsSettlements: /\b(goods settlements?|settlements?)\b/i,
   inventory: /\b(stocks?|inventory|warehouses?|products?)\b/i,
   expenses: /\b(expenses?|spending|costs?)\b/i,
@@ -270,12 +278,13 @@ export function hasTrailingReferentialPronoun(question: string): boolean {
 // readable label; the actual data-fetch still uses the full `detectModules` set.
 export type AnalyticsIntent =
   | "GREETING" | "INCOMPLETE_QUESTION" | "GENERAL_CONVERSATION" | "SYSTEM_HELP" | "BUSINESS_SUMMARY" | "FOLLOW_UP"
-  | "FINANCIAL_QUESTION" | "BRANCH_QUESTION" | "SUPPLIER_QUESTION" | "INVENTORY_QUESTION"
+  | "FINANCIAL_QUESTION" | "BRANCH_QUESTION" | "SUPPLIER_QUESTION" | "CUSTOMER_QUESTION" | "INVENTORY_QUESTION"
   | "TASK_QUESTION" | "GOAL_QUESTION" | "REPORT_QUESTION" | "BUSINESS_QUESTION" | "UNKNOWN";
 
 const MODULE_TO_INTENT: Partial<Record<SectionKey, AnalyticsIntent>> = {
   cash: "FINANCIAL_QUESTION", expenses: "FINANCIAL_QUESTION",
   branches: "BRANCH_QUESTION", suppliers: "SUPPLIER_QUESTION", goodsSettlements: "SUPPLIER_QUESTION",
+  customers: "CUSTOMER_QUESTION",
   inventory: "INVENTORY_QUESTION", tasks: "TASK_QUESTION", goals: "GOAL_QUESTION",
 };
 

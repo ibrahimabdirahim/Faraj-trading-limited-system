@@ -23,6 +23,7 @@ import {
 } from "./metrics";
 import { getCompanyExpenseBreakdown } from "./expenses";
 import { getWarehouseStockTotal } from "./distribution";
+import { getCustomersWithBalances, getCustomerPaymentsMadeInRange } from "./customers";
 import { getMyTaskSummary, getTaskList } from "./tasks";
 import { getGoalList } from "./goals";
 import { isGoalOverdue } from "./goalTypes";
@@ -35,7 +36,7 @@ import { getManagementSuggestions, type ManagementSuggestion } from "@/app/actio
 // section (periodLabel/from/to/scope/managementSuggestions always come along for free with any
 // call). Reused by lib/aiIntent.ts's module-detection keyword map, so a new section added here
 // should get a matching keyword entry there too.
-export type SectionKey = "cash" | "branches" | "suppliers" | "goodsSettlements" | "inventory" | "expenses" | "tasks" | "goals";
+export type SectionKey = "cash" | "branches" | "suppliers" | "customers" | "goodsSettlements" | "inventory" | "expenses" | "tasks" | "goals";
 
 function deltaPct(value: number, previousValue: number): number {
   return previousValue ? ((value - previousValue) / previousValue) * 100 : (value > 0 ? 100 : 0);
@@ -90,6 +91,24 @@ export type BusinessContext = {
     // state after a purchase), positive = the supplier owes Faraj (Anandai, a real overpayment/
     // credit) — see foldOpeningBalance's own confirmed sign-convention comment in lib/metrics.ts.
     topBalances: { name: string; balanceCdf: number; balanceUsd: number; status: string }[];
+    paymentsThisPeriodCdf: number; paymentsThisPeriodUsd: number; paymentsThisPeriodCount: number;
+  };
+  // Customer — a buyer of Faraj's products/services, a COMPLETELY SEPARATE financial party from
+  // Supplier/Branch/Declarer (see lib/customers.ts's own header comment). Company-wide, not
+  // branch-scoped (Customer has no branchId — mirrors Suppliers' own company-wide shape, not
+  // Branches' access-scoped one). Gated on "customers:view", same permission-matrix module the
+  // real /customers page itself uses.
+  customers: null | {
+    totalCustomers: number;
+    // SIGNED, never clamped or abs()'d for topBalances — NEGATIVE = the customer owes Faraj (a
+    // receivable, the ordinary state after a sale), POSITIVE = the customer has a credit/
+    // overpayment — the MIRROR IMAGE of the Supplier sign convention (there, negative = Faraj owes
+    // the supplier). See foldCustomerBalance's own confirmed sign-convention comment in
+    // lib/customers.ts. totalOutstandingCdf/Usd is the summed MAGNITUDE of only the negative
+    // (owed-to-Faraj) balances, reported as a positive number — same convention
+    // getSupplierPaymentSummary already uses for its own totalOutstandingCdf/Usd.
+    totalOutstandingCdf: number; totalOutstandingUsd: number;
+    topBalances: { name: string; customerId: string; balanceCdf: number; balanceUsd: number }[];
     paymentsThisPeriodCdf: number; paymentsThisPeriodUsd: number; paymentsThisPeriodCount: number;
   };
   goodsSettlements: null | { count: number; totalCdf: number; totalUsd: number; supplierNames: string[] };
@@ -156,9 +175,10 @@ export async function getBusinessContext(userId: string, roleKey: string | null 
   const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
   const wants = (key: SectionKey) => !sections || sections.includes(key);
 
-  const [canViewFinance, canViewSuppliers, canViewExpenses, canViewInventory, canViewProducts, canViewTasks, canViewGoals, access] = await Promise.all([
+  const [canViewFinance, canViewSuppliers, canViewCustomers, canViewExpenses, canViewInventory, canViewProducts, canViewTasks, canViewGoals, access] = await Promise.all([
     hasPermission(userId, "finance", "view"),
     hasPermission(userId, "suppliers", "view"),
+    hasPermission(userId, "customers", "view"),
     hasPermission(userId, "expense-management", "view"),
     hasPermission(userId, "inventory", "view"),
     hasPermission(userId, "products", "view"),
@@ -180,6 +200,7 @@ export async function getBusinessContext(userId: string, roleKey: string | null 
   const cash = canViewFinance && access.allBranches && wants("cash") ? await buildCash(from, to, prev) : null;
   const branches = canViewFinance && wants("branches") ? await buildBranches(from, to, access) : null;
   const suppliers = canViewSuppliers && wants("suppliers") ? await buildSuppliers(from, to) : null;
+  const customers = canViewCustomers && wants("customers") ? await buildCustomers(from, to) : null;
   const goodsSettlements = canViewSuppliers && wants("goodsSettlements") ? await getGoodsSettlementsSummary(from, to) : null;
   const inventory = canViewInventory && wants("inventory") ? await buildInventory(canViewProducts) : null;
   const expenses = canViewExpenses && wants("expenses") ? await buildExpenses(from, to, prev) : null;
@@ -199,7 +220,7 @@ export async function getBusinessContext(userId: string, roleKey: string | null 
   return {
     periodLabel: label, from: from.toISOString(), to: to.toISOString(),
     scope: { allBranches: access.allBranches, branchCount: access.allBranches ? await getActiveBranchCount() : access.branchIds.length },
-    cash, branches, suppliers, goodsSettlements, inventory, expenses, tasks, goals, managementSuggestions,
+    cash, branches, suppliers, customers, goodsSettlements, inventory, expenses, tasks, goals, managementSuggestions,
     historicalBalance,
   };
 }
@@ -299,6 +320,47 @@ async function buildSuppliers(from: Date, to: Date): Promise<NonNullable<Busines
     topBalances: summary.topOutstanding.map((r) => ({ name: r.name, balanceCdf: r.balanceCdf, balanceUsd: r.balanceUsd, status: r.status })),
     paymentsThisPeriodCdf: payments.cdf, paymentsThisPeriodUsd: payments.usd, paymentsThisPeriodCount: payments.count,
   };
+}
+
+// Pure aggregation over an already-fetched balance list — split out from buildCustomers below
+// (which only adds the Prisma fetch) so this specific logic can be unit-tested with deterministic
+// fixtures, no database required. Mirrors getSupplierPaymentSummary's own totalOutstanding/
+// topOutstanding aggregation (lib/metrics.ts) exactly, applied to Customer's MIRROR-IMAGE sign
+// convention (negative = customer owes Faraj, vs. Supplier's negative = Faraj owes supplier) —
+// never a new formula, `balanceCdf`/`balanceUsd` here are always whatever foldCustomerBalance
+// already computed upstream (lib/customers.ts).
+export function summarizeCustomerBalances(
+  all: { id: string; name: string; balanceCdf: number; balanceUsd: number }[],
+  paymentsInRange: { cdf: number; usd: number; count: number },
+): NonNullable<BusinessContext["customers"]> {
+  let totalOutstandingCdf = 0, totalOutstandingUsd = 0;
+  for (const c of all) {
+    if (c.balanceCdf < 0) totalOutstandingCdf += -c.balanceCdf;
+    if (c.balanceUsd < 0) totalOutstandingUsd += -c.balanceUsd;
+  }
+  // Ascending sort by balance — same convention as getSupplierPaymentSummary's own topOutstanding
+  // (lib/metrics.ts): the customer owing Faraj the MOST (most negative balance) surfaces first.
+  const topBalances = [...all]
+    .sort((a, b) => (a.balanceCdf - b.balanceCdf) || (a.balanceUsd - b.balanceUsd))
+    .slice(0, 5)
+    .map((c) => ({ name: c.name, customerId: c.id, balanceCdf: c.balanceCdf, balanceUsd: c.balanceUsd }));
+  return {
+    totalCustomers: all.length,
+    totalOutstandingCdf, totalOutstandingUsd,
+    topBalances,
+    paymentsThisPeriodCdf: paymentsInRange.cdf, paymentsThisPeriodUsd: paymentsInRange.usd, paymentsThisPeriodCount: paymentsInRange.count,
+  };
+}
+
+// Mirrors buildSuppliers' exact shape/pattern — never a new calculation. getCustomersWithBalances
+// (lib/customers.ts) already computes each customer's balance via the ONE canonical
+// foldCustomerBalance formula; this only fetches it and hands it to the pure summarizer above.
+async function buildCustomers(from: Date, to: Date): Promise<NonNullable<BusinessContext["customers"]>> {
+  const [all, paymentsInRange] = await Promise.all([
+    getCustomersWithBalances(),
+    getCustomerPaymentsMadeInRange(from, to),
+  ]);
+  return summarizeCustomerBalances(all, paymentsInRange);
 }
 
 async function buildInventory(canViewProducts: boolean): Promise<NonNullable<BusinessContext["inventory"]>> {

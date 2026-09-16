@@ -65,6 +65,19 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     relatedModules: ["branches", "expenses", "suppliers"],
   },
   {
+    key: "customers", name: "Customers", route: "/customers", permissionModule: "customers",
+    aliases: ["customer", "customers", "client", "clients", "buyer", "sale", "sales", "receivable"],
+    purpose: "Manage customers — buyers of Faraj's products/services — and their sales, payments, and outstanding balances. A completely separate financial party from Suppliers (Faraj buys FROM a supplier; a customer buys FROM Faraj).",
+    commonQuestions: ["What is this customer's balance?", "How much does a customer owe?", "How much has a customer paid?", "How much has a customer bought?", "Who are our customers?", "Show customer outstanding amounts."],
+    actions: ["Add Customer", "Record Sale", "Record Payment", "Edit/Delete/Export"],
+    businessRules: [
+      "Canonical formula: opening − sold + paid (see lib/customers.ts's foldCustomerBalance)",
+      "A NEGATIVE customer balance means the customer owes Faraj (a receivable) — the ordinary state after a sale, never an error; a POSITIVE balance means the customer has a credit/overpayment. This is the MIRROR IMAGE of the Supplier sign convention (there, negative means Faraj owes the supplier) — never apply the Supplier rule to a Customer balance or vice versa",
+      "Keep CDF and USD separate — no fixed exchange rate, never blended",
+    ],
+    relatedModules: ["finance"],
+  },
+  {
     key: "suppliers", name: "Suppliers", route: "/suppliers", permissionModule: "suppliers",
     aliases: ["supplier", "suppliers", "purchase", "goods received", "goods settlement"],
     purpose: "Manage suppliers and their purchases, goods received, and goods settlements.",
@@ -251,6 +264,7 @@ export const SECTION_TO_KNOWLEDGE_KEYS: Record<SectionKey, string[]> = {
   cash: ["finance"],
   branches: ["branches", "branch-cash-collection"],
   suppliers: ["suppliers", "supplier-payments"],
+  customers: ["customers"],
   goodsSettlements: ["suppliers"],
   inventory: ["inventory", "warehouse-stock", "products"],
   expenses: ["expenses"],
