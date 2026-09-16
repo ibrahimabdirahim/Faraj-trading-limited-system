@@ -9,7 +9,7 @@
     "prestart": "command -v lsof >/dev/null 2>&1 && lsof -ti:${PORT:-3000} | xargs kill -9 2>/dev/null || true",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx --test tests/**/*.test.ts",
+    "test": "tsx --test tests/*.test.ts",
     "audit:datetime": "tsx scripts/dateTimeAudit.ts",
     "postinstall": "prisma generate --schema=database/prisma/schema.prisma",
     "db:seed": "tsx database/prisma/seed.ts",
