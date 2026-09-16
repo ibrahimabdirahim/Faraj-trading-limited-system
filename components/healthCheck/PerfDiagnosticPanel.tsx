@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import Icon from "@/components/shared/Icon";
-import { getPerfDiagnostics, type PerfEntry } from "@/app/actions";
+import { getPerfDiagnostics, type PerfEntry, type OperationStat } from "@/app/actions";
 import { toast } from "@/lib/toast";
 import { formatLocalTime } from "@/lib/timezone";
 
@@ -50,15 +50,54 @@ function Section({ title, entries, tz }: { title: string; entries: PerfEntry[]; 
   );
 }
 
+// Phase 13 summary table (2026-09-16 "Full-System Performance Investigation") — one row per
+// distinct action/navigation withPerf() call site (app/actions.ts, app/(app)/*/page.tsx),
+// sorted slowest-first. Renders ONLY real recorded samples (lib/perfMonitor.ts's
+// getOperationStats) — never invented numbers; an operation with zero real calls this process
+// lifetime simply never appears, and the whole table shows "Insufficient production samples"
+// when nothing has been recorded yet.
+function OperationsTable({ operations }: { operations: OperationStat[] }) {
+  if (operations.length === 0) {
+    return (
+      <div>
+        <div style={{ fontWeight: 650, marginBottom: 6 }}>Operations (actions &amp; page navigations)</div>
+        <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Insufficient production samples — no instrumented action or navigation has run yet on this server process.</div>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div style={{ fontWeight: 650, marginBottom: 6 }}>Operations (actions &amp; page navigations)</div>
+      <div className="table-wrap">
+        <table className="dash-table">
+          <thead><tr><th>Operation</th><th>Avg</th><th>P95</th><th>Max</th><th>Calls</th><th>Failures</th></tr></thead>
+          <tbody>
+            {operations.map((o) => (
+              <tr key={o.name}>
+                <td>{o.name}</td>
+                <td className="num">{o.avgMs.toFixed(0)}ms</td>
+                <td className="num">{o.p95Ms.toFixed(0)}ms</td>
+                <td className="num" style={{ fontWeight: 650 }}>{o.maxMs.toFixed(0)}ms</td>
+                <td className="num">{o.count}</td>
+                <td className="num">{o.failures}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export default function PerfDiagnosticPanel({ tz }: { tz: string }) {
-  const [data, setData] = useState<{ login: PerfEntry[]; layout: PerfEntry[] } | null>(null);
+  const [data, setData] = useState<{ login: PerfEntry[]; layout: PerfEntry[]; operations: OperationStat[] } | null>(null);
   const [running, setRunning] = useState(false);
 
   async function run() {
     setRunning(true);
     try {
       const res = await getPerfDiagnostics();
-      if (res.ok) setData({ login: res.login, layout: res.layout });
+      if (res.ok) setData({ login: res.login, layout: res.layout, operations: res.operations });
       else toast("Could not run", res.error, "err");
     } catch {
       toast("Something went wrong", "Please try again", "err");
@@ -72,7 +111,7 @@ export default function PerfDiagnosticPanel({ tz }: { tz: string }) {
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
         <div style={{ fontSize: 13, color: "var(--muted)" }}>
           Performance diagnostic — real server-side stage timing already captured from actual
-          logins and navigations (an in-memory rolling window, last 30 of each). Log in and click
+          logins, navigations, and actions (an in-memory rolling window). Log in and click
           around first, then refresh this to see it filled in.
         </div>
         <button className="btn btn-primary" onClick={run} disabled={running}>
@@ -82,6 +121,7 @@ export default function PerfDiagnosticPanel({ tz }: { tz: string }) {
 
       {data && (
         <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+          <OperationsTable operations={data.operations} />
           <Section title="Login (click Login → session created, right before redirect)" entries={data.login} tz={tz} />
           <Section title="Authenticated layout (runs on EVERY navigation/button click that loads a new page)" entries={data.layout} tz={tz} />
         </div>

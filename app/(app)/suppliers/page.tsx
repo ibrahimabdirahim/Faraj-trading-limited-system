@@ -1,5 +1,6 @@
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getSuppliersWithBalances } from "@/lib/metrics";
+import { withPerf } from "@/lib/perfMonitor";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import SuppliersTable from "@/components/suppliers/SuppliersTable";
 import AddSupplierForm from "@/components/suppliers/AddSupplierForm";
@@ -18,7 +19,7 @@ export default async function SuppliersPage() {
     hasPermission(user.id, "suppliers", "export"),
   ]);
 
-  const suppliers = await getSuppliersWithBalances();
+  const suppliers = await withPerf("navigation:suppliers", () => getSuppliersWithBalances());
 
   return (
     <>

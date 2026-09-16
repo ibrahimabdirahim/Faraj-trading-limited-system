@@ -1,5 +1,6 @@
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getCustomersWithBalances } from "@/lib/customers";
+import { withPerf } from "@/lib/perfMonitor";
 import CustomerTabs from "@/components/customers/CustomerTabs";
 import CustomersTable from "@/components/customers/CustomersTable";
 import CustomerForm from "@/components/customers/CustomerForm";
@@ -21,7 +22,7 @@ export default async function CustomersPage() {
     hasPermission(user.id, "customers", "create"),
   ]);
 
-  const customers = await getCustomersWithBalances();
+  const customers = await withPerf("navigation:customers", () => getCustomersWithBalances());
 
   return (
     <>

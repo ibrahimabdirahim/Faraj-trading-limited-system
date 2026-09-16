@@ -13,6 +13,7 @@ import { getDashboardFilteredData } from "@/lib/dashboardData";
 import { getDashboardOverview, getRecentActivityFeed, type DashboardOverview } from "@/lib/dashboardOverview";
 import { getSmartAlerts } from "@/lib/smartAlerts";
 import { getWorkspaceData } from "@/lib/workspace";
+import { withPerf } from "@/lib/perfMonitor";
 import DashboardHero from "@/components/dashboard/DashboardHero";
 import DashboardFilteredSection from "@/components/dashboard/DashboardFilteredSection";
 import DashboardCashFlowPanel from "@/components/dashboard/DashboardCashFlowPanel";
@@ -145,7 +146,7 @@ export default async function DashboardPage() {
     return <Workspace user={user} data={data} tz={workspaceTz} />;
   }
 
-  const [settings, submitted, totalBranches, tz, overview, canSuppliers, canBranches, canCustomers, canInventory, canAuditLog] = await Promise.all([
+  const [settings, submitted, totalBranches, tz, overview, canSuppliers, canBranches, canCustomers, canInventory, canAuditLog] = await withPerf("navigation:dashboard", () => Promise.all([
     getSettings(),
     getSubmittedTodayCount(),
     getActiveBranchCount(),
@@ -160,7 +161,7 @@ export default async function DashboardPage() {
     hasPermission(user.id, "customers", "view"),
     hasPermission(user.id, "inventory", "view"),
     hasPermission(user.id, "audit-log", "view"),
-  ]);
+  ]));
   // Declarer figures are gated on the same "suppliers" module as everywhere else a Declarer
   // financial figure appears (see ManagementDashboard.tsx's own canDeclarer comment) — never a
   // second permission concept.

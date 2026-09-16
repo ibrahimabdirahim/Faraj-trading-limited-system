@@ -9,6 +9,7 @@ import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import { fmtDateInput } from "@/lib/format";
 import { getConfiguredTimezone, formatLocalDate } from "@/lib/timezone";
+import { withPerf } from "@/lib/perfMonitor";
 
 export const dynamic = "force-dynamic";
 
@@ -38,14 +39,14 @@ export default async function ReportsPage() {
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const generatedAt = new Date();
   const cashFlowFrom = addDays(generatedAt, -13);
-  const [summary, cashFlowRows, tz] = await Promise.all([
+  const [summary, cashFlowRows, tz] = await withPerf("navigation:reports", () => Promise.all([
     getManagementSummary(access.allBranches ? undefined : access.branchIds),
     // Default Cash Flow chart window (last 14 days) — same getCashLedger the "cash" report itself
     // reads (cashTable, lib/reports.ts); CashFlowPanel's own "Generate Report" re-fetches this same
     // action for whatever range the user picks, never a second calculation.
     getCashLedger({ from: cashFlowFrom, to: addDays(generatedAt, 1) }),
     getConfiguredTimezone(),
-  ]);
+  ]));
   const cashFlowInitialRows = cashFlowRows.map((r) => ({
     date: fmtDateInput(r.date), type: r.type, description: r.description,
     inCdf: r.inCdf, outCdf: r.outCdf, inUsd: r.inUsd, outUsd: r.outUsd,

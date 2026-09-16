@@ -5,6 +5,7 @@ import {
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { fmt } from "@/lib/format";
+import { withPerf } from "@/lib/perfMonitor";
 import Icon from "@/components/shared/Icon";
 import ValuationForm from "@/components/branches/ValuationForm";
 import NewReportButton from "@/components/daily-reports/NewReportButton";
@@ -38,12 +39,12 @@ export default async function BranchesPage() {
   const branchIds = access.allBranches ? undefined : access.branchIds;
   const today = resolveDateRange("today");
 
-  const [metrics, goodsBalances, comparison, trend] = await Promise.all([
+  const [metrics, goodsBalances, comparison, trend] = await withPerf("navigation:branches", () => Promise.all([
     getBranchMetrics(branchIds),
     getBranchesWithGoodsBalances(branchIds),
     getBranchComparison(today.from, today.to, branchIds),
     getBranchGoodsOutstandingTrend(branchIds),
-  ]);
+  ]));
 
   const goodsBalanceById = new Map(goodsBalances.map((b) => [b.id, b]));
   const trendById = new Map(comparison.map((c) => [c.id, c.trendPct]));

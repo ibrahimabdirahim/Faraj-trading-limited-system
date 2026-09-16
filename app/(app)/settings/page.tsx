@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { getSettings } from "@/lib/settings";
 import { checkPageAccess, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
 import { getConfiguredTimezone } from "@/lib/timezone";
+import { withPerf } from "@/lib/perfMonitor";
 import { getCashResetPreview, getSystemResetPreview } from "@/app/actions";
 import { timeAgo } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
@@ -33,12 +34,17 @@ export default async function SettingsPage() {
   // just this section's visibility gate, unchanged from before it moved here.
   const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey);
 
-  const settings = await getSettings();
-  const branches = canViewSettings ? await prisma.branch.findMany({ orderBy: { sortOrder: "asc" } }) : [];
-  const logs = canViewSettings ? await prisma.auditLog.findMany({ orderBy: { createdAt: "desc" }, take: 12, include: { user: true } }) : [];
-  const resetPreview = isSuperAdmin ? await getCashResetPreview() : null;
-  const systemResetPreview = isSuperAdmin ? await getSystemResetPreview() : null;
-  const tz = await getConfiguredTimezone();
+  // Five independent reads (none depends on another's result — canViewSettings/isSuperAdmin are
+  // already known booleans by this point) batched into one Promise.all instead of five sequential
+  // round-trips.
+  const [settings, branches, logs, resetPreview, systemResetPreview, tz] = await withPerf("navigation:settings", () => Promise.all([
+    getSettings(),
+    canViewSettings ? prisma.branch.findMany({ orderBy: { sortOrder: "asc" } }) : Promise.resolve([]),
+    canViewSettings ? prisma.auditLog.findMany({ orderBy: { createdAt: "desc" }, take: 12, include: { user: true } }) : Promise.resolve([]),
+    isSuperAdmin ? getCashResetPreview() : Promise.resolve(null),
+    isSuperAdmin ? getSystemResetPreview() : Promise.resolve(null),
+    getConfiguredTimezone(),
+  ]));
 
   const NAV = [
     ...(canViewSettings ? [["#company", "Company & Currencies", "building"], ["#branches", "Branches", "branch"]] : []),

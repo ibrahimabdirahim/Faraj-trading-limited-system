@@ -7,6 +7,7 @@ import { checkPageAccess, canManageOpeningBalance, hasPermission } from "@/lib/p
 import { getBranchAccess, branchWhere } from "@/lib/branchAccess";
 import { compact, fmt, fmtDate, fmtDateInput } from "@/lib/format";
 import { getConfiguredTimezone } from "@/lib/timezone";
+import { withPerf } from "@/lib/perfMonitor";
 import { AreaChart } from "@/components/shared/ChartPrimitives";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -94,10 +95,10 @@ export default async function FinancePage() {
 
   // Opening Cash Balance + the Available Cash figures it feeds into (see lib/metrics.ts —
   // never counted toward Cash Collected Today / Total Cash Collected / Daily Reports above).
-  const [opening, overallCash, conversions, expenseSummary, currentRate, rateHistory, tz] = await Promise.all([
+  const [opening, overallCash, conversions, expenseSummary, currentRate, rateHistory, tz] = await withPerf("navigation:finance", () => Promise.all([
     getOpeningCashBalance(), getOverallCashCollected(), getCurrencyConversionHistory(), getExpenseManagementDashboardSummary(),
     getCurrentExchangeRate(), getExchangeRateHistory(), getConfiguredTimezone(),
-  ]);
+  ]));
   const availableCash = await getAvailableCash(overallCash);
 
   const exportColumns = ["Day", "Cash Collected (CDF)", "Expenses (CDF)", "Net Profit (CDF)"];

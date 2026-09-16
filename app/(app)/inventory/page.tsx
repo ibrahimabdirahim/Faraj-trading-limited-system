@@ -7,6 +7,7 @@ import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import { compact, fmt, timeAgo } from "@/lib/format";
 import { getConfiguredTimezone } from "@/lib/timezone";
+import { withPerf } from "@/lib/perfMonitor";
 import Icon from "@/components/shared/Icon";
 import Link from "next/link";
 import StockAdjustmentForm from "@/components/inventory/StockAdjustmentForm";
@@ -46,7 +47,7 @@ export default async function InventoryPage() {
   // branch-scoped module (see lib/branchAccess.ts).
   const access = await getBranchAccess(user.id, user.roleRef?.key);
 
-  const [metrics, valuations, movements, allBranches, allProducts, centralBranch, regularBranches, categories, receiptProductIds, movementProductIds, declarerStockGroups, activeDeclarers, activeDrivers] = await Promise.all([
+  const [metrics, valuations, movements, allBranches, allProducts, centralBranch, regularBranches, categories, receiptProductIds, movementProductIds, declarerStockGroups, activeDeclarers, activeDrivers] = await withPerf("navigation:inventory", () => Promise.all([
     getBranchMetrics(access.allBranches ? undefined : access.branchIds),
     // A null branchId is the warehouse's own valuation (see inventoryTable's `v.branchId ?? "wh"`
     // convention in lib/reports.ts) — always visible, same as every other warehouse figure.
@@ -83,14 +84,14 @@ export default async function InventoryPage() {
     getDeclarerStockByDeclarer(),
     prisma.declarer.findMany({ where: { status: "Active" }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
     getActiveDrivers(),
-  ]);
+  ]));
   const productsWithActivity = new Set([...receiptProductIds.map((r) => r.productId), ...movementProductIds.map((m) => m.productId)]);
   const warehouses = centralBranch ? [centralBranch] : [];
 
-  const [warehouseStockMap, branchStockMap] = await Promise.all([
+  const [warehouseStockMap, branchStockMap] = await withPerf("navigation:inventory", () => Promise.all([
     getWarehouseStockRowsForWarehouses(warehouses.map((w) => w.id)),
     getBranchStockRowsForBranches(regularBranches.map((b) => b.id)),
-  ]);
+  ]));
   const warehouseStockByWarehouse = Object.fromEntries(warehouses.map((w) => [w.id, warehouseStockMap.get(w.id) ?? []]));
   const branchStockByBranch = Object.fromEntries(regularBranches.map((b) => [b.id, branchStockMap.get(b.id) ?? []]));
 
