@@ -7,6 +7,7 @@ import { prisma } from "@/lib/db";
 import { createSession, isDatabaseConnectionError } from "@/lib/session";
 import { requestMeta, audit } from "@/lib/audit";
 import { checkRateLimit } from "@/lib/rateLimit";
+import { createPerfRecorder } from "@/lib/perfMonitor";
 
 const MAX_FAILED_ATTEMPTS = 10;
 // Per-account lockout (below) stops brute-forcing ONE known account, but does nothing to stop a
@@ -48,6 +49,15 @@ function authDebug(stage: string, detail: Record<string, unknown>) {
 // Accepts either the account's email or its username in the same field — both are unique
 // columns on User, so a case-insensitive OR lookup resolves to exactly one account either way.
 export async function login(identifier: string, password: string, remember: boolean): Promise<LoginResult> {
+  // Perf instrumentation (2026-09-16 "Performance Root-Cause Investigation — Login + Button
+  // Clicks") — timing markers only, zero behavior change. perf.finish() is called just before the
+  // redirect() call below (code after a thrown redirect never runs), so this captures the SUCCESS
+  // path's real stage timing — what "click login -> dashboard" actually waits on; any
+  // early-return/error path is simply left unrecorded. See lib/perfMonitor.ts's own comment for
+  // why this is a safe, schema-free, admin-only-readable in-memory ring buffer, not a new DB
+  // table.
+  const perf = createPerfRecorder("login");
+
   identifier = identifier.trim().toLowerCase();
   if (!identifier || !password) return { ok: false, error: "Enter your username or email and password." };
 
@@ -60,10 +70,10 @@ export async function login(identifier: string, password: string, remember: bool
   try {
     // Only the columns actually needed to authenticate — the full row (branch/permission
     // relations, etc.) is fetched later, once, by getCurrentUser() after redirect.
-    const user = await prisma.user.findFirst({
+    const user = await perf.stage("user lookup", () => prisma.user.findFirst({
       where: { OR: [{ email: identifier }, { username: identifier }] },
       select: { id: true, passwordHash: true, locked: true, active: true, failedLoginAttempts: true },
-    });
+    }));
     authDebug("user_lookup", { found: !!user });
     if (!user) {
       await Promise.all([bcrypt.compare(password, DUMMY_HASH), recordAttempt(identifier, null, false, "no_such_user")]);
@@ -80,7 +90,7 @@ export async function login(identifier: string, password: string, remember: bool
       return { ok: false, error: "This account is inactive. Contact your administrator." };
     }
 
-    const ok = await bcrypt.compare(password, user.passwordHash);
+    const ok = await perf.stage("password verification (bcrypt)", () => bcrypt.compare(password, user.passwordHash));
     authDebug("password_verification", { ok });
     if (!ok) {
       const attempts = user.failedLoginAttempts + 1;
@@ -103,11 +113,11 @@ export async function login(identifier: string, password: string, remember: bool
     // required before the redirect (the session cookie must exist, and the counters must be
     // consistent, before the browser lands on an authenticated page) — run them concurrently so
     // the redirect fires as soon as the slowest one finishes, not after all three in sequence.
-    await Promise.all([
+    await perf.stage("session creation (parallel writes)", () => Promise.all([
       prisma.user.update({ where: { id: user.id }, data: { failedLoginAttempts: 0, lastLoginAt: new Date() } }),
       recordAttempt(identifier, user.id, true, "password_ok"),
       createSession(user.id, remember),
-    ]);
+    ]));
     authDebug("session_creation", { ok: true });
     // The AuditLog entry is NOT awaited here, deliberately — audit()'s own role lookup
     // (actorRole) is a second, sequential DB round trip on top of the write itself, and unlike
@@ -138,5 +148,6 @@ export async function login(identifier: string, password: string, remember: bool
   // what actually fixes the "same account, different laptop/tab" nav inconsistency, since the
   // stale entry could be any page under (app), not only the one the user lands on first.
   revalidatePath("/", "layout");
+  perf.finish();
   redirect("/");
 }

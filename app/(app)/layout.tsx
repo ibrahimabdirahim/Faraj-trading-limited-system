@@ -7,6 +7,7 @@ import { startOfToday } from "@/lib/metrics";
 import { getUnreadCount } from "@/lib/notifications";
 import { checkTaskNotifications } from "@/app/actions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
+import { createPerfRecorder } from "@/lib/perfMonitor";
 import Sidebar from "@/components/layout/Sidebar";
 import Topbar from "@/components/layout/Topbar";
 import MobileBottomNav from "@/components/layout/MobileBottomNav";
@@ -28,10 +29,18 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   // individual page's own checkPageAccess ever gets a chance to. Recovering here (rather than
   // letting a raw Prisma error propagate into Next's default error page) sends users to
   // /login instead of a crash.
+  // Perf instrumentation (2026-09-16 "Performance Root-Cause Investigation — Login + Button
+  // Clicks") — timing markers only, zero behavior change. This layout runs on EVERY authenticated
+  // navigation (not just the first one after login), so this is the single most representative
+  // place to capture real "click -> new page" server-side timing — see lib/perfMonitor.ts. Every
+  // performance.now()/Date call lives inside createPerfRecorder() itself, never written directly
+  // in this component's own body — eslint-plugin-react-hooks's `purity` rule (this project's
+  // Next.js lint config) correctly rejects an impure call inlined in a Server Component's render.
+  const perf = createPerfRecorder("layout");
   let user, settings, permissions, branches, pending, unreadNotifications;
   try {
     // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts).
-    user = await getCurrentUser();
+    user = await perf.stage("getCurrentUser (session lookup)", () => getCurrentUser());
     if (!user) redirect("/login");
 
     // This layout wraps every authenticated page, so everything here runs on every single
@@ -55,18 +64,25 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     // don't need `access`, and `access` doesn't need them) — the only real dependency is the
     // SECOND batch below, which needs `access` itself.
     let access;
-    [access, settings, permissions, unreadNotifications] = await Promise.all([
-      getBranchAccess(user.id, user.roleRef?.key),
-      getSettings(),
-      getEffectivePermissions(user.id),
-      getUnreadCount(user.id),
-    ]);
+    [access, settings, permissions, unreadNotifications] = await perf.stage(
+      "wave 1: branchAccess+settings+permissions+unreadCount (parallel)",
+      () => Promise.all([
+        getBranchAccess(user!.id, user!.roleRef?.key),
+        getSettings(),
+        getEffectivePermissions(user!.id),
+        getUnreadCount(user!.id),
+      ]),
+    );
     let reportsToday: number;
-    [branches, reportsToday] = await Promise.all([
-      prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
-      prisma.dailyReport.count({ where: { date: today, deletedAt: null, ...branchWhere(access) } }),
-    ]);
+    [branches, reportsToday] = await perf.stage(
+      "wave 2: branches+reportsToday (parallel)",
+      () => Promise.all([
+        prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
+        prisma.dailyReport.count({ where: { date: today, deletedAt: null, ...branchWhere(access) } }),
+      ]),
+    );
     pending = Math.max(0, branches.length - reportsToday);
+    perf.finish();
   } catch (err) {
     if (!isDatabaseConnectionError(err)) throw err;
     await destroySession();

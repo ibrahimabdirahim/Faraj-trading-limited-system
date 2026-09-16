@@ -6,6 +6,7 @@ import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import HealthCheckPanel from "@/components/healthCheck/HealthCheckPanel";
 import DateTimeDiagnosticPanel from "@/components/healthCheck/DateTimeDiagnosticPanel";
+import PerfDiagnosticPanel from "@/components/healthCheck/PerfDiagnosticPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,10 @@ export default async function HealthCheckPage() {
           of the reported production date discrepancy is confirmed and fixed, or fold permanently
           into the sweep above (see DateTimeDiagnosticPanel's own comment). */}
       <DateTimeDiagnosticPanel />
+      {/* TEMPORARY (2026-09-16 "Performance Root-Cause Investigation — Login + Button Clicks") —
+          remove once the bottleneck is confirmed and addressed, or fold permanently into the
+          sweep above (see PerfDiagnosticPanel's own comment). */}
+      <PerfDiagnosticPanel tz={tz} />
     </>
   );
 }

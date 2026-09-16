@@ -35,6 +35,8 @@ import {
 } from "@/lib/notifications";
 import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate } from "@/lib/format";
 import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime } from "@/lib/timezone";
+import { getPerfEntries, type PerfEntry } from "@/lib/perfMonitor";
+export type { PerfEntry };
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
@@ -6987,6 +6989,21 @@ export async function getDateTimeDiagnostic(): Promise<{ ok: true; data: DateTim
   };
 
   return { ok: true, data };
+}
+
+// ---- Performance Diagnostic (TEMPORARY — 2026-09-16 "Performance Root-Cause Investigation —
+// Login + Button Clicks") ----
+// Admin-tier only, same gate as getSystemHealthCheck/getDateTimeDiagnostic above. Read-only view
+// over lib/perfMonitor.ts's in-memory ring buffers — never writes/modifies anything itself, and
+// the buffers it reads were populated by real login()/layout.tsx stage timings already captured
+// during actual requests (see recordPerf call sites). Intended to be removed (or folded into the
+// System Health Check page permanently) once the bottleneck is confirmed and addressed.
+export async function getPerfDiagnostics(): Promise<{ ok: true; login: PerfEntry[]; layout: PerfEntry[] } | { ok: false; error: string }> {
+  const user = await requireUser();
+  if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) {
+    return { ok: false, error: "Only Administrators can view performance diagnostics." };
+  }
+  return { ok: true, login: getPerfEntries("login"), layout: getPerfEntries("layout") };
 }
 
 // ============================================================================
