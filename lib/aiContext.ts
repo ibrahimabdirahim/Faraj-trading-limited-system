@@ -24,6 +24,7 @@ import {
 import { getCompanyExpenseBreakdown } from "./expenses";
 import { getWarehouseStockTotal } from "./distribution";
 import { getCustomersWithBalances, getCustomerPaymentsMadeInRange } from "./customers";
+import { getDeclarersWithBalances, getDeclarerPaymentsMadeInRange, getDeclarerDispatchesMadeInRange, getDeclarerStockByDeclarer } from "./declarers";
 import { getMyTaskSummary, getTaskList } from "./tasks";
 import { getGoalList } from "./goals";
 import { isGoalOverdue } from "./goalTypes";
@@ -36,7 +37,7 @@ import { getManagementSuggestions, type ManagementSuggestion } from "@/app/actio
 // section (periodLabel/from/to/scope/managementSuggestions always come along for free with any
 // call). Reused by lib/aiIntent.ts's module-detection keyword map, so a new section added here
 // should get a matching keyword entry there too.
-export type SectionKey = "cash" | "branches" | "suppliers" | "customers" | "goodsSettlements" | "inventory" | "expenses" | "tasks" | "goals";
+export type SectionKey = "cash" | "branches" | "suppliers" | "customers" | "declarers" | "goodsSettlements" | "inventory" | "expenses" | "tasks" | "goals";
 
 function deltaPct(value: number, previousValue: number): number {
   return previousValue ? ((value - previousValue) / previousValue) * 100 : (value > 0 ? 100 : 0);
@@ -110,6 +111,34 @@ export type BusinessContext = {
     totalOutstandingCdf: number; totalOutstandingUsd: number;
     topBalances: { name: string; customerId: string; balanceCdf: number; balanceUsd: number }[];
     paymentsThisPeriodCdf: number; paymentsThisPeriodUsd: number; paymentsThisPeriodCount: number;
+  };
+  // Declarer — a customs/import declaration agent, a SEPARATE financial party from Supplier/
+  // Customer/Branch (see lib/declarers.ts's own header comment). TWO INDEPENDENT permission axes,
+  // matching the real app exactly (createDeclarerPayment/approveDeclarerPayment use "suppliers";
+  // createDeclarerDispatch uses "inventory" — see app/actions.ts): the financial fields below are
+  // gated on "suppliers:view", the stock/dispatch fields on "inventory:view". Each sub-group is
+  // `undefined` (never just 0) when its own permission is missing, same convention
+  // inventory.totalProducts already uses — a caller authorized for one axis but not the other gets
+  // exactly that half of this section, never a fabricated placeholder for the other half.
+  declarers: null | {
+    // SIGNED, never clamped or abs()'d for topBalances. Canonical formula: opening − fees + paid.
+    // NEGATIVE = the Declarer owes Faraj (the ordinary state after a declaration fee accrues) —
+    // the SAME DIRECTION as the Customer convention (negative = customer owes Faraj), the OPPOSITE
+    // direction of the Supplier convention (there, negative = FARAJ owes the supplier). Never
+    // confuse the three. See foldDeclarerBalance's own confirmed sign-convention comment
+    // (lib/declarers.ts, "2026-09-14 accounting fix").
+    totalDeclarers?: number;
+    totalOutstandingCdf?: number; totalOutstandingUsd?: number;
+    topBalances?: { name: string; declarerId: string; balanceCdf: number; balanceUsd: number }[];
+    paymentsThisPeriodCdf?: number; paymentsThisPeriodUsd?: number; paymentsThisPeriodCount?: number;
+    // Declarer Stock — a COMPLETELY SEPARATE concept from the financial balance above (physical
+    // goods, not money owed). Per-declarer totals only (never the full per-product breakdown —
+    // that stays on the real Inventory page) from getDeclarerStockByDeclarer, the exact same
+    // canonical function the Inventory page's own Declarer Stock section uses.
+    stockByDeclarer?: { declarerId: string; declarerName: string; totalQuantity: number; totalValueByCurrency: { currency: string; value: number }[] }[];
+    // A plain count of approved DeclarerDispatches in this period — never a re-derivation of the
+    // stock effect itself (that stays exclusively in getDeclarerStockMap/getDeclarerStockRows).
+    dispatchesThisPeriodCount?: number;
   };
   goodsSettlements: null | { count: number; totalCdf: number; totalUsd: number; supplierNames: string[] };
   inventory: null | {
@@ -186,6 +215,10 @@ export async function getBusinessContext(userId: string, roleKey: string | null 
     hasPermission(userId, "goals", "view"),
     getBranchAccess(userId, roleKey),
   ]);
+  // Declarer financial actions are gated on "suppliers" everywhere else in this app
+  // (createDeclarerPayment/approveDeclarerPayment); Declarer Stock/Dispatch on "inventory"
+  // (createDeclarerDispatch) — reusing canViewSuppliers/canViewInventory already fetched above,
+  // never a third, separate "declarers" permission concept that doesn't exist in the real app.
 
   // Company-wide cash (getCashCollectedInRange has no branch filter — it's the same unrestricted
   // total the Dashboard KPI shows everyone) is gated on `access.allBranches` in ADDITION to
@@ -201,6 +234,9 @@ export async function getBusinessContext(userId: string, roleKey: string | null 
   const branches = canViewFinance && wants("branches") ? await buildBranches(from, to, access) : null;
   const suppliers = canViewSuppliers && wants("suppliers") ? await buildSuppliers(from, to) : null;
   const customers = canViewCustomers && wants("customers") ? await buildCustomers(from, to) : null;
+  const declarers = (canViewSuppliers || canViewInventory) && wants("declarers")
+    ? await buildDeclarers(from, to, canViewSuppliers, canViewInventory)
+    : null;
   const goodsSettlements = canViewSuppliers && wants("goodsSettlements") ? await getGoodsSettlementsSummary(from, to) : null;
   const inventory = canViewInventory && wants("inventory") ? await buildInventory(canViewProducts) : null;
   const expenses = canViewExpenses && wants("expenses") ? await buildExpenses(from, to, prev) : null;
@@ -220,7 +256,7 @@ export async function getBusinessContext(userId: string, roleKey: string | null 
   return {
     periodLabel: label, from: from.toISOString(), to: to.toISOString(),
     scope: { allBranches: access.allBranches, branchCount: access.allBranches ? await getActiveBranchCount() : access.branchIds.length },
-    cash, branches, suppliers, customers, goodsSettlements, inventory, expenses, tasks, goals, managementSuggestions,
+    cash, branches, suppliers, customers, declarers, goodsSettlements, inventory, expenses, tasks, goals, managementSuggestions,
     historicalBalance,
   };
 }
@@ -361,6 +397,57 @@ async function buildCustomers(from: Date, to: Date): Promise<NonNullable<Busines
     getCustomerPaymentsMadeInRange(from, to),
   ]);
   return summarizeCustomerBalances(all, paymentsInRange);
+}
+
+// Pure aggregation over an already-fetched balance list — same split-out-for-testability pattern
+// as summarizeCustomerBalances above, applied to Declarer's OWN sign direction (negative = the
+// Declarer owes Faraj — same direction as Customer, opposite of Supplier). Never a new formula:
+// `balanceCdf`/`balanceUsd` here are always whatever foldDeclarerBalance already computed
+// upstream (lib/declarers.ts).
+export function summarizeDeclarerBalances(
+  all: { id: string; name: string; balanceCdf: number; balanceUsd: number }[],
+  paymentsInRange: { cdf: number; usd: number; count: number },
+): { totalDeclarers: number; totalOutstandingCdf: number; totalOutstandingUsd: number; topBalances: { name: string; declarerId: string; balanceCdf: number; balanceUsd: number }[]; paymentsThisPeriodCdf: number; paymentsThisPeriodUsd: number; paymentsThisPeriodCount: number } {
+  let totalOutstandingCdf = 0, totalOutstandingUsd = 0;
+  for (const d of all) {
+    if (d.balanceCdf < 0) totalOutstandingCdf += -d.balanceCdf;
+    if (d.balanceUsd < 0) totalOutstandingUsd += -d.balanceUsd;
+  }
+  const topBalances = [...all]
+    .sort((a, b) => (a.balanceCdf - b.balanceCdf) || (a.balanceUsd - b.balanceUsd))
+    .slice(0, 5)
+    .map((d) => ({ name: d.name, declarerId: d.id, balanceCdf: d.balanceCdf, balanceUsd: d.balanceUsd }));
+  return {
+    totalDeclarers: all.length,
+    totalOutstandingCdf, totalOutstandingUsd,
+    topBalances,
+    paymentsThisPeriodCdf: paymentsInRange.cdf, paymentsThisPeriodUsd: paymentsInRange.usd, paymentsThisPeriodCount: paymentsInRange.count,
+  };
+}
+
+// Two independent permission axes (see BusinessContext.declarers's own comment) — fetches ONLY
+// what each axis actually authorizes, never both queries unconditionally. Mirrors buildCustomers'
+// exact pattern for the financial half; the stock half reuses getDeclarerStockByDeclarer, the
+// SAME canonical per-declarer breakdown the Inventory page itself uses — never a second stock
+// calculation.
+async function buildDeclarers(from: Date, to: Date, canViewSuppliers: boolean, canViewInventory: boolean): Promise<NonNullable<BusinessContext["declarers"]>> {
+  const [financial, stock] = await Promise.all([
+    canViewSuppliers
+      ? Promise.all([getDeclarersWithBalances(), getDeclarerPaymentsMadeInRange(from, to)])
+        .then(([all, paymentsInRange]) => summarizeDeclarerBalances(all, paymentsInRange))
+      : Promise.resolve(null),
+    canViewInventory
+      ? Promise.all([getDeclarerStockByDeclarer(), getDeclarerDispatchesMadeInRange(from, to)])
+        .then(([groups, dispatches]) => ({
+          stockByDeclarer: groups.map((g) => ({
+            declarerId: g.declarerId, declarerName: g.declarerName, totalQuantity: g.totalQuantity,
+            totalValueByCurrency: [...g.totalValueByCurrency.entries()].map(([currency, value]) => ({ currency, value })),
+          })),
+          dispatchesThisPeriodCount: dispatches.count,
+        }))
+      : Promise.resolve(null),
+  ]);
+  return { ...(financial ?? {}), ...(stock ?? {}) };
 }
 
 async function buildInventory(canViewProducts: boolean): Promise<NonNullable<BusinessContext["inventory"]>> {

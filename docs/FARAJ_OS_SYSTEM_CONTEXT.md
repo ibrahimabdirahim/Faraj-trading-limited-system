@@ -177,6 +177,13 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-09-16 — Faraj AI: Declarers added.** `declarers` `BusinessContext` section with two
+  independent permission axes (financial half on `suppliers:view`, stock/dispatch half on
+  `inventory:view`). 24 new tests (`tests/aiDeclarers.test.ts`), 168/168 total passing. See §16.
+- **2026-09-16 — Faraj AI: Customers added, 95 tests added.** `customers` `BusinessContext`
+  section (`customers:view` gated), entity resolution, knowledge base entry. Added
+  `tests/ai.test.ts`/`tests/aiCustomers.test.ts` (144 tests total, up from 0 AI-specific tests).
+  See §16. Commit `3d84a21`.
 - **2026-09-16 — Dashboard KPI reorder.** `components/dashboard/DashboardFilteredSection.tsx`:
   moved Available Cash before Total Expenses in the KPI row (pure reorder, no data/logic change).
   Verified with `tsc --noEmit`.
@@ -205,7 +212,68 @@ hand-roll a parallel version.
   `endOfBusinessDate` (UTC-anchored), replaced 61+ unsafe `new Date(x + "T00:00:00")` call sites.
   Commit `f656ad2`.
 
-## 16. Known open items / remaining risk
+## 16. Faraj AI (in-app business-intelligence assistant)
+
+Faraj AI is an EXISTING, already-built system (`lib/ai.ts`, `lib/aiProvider.ts`, `lib/aiContext.ts`,
+`lib/aiIntent.ts`, `lib/aiKnowledge.ts`, `lib/aiConversationContext.ts`, `lib/aiDataQuality.ts`,
+`lib/aiPeriod.ts`, `app/aiActions.ts`, `components/layout/FarajAIPanel.tsx`) — never rebuilt or
+replaced; every extension below reused this exact architecture. Dual LLM provider (Anthropic/Gemini,
+`lib/aiProvider.ts`, switched via `AI_PROVIDER` env var), single-shot prompt pattern (no
+function-calling/tool loop), no server-side conversation persistence (chat history lives only in
+browser React state; `AiUsageLog`/`AiFeedback` store anonymized metadata only, never
+question/answer text).
+
+**Business data sections currently covered** (each gated server-side by the SAME permission module
+the real page itself uses — never a client-only or prompt-level check): `cash`, `branches`,
+`suppliers`, `customers`, `declarers`, `goodsSettlements`, `inventory`, `expenses`, `tasks`, `goals`.
+Each section reuses the canonical calculation from its own module — `lib/aiContext.ts` never
+re-derives a formula.
+
+- **Customers** (added 2026-09-16, commit `3d84a21`) — `customers:view` gated. Reuses
+  `getCustomersWithBalances`/`foldCustomerBalance` (`lib/customers.ts`). Sign convention: NEGATIVE
+  = customer owes Faraj (receivable), POSITIVE = credit/overpayment — see §3.
+- **Declarers** (added 2026-09-16) — TWO independent permission axes, matching the real app
+  exactly: financial fields (`totalDeclarers`/`totalOutstandingCdf`/`Usd`/`topBalances`/
+  `paymentsThisPeriod*`) gated on `suppliers:view` (same module `createDeclarerPayment`/
+  `approveDeclarerPayment` use); stock/dispatch fields (`stockByDeclarer`/
+  `dispatchesThisPeriodCount`) gated on `inventory:view` (same module `createDeclarerDispatch`
+  uses). Either half can be present while the other is `undefined` (never fabricated as 0) — a
+  caller authorized for only one axis gets exactly that half. Reuses
+  `getDeclarersWithBalances`/`foldDeclarerBalance`/`getDeclarerStockByDeclarer`
+  (`lib/declarers.ts`) — Declarer Stock is a genuinely separate figure from the Declarer financial
+  balance, never blended. Sign convention: NEGATIVE = Declarer owes Faraj — the SAME direction as
+  Customer, the OPPOSITE direction of Supplier (there, negative = Faraj owes the supplier). Two new
+  small range-scoped aggregates added to `lib/declarers.ts`
+  (`getDeclarerPaymentsMadeInRange`/`getDeclarerDispatchesMadeInRange`), mirroring
+  `getPaymentsMadeInRange`'s exact existing pattern — never a new formula, plain count/sum
+  aggregates only.
+
+**Entity resolution** (`lib/aiConversationContext.ts`'s `resolveEntityScope`/`entityScopeHint`) —
+one shared mechanism for branch/supplier/customer/declarer names, never a separate system per
+entity type. Follow-ups ("what about his stock?") inherit the previously-discussed entity; when 2+
+candidates of the same type match the same fragment (e.g. "Ahmed" matching two different
+customers/declarers), BOTH are carried through and an explicit `AMBIGUOUS` instruction is injected
+into the prompt telling the model to ask for clarification rather than guess.
+
+**Static knowledge base** (`lib/aiKnowledge.ts`'s `MODULE_KNOWLEDGE`) — Customers and Declarers
+both have entries (route, purpose, actions, business rules including the canonical formula/sign
+convention), consistent with §3/§8 above.
+
+**Automated test coverage** (added 2026-09-16, previously zero) — `tests/ai.test.ts` (general pure
+logic: intent detection, period parsing, conversation context, data quality, knowledge base),
+`tests/aiCustomers.test.ts`, `tests/aiDeclarers.test.ts` — 168 tests total, no database, no
+production data, deterministic fixtures only. `lib/aiPeriod.ts` carries an `import "server-only"`
+marker despite being pure logic; made testable via a `pretest` hook
+(`scripts/ensureServerOnlyStub.ts`) that recreates a benign, non-throwing local stub — verified to
+have zero effect on the real Next.js build (the real npm `server-only` package was tried first and
+reverted: its actual implementation throws unconditionally, relying on bundler dead-code-elimination
+that only happens for Next's own bundling, not for `tsx --test`).
+
+**Not yet implemented** (explicitly deferred, next phases): transaction-number lookup, Audit Log
+Q&A, Central Stock/Branch Stock per-product detail, Cash Flow ledger integration, General Report
+integration, conversation persistence across sessions. See §17 below.
+
+## 17. Known open items / remaining risk
 
 - Phase 13 performance table (§12) has real infrastructure but close to zero recorded samples
   until real production traffic exercises the newly-instrumented actions/routes — do not read an
@@ -219,3 +287,11 @@ hand-roll a parallel version.
 - Client-side render performance (large tables, re-renders) and Render/network-latency separation
   have not been investigated — no browser automation or Render metrics access from this
   environment.
+- Faraj AI: no Customers/Declarers subheading in the full AI-generated Business Summary's fixed
+  section list (`summarySchemaInstruction` in `lib/ai.ts`) yet — a separate, not-yet-requested
+  structural change. `buildCustomers`/`buildDeclarers`'s actual Prisma fetch isn't exercised by an
+  automated test (no live DB in this repo's CI) — only their pure aggregation cores
+  (`summarizeCustomerBalances`/`summarizeDeclarerBalances`) are, consistent with every other
+  section's own untested DB-touching wrapper. Transaction lookup, Audit Log Q&A, Central/Branch
+  Stock detail, Cash Flow ledger, General Report integration, and conversation persistence remain
+  unimplemented — see §16.

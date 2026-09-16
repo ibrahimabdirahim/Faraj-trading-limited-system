@@ -115,6 +115,28 @@ export async function getDeclarersWithBalances(): Promise<DeclarerBalance[]> {
   });
 }
 
+// Range-scoped declarer payment total — approved DeclarerPayments only, dated within [from,to).
+// Mirrors getPaymentsMadeInRange's exact shape/pattern (lib/metrics.ts, the Supplier equivalent)
+// and getCustomerPaymentsMadeInRange's (lib/customers.ts) applied to DeclarerPayment instead —
+// used by Faraj AI's business context (lib/aiContext.ts) for "payments made this period"; never
+// duplicates getDeclarersWithBalances' all-time totals, this is a distinct, narrower window.
+export async function getDeclarerPaymentsMadeInRange(from: Date, to: Date): Promise<{ cdf: number; usd: number; count: number }> {
+  const [agg, count] = await Promise.all([
+    prisma.declarerPayment.aggregate({ where: { status: "approved", date: { gte: from, lt: to } }, _sum: { amountCdf: true, amountUsd: true } }),
+    prisma.declarerPayment.count({ where: { status: "approved", date: { gte: from, lt: to } } }),
+  ]);
+  return { cdf: agg._sum.amountCdf ?? 0, usd: agg._sum.amountUsd ?? 0, count };
+}
+
+// Range-scoped declarer dispatch count — approved DeclarerDispatches only, dated within [from,to).
+// A plain count, never a second stock-movement calculation (the actual stock EFFECT of a dispatch
+// stays exclusively computed by getDeclarerStockMap/getDeclarerStockRows above) — this exists only
+// so Faraj AI can answer "how much dispatch activity this period" without re-deriving anything.
+export async function getDeclarerDispatchesMadeInRange(from: Date, to: Date): Promise<{ count: number }> {
+  const count = await prisma.declarerDispatch.count({ where: { status: "approved", date: { gte: from, lt: to } } });
+  return { count };
+}
+
 // Lean, single-declarer balance — used by the Declarer Payment form's live "current balance"
 // display and by approveDeclarerPayment's advisory-lock re-check (re-read via the `client` param,
 // same pattern as getSupplierBalanceOnly).

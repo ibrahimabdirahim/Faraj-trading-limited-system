@@ -34,7 +34,7 @@ import {
 } from "@/lib/aiConversationContext";
 import { resolveDateRange, startOfToday, type DateRangePreset } from "@/lib/metrics";
 
-const SECTION_KEYS: SectionKey[] = ["cash", "branches", "suppliers", "customers", "goodsSettlements", "inventory", "expenses", "tasks", "goals"];
+const SECTION_KEYS: SectionKey[] = ["cash", "branches", "suppliers", "customers", "declarers", "goodsSettlements", "inventory", "expenses", "tasks", "goals"];
 
 // Faraj OS's own configured limit — initial deployment is 5 users, 50 requests/user/day, i.e. a
 // theoretical maximum of 250 requests/day (~7,500/month). Independent of, and not a substitute
@@ -332,6 +332,16 @@ export async function askFarajAI(
       branches: context.branches?.rows.map((r) => ({ id: r.branchId, name: r.name })) ?? [],
       suppliers: context.suppliers?.topBalances.map((s) => ({ name: s.name })) ?? [],
       customers: context.customers?.topBalances.map((c) => ({ id: c.customerId, name: c.name })) ?? [],
+      // Declarer names can come from either half of the dual-gated section (financial topBalances
+      // or stock stockByDeclarer — see lib/aiContext.ts's own comment) — a caller authorized for
+      // only one half still gets that half's names resolvable. Deduped by id so a declarer present
+      // in both halves isn't offered twice.
+      declarers: (() => {
+        const byId = new Map<string, { id?: string; name: string }>();
+        for (const d of context.declarers?.topBalances ?? []) byId.set(d.declarerId, { id: d.declarerId, name: d.name });
+        for (const d of context.declarers?.stockByDeclarer ?? []) byId.set(d.declarerId, { id: d.declarerId, name: d.declarerName });
+        return [...byId.values()];
+      })(),
     },
     lastScope: lastEntityScope,
     wasFollowUp,

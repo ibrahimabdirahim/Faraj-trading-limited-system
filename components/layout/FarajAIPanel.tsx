@@ -39,13 +39,13 @@ declare global {
 // "expenses" also has a real [id] route, but BusinessContext has no per-record listing to
 // source a linkId from — it deliberately stays list-page-only.
 const LINK_HREF: Record<Exclude<LinkType, null>, string> = {
-  branch: "/branches", supplier: "/suppliers", customer: "/customers", tasks: "/tasks-goals/tasks", reports: "/reports",
+  branch: "/branches", supplier: "/suppliers", customer: "/customers", declarer: "/suppliers/declarers", tasks: "/tasks-goals/tasks", reports: "/reports",
   finance: "/finance", expenses: "/finance/expenses", inventory: "/inventory", products: "/products",
   goals: "/tasks-goals/goals",
   "daily-reports": "/reports-daily", "monthly-branch-profit": "/monthly-branch-profit",
 };
 const LINK_LABEL: Record<Exclude<LinkType, null>, string> = {
-  branch: "View Branches", supplier: "View Suppliers", customer: "View Customers", tasks: "View Tasks", reports: "View Reports",
+  branch: "View Branches", supplier: "View Suppliers", customer: "View Customers", declarer: "View Declarers", tasks: "View Tasks", reports: "View Reports",
   finance: "View Finance", expenses: "View Expenses", inventory: "View Inventory", products: "View Products",
   goals: "View Goals",
   "daily-reports": "View Daily Reports", "monthly-branch-profit": "View Branch Performance",

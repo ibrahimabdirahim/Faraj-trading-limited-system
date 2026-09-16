@@ -358,6 +358,7 @@ describe("AI Conversation Context — resolveEntityScope (branch/supplier)", () 
     branches: [{ id: "b1", name: "Luilu 1" }, { id: "b2", name: "Lupundu" }],
     suppliers: [{ name: "Congo Trading" }],
     customers: [] as { id?: string; name: string }[],
+    declarers: [] as { id?: string; name: string }[],
   };
 
   test("a named branch matches and CHANGEs scope", () => {
@@ -374,7 +375,7 @@ describe("AI Conversation Context — resolveEntityScope (branch/supplier)", () 
   });
 
   test("a follow-up with no new name inherits the last scope (KEEP)", () => {
-    const lastScope = { branch: [{ id: "b1", name: "Luilu 1" }], supplier: [], customer: [] };
+    const lastScope = { branch: [{ id: "b1", name: "Luilu 1" }], supplier: [], customer: [], declarer: [] };
     const { scope, action } = resolveEntityScope({ question: "What about their opening balance?", candidates, lastScope, wasFollowUp: true });
     assert.equal(action, "KEEP");
     assert.deepEqual(scope, lastScope);
@@ -393,13 +394,13 @@ describe("AI Conversation Context — entityScopeHint", () => {
   });
 
   test("a single matched entity produces a plain, unambiguous hint", () => {
-    const hint = entityScopeHint({ branch: [{ name: "Luilu 1" }], supplier: [], customer: [] });
+    const hint = entityScopeHint({ branch: [{ name: "Luilu 1" }], supplier: [], customer: [], declarer: [] });
     assert.match(hint!, /Luilu 1/);
     assert.doesNotMatch(hint!, /AMBIGUOUS/);
   });
 
   test("two matches of the same entity type produce an explicit ambiguity warning", () => {
-    const hint = entityScopeHint({ branch: [], supplier: [], customer: [{ name: "Ahmed Ali" }, { name: "Ahmed Traders" }] });
+    const hint = entityScopeHint({ branch: [], supplier: [], customer: [{ name: "Ahmed Ali" }, { name: "Ahmed Traders" }], declarer: [] });
     assert.match(hint!, /AMBIGUOUS/);
   });
 });
@@ -411,7 +412,7 @@ function baseContext(overrides: Partial<BusinessContext> = {}): BusinessContext 
   return {
     periodLabel: "Today", from: new Date(2026, 8, 16).toISOString(), to: new Date(2026, 8, 17).toISOString(),
     scope: { allBranches: true, branchCount: 1 },
-    cash: null, branches: null, suppliers: null, customers: null, goodsSettlements: null,
+    cash: null, branches: null, suppliers: null, customers: null, declarers: null, goodsSettlements: null,
     inventory: null, expenses: null, tasks: null, goals: null,
     managementSuggestions: [], historicalBalance: null,
     ...overrides,
@@ -549,7 +550,7 @@ describe("AI Knowledge base", () => {
   });
 
   test("SECTION_TO_KNOWLEDGE_KEYS covers every real SectionKey used elsewhere", () => {
-    for (const key of ["cash", "branches", "suppliers", "customers", "goodsSettlements", "inventory", "expenses", "tasks", "goals"] as const) {
+    for (const key of ["cash", "branches", "suppliers", "customers", "declarers", "goodsSettlements", "inventory", "expenses", "tasks", "goals"] as const) {
       assert.ok(SECTION_TO_KNOWLEDGE_KEYS[key], `missing bridge entry for ${key}`);
     }
   });

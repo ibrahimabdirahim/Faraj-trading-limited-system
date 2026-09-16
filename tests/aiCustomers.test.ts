@@ -90,7 +90,7 @@ describe("Customer — balance sign interpretation", () => {
 
 // 6. Customer name resolution
 describe("Customer — name resolution", () => {
-  const candidates = { branches: [], suppliers: [], customers: [{ id: "c1", name: "Ahmed Ali" }, { id: "c2", name: "Beta Trading Co" }] };
+  const candidates = { branches: [], suppliers: [], customers: [{ id: "c1", name: "Ahmed Ali" }, { id: "c2", name: "Beta Trading Co" }], declarers: [] };
 
   test("a question naming a real customer resolves to that customer", () => {
     const { scope, action } = resolveEntityScope({ question: "What does Ahmed Ali owe?", candidates, wasFollowUp: false });
@@ -103,7 +103,7 @@ describe("Customer — name resolution", () => {
 // 7. Multiple matching customers
 describe("Customer — ambiguous multiple matches", () => {
   test("two customers matching the same fragment are BOTH returned, never silently narrowed to one", () => {
-    const candidates = { branches: [], suppliers: [], customers: [{ id: "c1", name: "Ahmed Ali" }, { id: "c2", name: "Ahmed Traders" }] };
+    const candidates = { branches: [], suppliers: [], customers: [{ id: "c1", name: "Ahmed Ali" }, { id: "c2", name: "Ahmed Traders" }], declarers: [] };
     const { scope } = resolveEntityScope({ question: "What does Ahmed owe?", candidates, wasFollowUp: false });
     assert.equal(scope.customer.length, 2);
     const hint = entityScopeHint(scope);
@@ -115,7 +115,7 @@ describe("Customer — ambiguous multiple matches", () => {
 // 8. Unknown customer
 describe("Customer — unknown customer", () => {
   test("a name that matches no real customer resolves to an empty scope, never a fabricated match", () => {
-    const candidates = { branches: [], suppliers: [], customers: [{ id: "c1", name: "Ahmed Ali" }] };
+    const candidates = { branches: [], suppliers: [], customers: [{ id: "c1", name: "Ahmed Ali" }], declarers: [] };
     const { scope, action } = resolveEntityScope({ question: "What does Zorion Corp owe?", candidates, wasFollowUp: false });
     assert.deepEqual(scope, EMPTY_ENTITY_SCOPE);
     assert.equal(action, "RESET");
@@ -138,8 +138,8 @@ describe("Customer — question with a date period", () => {
 // 10. Customer follow-up question
 describe("Customer — follow-up question", () => {
   test("a follow-up with no new name inherits the previously-discussed customer", () => {
-    const candidates = { branches: [], suppliers: [], customers: [{ id: "c1", name: "Ahmed Ali" }] };
-    const lastScope = { branch: [], supplier: [], customer: [{ id: "c1", name: "Ahmed Ali" }] };
+    const candidates = { branches: [], suppliers: [], customers: [{ id: "c1", name: "Ahmed Ali" }], declarers: [] };
+    const lastScope = { branch: [], supplier: [], customer: [{ id: "c1", name: "Ahmed Ali" }], declarer: [] };
     const { scope, action } = resolveEntityScope({ question: "What about their payments?", candidates, lastScope, wasFollowUp: true });
     assert.equal(action, "KEEP");
     assert.equal(scope.customer[0].name, "Ahmed Ali");
@@ -153,7 +153,7 @@ describe("Customer — permission restriction (downstream effect)", () => {
   test("when no customer data was authorized/fetched, the empty candidate list can never match any name", () => {
     const { scope, action } = resolveEntityScope({
       question: "What does Ahmed Ali owe?",
-      candidates: { branches: [], suppliers: [], customers: [] }, // what an unauthorized caller's candidate list looks like
+      candidates: { branches: [], suppliers: [], customers: [], declarers: [] }, // what an unauthorized caller's candidate list looks like
       wasFollowUp: false,
     });
     assert.deepEqual(scope, EMPTY_ENTITY_SCOPE);
