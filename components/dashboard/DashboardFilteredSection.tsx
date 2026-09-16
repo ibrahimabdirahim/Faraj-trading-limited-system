@@ -155,18 +155,18 @@ export default function DashboardFilteredSection({
           cdfDeltaPct={financeMasked ? null : data.cashCollected.cdfDeltaPct} usdDeltaPct={financeMasked ? null : data.cashCollected.usdDeltaPct}
           compareTo={cmp} href={financeMasked ? undefined : "/reports-daily"}
         />
-        <DualCurrencyKpiCard
-          icon={<Receipt size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label="Total Expenses"
-          cdf={expensesMasked ? MASKED_AMOUNT : fmt(data.expenseBreakdown.totalCdf ?? 0)} usd={expensesMasked ? MASKED_AMOUNT : `$${fmt(data.expenseBreakdown.totalUsd ?? 0)}`}
-          cdfDeltaPct={expensesMasked ? null : data.expenseBreakdown.cdfDeltaPct} usdDeltaPct={expensesMasked ? null : data.expenseBreakdown.usdDeltaPct}
-          compareTo={cmp} href={expensesMasked ? undefined : "/finance/expenses"}
-        />
         <DualCurrencyStat
           icon={<PiggyBank size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Available Cash"
           cdf={availableCash.cdf === null ? MASKED_AMOUNT : `${availableCash.cdf < 0 ? "-" : ""}${fmt(Math.abs(availableCash.cdf))}`}
           usd={availableCash.usd === null ? MASKED_AMOUNT : `${availableCash.usd < 0 ? "-$" : "$"}${fmt(Math.abs(availableCash.usd))}`}
           cdfNegative={(availableCash.cdf ?? 0) < 0} usdNegative={(availableCash.usd ?? 0) < 0}
           href={availableCash.cdf === null ? undefined : "/finance"}
+        />
+        <DualCurrencyKpiCard
+          icon={<Receipt size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label="Total Expenses"
+          cdf={expensesMasked ? MASKED_AMOUNT : fmt(data.expenseBreakdown.totalCdf ?? 0)} usd={expensesMasked ? MASKED_AMOUNT : `$${fmt(data.expenseBreakdown.totalUsd ?? 0)}`}
+          cdfDeltaPct={expensesMasked ? null : data.expenseBreakdown.cdfDeltaPct} usdDeltaPct={expensesMasked ? null : data.expenseBreakdown.usdDeltaPct}
+          compareTo={cmp} href={expensesMasked ? undefined : "/finance/expenses"}
         />
         {/* Supplier/Branch Outstanding, Total Stock Value — all-time point-in-time snapshots from
             getDashboardOverview() (lib/dashboardOverview.ts), same canonical source as the
