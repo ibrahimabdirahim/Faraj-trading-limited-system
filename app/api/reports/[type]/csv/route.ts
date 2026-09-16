@@ -5,6 +5,7 @@ import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
+import { getConfiguredTimezone, formatLocalDateStamp } from "@/lib/timezone";
 
 // Quotes a CSV field only when it needs it (contains a comma, quote, or newline) — RFC 4180.
 // Also neutralizes CSV/formula injection (CWE-1236): a cell starting with =, +, -, or @ is
@@ -59,11 +60,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
 
   const filters = parseReportFilters(searchParams);
-  let table, meta;
+  let table, meta, tz;
   try {
-    [table, meta] = await Promise.all([
+    [table, meta, tz] = await Promise.all([
       historical ? Promise.resolve(historical.table) : getReportTable(type, filters, access),
       Promise.resolve(reportMeta(type)),
+      getConfiguredTimezone(),
     ]);
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return NextResponse.json({ error: err.message }, { status: 403 });
@@ -79,7 +81,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const csv = lines.join("\r\n") + "\r\n";
 
   await audit(user.id, "export", "Report", `Exported ${meta.title} as CSV`);
-  const filename = `${meta.slug}-report-${new Date().toISOString().slice(0, 10)}.csv`;
+  const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}.csv`;
   return new NextResponse(csv, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",

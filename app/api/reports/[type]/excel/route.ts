@@ -9,6 +9,7 @@ import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
 import { docColor, DOC_THEME } from "@/lib/docTheme";
 import { fmtDate, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
+import { getConfiguredTimezone, formatLocalDate, formatLocalDateStamp } from "@/lib/timezone";
 
 const CRIT_ARGB = "FFDC2626";
 
@@ -131,12 +132,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
 
   const filters = parseReportFilters(searchParams);
-  let table, settings, meta;
+  let table, settings, meta, tz;
   try {
-    [table, settings, meta] = await Promise.all([
+    [table, settings, meta, tz] = await Promise.all([
       historical ? Promise.resolve(historical.table) : getReportTable(type, filters, access),
       getSettings(),
       Promise.resolve(reportMeta(type)),
+      getConfiguredTimezone(),
     ]);
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return NextResponse.json({ error: err.message }, { status: 403 });
@@ -208,7 +210,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   ws.getCell(3, 1).font = { size: 9, color: { argb: "FF69766F" } };
 
   ws.mergeCells(4, 1, 4, colCount);
-  ws.getCell(4, 1).value = `As of: ${fmtDate(table.generatedAt)}`;
+  ws.getCell(4, 1).value = `As of: ${formatLocalDate(table.generatedAt, tz)}`;
   ws.getCell(4, 1).font = { size: 9.5, bold: true, color: { argb: "FF2A3630" } };
 
   ws.mergeCells(5, 1, 5, colCount);
@@ -265,7 +267,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     ws.pageSetup.printArea = `A1:${ws.getColumn(colCount).letter}${metaCursor}`;
 
     const buffer = await wb.xlsx.writeBuffer();
-    const filename = `${meta.slug}-report-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}.xlsx`;
     return new NextResponse(new Uint8Array(buffer), {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -339,7 +341,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   ws.pageSetup.printArea = `A1:${ws.getColumn(colCount).letter}${cursor}`;
 
   const buffer = await wb.xlsx.writeBuffer();
-  const filename = `${meta.slug}-report-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}.xlsx`;
   return new NextResponse(new Uint8Array(buffer), {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

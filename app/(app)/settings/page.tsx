@@ -2,6 +2,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { getSettings } from "@/lib/settings";
 import { checkPageAccess, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import { getCashResetPreview, getSystemResetPreview } from "@/app/actions";
 import { timeAgo } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
@@ -37,6 +38,7 @@ export default async function SettingsPage() {
   const logs = canViewSettings ? await prisma.auditLog.findMany({ orderBy: { createdAt: "desc" }, take: 12, include: { user: true } }) : [];
   const resetPreview = isSuperAdmin ? await getCashResetPreview() : null;
   const systemResetPreview = isSuperAdmin ? await getSystemResetPreview() : null;
+  const tz = await getConfiguredTimezone();
 
   const NAV = [
     ...(canViewSettings ? [["#company", "Company & Currencies", "building"], ["#branches", "Branches", "branch"]] : []),
@@ -121,7 +123,7 @@ export default async function SettingsPage() {
             <section id="health-check" style={{ marginTop: 32 }}>
               <h3 style={{ fontSize: 16, marginBottom: 4 }}>System Health Check</h3>
               <p style={{ fontSize: 13, color: "var(--muted)", marginBottom: 12 }}>Database, server, application, Faraj AI, and configuration status, plus a live financial-integrity sweep.</p>
-              <HealthCheckPanel />
+              <HealthCheckPanel tz={tz} />
             </section>
           )}
 

@@ -3,7 +3,8 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { fmtDate, money, negColor } from "@/lib/format";
+import { money, negColor } from "@/lib/format";
+import { formatLocalDate } from "@/lib/timezone";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import EntityFilter from "@/components/shared/EntityFilter";
@@ -41,8 +42,8 @@ function RowActions({ row, canEdit, canDelete, branches }: { row: ProfitListRow;
   );
 }
 
-export default function ProfitTable({ rows, branches, canEdit, canDelete, canExport }: {
-  rows: ProfitListRow[]; branches: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+export default function ProfitTable({ rows, branches, canEdit, canDelete, canExport, tz }: {
+  rows: ProfitListRow[]; branches: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
   const [{ branch: branchFilter, year: yearFilter }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
   const years = useMemo(() => [...new Set(rows.map((r) => r.year))].sort((a, b) => b - a), [rows]);
@@ -78,7 +79,7 @@ export default function ProfitTable({ rows, branches, canEdit, canDelete, canExp
                 <td className="num" style={{ color: negColor(r.amount) }}>{money(r.amount, r.currency as "CDF" | "USD")}</td>
                 <td className="t-sub">{r.notes || "—"}</td>
                 <td className="t-sub">{r.createdByName}</td>
-                <td className="t-sub">{r.updatedAt ? `${r.updatedByName ?? "—"} · ${fmtDate(r.updatedAt)}` : "—"}</td>
+                <td className="t-sub">{r.updatedAt ? `${r.updatedByName ?? "—"} · ${formatLocalDate(r.updatedAt, tz)}` : "—"}</td>
                 <td><RowActions row={r} canEdit={canEdit} canDelete={canDelete} branches={branches} /></td>
               </tr>
             ))}

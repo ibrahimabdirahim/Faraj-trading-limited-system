@@ -1,6 +1,7 @@
 import { getCurrentUser } from "@/lib/session";
 import { redirect } from "next/navigation";
 import { ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import HealthCheckPanel from "@/components/healthCheck/HealthCheckPanel";
@@ -17,10 +18,12 @@ export default async function HealthCheckPage() {
     return <AccessDenied module="the System Health Check" reason="The System Health Check is restricted to Administrators." />;
   }
 
+  const tz = await getConfiguredTimezone();
+
   return (
     <>
       <PageHeader title="System Health Check" subtitle="Diagnostic reconciliation sweep — read-only, never modifies financial data" />
-      <HealthCheckPanel />
+      <HealthCheckPanel tz={tz} />
     </>
   );
 }

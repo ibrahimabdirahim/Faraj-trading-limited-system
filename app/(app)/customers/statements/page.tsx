@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess } from "@/lib/permissions";
 import { getSettings } from "@/lib/settings";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import StatementWorkspace from "@/components/reports/StatementWorkspace";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -18,15 +19,16 @@ export default async function CustomerStatementsPage() {
   const { allowed } = await checkPageAccess("customers", "view");
   if (!allowed) return <AccessDenied module="Customer Statements" />;
 
-  const [customers, settings] = await Promise.all([
+  const [customers, settings, tz] = await Promise.all([
     prisma.customer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     getSettings(),
+    getConfiguredTimezone(),
   ]);
 
   return (
     <StatementWorkspace
       suppliers={[]} branches={[]} declarers={[]} customers={customers}
-      companyName={settings.companyName} companyLogo={settings.companyLogo}
+      companyName={settings.companyName} companyLogo={settings.companyLogo} tz={tz}
       canSupplier={false} canBranch={false} canDeclarer={false} canCustomer={true}
     />
   );

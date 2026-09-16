@@ -40,9 +40,9 @@ const DATE_PRESETS: { key: DateRangePreset; label: string }[] = [
 // same ledger to a single entity — same renderer either way, so "all" and "one" can never look
 // or behave differently from each other.
 export default function StatementWorkspace({
-  suppliers, branches, declarers = [], customers = [], companyName, companyLogo, canSupplier = true, canBranch = true, canDeclarer = true, canCustomer = true, initialKind, initialEntityId, autoGenerate = false,
+  suppliers, branches, declarers = [], customers = [], companyName, companyLogo, tz, canSupplier = true, canBranch = true, canDeclarer = true, canCustomer = true, initialKind, initialEntityId, autoGenerate = false,
 }: {
-  suppliers: EntityOption[]; branches: EntityOption[]; declarers?: EntityOption[]; customers?: EntityOption[]; companyName: string; companyLogo: string;
+  suppliers: EntityOption[]; branches: EntityOption[]; declarers?: EntityOption[]; customers?: EntityOption[]; companyName: string; companyLogo: string; tz: string;
   canSupplier?: boolean; canBranch?: boolean; canDeclarer?: boolean; canCustomer?: boolean;
   // Deep-link support (2026-09-15 redesign, §19 drill-down) — lets a "View" button elsewhere in
   // the Reports Center (e.g. the Management dashboard's Faraj General Report rows) open this
@@ -221,7 +221,7 @@ export default function StatementWorkspace({
           kind={result.kind}
           entities={ledgerEntities}
           companyName={companyName} companyLogo={companyLogo}
-          periodLabel={periodLabel} generatedAt={result.data.generatedAt}
+          periodLabel={periodLabel} generatedAt={result.data.generatedAt} tz={tz}
           usedFilters={result.usedFilters}
         />
       )}

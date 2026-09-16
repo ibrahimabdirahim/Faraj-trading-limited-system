@@ -27,10 +27,10 @@ type StockRow = { productId: string; productName: string; unit: string; availabl
 // view/edit implementation, never a second Inventory-specific one. There is deliberately no
 // delete action here — see the Products page for why (product deletion was removed entirely).
 export default function WarehouseStockTable({
-  warehouses, stockByWarehouse, productCatalog, categories, canEdit,
+  warehouses, stockByWarehouse, productCatalog, categories, canEdit, tz,
 }: {
   warehouses: Option[]; stockByWarehouse: Record<string, StockRow[]>;
-  productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean;
+  productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean; tz: string;
 }) {
   const warehouseId = warehouses[0]?.id ?? "";
   const [q, setQ] = useState("");
@@ -84,7 +84,7 @@ export default function WarehouseStockTable({
                     <td>{product && <StatusBadge status={product.status} tone={product.status === "Active" ? "approved" : product.status === "Low" ? "pending" : "missing"} />}</td>
                     <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                       {product && <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewing(product)}><Icon name="eye" size={15} /></button>}
-                      {canEdit && product && <EditProductForm product={product} categories={categories} />}
+                      {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} />}
                     </td>
                   </tr>
                 );

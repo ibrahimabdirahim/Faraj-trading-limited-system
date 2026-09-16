@@ -1,6 +1,7 @@
 import { getCurrentUser } from "@/lib/session";
 import { redirect } from "next/navigation";
 import { ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import FarajAIAnalyticsPanel from "@/components/farajAi/FarajAIAnalyticsPanel";
@@ -18,10 +19,12 @@ export default async function FarajAIAnalyticsPage() {
     return <AccessDenied module="Faraj AI Analytics" reason="Faraj AI Analytics is restricted to Administrators." />;
   }
 
+  const tz = await getConfiguredTimezone();
+
   return (
     <>
       <PageHeader title="Faraj AI" subtitle="AI Usage &amp; Efficiency" />
-      <FarajAIAnalyticsPanel />
+      <FarajAIAnalyticsPanel tz={tz} />
     </>
   );
 }

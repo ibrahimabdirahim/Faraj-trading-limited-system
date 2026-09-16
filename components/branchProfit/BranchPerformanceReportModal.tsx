@@ -1,6 +1,7 @@
 "use client";
 import type { CSSProperties } from "react";
-import { fmt, fmtDate, fmtTime } from "@/lib/format";
+import { fmt } from "@/lib/format";
+import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import type { BranchMonthlyPerformanceRow } from "@/lib/metrics";
 import type { AppSettings } from "@/lib/settings";
 import { MONTH_NAMES, buildBranchPerformanceReportModel, branchPerformanceTotals } from "@/lib/branchPerformanceReport";
@@ -46,13 +47,14 @@ function SummaryCard({ icon, accent, label, cdf, usd }: { icon: string; accent: 
 // into the Reports module/lib/reports.ts's report-type registry and not persisted to Report
 // History — see this file's original commit message for why.
 export default function BranchPerformanceReportModal({
-  rows, month, year, generatedAt, settings, canExport, onClose, onRegenerate,
+  rows, month, year, generatedAt, settings, canExport, onClose, onRegenerate, tz,
 }: {
   rows: BranchMonthlyPerformanceRow[];
   month: number;
   year: number;
   generatedAt: Date;
   settings: AppSettings;
+  tz: string;
   canExport?: boolean;
   onClose: () => void;
   onRegenerate: () => void;
@@ -83,7 +85,7 @@ export default function BranchPerformanceReportModal({
             <div style={{ textAlign: "right", flex: "1 1 200px" }}>
               <div style={{ fontSize: 17, fontWeight: 800, color: "var(--text)", letterSpacing: ".01em" }}>BRANCH PERFORMANCE</div>
               <div style={{ fontSize: 12.5, fontWeight: 650, color: "var(--brand)", marginTop: 1 }}>{MONTH_NAMES[month - 1]} {year}</div>
-              <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 1 }}>Generated: {fmtDate(generatedAt)} · {fmtTime(generatedAt)}</div>
+              <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 1 }}>Generated: {formatLocalDate(generatedAt, tz)} · {formatLocalTime(generatedAt, tz, { withZone: true })}</div>
             </div>
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
               {canExport && ranked.length > 0 && (

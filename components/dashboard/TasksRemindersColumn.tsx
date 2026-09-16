@@ -12,14 +12,14 @@ import TasksDrawer from "./TasksDrawer";
 // dedicated right-side column (see app/(app)/page.tsx's TasksRemindersSection) — deliberately its
 // own top-level column, not nested inside DashboardFilteredSection's KPI/chart flow, so it
 // actually renders in the top-right of the page rather than partway down it.
-export default function TasksRemindersColumn({ summary, masked, smartAlerts }: {
-  summary: DashboardTaskSummary; masked: boolean; smartAlerts: SmartAlertsResult;
+export default function TasksRemindersColumn({ summary, masked, smartAlerts, tz }: {
+  summary: DashboardTaskSummary; masked: boolean; smartAlerts: SmartAlertsResult; tz: string;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   return (
     <>
       <TasksRemindersPanel summary={summary} masked={masked} smartAlerts={smartAlerts} onOpen={() => setDrawerOpen(true)} />
-      {!masked && <TasksDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />}
+      {!masked && <TasksDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} tz={tz} />}
     </>
   );
 }

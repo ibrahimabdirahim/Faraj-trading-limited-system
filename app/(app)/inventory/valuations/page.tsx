@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { checkPageAccess } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { fmtDateInput } from "@/lib/format";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import PageHeader from "@/components/shared/PageHeader";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -20,11 +21,14 @@ export default async function InventoryValuationsPage() {
   if (!allowed) return <AccessDenied module="Inventory" />;
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const valuations = await prisma.inventoryValuation.findMany({
-    where: access.allBranches ? {} : { OR: [{ branchId: null }, { branchId: { in: access.branchIds } }] },
-    orderBy: { periodEnding: "desc" },
-    include: { branch: { select: { name: true } } },
-  });
+  const [valuations, tz] = await Promise.all([
+    prisma.inventoryValuation.findMany({
+      where: access.allBranches ? {} : { OR: [{ branchId: null }, { branchId: { in: access.branchIds } }] },
+      orderBy: { periodEnding: "desc" },
+      include: { branch: { select: { name: true } } },
+    }),
+    getConfiguredTimezone(),
+  ]);
 
   const rows: ValuationRow[] = valuations.map((v) => ({
     // fmtDateInput (local calendar-date getters), NOT v.periodEnding.toISOString().slice(0, 10)
@@ -44,7 +48,7 @@ export default async function InventoryValuationsPage() {
         subtitle="Every saved valuation, every branch and period — not just the current figure"
         actions={<Link href="/inventory" className="btn"><Icon name="history" className="ico" size={15} />Back to Inventory</Link>}
       />
-      <ValuationHistoryTable rows={rows} canExport />
+      <ValuationHistoryTable rows={rows} canExport tz={tz} />
     </>
   );
 }

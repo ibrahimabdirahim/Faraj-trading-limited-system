@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
@@ -31,12 +32,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
 
   const filters = parseReportFilters(searchParams);
-  let table, settings, meta;
+  let table, settings, meta, tz;
   try {
-    [table, settings, meta] = await Promise.all([
+    [table, settings, meta, tz] = await Promise.all([
       historical ? Promise.resolve(historical.table) : getReportTable(type, filters, access),
       getSettings(),
       Promise.resolve(reportMeta(type)),
+      getConfiguredTimezone(),
     ]);
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return NextResponse.json({ error: err.message }, { status: 403 });
@@ -66,5 +68,5 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   // userName = who originally generated this report (the historical snapshot's author, if
   // reopening one from Report History); viewerName = whoever is looking at it right now —
   // the two can differ, which is exactly what the Audit Information "Printed By" row needs.
-  return NextResponse.json({ table: responseTable, settings, meta, userName: historical ? historical.generatedByName : user.name, viewerName: user.name });
+  return NextResponse.json({ table: responseTable, settings, meta, tz, userName: historical ? historical.generatedByName : user.name, viewerName: user.name });
 }

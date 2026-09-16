@@ -10,7 +10,7 @@ import EntityFilter from "@/components/shared/EntityFilter";
 import StatusBadge from "@/components/shared/StatusBadge";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { archiveExpenseCategory, reactivateExpenseCategory, deleteExpenseCategory } from "@/app/actions";
-import { fmtDate } from "@/lib/format";
+import { formatLocalDate } from "@/lib/timezone";
 import NewCategoryForm from "./NewCategoryForm";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -75,7 +75,7 @@ function RowActions({ row, canEdit, canDelete }: { row: CategoryRow; canEdit: bo
   );
 }
 
-export default function CategoriesTable({ categories, canEdit, canDelete }: { categories: CategoryRow[]; canEdit: boolean; canDelete: boolean }) {
+export default function CategoriesTable({ categories, canEdit, canDelete, tz }: { categories: CategoryRow[]; canEdit: boolean; canDelete: boolean; tz: string }) {
   const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => categories.filter((c) => {
@@ -119,7 +119,7 @@ export default function CategoriesTable({ categories, canEdit, canDelete }: { ca
                 <td><StatusBadge status={c.status} tone={c.status === "Active" ? "approved" : "missing"} /></td>
                 <td className="num">{c.expenseCount}</td>
                 <td className="t-sub">{c.createdByName}</td>
-                <td className="num">{fmtDate(c.createdAt)}</td>
+                <td className="num">{formatLocalDate(c.createdAt, tz)}</td>
                 <td><RowActions row={c} canEdit={canEdit} canDelete={canDelete} /></td>
               </tr>
             ))}

@@ -132,6 +132,16 @@ export function fmtDateInput(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+// @deprecated (2026-09-16 date/time consistency audit) — DO NOT USE for any real event
+// timestamp (createdAt/approvedAt/generatedAt/etc). `toLocaleTimeString` with no `timeZone`
+// resolves in whichever timezone the CURRENT PROCESS happens to run in — the server's own
+// default (UTC on Render) when called server-side, or the viewer's own device clock when called
+// client-side — never the app's configured business timezone (Africa/Lubumbashi by default).
+// That silently showed every instant 2-3 hours off from the Audit Log's own correct time (and,
+// near a day boundary, the wrong calendar date entirely) everywhere this used to be called; every
+// real call site has been migrated to formatLocalTime (lib/timezone.ts) — the exact function the
+// Audit Log itself already used, and now this app's one canonical way to display an instant.
+// Kept only so a stray old reference fails loudly rather than silently — do not add new callers.
 export function fmtTime(d: Date | string): string {
   const date = typeof d === "string" ? new Date(d) : d;
   return date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });

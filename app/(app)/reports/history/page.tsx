@@ -4,6 +4,7 @@ import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { REPORTS, SUPPLIER_REPORT_SLUGS } from "@/lib/reports";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import ReportsTabs from "@/components/reports/ReportsTabs";
 import ReportHistoryPageClient from "@/components/reports/ReportHistoryPageClient";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -29,12 +30,15 @@ export default async function ReportHistoryPage() {
       ? REPORTS.filter((r) => SUPPLIER_REPORT_SLUGS.includes(r.slug))
       : REPORTS.filter((r) => !SUPPLIER_REPORT_SLUGS.includes(r.slug));
 
-  const users = await prisma.user.findMany({ where: { active: true }, orderBy: { name: "asc" }, select: { id: true, name: true } });
+  const [users, tz] = await Promise.all([
+    prisma.user.findMany({ where: { active: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    getConfiguredTimezone(),
+  ]);
 
   return (
     <>
       <ReportsTabs />
-      <ReportHistoryPageClient reportTypes={reportTypes} users={users} canDelete={canExportReports(user.roleRef?.key)} />
+      <ReportHistoryPageClient reportTypes={reportTypes} users={users} canDelete={canExportReports(user.roleRef?.key)} tz={tz} />
     </>
   );
 }

@@ -5,6 +5,7 @@ import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { getSavedStatement } from "@/lib/statementHistory";
 import { getSettings } from "@/lib/settings";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import type { AllSuppliersStatement, AllBranchesStatement } from "@/lib/statementReport";
 import StatementLedger, { type LedgerEntity } from "@/components/reports/StatementLedger";
 import type { UsedFilters } from "@/components/reports/StatementWorkspace";
@@ -35,7 +36,7 @@ export default async function ViewSavedStatementPage({ params, searchParams }: {
     return <div style={{ padding: 40 }}><AccessDenied module="this statement" /></div>;
   }
 
-  const settings = await getSettings();
+  const [settings, tz] = await Promise.all([getSettings(), getConfiguredTimezone()]);
   const entities: LedgerEntity[] = saved.kind === "supplier"
     ? (saved.snapshot as AllSuppliersStatement).suppliers.map((s) => ({ id: s.supplier.id, name: s.supplier.name, statements: s.statements }))
     : (saved.snapshot as AllBranchesStatement).branches.map((b) => ({ id: b.branch.id, name: b.branch.name, statements: b.statements }));
@@ -57,7 +58,7 @@ export default async function ViewSavedStatementPage({ params, searchParams }: {
         kind={saved.kind}
         entities={entities}
         companyName={settings.companyName} companyLogo={settings.companyLogo}
-        periodLabel={saved.periodLabel} generatedAt={saved.generatedAt}
+        periodLabel={saved.periodLabel} generatedAt={saved.generatedAt} tz={tz}
         usedFilters={usedFilters}
         savedStatementId={id}
       />

@@ -9,7 +9,8 @@ import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { audit } from "@/lib/audit";
 import { docColor, DOC_THEME, drawColoredCompositeLines, hexToRgb } from "@/lib/docTheme";
-import { fmtDate, fmtTime, fmtReportCell, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
+import { fmtDate, fmtReportCell, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
+import { getConfiguredTimezone, formatLocalDate, formatLocalTime, formatLocalDateStamp } from "@/lib/timezone";
 
 // 2026-09-14 global number-formatting fix — every raw number in a numericCols-flagged cell (body
 // or totals/foot row) is formatted via the SAME canonical fmtReportCell (lib/format.ts) the
@@ -75,8 +76,8 @@ function headerHeight(table: ReportTable): number {
 // Submitted-By/Approved-By metadata strip appear consistently throughout the document. A clean
 // white header (no colored band) reads as a professional financial document, not a dashboard
 // card — matches the in-app preview/print/Excel headers, which use the same treatment.
-function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; settings: AppSettings; table: ReportTable; userName: string; filterLabel: string }) {
-  const { brand, settings, table, filterLabel } = opts;
+function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; settings: AppSettings; table: ReportTable; userName: string; filterLabel: string; tz: string }) {
+  const { brand, settings, table, filterLabel, tz } = opts;
   const pageWidth = doc.internal.pageSize.getWidth();
   const bs = table.branchStatement;
   const textColor = hexToRgb(DOC_THEME.text);
@@ -112,7 +113,7 @@ function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; setting
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7.5);
   doc.setTextColor(...mutedColor);
-  doc.text(`As of: ${fmtDate(table.generatedAt)}`, rightX, 16, { align: "right" });
+  doc.text(`As of: ${formatLocalDate(table.generatedAt, tz)}`, rightX, 16, { align: "right" });
   doc.text(`Period: ${table.reportingPeriod}`, rightX, 21, { align: "right" });
   doc.text(`Filters: ${filterLabel || "Both currencies"}`, rightX, 26, { align: "right" });
 
@@ -131,7 +132,7 @@ function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; setting
       ["Status", bs.status === "missing" ? "Not submitted" : bs.status[0].toUpperCase() + bs.status.slice(1)],
       ["Submitted By", bs.submittedBy],
       ["Approved By", bs.approvedBy ?? "—"],
-      ["Generated", `${fmtDate(table.generatedAt)} ${fmtTime(table.generatedAt)}`],
+      ["Generated", `${formatLocalDate(table.generatedAt, tz)} ${formatLocalTime(table.generatedAt, tz, { withZone: true })}`],
     ];
     const colW = (pageWidth - 20) / 3;
     cells.forEach(([label, value], i) => {
@@ -150,8 +151,8 @@ function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; setting
   }
 }
 
-function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: number; brand: [number, number, number]; brandDark: [number, number, number]; band: [number, number, number]; table: ReportTable; settings: AppSettings; userName: string; filterLabel: string }): number {
-  const { section, y, brand, brandDark, band, table, settings, userName, filterLabel } = opts;
+function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: number; brand: [number, number, number]; brandDark: [number, number, number]; band: [number, number, number]; table: ReportTable; settings: AppSettings; userName: string; filterLabel: string; tz: string }): number {
+  const { section, y, brand, brandDark, band, table, settings, userName, filterLabel, tz } = opts;
   doc.setFontSize(11);
   doc.setFont("helvetica", "bold");
   doc.setTextColor(...brandDark);
@@ -177,7 +178,7 @@ function drawSectionTable(doc: jsPDF, opts: { section: StatementSection; y: numb
     styles: { fontSize: 7.5, cellPadding: 2 },
     columnStyles: Object.fromEntries(section.numericCols.map((i) => [i, { halign: "right" }])),
     margin: { left: 10, right: 10, top: headerHeight(table) + 6, bottom: FOOTER_RESERVE },
-    didDrawPage: () => drawHeader(doc, { brand, settings, table, userName, filterLabel }),
+    didDrawPage: () => drawHeader(doc, { brand, settings, table, userName, filterLabel, tz }),
     didParseCell: cellHooks.didParseCell,
     didDrawCell: cellHooks.didDrawCell,
   });
@@ -207,12 +208,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   if (historyId && !historical) return NextResponse.json({ error: "This report is no longer available." }, { status: 404 });
 
   const filters = parseReportFilters(searchParams);
-  let table, settings, meta;
+  let table, settings, meta, tz;
   try {
-    [table, settings, meta] = await Promise.all([
+    [table, settings, meta, tz] = await Promise.all([
       historical ? Promise.resolve(historical.table) : getReportTable(type, filters, access),
       getSettings(),
       Promise.resolve(reportMeta(type)),
+      getConfiguredTimezone(),
     ]);
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return NextResponse.json({ error: err.message }, { status: 403 });
@@ -244,7 +246,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const topMargin = headerHeight(table) + 6;
-  const headerOpts = { brand, settings, table, userName, filterLabel };
+  const headerOpts = { brand, settings, table, userName, filterLabel, tz };
   drawHeader(doc, headerOpts);
 
   if (bs) {
@@ -322,12 +324,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     doc.setFont("helvetica", "normal");
     doc.setTextColor(...muted);
     doc.text(`Generated by Faraj OS · ${settings.companyName} · Prepared by ${bs ? bs.submittedBy : userName} · Confidential — for internal business use only`, 10, h - 11);
-    doc.text(`Report No: ${bs?.reportNumber ?? table.documentNo} · Generated ${fmtDate(new Date())} ${fmtTime(new Date())}`, 10, h - 6.5);
+    doc.text(`Report No: ${bs?.reportNumber ?? table.documentNo} · Generated ${formatLocalDate(new Date(), tz)} ${formatLocalTime(new Date(), tz, { withZone: true })}`, 10, h - 6.5);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 10, h - 8.5, { align: "right" });
   }
 
   const buffer = Buffer.from(doc.output("arraybuffer"));
-  const filename = `${meta.slug}-report-${new Date().toISOString().slice(0, 10)}.pdf`;
+  const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}.pdf`;
   return new NextResponse(new Uint8Array(buffer), {
     headers: {
       "Content-Type": "application/pdf",

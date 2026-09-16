@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, mergeEffectivePermissions, roleDefaultMap, hasPermission, type RoleKey } from "@/lib/permissions";
 import UsersTable, { type UserRow } from "@/components/users/UsersTable";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import AccessDenied from "@/components/shared/AccessDenied";
 
 export const dynamic = "force-dynamic";
@@ -15,13 +16,14 @@ export default async function UsersPage() {
     hasPermission(currentUser.id, "user-management", "export"),
   ]);
 
-  const [users, roles, branches] = await Promise.all([
+  const [users, roles, branches, tz] = await Promise.all([
     prisma.user.findMany({
       orderBy: { createdAt: "asc" },
       include: { roleRef: true, branches: { include: { branch: true } }, permissions: { select: { module: true, action: true, allowed: true } } },
     }),
     prisma.role.findMany({ orderBy: { createdAt: "asc" } }),
     prisma.branch.findMany({ where: { type: "branch", active: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    getConfiguredTimezone(),
   ]);
 
   // Each user's roleRef + permission overrides came back in the query above, so the effective
@@ -45,6 +47,7 @@ export default async function UsersPage() {
       canEdit={canEdit}
       canDelete={canDelete}
       canExport={canExport}
+      tz={tz}
     />
   );
 }

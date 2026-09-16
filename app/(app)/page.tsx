@@ -1,70 +1,86 @@
 import { Suspense } from "react";
 import {
   resolveDateRange, getOverallCashCollected, getAvailableCash,
-  getSubmittedTodayCount, getActiveBranchCount, getLowStockProducts, getProductsHaveReorderLevels,
-  getSupplierPaymentSummary, getAllTimeBranchPerformance, withPctDiffVsTop, maskRevenue,
+  getSubmittedTodayCount, getActiveBranchCount,
+  getAllTimeBranchPerformance, withPctDiffVsTop, maskRevenue,
 } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone, formatLocalDateLabel, getGreeting } from "@/lib/timezone";
 import { checkPageAccess, hasPermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { getDashboardTaskPanel } from "@/lib/tasks";
-import { getWarehouseStockTotal } from "@/lib/distribution";
 import { getDashboardFilteredData } from "@/lib/dashboardData";
+import { getDashboardOverview, getRecentActivityFeed, type DashboardOverview } from "@/lib/dashboardOverview";
 import { getSmartAlerts } from "@/lib/smartAlerts";
 import { getWorkspaceData } from "@/lib/workspace";
 import DashboardHero from "@/components/dashboard/DashboardHero";
 import DashboardFilteredSection from "@/components/dashboard/DashboardFilteredSection";
+import DashboardCashFlowPanel from "@/components/dashboard/DashboardCashFlowPanel";
+import FinancialPositionPanel from "@/components/dashboard/FinancialPositionPanel";
+import InventoryPositionPanel from "@/components/dashboard/InventoryPositionPanel";
 import TopBranchesTable from "@/components/dashboard/TopBranchesTable";
-import TasksRemindersColumn from "@/components/dashboard/TasksRemindersColumn";
+import RecentActivityPanel from "@/components/dashboard/RecentActivityPanel";
 import DashboardFooter from "@/components/dashboard/DashboardFooter";
 import Workspace from "@/components/workspace/Workspace";
-import { KpiGridSkeleton, ChartSkeleton, BranchRankingSkeleton } from "@/components/shared/LoadingSkeletons";
+import { KpiGridSkeleton, BranchRankingSkeleton } from "@/components/shared/LoadingSkeletons";
 
 export const dynamic = "force-dynamic";
 
 // The global filter (owned client-side by DashboardFilteredSection) defaults to "Today" — this
 // server component computes that same default range up front so the section has real data to
-// show immediately, then streams in behind its own <Suspense> while the hero above it and the
-// point-in-time widgets below it resolve independently. Renders no wrapping DOM node of its own
-// (a plain function returning JSX) so DashboardFilteredSection's own top-level elements land as
-// direct children of .dash-fit — required for their flex/grid sizing to apply (see globals.css).
-async function FilteredDashboardSection({ userId }: { userId: string }) {
+// show immediately, then streams in behind its own <Suspense>. `overview`/`canSuppliers`/
+// `canBranches`/`canInventory` are resolved once at DashboardPage's own top level (they're shared
+// by several other dashboard sections below) and simply passed through here, never refetched.
+// Also fetches the Smart Alerts & Tasks data (2026-09-16 "Dashboard Header Final Adjustment" —
+// the compact control now lives in THIS same title row, next to the date filters, so its data
+// needs to reach DashboardFilteredSection too) — same getSmartAlerts/getDashboardTaskPanel calls
+// the old standalone TasksRemindersSection used to make, just relocated here.
+async function FilteredDashboardSection({
+  userId, roleKey, submitted, totalBranches, heroSlot, overview, canSuppliers, canBranches, canInventory, tz,
+}: {
+  userId: string; roleKey: string | null | undefined; submitted: number; totalBranches: number;
+  heroSlot: React.ReactNode; overview: DashboardOverview;
+  canSuppliers: boolean; canBranches: boolean; canInventory: boolean; tz: string;
+}) {
+  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
   const { from, to, label } = resolveDateRange("today");
-  const [data, overallCash, warehouseStockTotal, lowStockProducts, hasReorderLevels, canViewFinance, canViewSuppliers] = await Promise.all([
+  const [data, overallCash, canViewFinance, canViewTasks, branchAccess] = await Promise.all([
     getDashboardFilteredData(userId, from, to, label),
     getOverallCashCollected(),
-    getWarehouseStockTotal(),
-    getLowStockProducts(),
-    getProductsHaveReorderLevels(),
     hasPermission(userId, "finance", "view"),
-    hasPermission(userId, "suppliers", "view"),
+    hasPermission(userId, "tasks", "view"),
+    getBranchAccess(userId, roleKey),
   ]);
   const availableCashRaw = await getAvailableCash(overallCash);
   const availableCash = canViewFinance ? availableCashRaw : { cdf: null, usd: null };
-  // Point-in-time, like Available Cash/Warehouse Stock above — never refetched when the
-  // Dashboard's date-range filter changes (see DashboardFilteredSection's own comment on why).
-  const supplierPaymentSummary = canViewSuppliers ? await getSupplierPaymentSummary() : null;
+  const [taskPanel, smartAlerts] = await Promise.all([
+    canViewTasks
+      ? getDashboardTaskPanel(userId, isAdminTier, branchAccess)
+      : Promise.resolve({ overdueCount: 0, dueTodayCount: 0, upcomingCount: 0, rows: [] }),
+    getSmartAlerts(userId, branchAccess, submitted, totalBranches),
+  ]);
 
   return (
     <DashboardFilteredSection
+      heroSlot={heroSlot}
       initialData={data} initialPreset="today"
-      availableCash={availableCash} warehouseStockTotal={warehouseStockTotal}
-      lowStockCount={lowStockProducts.length} hasReorderLevels={hasReorderLevels}
-      supplierPaymentSummary={supplierPaymentSummary} supplierMasked={!canViewSuppliers}
+      availableCash={availableCash} overview={overview}
+      canSuppliers={canSuppliers} canBranches={canBranches} canInventory={canInventory} tz={tz}
+      taskSummary={taskPanel} tasksMasked={!canViewTasks} smartAlerts={smartAlerts}
     />
   );
 }
 
 // "Top Performing Branches" — all-time, not scoped to the Dashboard's date filter, so it's
 // fetched and rendered entirely separately from FilteredDashboardSection (see that component's
-// own comment). Deliberately rendered OUTSIDE .dash-2col in DashboardPage below, as its own
-// full-width row, rather than nested inside .dash-fit: .dash-2col reserves a fixed-width right
-// column (Tasks & Reminders) for the FULL height of whichever of the two columns is taller —
-// with this table inside .dash-fit, that meant a wide empty gutter next to this table for its
-// entire height once Tasks & Reminders' own (much shorter) content had already ended. Living
-// below .dash-2col entirely, it can use the page's full width instead.
-async function TopBranchesSection({ userId }: { userId: string }) {
+// own comment). Lives in the dashboard grid's second content row, the larger (~8/12) column next
+// to Recent Activity (see .dash-content-row.r2.split, app/globals.css) — TopBranchesTable's own
+// DEFAULT_VISIBLE cap (5 rows) keeps the default view compact and roughly matches Recent
+// Activity's own 5 rows so the two cards land at a similar natural height (CSS Grid's default
+// align-items:stretch then equalizes them exactly, see that rule's own comment); its "View All"
+// expansion renders every remaining row at full height too (no internal scrollbar — see that
+// component's own comment), so the card, and the page, simply grow taller, never clipping a row.
+async function TopBranchesSection({ userId, tz }: { userId: string; tz: string }) {
   const [rows, canViewFinance, canViewBranchDetail] = await Promise.all([
     getAllTimeBranchPerformance(),
     hasPermission(userId, "finance", "view"),
@@ -76,104 +92,119 @@ async function TopBranchesSection({ userId }: { userId: string }) {
       rows={canViewFinance ? withDiff : maskRevenue(withDiff)}
       label="All-time"
       canViewBranchDetail={canViewBranchDetail}
+      tz={tz}
     />
   );
 }
 
-// Lives in the Dashboard's dedicated RIGHT-side column (see the .dash-2col-right wrapper in
-// DashboardPage below), fetched independently from FilteredDashboardSection — Smart Alerts &
-// Tasks is "what needs attention right now," not tied to the CENTER column's own date-range
-// filter or any of its other data, so there's no reason to couple their fetches or their
-// Suspense boundaries. Point-in-time, same as Available Cash/Warehouse Stock. `submitted`/
-// `totalBranches` are passed in from DashboardPage's own top-level fetch (already computed for
-// the "Reports Today" KPI card) rather than refetched — see getSmartAlerts' own comment on why.
-async function TasksRemindersSection({
-  userId, roleKey, submitted, totalBranches,
-}: { userId: string; roleKey: string | null | undefined; submitted: number; totalBranches: number }) {
-  const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
-  const [canViewTasks, branchAccess] = await Promise.all([
-    hasPermission(userId, "tasks", "view"),
-    getBranchAccess(userId, roleKey),
-  ]);
-  const [taskPanel, smartAlerts] = await Promise.all([
-    canViewTasks
-      ? getDashboardTaskPanel(userId, isAdminTier, branchAccess)
-      : Promise.resolve({ overdueCount: 0, dueTodayCount: 0, upcomingCount: 0, rows: [] }),
-    getSmartAlerts(userId, branchAccess, submitted, totalBranches),
-  ]);
-  return <TasksRemindersColumn summary={taskPanel} masked={!canViewTasks} smartAlerts={smartAlerts} />;
+// "Recent Activity" — real AuditLog rows (getRecentActivityFeed, lib/dashboardOverview.ts), gated
+// on the same "audit-log:view" permission the full Audit Log page itself requires, so this panel
+// never shows actor-level activity to a user who couldn't already open /audit-log directly. Lives
+// in the dashboard grid's second content row, the smaller (~4/12) column beside Top Performing
+// Branches (see .dash-content-row.r2.split, app/globals.css) — 5 rows, matching Top Branches'
+// own 5-row default so the two cards land at a similar natural height before Grid's stretch.
+async function RecentActivitySection({ tz }: { tz: string }) {
+  const rows = await getRecentActivityFeed(5);
+  return <RecentActivityPanel rows={rows} tz={tz} />;
 }
 
-// Mirrors DashboardFilteredSection's own top-level structure (filter bar + 6 KPIs + 3 charts)
-// so the loading state doesn't jump the layout once real data streams in. The branches table has
-// its own separate skeleton below (see TopBranchesSection's own Suspense in DashboardPage) since
-// it's no longer part of this same section.
-function FilteredSectionSkeleton() {
+// Mirrors DashboardFilteredSection's own title-row + KPI-row structure so the loading state
+// doesn't jump the layout once real data streams in.
+function TitleRowSkeleton() {
   return (
     <>
-      <div className="rank-filter-bar" style={{ marginBottom: 0, flex: "none", opacity: 0.5 }} />
-      <div className="dash-fit-kpis"><KpiGridSkeleton /></div>
-      <div className="dash-fit-charts">
-        <ChartSkeleton height={140} /><ChartSkeleton height={140} /><ChartSkeleton height={140} />
+      <div className="dash-title-row" style={{ opacity: 0.5 }}>
+        <div className="skel skel-line" style={{ width: 240, height: 22 }} />
+        <div className="rank-filter-bar" style={{ marginBottom: 0, flex: "none" }} />
       </div>
+      <div className="dash-kpi-row"><KpiGridSkeleton /></div>
     </>
   );
 }
 
+// FARAJ OS — "Business Command Center" (2026-09-16 "Laptop Responsive Layout Fix"). The entire
+// dashboard is a single flex column (.dash-fit, app/globals.css): a title row, a KPI row, three
+// content grid rows, and a footer, each sized to its own natural content height — the page
+// scrolls like every other page in this app if that combined height exceeds the viewport. An
+// earlier version force-fit this same structure into exactly one viewport on desktop (no
+// page-level scroll); that silently clipped rows on shorter laptop screens, so it was retired —
+// see .dash-fit's own comment in globals.css for the full rationale. Every figure on this page
+// still comes from the exact same canonical functions/reports every other module already reads
+// (getDashboardOverview, getAllTimeBranchPerformance, getRecentActivityFeed, etc.) — this is a
+// layout/composition change only, never a new calculation.
+//
+// Supplier Payment Summary was removed from this page (2026-09-16 "Remove Supplier Payment
+// Summary From Dashboard") — the same Supplier balance it showed is already one of Financial
+// Position's own rows, so keeping both here was pure duplication. getSupplierPaymentSummary()
+// and SupplierPaymentSummaryWidget.tsx are untouched and still power /suppliers and the supplier
+// reports — this removal is dashboard-presentation-only.
 export default async function DashboardPage() {
   const { user, allowed } = await checkPageAccess("dashboard", "view");
   if (!allowed) {
-    const data = await getWorkspaceData(user.id);
-    return <Workspace user={user} data={data} />;
+    const [data, workspaceTz] = await Promise.all([getWorkspaceData(user.id), getConfiguredTimezone()]);
+    return <Workspace user={user} data={data} tz={workspaceTz} />;
   }
 
-  // Only what the immediately-visible hero needs — cheap counts, not the full filtered bundle —
-  // so the page shell paints before the heavier sections below resolve.
-  const [settings, submitted, totalBranches, tz] = await Promise.all([
+  const [settings, submitted, totalBranches, tz, overview, canSuppliers, canBranches, canCustomers, canInventory, canAuditLog] = await Promise.all([
     getSettings(),
     getSubmittedTodayCount(),
     getActiveBranchCount(),
     getConfiguredTimezone(),
+    // All-time point-in-time snapshot shared by the KPI row (Supplier/Branch Outstanding, Total
+    // Stock Value) and the Financial Position / Outstanding Money / Inventory Position panels
+    // below — fetched exactly once here (getDashboardOverview is cache()-wrapped as a safety net,
+    // but every consumer on this page receives it as a plain prop, never refetches it itself).
+    getDashboardOverview(),
+    hasPermission(user.id, "suppliers", "view"),
+    hasPermission(user.id, "branches", "view"),
+    hasPermission(user.id, "customers", "view"),
+    hasPermission(user.id, "inventory", "view"),
+    hasPermission(user.id, "audit-log", "view"),
   ]);
+  // Declarer figures are gated on the same "suppliers" module as everywhere else a Declarer
+  // financial figure appears (see ManagementDashboard.tsx's own canDeclarer comment) — never a
+  // second permission concept.
+  const canDeclarers = canSuppliers;
 
   const greeting = getGreeting(tz);
   const dateLabel = formatLocalDateLabel(tz);
 
   return (
-    <>
-      {/* LEFT: Sidebar (rendered by the shared app layout, unchanged). CENTER: .dash-fit — every
-          existing dashboard widget, untouched. RIGHT: Tasks & Reminders, its own persistent
-          column starting at the top of the page (not nested partway down the center content) —
-          see .dash-2col/.dash-2col-right in globals.css. */}
-      <div className="dash-2col">
-        <div className="dash-fit">
-          <div className="dash-fit-hero">
-            <DashboardHero
-              companyName={settings.companyName}
-              userName={user.name} greeting={greeting} dateLabel={dateLabel} tz={tz}
-              submitted={submitted} totalBranches={totalBranches}
-            />
-          </div>
+    <div className="dash-fit">
+      <Suspense fallback={<TitleRowSkeleton />}>
+        <FilteredDashboardSection
+          userId={user.id} roleKey={user.roleRef?.key} submitted={submitted} totalBranches={totalBranches}
+          heroSlot={<DashboardHero companyName={settings.companyName} userName={user.name} greeting={greeting} dateLabel={dateLabel} tz={tz} />}
+          overview={overview} canSuppliers={canSuppliers} canBranches={canBranches} canInventory={canInventory} tz={tz}
+        />
+      </Suspense>
 
-          <Suspense fallback={<FilteredSectionSkeleton />}>
-            <FilteredDashboardSection userId={user.id} />
-          </Suspense>
-        </div>
-
-        <aside className="dash-2col-right">
-          <Suspense fallback={null}>
-            <TasksRemindersSection userId={user.id} roleKey={user.roleRef?.key} submitted={submitted} totalBranches={totalBranches} />
-          </Suspense>
-        </aside>
+      {/* Row 1 — Cash Flow (45%) | Financial Position (27%, the Dashboard's one interactive
+          high-level financial summary — every row links to the report that already shows it,
+          see that panel's own header comment) | Inventory Position (28%). Matches the reference
+          image's own composition (2026-09-16 "Dashboard UI Rebuild"). */}
+      <div className="dash-content-row r1">
+        <DashboardCashFlowPanel />
+        <FinancialPositionPanel overview={overview} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} />
+        {canInventory && <InventoryPositionPanel overview={overview} />}
       </div>
 
-      <div className="dash-branches-section">
+      {/* Row 2 — Top Performing Branches (larger, ~8/12 columns) | Recent Activity (smaller,
+          ~4/12 columns), same row, same height (2026-09-16 "Final Dashboard Layout Rebuild").
+          `.split` only applies the two-column ratio when Recent Activity actually renders —
+          a viewer without audit-log:view gets Top Branches alone, full width, same as before. */}
+      <div className={`dash-content-row r2${canAuditLog ? " split" : ""}`}>
         <Suspense fallback={<BranchRankingSkeleton />}>
-          <TopBranchesSection userId={user.id} />
+          <TopBranchesSection userId={user.id} tz={tz} />
         </Suspense>
+        {canAuditLog && (
+          <Suspense fallback={null}>
+            <RecentActivitySection tz={tz} />
+          </Suspense>
+        )}
       </div>
 
-      <DashboardFooter />
-    </>
+      <DashboardFooter companyName={settings.companyName} />
+    </div>
   );
 }

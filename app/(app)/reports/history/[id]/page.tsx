@@ -6,7 +6,7 @@ import { reportRequiredModule, reportMeta, canAccessReportExport } from "@/lib/r
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { getSettings } from "@/lib/settings";
-import { fmtDate, fmtTime } from "@/lib/format";
+import { getConfiguredTimezone, formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
 import ReportPreview from "@/components/reports/ReportPreview";
@@ -39,16 +39,16 @@ export default async function ViewGeneratedReportPage({ params }: { params: Prom
     return <div style={{ padding: 40 }}><AccessDenied module="this report" reason={reason} /></div>;
   }
 
-  const settings = await getSettings();
+  const [settings, tz] = await Promise.all([getSettings(), getConfiguredTimezone()]);
   const meta = reportMeta(slug);
-  const data = { table: historical.table, settings, meta, userName: historical.generatedByName, viewerName: user.name };
+  const data = { table: historical.table, settings, meta, userName: historical.generatedByName, viewerName: user.name, tz };
 
   return (
     <>
       <div className="page-head">
         <div>
           <div className="page-title">{historical.table.title}</div>
-          <div className="page-sub">Report No: {historical.table.documentNo} · Generated {fmtDate(historical.generatedAt)} {fmtTime(historical.generatedAt)} by {historical.generatedByName}</div>
+          <div className="page-sub">Report No: {historical.table.documentNo} · Generated {formatLocalDate(historical.generatedAt, tz)} {formatLocalTime(historical.generatedAt, tz, { withZone: true })} by {historical.generatedByName}</div>
         </div>
         <div className="head-actions">
           <Link href="/reports/history" className="btn"><Icon name="history" className="ico" size={15} />Back to All Reports</Link>

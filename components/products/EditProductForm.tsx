@@ -5,13 +5,13 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { updateProduct } from "@/app/actions";
 import { PRODUCT_UNITS, OTHER_UNIT } from "@/lib/units";
-import { fmtDate, fmtTime } from "@/lib/format";
+import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import type { ProductRow } from "./ProductsTable";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
-export default function EditProductForm({ product, categories }: { product: ProductRow; categories: { id: string; name: string }[] }) {
+export default function EditProductForm({ product, categories, tz }: { product: ProductRow; categories: { id: string; name: string }[]; tz: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -66,7 +66,7 @@ export default function EditProductForm({ product, categories }: { product: Prod
               {product.updatedAt && (
                 <div className="notice" style={{ background: "var(--surface-2)", borderColor: "var(--border)" }}>
                   <Icon name="info" className="ico" size={18} />
-                  <div>Last edited by <b>{product.updatedByName}</b> on {fmtDate(product.updatedAt)} at {fmtTime(product.updatedAt)}.</div>
+                  <div>Last edited by <b>{product.updatedByName}</b> on {formatLocalDate(product.updatedAt, tz)} at {formatLocalTime(product.updatedAt, tz, { withZone: true })}.</div>
                 </div>
               )}
               <div className="field-row"><div className="fg" style={{ flex: 2 }}><label className="field-label">Product name</label><input className="field" value={f.name} onChange={(e) => set("name", e.target.value)} autoFocus /></div>

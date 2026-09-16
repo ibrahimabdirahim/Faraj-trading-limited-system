@@ -32,9 +32,10 @@ const FILTER_DEFAULTS = { q: "", category: "all", status: "all" };
 const SORTERS = { name: (p: ProductRow) => p.name, baseCost: (p: ProductRow) => p.baseCost };
 
 export default function ProductsTable({
-  products, categories, canEdit, canExport,
+  products, categories, canEdit, canExport, tz,
 }: {
   products: ProductRow[];
+  tz: string;
   categories: { id: string; name: string }[];
   canEdit: boolean;
   canExport?: boolean;
@@ -107,7 +108,7 @@ export default function ProductsTable({
                   <td><StatusBadge status={p.status} tone={p.status === "Active" ? "approved" : p.status === "Low" ? "pending" : "missing"} /></td>
                   <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                     <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewing(p)}><Icon name="eye" size={15} /></button>
-                    {canEdit && <EditProductForm product={p} categories={categories} />}
+                    {canEdit && <EditProductForm product={p} categories={categories} tz={tz} />}
                   </td>
                 </tr>
               ))}

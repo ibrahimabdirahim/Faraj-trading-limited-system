@@ -3,7 +3,7 @@ import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { listSavedStatements } from "@/lib/statementHistory";
-import { fmtDate, fmtTime } from "@/lib/format";
+import { getConfiguredTimezone, formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import ReportsTabs from "@/components/reports/ReportsTabs";
@@ -28,7 +28,7 @@ export default async function StatementHistoryPage() {
   if (!canSuppliers && !canBranches) return <AccessDenied module="Saved Statements" />;
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const allRows = await listSavedStatements(access);
+  const [allRows, tz] = await Promise.all([listSavedStatements(access), getConfiguredTimezone()]);
   const rows = allRows.filter((r) => (r.kind === "supplier" ? canSuppliers : canBranches));
 
   return (
@@ -54,7 +54,7 @@ export default async function StatementHistoryPage() {
                   <td className="t-name">{r.entityName}</td>
                   <td className="t-sub">{r.periodLabel}</td>
                   <td className="t-sub">{r.currencyLabel}</td>
-                  <td className="t-sub">{fmtDate(r.generatedAt)} {fmtTime(r.generatedAt)}</td>
+                  <td className="t-sub">{formatLocalDate(r.generatedAt, tz)} {formatLocalTime(r.generatedAt, tz, { withZone: true })}</td>
                   <td className="t-sub">{r.generatedByName}</td>
                   <td><SavedStatementRowActions id={r.id} kind={r.kind} /></td>
                 </tr>

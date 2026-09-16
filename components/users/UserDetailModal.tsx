@@ -1,7 +1,8 @@
 "use client";
 import { useState } from "react";
 import Icon from "@/components/shared/Icon";
-import { fmtDate, timeAgo } from "@/lib/format";
+import { timeAgo } from "@/lib/format";
+import { formatLocalDate } from "@/lib/timezone";
 import { getUserActivity } from "@/app/actions";
 
 export type UserDetail = {
@@ -12,7 +13,7 @@ export type UserDetail = {
 type LoginAttemptRow = { id: string; success: boolean; reason: string; createdAt: Date };
 type AuditLogRow = { id: string; action: string; entity: string; detail: string; createdAt: Date; user: { name: string } | null };
 
-export default function UserDetailModal({ user }: { user: UserDetail }) {
+export default function UserDetailModal({ user, tz }: { user: UserDetail; tz: string }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [logins, setLogins] = useState<LoginAttemptRow[] | null>(null);
@@ -40,8 +41,8 @@ export default function UserDetailModal({ user }: { user: UserDetail }) {
               <div className="set-row"><div className="info"><h4>Role</h4><p>{user.roleName}</p></div></div>
               <div className="set-row"><div className="info"><h4>Branch assignment</h4><p>{user.branchLabel}</p></div></div>
               <div className="set-row"><div className="info"><h4>Status</h4><p>{user.statusLabel}{user.lockReason ? ` — ${user.lockReason}` : ""}</p></div></div>
-              <div className="set-row"><div className="info"><h4>Created</h4><p>{fmtDate(user.createdAt)}</p></div></div>
-              <div className="set-row"><div className="info"><h4>Last login</h4><p>{user.lastLoginAt ? `${fmtDate(user.lastLoginAt)} (${timeAgo(user.lastLoginAt)})` : "Never logged in"}</p></div></div>
+              <div className="set-row"><div className="info"><h4>Created</h4><p>{formatLocalDate(user.createdAt, tz)}</p></div></div>
+              <div className="set-row"><div className="info"><h4>Last login</h4><p>{user.lastLoginAt ? `${formatLocalDate(user.lastLoginAt, tz)} (${timeAgo(user.lastLoginAt)})` : "Never logged in"}</p></div></div>
 
               <h4 style={{ marginTop: 18, marginBottom: 6, fontSize: 13.5 }}>Login history</h4>
               {loading ? <p style={{ fontSize: 12.5, color: "var(--muted)" }}>Loading…</p> : (

@@ -21,9 +21,10 @@ type Option = { id: string; name: string };
 // Report already use; the summary row's own totals are a plain sum of that declarer's OWN rows —
 // never a second calculation, and never combined with any other declarer's figures.
 export default function DeclarerStockTable({
-  groups, productCatalog, categories, canEdit,
+  groups, productCatalog, categories, canEdit, tz,
 }: {
   groups: DeclarerStockGroup[];
+  tz: string;
   productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean;
 }) {
   const [openDeclarerId, setOpenDeclarerId] = useState<string | null>(null);
@@ -76,7 +77,7 @@ export default function DeclarerStockTable({
         </div>
       )}
       {openGroup && (
-        <DeclarerStockGroupModal group={openGroup} productCatalog={productCatalog} categories={categories} canEdit={canEdit} onClose={() => setOpenDeclarerId(null)} />
+        <DeclarerStockGroupModal group={openGroup} productCatalog={productCatalog} categories={categories} canEdit={canEdit} onClose={() => setOpenDeclarerId(null)} tz={tz} />
       )}
     </div>
   );

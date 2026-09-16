@@ -80,6 +80,18 @@ export function formatLocalDateLabel(tz: string): string {
   return new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: tz }).format(new Date());
 }
 
+// "Wednesday" / "21 August 2026" — the same weekday+date formatLocalDateLabel combines into one
+// string, split into two pieces for layouts that show them on separate lines (e.g. Workspace's
+// own "Today" card). Exist so no OTHER file ever needs to construct its own
+// `new Intl.DateTimeFormat(...)` — every Intl.DateTimeFormat call in this app lives here, in the
+// one official timezone utility (see this file's own header comment / docs/DATE_TIME_ARCHITECTURE.md).
+export function formatLocalWeekday(tz: string): string {
+  return new Intl.DateTimeFormat("en-GB", { weekday: "long", timeZone: tz }).format(new Date());
+}
+export function formatLocalLongDate(tz: string): string {
+  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: tz }).format(new Date());
+}
+
 export function getGreeting(tz: string): string {
   const hour = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(new Date()));
   return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
@@ -95,6 +107,16 @@ function zonedMidnightToUtc(y: number, m: number, d: number, tz: string): Date {
   const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
   const asIfUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
   return new Date(guess - (asIfUtc - guess));
+}
+
+// "2026-09-16" in `tz`, right now — the machine-readable counterpart to formatLocalDate, for the
+// one legitimate non-display use a business-timezone "today" has: dating a generated file (report
+// PDF/Excel/CSV filenames). Deliberately NOT built from `new Date().toISOString().slice(0, 10)`
+// (that's UTC, exactly the pattern this file exists to replace) — reuses civilDateInZone the same
+// way every other function here does.
+export function formatLocalDateStamp(tz: string): string {
+  const { y, m, d } = civilDateInZone(new Date(), tz);
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
 // Start of "today" in `tz`, as a real UTC Date — for range-filtering queries (e.g.

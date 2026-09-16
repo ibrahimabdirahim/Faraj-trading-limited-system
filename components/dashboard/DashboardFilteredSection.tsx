@@ -1,20 +1,15 @@
 "use client";
 import { useState } from "react";
-import dynamic from "next/dynamic";
-import { Coins, PiggyBank, Warehouse, Receipt } from "lucide-react";
+import { Coins, PiggyBank, Receipt, Truck, Building2, Boxes } from "lucide-react";
 import { fmt, fmtDateInput, MASKED_AMOUNT } from "@/lib/format";
-import type { BranchComparisonRow, DateRangePreset, SupplierPaymentSummary } from "@/lib/metrics";
-import StatCard from "@/components/shared/SummaryCard";
+import type { BranchComparisonRow, DateRangePreset } from "@/lib/metrics";
+import type { DashboardOverview } from "@/lib/dashboardOverview";
+import type { DashboardTaskSummary } from "@/lib/tasks";
+import type { SmartAlertsResult } from "@/lib/smartAlerts";
 import DualCurrencyStat from "./DualCurrencyStat";
 import DualCurrencyKpiCard from "./DualCurrencyKpiCard";
+import SmartAlertsCompactControl from "./SmartAlertsCompactControl";
 import { compareLabel } from "./KpiCard";
-import { ChartsRowSkeleton } from "@/components/shared/LoadingSkeletons";
-
-// The 3 recharts-based charts are the heaviest dependency on this page — lazy-loaded (no SSR)
-// behind ONE dynamic import of the combined DashboardCharts component (not 3 separate dynamic
-// imports) so recharts and all 3 charts land in a single chunk instead of 3 near-duplicate
-// chunks each independently bundling the full recharts dependency graph.
-const DashboardCharts = dynamic(() => import("./DashboardCharts"), { ssr: false, loading: () => <ChartsRowSkeleton /> });
 
 type BranchRow = Omit<BranchComparisonRow, "revenueCdf" | "revenueUsd"> & { revenueCdf: number | null; revenueUsd: number | null; pctDiffVsTop: number };
 type ExpenseCategoryRow = { categoryName: string; color: string | null; cdf: number; usd: number };
@@ -42,22 +37,32 @@ const PRESETS: { key: DateRangePreset; label: string }[] = [
 
 const today = () => fmtDateInput(new Date());
 
-// The single global filter — owns the selected range and the one combined fetch that keeps
-// every range-dependent KPI and all 3 charts in agreement (see app/api/dashboard-data/route.ts).
-// "Top Performing Branches" is fetched and rendered separately (see app/(app)/page.tsx's
-// TopBranchesSection) — it's all-time, not range-dependent, and lives outside .dash-2col so it
-// can use the full page width instead of being squeezed into this column. Available Cash /
-// Warehouse Stock are passed in as static props: point-in-time balances, never refetched here
-// (see lib/metrics.ts's getAvailableCash comment — Available Cash is a running total, not a
-// per-range figure).
+// One-screen Dashboard redesign (2026-09-16) — this component now owns exactly two of the
+// Dashboard's flex rows: the period-filter bar (rendered alongside `heroSlot`, the server-
+// rendered DashboardHero passed down from app/(app)/page.tsx, so the two sit on one visual title
+// row — see .dash-title-row, app/globals.css) and the 6-card KPI row below it. Every OTHER
+// section (Cash Flow, Financial Position, Outstanding Money, Inventory Position, Smart Alerts,
+// Supplier Payment Summary, Top Branches, Recent Activity) is now fetched and rendered
+// independently, directly in app/(app)/page.tsx — none of them are period-filter-dependent (they
+// are either their own self-contained widget, like Cash Flow's own 7D/30D/90D toggle, or an
+// all-time point-in-time snapshot, like every getDashboardOverview() figure), so bundling them
+// into this component's re-fetch cycle was never necessary and only made the render tree harder
+// to reason about. Only Cash Collected and Total Expenses genuinely move with this filter.
+// Available Cash / `overview` are passed in as static props: point-in-time balances/counts
+// (getDashboardOverview, lib/dashboardOverview.ts), never refetched here (see lib/metrics.ts's
+// getAvailableCash comment — Available Cash is a running total, not a per-range figure; every
+// getDashboardOverview() field is the same kind of all-time snapshot).
 export default function DashboardFilteredSection({
-  initialData, initialPreset, availableCash, warehouseStockTotal, lowStockCount, hasReorderLevels,
-  supplierPaymentSummary, supplierMasked,
+  heroSlot, initialData, initialPreset, availableCash, overview,
+  canSuppliers, canBranches, canInventory, tz,
+  taskSummary, tasksMasked, smartAlerts,
 }: {
+  heroSlot: React.ReactNode;
   initialData: DashboardFilteredData; initialPreset: DateRangePreset;
   availableCash: { cdf: number | null; usd: number | null };
-  warehouseStockTotal: number; lowStockCount: number; hasReorderLevels: boolean;
-  supplierPaymentSummary: SupplierPaymentSummary | null; supplierMasked: boolean;
+  overview: DashboardOverview; tz: string;
+  canSuppliers: boolean; canBranches: boolean; canInventory: boolean;
+  taskSummary: DashboardTaskSummary; tasksMasked: boolean; smartAlerts: SmartAlertsResult;
 }) {
   const [preset, setPreset] = useState<DateRangePreset>(initialPreset);
   const [customMode, setCustomMode] = useState<"single" | "range" | null>(null);
@@ -112,43 +117,46 @@ export default function DashboardFilteredSection({
 
   return (
     <>
-      <div className="rank-filter-bar" style={{ marginBottom: 0, flex: "none" }}>
-        {PRESETS.map((p) => (
-          <button key={p.key} className={`rank-filter-btn ${preset === p.key && !customMode ? "active" : ""}`} onClick={() => selectPreset(p.key)}>{p.label}</button>
-        ))}
-        <button className={`rank-filter-btn ${customMode === "single" ? "active" : ""}`} onClick={selectCustomSingle}>Custom Date</button>
-        <button className={`rank-filter-btn ${customMode === "range" ? "active" : ""}`} onClick={selectCustomRange}>Custom Range</button>
-        <span style={{ marginLeft: "auto", fontSize: 11.5, color: "var(--muted)", fontWeight: 600 }}>{data.label}</span>
+      <div className="dash-title-row">
+        {heroSlot}
+        <div className="rank-filter-bar" style={{ marginBottom: 0, flex: "none" }}>
+          {PRESETS.map((p) => (
+            <button key={p.key} className={`rank-filter-btn ${preset === p.key && !customMode ? "active" : ""}`} onClick={() => selectPreset(p.key)}>{p.label}</button>
+          ))}
+          <button className={`rank-filter-btn ${customMode === "single" ? "active" : ""}`} onClick={selectCustomSingle}>Custom Date</button>
+          <button className={`rank-filter-btn ${customMode === "range" ? "active" : ""}`} onClick={selectCustomRange}>Custom Range</button>
 
-        {customMode === "single" && (
-          <div className="rank-filter-dates">
-            <input type="date" className="field" style={{ width: "auto" }} value={customFrom} max={today()} onChange={(e) => onCustomFromChange(e.target.value)} />
-          </div>
-        )}
-        {customMode === "range" && (
-          <div className="rank-filter-dates">
-            <input type="date" className="field" style={{ width: "auto" }} value={customFrom} max={customTo} onChange={(e) => onCustomFromChange(e.target.value)} />
-            <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
-            <input type="date" className="field" style={{ width: "auto" }} value={customTo} min={customFrom} max={today()} onChange={(e) => onCustomToChange(e.target.value)} />
-          </div>
-        )}
+          {customMode === "single" && (
+            <div className="rank-filter-dates">
+              <input type="date" className="field" style={{ width: "auto" }} value={customFrom} max={today()} onChange={(e) => onCustomFromChange(e.target.value)} />
+            </div>
+          )}
+          {customMode === "range" && (
+            <div className="rank-filter-dates">
+              <input type="date" className="field" style={{ width: "auto" }} value={customFrom} max={customTo} onChange={(e) => onCustomFromChange(e.target.value)} />
+              <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
+              <input type="date" className="field" style={{ width: "auto" }} value={customTo} min={customFrom} max={today()} onChange={(e) => onCustomToChange(e.target.value)} />
+            </div>
+          )}
+
+          {!tasksMasked && <SmartAlertsCompactControl summary={taskSummary} masked={tasksMasked} smartAlerts={smartAlerts} tz={tz} />}
+        </div>
       </div>
 
-      <div className="dash-fit-kpis kpi-grid-v2 dash" style={{ opacity: loading ? 0.5 : 1, transition: "opacity .15s", pointerEvents: loading ? "none" : undefined }}>
+      <div className="dash-kpi-row kpi-grid-v2 dash" style={{ opacity: loading ? 0.5 : 1, transition: "opacity .15s", pointerEvents: loading ? "none" : undefined }}>
         {/* One card, two currencies, each with its own delta — replaces the old two single-currency
             KpiCard instances (Cash Collected CDF / Cash Collected USD). Still a reporting figure
             only — what branches reported collecting; Branch Payments never subtract from this
             (see Available Cash below, the only KPI a payment affects) — same "Report Only" tag,
             now shown once for the card rather than duplicated per currency. */}
         <DualCurrencyKpiCard
-          icon={<Coins size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label={`Overall Cash Collected (${data.label})`}
+          icon={<Coins size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Cash Collected"
           cdf={financeMasked ? MASKED_AMOUNT : fmt(data.cashCollected.cdf ?? 0)} usd={financeMasked ? MASKED_AMOUNT : `$${fmt(data.cashCollected.usd ?? 0)}`}
           cdfDeltaPct={financeMasked ? null : data.cashCollected.cdfDeltaPct} usdDeltaPct={financeMasked ? null : data.cashCollected.usdDeltaPct}
           compareTo={cmp} href={financeMasked ? undefined : "/reports-daily"}
-          sub={financeMasked ? undefined : "Report Only"}
         />
         <DualCurrencyKpiCard
-          icon={<Receipt size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label={`Total Expenses (${data.label})`}
+          icon={<Receipt size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label="Total Expenses"
           cdf={expensesMasked ? MASKED_AMOUNT : fmt(data.expenseBreakdown.totalCdf ?? 0)} usd={expensesMasked ? MASKED_AMOUNT : `$${fmt(data.expenseBreakdown.totalUsd ?? 0)}`}
           cdfDeltaPct={expensesMasked ? null : data.expenseBreakdown.cdfDeltaPct} usdDeltaPct={expensesMasked ? null : data.expenseBreakdown.usdDeltaPct}
           compareTo={cmp} href={expensesMasked ? undefined : "/finance/expenses"}
@@ -160,30 +168,37 @@ export default function DashboardFilteredSection({
           cdfNegative={(availableCash.cdf ?? 0) < 0} usdNegative={(availableCash.usd ?? 0) < 0}
           href={availableCash.cdf === null ? undefined : "/finance"}
         />
-        <StatCard icon={<Warehouse size={15} />} iconBg="var(--cdf-soft)" iconColor="var(--cdf)" label="Warehouse Stock" href="/inventory">
-          <div className="kpi-val num">{fmt(warehouseStockTotal)}<span className="unit">units</span></div>
-          <div className="kpi-second">
-            {hasReorderLevels ? (
-              <span className="sm" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                <span style={{ width: 6, height: 6, borderRadius: "50%", background: lowStockCount > 0 ? "var(--warn)" : "var(--good)", display: "inline-block" }} />
-                {lowStockCount} product{lowStockCount === 1 ? "" : "s"} low stock
-              </span>
-            ) : (
-              <span className="sm" style={{ color: "var(--muted)" }}>No reorder levels set</span>
-            )}
-          </div>
-        </StatCard>
+        {/* Supplier/Branch Outstanding, Total Stock Value — all-time point-in-time snapshots from
+            getDashboardOverview() (lib/dashboardOverview.ts), same canonical source as the
+            Supplier/Branch reports and the Financial Position/Inventory Position panels below —
+            deliberately NO delta/sparkline here (a balance, not a period sum — see that file's
+            own header comment on why no percentage change is invented for these). */}
+        {canSuppliers && (
+          <DualCurrencyStat
+            icon={<Truck size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label="Supplier Outstanding"
+            cdf={`${overview.suppliers.cdf < 0 ? "-" : ""}${fmt(Math.abs(overview.suppliers.cdf))}`}
+            usd={`${overview.suppliers.usd < 0 ? "-$" : "$"}${fmt(Math.abs(overview.suppliers.usd))}`}
+            cdfNegative={overview.suppliers.cdf < 0} usdNegative={overview.suppliers.usd < 0}
+            href="/reports/operations?slug=outstanding-balance&auto=1"
+          />
+        )}
+        {canBranches && (
+          <DualCurrencyStat
+            icon={<Building2 size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Branch Outstanding"
+            cdf={`${overview.branches.cdf < 0 ? "-" : ""}${fmt(Math.abs(overview.branches.cdf))}`}
+            usd={`${overview.branches.usd < 0 ? "-$" : "$"}${fmt(Math.abs(overview.branches.usd))}`}
+            cdfNegative={overview.branches.cdf < 0} usdNegative={overview.branches.usd < 0}
+            href="/reports/operations?slug=branch-settlement&auto=1"
+          />
+        )}
+        {canInventory && (
+          <DualCurrencyStat
+            icon={<Boxes size={15} />} iconBg="var(--cdf-soft)" iconColor="var(--cdf)" label="Total Stock Value"
+            cdf={fmt(overview.totalStockValue.cdf)} usd={`$${fmt(overview.totalStockValue.usd)}`}
+            href="/reports/inventory"
+          />
+        )}
       </div>
-
-      <DashboardCharts
-        branchRows={data.branchComparison.map((r) => ({ branchId: r.id, branchName: r.name, color: r.color, revenueCdf: r.revenueCdf }))}
-        financeMasked={financeMasked}
-        supplierPaymentSummary={supplierPaymentSummary}
-        supplierMasked={supplierMasked}
-        expenseByCategory={data.expenseBreakdown.byCategory}
-        expenseTotalCdf={data.expenseBreakdown.totalCdf ?? 0} expenseTotalUsd={data.expenseBreakdown.totalUsd ?? 0}
-        expenseMasked={expensesMasked}
-      />
     </>
   );
 }

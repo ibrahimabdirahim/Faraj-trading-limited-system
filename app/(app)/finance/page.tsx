@@ -6,6 +6,7 @@ import { getExpenseManagementDashboardSummary } from "@/lib/expenses";
 import { checkPageAccess, canManageOpeningBalance, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere } from "@/lib/branchAccess";
 import { compact, fmt, fmtDate, fmtDateInput } from "@/lib/format";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import { AreaChart } from "@/components/shared/ChartPrimitives";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -82,9 +83,9 @@ export default async function FinancePage() {
 
   // Opening Cash Balance + the Available Cash figures it feeds into (see lib/metrics.ts —
   // never counted toward Cash Collected Today / Total Cash Collected / Daily Reports above).
-  const [opening, overallCash, conversions, expenseSummary, currentRate, rateHistory] = await Promise.all([
+  const [opening, overallCash, conversions, expenseSummary, currentRate, rateHistory, tz] = await Promise.all([
     getOpeningCashBalance(), getOverallCashCollected(), getCurrencyConversionHistory(), getExpenseManagementDashboardSummary(),
-    getCurrentExchangeRate(), getExchangeRateHistory(),
+    getCurrentExchangeRate(), getExchangeRateHistory(), getConfiguredTimezone(),
   ]);
   const availableCash = await getAvailableCash(overallCash);
 
@@ -191,7 +192,7 @@ export default async function FinancePage() {
       </div>
 
       <div style={{ marginTop: 16 }}>
-        <CurrencyConversionHistory rows={conversions} canEdit={canEditConversion} canDelete={canDeleteConversion} canApprove={canApproveConversion} />
+        <CurrencyConversionHistory rows={conversions} canEdit={canEditConversion} canDelete={canDeleteConversion} canApprove={canApproveConversion} tz={tz} />
       </div>
 
       <ExchangeRatePanel current={currentRate} history={rateHistory} canEdit={canAddConversion} />

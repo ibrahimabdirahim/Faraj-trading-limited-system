@@ -192,11 +192,11 @@ function LedgerTable({ rows, entityLabel, isCustomer }: { rows: LedgerRow[]; ent
 }
 
 export default function StatementLedger({
-  kind, entities, companyName, companyLogo, periodLabel, generatedAt, usedFilters, savedStatementId,
+  kind, entities, companyName, companyLogo, periodLabel, generatedAt, tz, usedFilters, savedStatementId,
 }: {
   kind: "supplier" | "branch" | "declarer" | "customer";
   entities: LedgerEntity[];
-  companyName: string; companyLogo: string; periodLabel: string; generatedAt: Date;
+  companyName: string; companyLogo: string; periodLabel: string; generatedAt: Date; tz: string;
   usedFilters: UsedFilters;
   savedStatementId?: string;
 }) {
@@ -220,7 +220,7 @@ export default function StatementLedger({
       <StatementHeader
         companyName={companyName} companyLogo={companyLogo} reportType={reportType} entityLine={entityLine}
         periodLabel={periodLabel} currencyLine={statementCurrencyLine(currency)}
-        generatedAt={generatedAt}
+        generatedAt={generatedAt} tz={tz}
       />
 
       {!hasAnyData ? (

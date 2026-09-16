@@ -5,6 +5,7 @@ import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
+import { formatLocalDate } from "@/lib/timezone";
 import { updateGoalProgress, syncGoalFromLiveData, achieveGoal, closeGoal, updateGoalStatus, deleteGoal, type GoalInput } from "@/app/actions";
 import { GOAL_STATUS_LABELS, normalizeGoalCategory, isGoalOverdue, daysUntil, type GoalRow } from "@/lib/goalTypes";
 import { GOAL_CATEGORY_META } from "./goalCategoryMeta";
@@ -25,10 +26,10 @@ const TASK_STATUS_DOT: Record<string, string> = { todo: "var(--muted)", in_progr
 // Faraj AI). All the action-calling logic below is unchanged from the old modal; only the layout
 // is page-shaped instead of overlay-shaped.
 export default function GoalDetailView({
-  goal, activity, relatedTasks, canEdit, canDelete, canManage, users, branches,
+  goal, activity, relatedTasks, canEdit, canDelete, canManage, users, branches, tz,
 }: {
   goal: GoalRow; activity: GoalActivityRow[]; relatedTasks: GoalTaskRow[]; canEdit: boolean; canDelete: boolean; canManage: boolean;
-  users: { id: string; name: string; roleName: string }[]; branches: { id: string; name: string }[];
+  users: { id: string; name: string; roleName: string }[]; branches: { id: string; name: string }[]; tz: string;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -141,7 +142,7 @@ export default function GoalDetailView({
               <div className="review-line"><span className="rl">Responsible</span><span className="rv">{goal.responsibleName ?? "—"}</span></div>
               <div className="review-line"><span className="rl">Branch</span><span className="rv">{goal.scope === "branch" ? goal.branchName ?? "—" : "Company-wide"}</span></div>
               <div className="review-line"><span className="rl">Created by</span><span className="rv">{goal.createdByName ?? "—"}</span></div>
-              <div className="review-line"><span className="rl">Created</span><span className="rv">{fmtDate(goal.createdAt)}</span></div>
+              <div className="review-line"><span className="rl">Created</span><span className="rv">{formatLocalDate(goal.createdAt, tz)}</span></div>
             </div>
           </div>
           {goal.notes && (

@@ -7,6 +7,7 @@ import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { fmtDate, fmt } from "@/lib/format";
+import { formatLocalDate } from "@/lib/timezone";
 
 export type ValuationRow = {
   id: string; periodEnding: string; periodType: string; branchName: string;
@@ -25,7 +26,7 @@ const SORTERS = { date: (r: ValuationRow) => r.periodEnding, valueUsd: (r: Valua
 // (only the single latest-per-branch+periodType figure the Inventory page's own KPI reads), and
 // valueCdf/remarks were never displayed anywhere at all. Mirrors StockAdjustmentsTable's own
 // filter/sort/export pattern exactly, same as every other transaction-history list in the app.
-export default function ValuationHistoryTable({ rows, canExport }: { rows: ValuationRow[]; canExport: boolean }) {
+export default function ValuationHistoryTable({ rows, canExport, tz }: { rows: ValuationRow[]; canExport: boolean; tz: string }) {
   const [{ q, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => rows.filter((r) => {
@@ -42,7 +43,7 @@ export default function ValuationHistoryTable({ rows, canExport }: { rows: Valua
   const exportRows = sorted.map((r) => [
     fmtDate(r.periodEnding), r.periodType, r.branchName, r.valueCdf, r.valueUsd,
     r.cashCdf ?? "—", r.cashUsd ?? "—", r.warehouseValue ?? "—", r.branchValue ?? "—",
-    r.remarks || "—", fmtDate(r.createdAt),
+    r.remarks || "—", formatLocalDate(r.createdAt, tz),
   ]);
 
   if (rows.length === 0) {
@@ -78,7 +79,7 @@ export default function ValuationHistoryTable({ rows, canExport }: { rows: Valua
                   <td className="num">${fmt(r.valueUsd)}</td>
                   <td className="num">{fmt(r.valueCdf)} FC</td>
                   <td>{r.remarks || "—"}</td>
-                  <td className="dot-unit">{fmtDate(r.createdAt)}</td>
+                  <td className="dot-unit">{formatLocalDate(r.createdAt, tz)}</td>
                 </tr>
               ))}
             </tbody>

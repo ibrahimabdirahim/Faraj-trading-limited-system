@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import { getTaskDetailAction, getTaskActivityLogAction, getAssignableUsers } from "@/app/actions";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import TaskDetailView from "@/components/tasksGoals/TaskDetailView";
 import AccessDenied from "@/components/shared/AccessDenied";
 import { notFound } from "next/navigation";
@@ -21,13 +22,14 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
   const task = await getTaskDetailAction(id);
   if (!task) notFound();
 
-  const [canEdit, canDelete, canComplete, activity, users, access] = await Promise.all([
+  const [canEdit, canDelete, canComplete, activity, users, access, tz] = await Promise.all([
     hasPermission(user.id, "tasks", "edit"),
     hasPermission(user.id, "tasks", "delete"),
     hasPermission(user.id, "tasks", "approve"),
     getTaskActivityLogAction(id),
     getAssignableUsers(),
     getBranchAccess(user.id, user.roleRef?.key),
+    getConfiguredTimezone(),
   ]);
   const [branches, suppliers] = await Promise.all([
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
@@ -39,7 +41,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
       <div className="page-head">
         <div><div className="page-title">Task Detail</div><div className="page-sub">Activity, comments, and management for this task.</div></div>
       </div>
-      <TaskDetailView task={task} activity={activity} canEdit={canEdit} canDelete={canDelete} canComplete={canComplete} users={users} branches={branches} suppliers={suppliers} />
+      <TaskDetailView task={task} activity={activity} canEdit={canEdit} canDelete={canDelete} canComplete={canComplete} users={users} branches={branches} suppliers={suppliers} tz={tz} />
     </>
   );
 }

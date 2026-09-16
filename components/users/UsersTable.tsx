@@ -27,9 +27,9 @@ const FILTER_DEFAULTS = { q: "", role: "all", status: "all", branch: "all" };
 // Module-level, not inline — useSortableRows depends on this staying stable across renders.
 const SORTERS = { name: (u: UserRow) => u.name, lastLogin: (u: UserRow) => u.lastLoginAt?.getTime() ?? 0 };
 
-export default function UsersTable({ users, roles, branches, currentUserId, canCreate, canEdit, canDelete, canExport }: {
+export default function UsersTable({ users, roles, branches, currentUserId, canCreate, canEdit, canDelete, canExport, tz }: {
   users: UserRow[]; roles: { id: string; key: string; name: string }[]; branches: { id: string; name: string }[]; currentUserId: string;
-  canCreate: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+  canCreate: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
   const [{ q, role: roleFilter, status: statusFilter, branch: branchFilter }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
@@ -97,7 +97,7 @@ export default function UsersTable({ users, roles, branches, currentUserId, canC
                   <td className="dot-unit">{u.lastLoginAt ? timeAgo(u.lastLoginAt) : "Never"}</td>
                   <td>
                     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-                      <UserDetailModal user={detail} />
+                      <UserDetailModal user={detail} tz={tz} />
                       {canEdit && <EditUserForm user={editable} branches={branches} roles={roles} isSelf={u.id === currentUserId} />}
                       {canEdit && <PermissionMatrixForm userId={u.id} userName={u.name} roleDefaults={u.roleDefaults} effective={u.effective} isSelf={u.id === currentUserId} />}
                       <UserRowActions userId={u.id} userName={u.name} locked={u.locked} active={u.active} isSelf={u.id === currentUserId} canEdit={canEdit} canDelete={canDelete} />

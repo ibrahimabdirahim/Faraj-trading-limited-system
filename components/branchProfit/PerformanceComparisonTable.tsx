@@ -40,8 +40,8 @@ const COLUMN_HEADERS: { key: SortKey; label: string }[] = [
 // TopBranchesTable, which is viewport-constrained) since this page already has room and its own
 // month/year context. Owns its own month/year picker, refetching via
 // /api/monthly-performance-data on change.
-export default function PerformanceComparisonTable({ initialMonth, initialYear, initialRows, canExport, settings }: {
-  initialMonth: number; initialYear: number; initialRows: BranchMonthlyPerformanceRow[]; canExport?: boolean; settings: AppSettings;
+export default function PerformanceComparisonTable({ initialMonth, initialYear, initialRows, canExport, settings, tz }: {
+  initialMonth: number; initialYear: number; initialRows: BranchMonthlyPerformanceRow[]; canExport?: boolean; settings: AppSettings; tz: string;
 }) {
   const [month, setMonth] = useState(initialMonth);
   const [year, setYear] = useState(initialYear);
@@ -206,7 +206,7 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
       {report && (
         <BranchPerformanceReportModal
           rows={report.rows} month={report.month} year={report.year} generatedAt={report.generatedAt}
-          settings={settings} canExport={canExport}
+          settings={settings} canExport={canExport} tz={tz}
           onClose={() => setReport(null)}
           onRegenerate={generateReport}
         />

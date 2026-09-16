@@ -39,7 +39,11 @@
   --r:18px; --r-sm:12px; --r-lg:22px;
   --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   --mono:ui-monospace,"SF Mono","JetBrains Mono","Roboto Mono",Menlo,monospace;
-  --sidebar:248px;
+  /* Compact enterprise sidebar (2026-09-16 "Dashboard UI Rebuild" — target 180-200px) — was
+     248px; narrowed app-wide (not dashboard-scoped, since the sidebar itself isn't) along with
+     .sidebar/.nav-item's own tightened padding/gap/font-size below, so "Branch Performance" (the
+     longest nav label) still reads on one line at the new width. */
+  --sidebar:196px;
 }
 @media (prefers-color-scheme:dark){
   :root:not([data-theme="light"]){
@@ -107,7 +111,7 @@ input,select,textarea{font-family:inherit}
 /* ============ APP SHELL ============ */
 .app{display:grid;grid-template-columns:var(--sidebar) 1fr;min-height:100vh}
 .sidebar{position:sticky;top:0;height:100vh;background:var(--surface);
-  border-right:1px solid var(--border);display:flex;flex-direction:column;padding:20px 16px;gap:6px}
+  border-right:1px solid var(--border);display:flex;flex-direction:column;padding:18px 12px;gap:4px}
 .brand{display:flex;align-items:center;gap:11px;padding:6px 8px 18px;border-radius:12px;
   color:inherit;transition:background-color .14s}
 .brand:hover{background:var(--surface-2)}
@@ -119,8 +123,8 @@ input,select,textarea{font-family:inherit}
 .brand-sub{font-size:11px;color:var(--muted);letter-spacing:.02em}
 .nav-label{font-size:10.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;
   color:var(--faint);padding:16px 10px 7px}
-.nav-item{display:flex;align-items:center;gap:11px;padding:9.5px 12px;border-radius:12px;
-  color:var(--text-2);font-weight:530;font-size:13.5px;position:relative;transition:background-color .16s,color .16s,transform .16s;width:100%;text-align:left}
+.nav-item{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:10px;
+  color:var(--text-2);font-weight:530;font-size:13px;position:relative;transition:background-color .16s,color .16s,transform .16s;width:100%;text-align:left}
 .nav-item:hover{background:var(--surface-2);color:var(--text);transform:translateX(1px)}
 .nav-item.active{background:linear-gradient(120deg,var(--brand),var(--brand-2));color:#fff;font-weight:620;
   box-shadow:0 6px 18px -6px var(--brand)}
@@ -186,15 +190,14 @@ input,select,textarea{font-family:inherit}
 .icon-btn .badge-count{position:absolute;top:-5px;right:-5px;min-width:17px;height:17px;padding:0 4px;
   border-radius:9px;background:var(--crit);color:#fff;font-size:10px;font-weight:700;
   display:grid;place-items:center;border:2px solid var(--surface)}
-.top-profile{display:flex;align-items:center;gap:9px;padding:6px 10px 6px 6px;border-radius:12px;
-  border:1px solid var(--border);background:var(--surface);cursor:pointer;transition:border-color .16s,background-color .16s}
+/* Dashboard header redesign (2026-09-16) — the name/role text block that used to sit beside the
+   avatar (.top-profile-text/-name/-role) and its trailing chevron are gone (see Topbar.tsx's own
+   comment); just the avatar circle in a small rounded frame now, symmetric padding since there's
+   no longer trailing text to balance against. */
+.top-profile{display:flex;align-items:center;padding:5px;border-radius:12px;
+  border:1px solid var(--border);background:var(--surface);transition:border-color .16s,background-color .16s}
 .top-profile:hover{background:var(--surface-2);border-color:var(--border-strong)}
-.top-profile-text{min-width:0}
-.top-profile-name{font-size:12.5px;font-weight:640;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
-.top-profile-role{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
-.top-profile-chevron{color:var(--faint);flex:none}
 .avatar.sm{width:28px;height:28px;font-size:11px;flex:none}
-@media (max-width:960px){ .top-profile-text{display:none} }
 .content{padding:24px 26px 60px;max-width:1360px;width:100%;margin:0 auto}
 
 .page-head{display:flex;align-items:flex-start;gap:20px;margin-bottom:22px;flex-wrap:wrap}
@@ -344,6 +347,10 @@ tbody tr:hover td{background:var(--surface-2)}
 .status.blocked{background:var(--crit-soft);color:var(--crit)} .status.blocked i{background:var(--crit)}
 .mini-btn{font-size:12px;font-weight:600;color:var(--brand-2);padding:5px 10px;border-radius:7px;border:1px solid var(--border);background:var(--surface)}
 .mini-btn:hover{background:var(--brand-tint)}
+/* Small pill-toggle variant (e.g. Dashboard Cash Flow's 7D/30D/90D and CDF/USD toggles) — same
+   selected-state treatment as .rank-filter-btn.active so every "which option is picked" control
+   on the Dashboard reads identically. */
+.mini-btn.active{background:linear-gradient(120deg,var(--brand),var(--brand-2));border-color:transparent;color:#fff}
 
 .prod-cat{display:inline-flex;font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:7px;
   background:var(--surface-2);color:var(--text-2);border:1px solid var(--border)}
@@ -740,24 +747,16 @@ tbody tr:hover td{background:var(--surface-2)}
 .hover-lift{transition:transform .18s ease, box-shadow .18s ease}
 .hover-lift:hover{transform:translateY(-3px); box-shadow:var(--shadow-lg)}
 
-/* ---- Greeting row (plain text on the page background, no card/gradient) ---- */
-.dash-greet{display:flex;align-items:center;gap:22px;flex-wrap:wrap;margin-bottom:20px}
-.dash-greet-body{flex:1;min-width:220px}
-.dash-greet-eyebrow{font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
-.dash-greet-title{font-size:25px;font-weight:750;margin-top:4px;letter-spacing:-.01em;color:var(--text)}
-.dash-greet-sub{font-size:13.5px;color:var(--muted);margin-top:4px}
-.dash-greet-reports{margin-left:auto;display:flex;gap:12px;align-items:center;
-  background:var(--surface);border:1px solid var(--border);
-  border-radius:var(--r);padding:14px 16px;min-width:210px;box-shadow:var(--shadow)}
-.dash-greet-reports-ico{width:32px;height:32px;border-radius:9px;flex:none;display:grid;place-items:center;
-  background:var(--brand-soft);color:var(--brand)}
-.dash-greet-reports-label{font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
-.dash-greet-reports-val{font-size:19px;font-weight:750;margin-top:2px;font-variant-numeric:tabular-nums;color:var(--text)}
-.dash-greet-reports-val span{font-size:11px;font-weight:600;color:var(--muted);margin-left:5px}
-.dash-greet-reports-track{width:100%;height:5px;border-radius:5px;background:var(--surface-2);overflow:hidden;margin-top:6px}
-.dash-greet-reports-fill{height:100%;background:linear-gradient(90deg,var(--brand),var(--brand-2));border-radius:5px;transition:width .3s}
-.dash-greet-reports-sub{font-size:10.5px;color:var(--muted);margin-top:4px}
-@media (max-width:640px){ .dash-greet-title{font-size:20px} .dash-greet-reports{margin-left:0;width:100%} }
+/* ---- Greeting block (plain text, no card/gradient) — one-screen Dashboard redesign
+   (2026-09-16): a compact 3-line title only (company/greeting/date), sized to sit on the same
+   row as the period filter (see .dash-title-row below) rather than its own tall hero band. The
+   "Reports Submitted Today" widget that used to live here is gone (see DashboardHero.tsx's own
+   comment on why) — .dash-greet-reports* rules removed with it, nothing else ever used them. */
+.dash-greet{display:flex;flex-direction:column;gap:1px;flex:none}
+.dash-greet-eyebrow{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.dash-greet-title{font-size:22px;font-weight:750;letter-spacing:-.01em;color:var(--text);white-space:nowrap}
+.dash-greet-sub{font-size:12px;color:var(--muted)}
+@media (max-width:640px){ .dash-greet-title{font-size:18px;white-space:normal} }
 
 /* ---- KPI v2 (small, unified stat cards — cash figures + today's operational counters,
    all in one consistent responsive grid) ---- */
@@ -767,7 +766,7 @@ tbody tr:hover td{background:var(--surface-2)}
    of brittle hand-picked breakpoints (every other page's 4-tile grids keep the fixed 4/3/2
    fallback above, untouched). minmax's floor is what drives wrapping to 2 columns on phones. */
 .kpi-grid-v2.dash{grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px}
-.kpi-v2{padding:14px 16px;position:relative;overflow:hidden}
+.kpi-v2{padding:14px 16px;position:relative;overflow:hidden;border-radius:12px}
 .kpi-v2 .kpi-top{gap:8px;margin-bottom:7px}
 .kpi-v2 .kpi-ico{width:32px;height:32px;border-radius:9px}
 .kpi-v2 .kpi-label{font-size:11px}
@@ -860,7 +859,7 @@ tbody tr:hover td{background:var(--surface-2)}
 .dual-side-val{font-size:14px;font-weight:750;color:var(--text);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 .dual-side-val .unit{font-size:9px;font-weight:650;color:var(--muted);margin-left:5px;letter-spacing:.03em}
 
-/* ---- KPI compact variant (Dashboard's viewport-fit layout only — every other kpi-v2 caller is
+/* ---- KPI compact variant (Dashboard's content shell only — every other kpi-v2 caller is
    untouched) — tighter padding/type so 7 cards + trend row still read clearly at a third of the
    usual card height. */
 .kpi-v2.compact{padding:9px 11px}
@@ -872,49 +871,53 @@ tbody tr:hover td{background:var(--surface-2)}
 .kpi-v2.compact .kpi-val.big{font-size:19px;font-weight:800}
 .kpi-v2.compact .kpi-second{margin-top:1px}
 
-/* ---- Dashboard: no forced viewport-fit height — sized to its own natural content (hero + KPI
-   row + charts row; Top Performing Branches lives entirely outside this column now, see
-   .dash-branches-section below). This used to carry min-height:calc(100vh - 130px) to make
-   Branches fit in the same "roughly one viewport" budget as Charts — with Branches moved out,
-   forcing that same tall budget onto Charts ALONE (the only remaining flex-grow item) made it
-   balloon to fill nearly the whole budget by itself, instead of settling at its own natural
-   ~280-400px. Letting .dash-fit size to content sidesteps that entirely: flex-grow only
-   redistributes space the container actually has *extra* to give, and a content-sized container
-   never has any. Nothing below uses overflow:hidden, so nothing can silently clip regardless.
-   `.content`'s own centering/max-width/padding is overridden below via `.content:has(.dash-fit)`,
-   scoped to this page only. */
-.dash-fit{
-  display: flex; flex-direction: column; gap: 10px;
-  /* Flex-item sizing within .dash-2col (see that rule's own comment) — flex:1 lets this column
-     take the remaining width next to the fixed-width right column, min-width:0 is Flexbox's
-     equivalent of Grid's minmax(0,1fr): without it, a flex item won't shrink below its content's
-     intrinsic width, which would push the wide tables/charts inside this column into overflow. */
-  flex: 1 1 0%; min-width: 0;
-}
-.dash-fit-hero{flex:none}
-.dash-fit-hero .dash-greet{margin-bottom:0}
-.dash-fit-kpis{flex:none}
-.dash-fit-charts{flex:1.35; min-height:280px; display:grid; grid-template-columns:1.3fr 1fr 1fr; gap:10px}
-.dash-fit-charts > *{min-height:0}
-/* Top Performing Branches — its own full-width row BELOW .dash-2col entirely (a direct child of
-   .content's own flex-column, sibling of .dash-2col and DashboardFooter — see app/(app)/page.tsx),
-   not nested inside .dash-fit/.dash-2col. It used to live inside .dash-fit, sharing that column's
-   fixed width with Tasks & Reminders reserved alongside it for the whole row's height — once
-   Tasks & Reminders' own (much shorter) content ended, that left a tall empty gutter next to this
-   table for the rest of its height. Living outside .dash-2col, it just takes the page's full
-   width and its own natural content height, like any other stacked section (no shared-row
-   flex-basis tuning needed here anymore — that was specifically about not overflowing a row
-   shared with other content, which no longer applies now that this is its own standalone row). */
-.dash-branches-section{min-height:220px; display:grid; grid-template-columns:1fr; gap:10px; align-items:start; margin-top:10px}
-.dash-branches-section > *{min-height:0}
-/* Neutralizes .dash-panel-scroll's own flex:1/overflow-y:auto (below) specifically for the Top
-   Branches table's copy of it — that combination is what created the nested scroll trap above;
-   this table wants its full natural height instead, letting .content's own outer scroll handle
-   any overflow. Desktop/tablet only (matches the ≤1080px boundary the mobile-shell override
-   below already uses), which keeps other .dash-panel-scroll users' existing
-   fixed-height-with-internal-scroll behavior exactly as before. */
-@media (min-width:1081px){ .dash-branches-section .dash-panel-scroll{flex:none; min-height:auto; overflow-y:visible} }
-.dash-panel-scroll{flex:1; min-height:0; overflow-y:auto}
+/* ---- Dashboard content shell (2026-09-16 "Laptop Responsive Layout Fix") — the Dashboard is a
+   normal, naturally-flowing block of content: every section renders at its full natural height
+   and the PAGE scrolls if that total exceeds the viewport, exactly like every other page in this
+   app (.app's own min-height:100vh, never a max). .dash-fit is a plain flex column with no forced
+   height of its own — title row / KPI row / content grid rows / footer simply stack to their
+   combined content height.
+
+   An EARLIER version of this shell force-fit the whole Dashboard into exactly one viewport
+   (height:100vh + overflow:hidden on .app/.main/.content, each content row squeezed to flex:1;
+   min-height:0 of that fixed budget). That looked fine on a tall desktop monitor but silently
+   clipped or hid rows on any wide-but-short laptop viewport (1366×768 and similar) — the media
+   query gating the fallback was width-based (≤1080px), so a 1366px-wide/768px-tall laptop still
+   hit the fixed-height path despite not having the vertical room for it. Content visibility over
+   a one-screen appearance: this version never caps the Dashboard's height, so nothing is ever cut
+   off — see docs comment on .dash-content-row below for how the 3-column analytics row still gets
+   equal-height cards without a fixed budget. */
+.dash-fit{display:flex; flex-direction:column; gap:10px}
+.dash-title-row{flex:none; display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap}
+.dash-kpi-row{flex:none}
+/* One content row = one CSS Grid; `fr` units are plain relative-width ratios, not tied to a fixed
+   percentage spec, and rows are auto-height (content-driven, not flex:1 of a fixed budget) — see
+   this file's own .dash-fit comment above. Two rows (2026-09-16 "Final Dashboard Layout
+   Rebuild"): row 1 = Cash Flow / Financial Position / Inventory Position, ~45/27/28 (the
+   Outstanding Money panel that used to occupy a column here is gone — it repeated the exact same
+   Supplier/Branch/Customer/Declarer totals Financial Position already shows, see
+   FinancialPositionPanel.tsx's own header comment); row 2 = Top Performing Branches | Recent
+   Activity, ~66/34 (.split — Top Branches alone, full width, when a viewer can't see Recent
+   Activity at all). Grid's own default align-items:stretch (untouched) is what gives each row's
+   cards equal height WITHOUT a fixed parent height to divide: the row's auto height already
+   equals its tallest cell's natural content height, and stretch simply grows the shorter card(s)
+   to match — never the reverse, so nothing is ever compressed below its own content. */
+.dash-content-row{display:grid; gap:10px}
+.dash-content-row.r1{grid-template-columns:45fr 27fr 28fr}
+.dash-content-row.r2{grid-template-columns:1fr}
+.dash-content-row.r2.split{grid-template-columns:66fr 34fr}
+/* Financial Position's own rows, each a real link to the report that already shows this exact
+   figure as its own Total (see FinancialPositionPanel.tsx) — plain flex row, no default link
+   underline/color, a subtle hover so it still reads as clickable. */
+.fin-pos-row{display:flex; justify-content:space-between; align-items:baseline; gap:8px;
+  font-size:12px; color:inherit; text-decoration:none; border-radius:6px; padding:2px 4px; margin:0 -4px}
+.fin-pos-row:hover{background:var(--surface-2)}
+/* Deliberately NOT an internal scrollbar (a prior version scrolled a long Top Branches/Recent
+   Activity list INSIDE this box, which just relocated the clipping problem — a nested scrollbar a
+   viewer has to notice and operate reads exactly like hidden content). The class name is kept
+   only because components still reference it in their className; it does nothing today, content
+   renders at its full natural height and the page scrolls instead. */
+.dash-panel-scroll{overflow-y:visible}
 /* Row height ~32-38px, scoped to THIS table only (not the shared .dash-table base rule other
    dashboard tables also use — Supplier Payment Summary, etc.) — a touch more breathing room than
    .dash-table's own default padding without touching any other table on the page. Specificity
@@ -926,11 +929,18 @@ tbody tr:hover td{background:var(--surface-2)}
 .dash-table.branch-table-desktop thead th{padding:6px 10px}
 .dash-table thead th{padding:4px 10px; font-size:9px; position:sticky; top:0; z-index:1; background:var(--surface-2)}
 .dash-table tbody td{padding:4px 10px; font-size:11px}
+/* Recent Activity's own table (2026-09-16 "Final Dashboard Layout Rebuild") — tighter horizontal
+   padding than the shared .dash-table default, since this card is the narrower ~4/12 column next
+   to Top Performing Branches and every pixel of padding across 5 columns competes with the
+   Description column's own room to show real text before it has to ellipsis. Same specificity
+   reasoning as .branch-table-desktop above (combined-class selector). */
+.dash-table.recent-activity-table thead th{padding:4px 6px}
+.dash-table.recent-activity-table tbody td{padding:5px 6px}
 .dash-table .t-sub{font-size:9.5px}
 /* Widen the dashboard to the full space next to the sidebar (every other page keeps the
    1360px reading-width cap) and pull its padding in tight, per "maximize available width /
    reduce the sidebar gap." :has() is well-supported in every evergreen browser as of 2026. */
-.content:has(.dash-fit){max-width:none; padding:10px 16px 10px}
+.content:has(.dash-fit){max-width:none; padding:16px 20px}
 /* Same mechanism as .dash-fit above — a 10-column accounting ledger (Date/Reference/Description/
    Qty/Unit Value/Debit/Credit/Rate/Equivalent/Balance, see StatementLedger.tsx) needs more than
    the 1360px reading-width cap every other page keeps; widened, not uncapped, since unlike the
@@ -961,75 +971,22 @@ tbody tr:hover td{background:var(--surface-2)}
    page's table is affected (see this file's own "do not modify unrelated pages" constraint
    upheld by every other :has()-scoped rule around this one). */
 .wide-page table td.num, .wide-page table th.num{white-space:nowrap}
-/* Dashboard content — plain, normal document flow (no capped-height box, no internal scroll,
-   no auto-margin footer pin). An earlier version capped .content to calc(100vh - 130px) with
-   overflow-y:auto and used display:flex + margin-top:auto on .dash-footer to pin the footer to
-   the bottom of that box when content was short. That combination has a real bug once content
-   can genuinely exceed the capped height (e.g. Top Performing Branches' own "View All" expanded
-   to 7+ rows): margin-top:auto is computed against the box's own (capped) height, not its
-   scrolled content height, so instead of gracefully falling below the last row the footer
-   rendered pinned mid-scroll, overlapping whatever content happened to be at the box's bottom
-   edge — confirmed by scrolling the box to the bottom and screenshotting it, not just checking
-   bounding rects (those reported no overlap; the rendered pixels told a different story). Plain
-   flow sidesteps the whole class of bug: the footer is simply the next element after
-   .dash-branches-section, at whatever height that turns out to be, and the PAGE (not a nested
-   box) scrolls if the content is taller than the viewport — same as every other page in this
-   app already works, and the same fallback this rule already used below 1080px. */
-.dash-footer{padding:10px 0 2px; margin-top:10px; border-top:1px solid var(--border);
-  text-align:center; font-size:11px; color:var(--faint)}
+/* Last flex child of .dash-fit's natural document flow (no margin-auto pin — its position is
+   simply "last child," see .dash-fit above). A minimal legal copyright line ONLY (2026-09-16
+   "Final Dashboard Cleanup & Footer Redesign" — replaces the earlier three-column brand/nav/
+   tagline footer entirely): centered, small, neutral-gray text, target height 35-45px, no card,
+   no background, no logo, no navigation. */
+.dash-footer{flex:none; border-top:1px solid var(--border); padding:10px 4px; min-height:35px; max-height:45px;
+  display:flex; align-items:center; justify-content:center;
+  font-size:10.5px; color:var(--faint); text-align:center}
 
-/* Dashboard's top-level LEFT (sidebar, unchanged) / CENTER (.dash-fit) / RIGHT (Tasks &
-   Reminders) structure — .dash-2col is the CENTER+RIGHT pair, rendered by app/(app)/page.tsx as
-   siblings so Tasks & Reminders is its own persistent column starting at the TOP of the page,
-   not a widget nested partway down the center content's own flow.
-   display:flex, NOT display:grid — a CSS Grid row's own TRACK height is still set by its
-   tallest item even with align-items:start (that only repositions the shorter item's rendered
-   box to the top of the still-tall track; the track itself doesn't shrink), so .dash-2col-right
-   used to sit in a grid cell as tall as .dash-fit's entire height — hundreds of pixels of genuine
-   empty grid-cell space below the compact Tasks & Reminders panel, even though the panel's own
-   box was already correctly sized to its content. Flexbox has no such shared row track: with
-   align-items:flex-start each item is independently sized to its own content, so there's no
-   leftover space to begin with. .dash-fit needs min-width:0 here (flex's equivalent of Grid's
-   minmax(0,1fr)) so its wide tables/charts can still shrink instead of overflowing. */
-.dash-2col{display:flex; align-items:flex-start; gap:16px}
-.dash-2col-right{position:sticky; top:16px; display:flex; flex-direction:column; gap:16px; flex:0 0 320px}
-@media (max-width:1200px){ .dash-2col-right{flex-basis:280px} }
+/* Below 1081px, the 3-column analytics grid (.dash-content-row.r1) would force cards to an
+   unreadably narrow width — stack every content row into a single column instead, same as any
+   other responsive grid-to-stack breakpoint in this app. No height/overflow reset needed here
+   any more: the Dashboard has no fixed-height mode left to reset (see .dash-fit's own comment
+   above), at this width or any other. */
 @media (max-width:1080px){
-  /* align-items:stretch overrides the base flex-start — that's a cross-axis (vertical) setting
-     on the desktop's row layout, but once flex-direction flips to column here the cross axis is
-     horizontal instead: left unchanged, flex-start would shrink every stacked child (Tasks &
-     Reminders included) to its own content width instead of the full stacked column width every
-     other section (KPIs, charts, branches) already uses. */
-  .dash-2col{flex-direction:column; align-items:stretch}
-  .dash-2col-right{position:static; flex-basis:auto}
-}
-@media (max-width:1080px){
-  /* flex:none, not the desktop flex:1 1 0% — .dash-2col is column-direction here, and flex:1
-     would apply that grow/shrink along the vertical axis instead; .dash-fit should just take its
-     natural stacked height like every other child, not compete for space with .dash-2col-right. */
-  .dash-fit{min-height:0; flex:none}
-  /* Stacking to a single column drops the grid-row height every .report-chart-card.compact
-     child relies on (height:100%) — without an explicit height here each card (and its
-     ResponsiveContainer chart) collapses to just its title, invisible on mobile. Same fix
-     already applied to .profit-charts-grid below for the identical situation.
-     .dash-fit-charts > *{height:220px} alone is NOT enough: .report-chart-card.compact's own
-     base rule (two classes, height:100%) outranks a one-class-plus-universal-selector override
-     by specificity regardless of media-query source order, so that 220px silently lost every
-     time — confirmed by walking the full computed-style ancestor chain live. The fix has to
-     target .report-chart-card.compact directly, at equal specificity, so normal cascade order
-     (this rule comes later in the file) decides it. */
-  .dash-fit-charts{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
-  .dash-fit-charts > *{flex-shrink:0}
-  /* Qualified with the parent class (3 classes' worth of specificity) rather than
-     .report-chart-card.compact alone (2 classes) — that lower-specificity form silently lost to
-     the card's own base rule (height:100%, also 2 classes) despite being written later inside
-     this media query: the base rule happens to sit even later in this file's source order
-     (a completely different section), and equal-specificity ties resolve by source position,
-     not by which @media block looks more "final." This selector wins outright, unconditionally. */
-  .dash-fit-charts > .report-chart-card.compact{height:220px}
-  .dash-branches-section{grid-template-columns:1fr; display:flex; flex-direction:column; min-height:0}
-  .dash-branches-section > *{height:280px; flex-shrink:0}
-  .dash-panel-scroll{max-height:340px}
+  .dash-content-row{display:flex; flex-direction:column}
 }
 
 /* ---- Monthly Branch Profit dashboard section — a separate section below the main viewport-fit
@@ -1069,6 +1026,29 @@ tbody tr:hover td{background:var(--surface-2)}
 .rank-filter-btn:hover{border-color:var(--border-strong);color:var(--text)}
 .rank-filter-btn.active{background:linear-gradient(120deg,var(--brand),var(--brand-2));border-color:transparent;color:#fff}
 .rank-filter-dates{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* ---- Dashboard header redesign (2026-09-16) — Smart Alerts & Tasks compact control. Sits in
+   the SAME .rank-filter-bar row as the date-filter pills (pushed to the row's right edge via
+   margin-left:auto — see DashboardFilteredSection.tsx), sized to match those pills' own height
+   rather than the old full-width dashboard card it replaces. Opens a floating popover (not a
+   permanent card) containing the EXACT SAME TasksRemindersPanel content as before — no alert/task
+   logic duplicated, only its container changed. */
+.smart-alerts-compact-wrap{position:relative;margin-left:auto}
+.smart-alerts-compact{display:inline-flex;align-items:center;gap:7px;height:40px;padding:0 14px;
+  border-radius:20px;border:1px solid var(--border);background:var(--surface);color:var(--text);
+  font-size:12.5px;font-weight:620;cursor:pointer;transition:border-color .14s,background-color .14s}
+.smart-alerts-compact:hover{border-color:var(--border-strong);background:var(--surface-2)}
+.smart-alerts-compact-label{white-space:nowrap}
+.smart-alerts-compact-badge{display:inline-flex;align-items:center;justify-content:center;
+  min-width:18px;height:18px;padding:0 5px;border-radius:9px;color:#fff;font-size:10px;font-weight:700}
+.smart-alerts-compact-chevron{color:var(--faint);flex:none}
+.smart-alerts-popover{position:absolute;top:calc(100% + 8px);right:0;z-index:50;
+  width:360px;max-width:90vw;height:min(70vh,520px);box-shadow:var(--shadow-lg);border-radius:10px}
+@media (max-width:768px){
+  .smart-alerts-compact-label{display:none}
+  .smart-alerts-compact{padding:0 10px}
+  .smart-alerts-popover{width:min(360px,94vw)}
+}
 
 /* ---- Branch ranking — a vertical, row-per-branch list (rank badge, name, then metrics and
    the score/progress bar laid out left-to-right) so branches can be compared top-to-bottom at
@@ -1243,10 +1223,11 @@ tbody tr:hover td{background:var(--surface-2)}
 .report-view-link{font-size:12px;font-weight:650;color:var(--cdf);text-decoration:none;white-space:nowrap}
 .report-view-link:hover{text-decoration:underline}
 
-.report-chart-card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px 18px 10px;margin-bottom:0}
+.report-chart-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 14px 10px;margin-bottom:0}
 .report-charts-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px;margin-bottom:22px}
-/* Dashboard's viewport-fit chart cards — fill whatever height the grid row gives them instead
-   of a fixed pixel height, so the 3-across chart row scales with the viewport. */
+/* Dashboard's compact chart cards — height:100% of the grid row (not a fixed pixel height), so
+   grid's own align-items:stretch is what equalizes the 3-across row's card heights to its
+   tallest cell's natural content height (see .dash-content-row's own comment). */
 .report-chart-card.compact{padding:10px 12px 6px; height:100%; display:flex; flex-direction:column; margin-bottom:0}
 .report-chart-card.compact .report-section-title{margin:0 0 4px; font-size:11px}
 
@@ -1687,20 +1668,14 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
    content. */
 .task-wizard-body{max-height:min(520px,60vh);overflow-y:auto}
 
-/* ---- Dashboard Tasks & Reminders — compact preview panel ----
-   Lives inside .report-chart-card.compact (same card shell as every other dashboard-row
-   widget); everything below is this panel's own inner layout only. That shared shell defaults
-   to height:100% (see .report-chart-card.compact above) so cards sitting side-by-side in a grid
-   row — .dash-fit-charts, .expenses-summary-grid — match their tallest sibling. This card is
-   different: it lives alone in .dash-2col-right, its own sticky column with no sibling to match
-   (.dash-2col's align-items:start already keeps that column from stretching to .dash-fit's full
-   page height) — so it should size to its own content instead, most visibly when there are no
-   tasks and the card would otherwise carry a tall, empty 100%-height box under a two-line body. */
+/* ---- Dashboard Smart Alerts & Tasks — compact preview panel ----
+   Lives inside .report-chart-card.compact (same card shell every dashboard widget uses);
+   everything below is this panel's own inner layout only. "Dashboard Header Final Adjustment"
+   (2026-09-16): no longer a permanent grid-row card at all — it now renders inside
+   .smart-alerts-popover, a floating panel anchored to the compact title-row control (see
+   SmartAlertsCompactControl.tsx / .smart-alerts-compact above). That wrapper gives it a definite
+   height, so the shared shell's own height:100% still resolves correctly with no override here. */
 .tp-card{cursor:default}
-/* Specificity note: .report-chart-card.compact (2 classes) sets height:100% — a plain .tp-card
-   rule (1 class) can never win the cascade against it regardless of source order, so this
-   override repeats all three classes actually applied together in TasksRemindersPanel.tsx. */
-.report-chart-card.compact.tp-card{height:auto}
 .tp-header{
   display:flex;align-items:center;justify-content:space-between;gap:8px;
   background:none;border:none;padding:0;margin:0 0 8px;cursor:pointer;text-align:left;font:inherit;color:inherit;flex:none;

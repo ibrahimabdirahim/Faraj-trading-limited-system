@@ -26,12 +26,12 @@ export function ChartSkeleton({ height = 320 }: { height?: number }) {
   );
 }
 
-// The loading fallback for the Dashboard's combined-chunk chart bundle (see DashboardCharts.tsx)
-// — 3 ChartSkeletons in the same grid the real charts render into, so there's no layout jump
-// once the single dynamic-imported chunk resolves.
+// A plain 3-equal-column grid of ChartSkeletons — used by any page loading 3 side-by-side charts
+// (e.g. app/(app)/branches/loading.tsx). Inline grid styling, not tied to any one page's own
+// layout classes, since this is a shared component with more than one caller.
 export function ChartsRowSkeleton() {
   return (
-    <div className="dash-fit-charts">
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
       <ChartSkeleton /><ChartSkeleton /><ChartSkeleton />
     </div>
   );

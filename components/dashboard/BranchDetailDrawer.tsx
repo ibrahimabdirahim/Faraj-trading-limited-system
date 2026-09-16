@@ -3,13 +3,14 @@ import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { getBranchDetail, updateBranchNotes } from "@/app/actions";
-import { fmt, fmtDate, fmtTime, compact } from "@/lib/format";
+import { fmt, compact } from "@/lib/format";
+import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import type { BranchDetail } from "@/lib/metrics";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const STATUS_LABEL: Record<BranchDetail["status"], string> = { approved: "Approved · Locked", pending: "Pending review", missing: "Not reported today" };
 
-export default function BranchDetailDrawer({ branchId, branchName, onClose }: { branchId: string | null; branchName: string; onClose: () => void }) {
+export default function BranchDetailDrawer({ branchId, branchName, onClose, tz }: { branchId: string | null; branchName: string; onClose: () => void; tz: string }) {
   const [detail, setDetail] = useState<BranchDetail | null>(null);
   const [notes, setNotes] = useState("");
   const [savingNotes, setSavingNotes] = useState(false);
@@ -72,7 +73,7 @@ export default function BranchDetailDrawer({ branchId, branchName, onClose }: { 
               <div className="review-block">
                 <div className="review-line"><span className="rl">Manager</span><span className="rv">{detail.manager || "—"}</span></div>
                 <div className="review-line"><span className="rl">Report status</span><span className={`rv status ${detail.status === "approved" ? "locked" : detail.status}`}><i />{STATUS_LABEL[detail.status]}</span></div>
-                <div className="review-line"><span className="rl">Last report submitted</span><span className="rv">{detail.lastReportAt ? `${fmtDate(detail.lastReportAt)} · ${fmtTime(detail.lastReportAt)}` : "—"}</span></div>
+                <div className="review-line"><span className="rl">Last report submitted</span><span className="rv">{detail.lastReportAt ? `${formatLocalDate(detail.lastReportAt, tz)} · ${formatLocalTime(detail.lastReportAt, tz, { withZone: true })}` : "—"}</span></div>
               </div>
 
               <label className="field-label">Today</label>
@@ -116,7 +117,7 @@ export default function BranchDetailDrawer({ branchId, branchName, onClose }: { 
                   {detail.activity.map((a) => (
                     <div className="review-line" key={a.id}>
                       <span className="rl">{a.action} {a.entity}{a.detail ? ` · ${a.detail}` : ""}</span>
-                      <span className="rv" style={{ fontWeight: 500, color: "var(--muted)" }}>{a.userName} · {fmtTime(a.createdAt)}</span>
+                      <span className="rv" style={{ fontWeight: 500, color: "var(--muted)" }}>{a.userName} · {formatLocalTime(a.createdAt, tz, { withZone: true })}</span>
                     </div>
                   ))}
                 </div>

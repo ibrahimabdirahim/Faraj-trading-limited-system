@@ -5,6 +5,7 @@ import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
+import { formatLocalDate } from "@/lib/timezone";
 import { completeTask, reopenTask, cancelTask, deleteTask, reassignTask, addTaskComment, type TaskInput } from "@/app/actions";
 import { TASK_PRIORITY_LABELS, TASK_STATUS_LABELS, TASK_REMINDER_REPEAT_LABELS, normalizeTaskCategory, type TaskRow } from "@/lib/taskTypes";
 import { TASK_CATEGORY_META } from "./taskCategoryMeta";
@@ -22,10 +23,10 @@ const STATUS_CLASS: Record<string, string> = { todo: "pending", in_progress: "pe
 // Required / Faraj AI). All the action-calling logic below is unchanged from the old modal; only
 // the layout is page-shaped instead of overlay-shaped, plus the new activity/comment section.
 export default function TaskDetailView({
-  task, activity, canEdit, canDelete, canComplete, users, branches, suppliers, onBack, onChanged,
+  task, activity, canEdit, canDelete, canComplete, users, branches, suppliers, onBack, onChanged, tz,
 }: {
   task: TaskRow; activity: TaskActivityRow[]; canEdit: boolean; canDelete: boolean; canComplete: boolean;
-  users: { id: string; name: string; roleName: string }[]; branches: { id: string; name: string }[]; suppliers: { id: string; name: string }[];
+  users: { id: string; name: string; roleName: string }[]; branches: { id: string; name: string }[]; suppliers: { id: string; name: string }[]; tz: string;
   // Embedded contexts (e.g. the Dashboard's Tasks & Reminders drawer) pass these instead of
   // relying on this component's default page-shaped behavior: `onBack` swaps the "Back to Tasks
   // & Reminders" page link for a plain in-place callback (no navigation, the host stays mounted),
@@ -125,7 +126,7 @@ export default function TaskDetailView({
         <div className="review-block" style={{ marginTop: 16 }}>
           <div className="review-line"><span className="rl">Assigned To</span><span className="rv">{task.assignedToName ?? "Unassigned"}</span></div>
           <div className="review-line"><span className="rl">Created By</span><span className="rv">{task.createdByName ?? "—"}</span></div>
-          <div className="review-line"><span className="rl">Created</span><span className="rv">{fmtDate(task.createdAt)}</span></div>
+          <div className="review-line"><span className="rl">Created</span><span className="rv">{formatLocalDate(task.createdAt, tz)}</span></div>
           {task.dueDate && <div className="review-line"><span className="rl">Due</span><span className="rv">{fmtDate(task.dueDate)}{task.dueTime ? ` at ${task.dueTime}` : ""}</span></div>}
           {task.reminderDate && (
             <div className="review-line"><span className="rl">Reminder</span><span className="rv">{fmtDate(task.reminderDate)}{task.reminderTime ? ` at ${task.reminderTime}` : ""}{task.reminderRepeat !== "never" ? ` · Repeats ${TASK_REMINDER_REPEAT_LABELS[task.reminderRepeat as keyof typeof TASK_REMINDER_REPEAT_LABELS] ?? task.reminderRepeat}` : ""}</span></div>

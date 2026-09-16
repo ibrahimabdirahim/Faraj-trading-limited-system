@@ -293,13 +293,14 @@ export default function Topbar({ userName, role, unreadNotifications, canCreateR
         <FarajAIMenu userName={userName} />
         <ThemeToggle />
         {canCreateReport && !inSuppliers && <NewReportButton />}
-        <div className="top-profile">
+        {/* Dashboard header redesign (2026-09-16) — the visible "Ibrahim / Super Administrator"
+            text block is removed from the top-right header per that ticket; the account itself
+            stays reachable exactly as it already was elsewhere (Sidebar/Settings) — this was
+            never a functioning dropdown trigger (no onClick), so nothing is being taken away,
+            only the name/role text). title/aria-label keep the avatar identifiable without
+            requiring the visible text back. */}
+        <div className="top-profile" title={`${userName} · ${role}`} aria-label={`${userName}, ${role}`}>
           <div className="avatar sm">{initials}</div>
-          <div className="top-profile-text">
-            <div className="top-profile-name">{userName}</div>
-            <div className="top-profile-role">{role}</div>
-          </div>
-          <Icon name="chevronDown" size={14} className="top-profile-chevron" />
         </div>
       </div>
     </header>

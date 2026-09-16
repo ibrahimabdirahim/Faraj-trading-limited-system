@@ -6,7 +6,7 @@ import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import StatusBadge from "@/components/shared/StatusBadge";
-import { fmtDate } from "@/lib/format";
+import { formatLocalDate } from "@/lib/timezone";
 import { deleteDriver } from "@/app/actions";
 import DriverForm from "./DriverForm";
 import DriverDetailModal from "./DriverDetailModal";
@@ -45,7 +45,7 @@ function RowActions({ row, canEdit }: { row: DriverRow; canEdit: boolean }) {
 // Driver management (2026-09-14 "add driver to declarer dispatch") — the source list Declarer
 // Dispatch's own driver dropdown picks from. Deliberately simple (no opening balance, no
 // accounting) — see lib/drivers.ts's own header comment.
-export default function DriversTable({ rows, canEdit }: { rows: DriverRow[]; canEdit: boolean }) {
+export default function DriversTable({ rows, canEdit, tz }: { rows: DriverRow[]; canEdit: boolean; tz: string }) {
   if (rows.length === 0) {
     return <EmptyState icon="users" title="No drivers yet" description="Add a driver to select them on a Declarer Dispatch." />;
   }
@@ -60,7 +60,7 @@ export default function DriversTable({ rows, canEdit }: { rows: DriverRow[]; can
               <td className="t-sub">{r.driverNo || "—"}</td>
               <td className="num">{r.dispatchCount}</td>
               <td><StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : "missing"} /></td>
-              <td className="t-sub">{fmtDate(r.createdAt)}</td>
+              <td className="t-sub">{formatLocalDate(r.createdAt, tz)}</td>
               <td><RowActions row={r} canEdit={canEdit} /></td>
             </tr>
           ))}

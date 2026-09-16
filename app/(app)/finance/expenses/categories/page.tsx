@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getExpenseCategories } from "@/lib/expenses";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import AccessDenied from "@/components/shared/AccessDenied";
 import Icon from "@/components/shared/Icon";
 import NewCategoryForm from "@/components/expenses/NewCategoryForm";
@@ -17,7 +18,7 @@ export default async function ExpenseCategoriesPage() {
     hasPermission(user.id, "expense-management", "delete"),
   ]);
 
-  const categories = await getExpenseCategories(true);
+  const [categories, tz] = await Promise.all([getExpenseCategories(true), getConfiguredTimezone()]);
 
   return (
     <>
@@ -28,7 +29,7 @@ export default async function ExpenseCategoriesPage() {
           {canCreate && <NewCategoryForm />}
         </div>
       </div>
-      <CategoriesTable categories={categories} canEdit={canEdit} canDelete={canDelete} />
+      <CategoriesTable categories={categories} canEdit={canEdit} canDelete={canDelete} tz={tz} />
     </>
   );
 }

@@ -5,6 +5,7 @@ import { getMonthlyBranchProfitList, getBranchOpeningBalances } from "@/lib/bran
 import { getBranchMonthlyPerformance } from "@/lib/metrics";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import { getSettings } from "@/lib/settings";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import { getDeletedMonthlyBranchProfitCount } from "@/app/actions";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
@@ -33,7 +34,7 @@ export default async function MonthlyBranchProfitPage() {
   // reach this page today. Threaded through anyway for defense-in-depth/consistency with every
   // other branch-scoped page, in case that hard rule is ever relaxed later.
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [canCreate, canEdit, canDelete, canExport, branches, rows, performanceRows, openingBalances, settings, trashedCount] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canExport, branches, rows, performanceRows, openingBalances, settings, trashedCount, tz] = await Promise.all([
     hasPermission(user.id, "monthly-branch-profit", "create"),
     hasPermission(user.id, "monthly-branch-profit", "edit"),
     hasPermission(user.id, "monthly-branch-profit", "delete"),
@@ -44,6 +45,7 @@ export default async function MonthlyBranchProfitPage() {
     getBranchOpeningBalances(access.allBranches ? undefined : access.branchIds),
     getSettings(),
     getDeletedMonthlyBranchProfitCount(),
+    getConfiguredTimezone(),
   ]);
 
   return (
@@ -59,11 +61,11 @@ export default async function MonthlyBranchProfitPage() {
       />
 
       <div style={{ marginBottom: 16 }}>
-        <PerformanceComparisonTable initialMonth={now.getMonth() + 1} initialYear={now.getFullYear()} initialRows={performanceRows} canExport={canExport} settings={settings} />
+        <PerformanceComparisonTable initialMonth={now.getMonth() + 1} initialYear={now.getFullYear()} initialRows={performanceRows} canExport={canExport} settings={settings} tz={tz} />
       </div>
 
       <div style={{ fontSize: 13.5, fontWeight: 630, margin: "0 0 8px" }}>All Recorded Profit Entries</div>
-      <ProfitTable rows={rows} branches={branches} canEdit={canEdit && canManageMonthlyProfit(user.roleRef?.key)} canDelete={canDelete && canManageMonthlyProfit(user.roleRef?.key)} canExport={canExport} />
+      <ProfitTable rows={rows} branches={branches} canEdit={canEdit && canManageMonthlyProfit(user.roleRef?.key)} canDelete={canDelete && canManageMonthlyProfit(user.roleRef?.key)} canExport={canExport} tz={tz} />
     </>
   );
 }

@@ -21,7 +21,7 @@ function scoreColor(score: number): string {
 // secondary operational figure, not core to "who's performing best").
 const DEFAULT_VISIBLE = 5;
 
-export default function TopBranchesTable({ rows, label, canViewBranchDetail }: { rows: Row[]; label: string; canViewBranchDetail: boolean }) {
+export default function TopBranchesTable({ rows, label, canViewBranchDetail, tz }: { rows: Row[]; label: string; canViewBranchDetail: boolean; tz: string }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const ranked = [...rows].sort((a, b) => b.performanceScore - a.performanceScore);
@@ -32,14 +32,11 @@ export default function TopBranchesTable({ rows, label, canViewBranchDetail }: {
 
   return (
     <>
-      {/* Deliberately NOT height:"100%" on desktop — capped to DEFAULT_VISIBLE rows (with a
-          "View All" toggle for the rest) keeps this card's natural content height small and
-          predictable regardless of how many branches exist, instead of the old
-          show-every-row-always approach, which made the whole Dashboard grow arbitrarily tall
-          (and, with enough branches, pushed the footer far below the fold) as more branches were
-          added. `.dash-panel-scroll` is kept in the className below (unchanged) since the
-          ≤1080px mobile/tablet layout still relies on it for its own, deliberately-preserved
-          fixed-height-with-internal-scroll behavior. */}
+      {/* Capped to DEFAULT_VISIBLE rows by default (with a "View All" toggle for the rest) so the
+          Top 5 render at their full natural height with no internal scrollbar (2026-09-16
+          "Laptop Responsive Layout Fix" — a nested scrollbar just hides rows a different way).
+          Expanding "View All" makes this card, and the page, taller — never clipped — the page
+          itself scrolls if the viewport is too short, same as every other page in this app. */}
       <div className="card" style={{ padding: 12, display: "flex", flexDirection: "column" }}>
         <div className="card-head" style={{ padding: 0, marginBottom: 6, flex: "none" }}>
           <div><h3 style={{ fontSize: 13 }}>Top Performing Branches</h3><div className="sub" style={{ fontSize: 10.5 }}>{label}</div></div>
@@ -127,7 +124,7 @@ export default function TopBranchesTable({ rows, label, canViewBranchDetail }: {
       </div>
 
       {canViewBranchDetail && (
-        <BranchDetailDrawer branchId={openId} branchName={rows.find((r) => r.id === openId)?.name ?? ""} onClose={() => setOpenId(null)} />
+        <BranchDetailDrawer branchId={openId} branchName={rows.find((r) => r.id === openId)?.name ?? ""} onClose={() => setOpenId(null)} tz={tz} />
       )}
     </>
   );

@@ -1,4 +1,5 @@
-import { fmt, fmtDate, fmtTime, money } from "@/lib/format";
+import { fmt, fmtDate, money } from "@/lib/format";
+import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import type { CurrencyConversionRow } from "@/lib/metrics";
 import Icon from "@/components/shared/Icon";
 import EditConversionForm from "./EditConversionForm";
@@ -21,7 +22,7 @@ function StatusBadge({ status }: { status: CurrencyConversionRow["status"] }) {
   );
 }
 
-export default function CurrencyConversionHistory({ rows, canEdit, canDelete, canApprove }: { rows: CurrencyConversionRow[]; canEdit: boolean; canDelete: boolean; canApprove: boolean }) {
+export default function CurrencyConversionHistory({ rows, canEdit, canDelete, canApprove, tz }: { rows: CurrencyConversionRow[]; canEdit: boolean; canDelete: boolean; canApprove: boolean; tz: string }) {
   const showActions = canEdit || canDelete || canApprove;
   return (
     <div className="card">
@@ -45,9 +46,9 @@ export default function CurrencyConversionHistory({ rows, canEdit, canDelete, ca
                 <td className="num" style={{ fontWeight: 640, color: "var(--good)" }}>{money(r.convertedAmount, "USD")}</td>
                 <td className="t-sub">{r.notes || "—"}</td>
                 <td className="t-sub">
-                  <div>{r.createdByName} · {fmtDate(r.createdAt)} {fmtTime(r.createdAt)}</div>
-                  {r.updatedAt && <div style={{ marginTop: 2 }}>Edited by {r.updatedByName} · {fmtDate(r.updatedAt)} {fmtTime(r.updatedAt)}</div>}
-                  {r.approvedAt && <div style={{ marginTop: 2 }}>Approved by {r.approvedByName ?? "—"} · {fmtDate(r.approvedAt)} {fmtTime(r.approvedAt)}</div>}
+                  <div>{r.createdByName} · {formatLocalDate(r.createdAt, tz)} {formatLocalTime(r.createdAt, tz, { withZone: true })}</div>
+                  {r.updatedAt && <div style={{ marginTop: 2 }}>Edited by {r.updatedByName} · {formatLocalDate(r.updatedAt, tz)} {formatLocalTime(r.updatedAt, tz, { withZone: true })}</div>}
+                  {r.approvedAt && <div style={{ marginTop: 2 }}>Approved by {r.approvedByName ?? "—"} · {formatLocalDate(r.approvedAt, tz)} {formatLocalTime(r.approvedAt, tz, { withZone: true })}</div>}
                 </td>
                 {showActions && (
                   <td>
@@ -57,7 +58,7 @@ export default function CurrencyConversionHistory({ rows, canEdit, canDelete, ca
                         canEdit && <UnapproveConversionButton id={r.id} />
                       ) : (
                         <>
-                          {canEdit && <EditConversionForm conversion={r} />}
+                          {canEdit && <EditConversionForm conversion={r} tz={tz} />}
                           {canDelete && <DeleteConversionButton id={r.id} amount={r.convertedAmount} currency="USD" />}
                         </>
                       )}

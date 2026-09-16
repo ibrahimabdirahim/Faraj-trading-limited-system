@@ -3,6 +3,7 @@ import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, canAccessBranch, branchIdWhere } from "@/lib/branchAccess";
 import { getGoalDetailAction, getGoalActivityLogAction, getAssignableUsers } from "@/app/actions";
 import { getTasksForGoal, type GoalTaskRow } from "@/lib/tasks";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import GoalDetailView from "@/components/tasksGoals/GoalDetailView";
 import AccessDenied from "@/components/shared/AccessDenied";
 import { notFound } from "next/navigation";
@@ -26,7 +27,7 @@ export default async function GoalDetailPage({ params }: { params: Promise<{ id:
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   if (goal.branchId && !canAccessBranch(access, goal.branchId)) return <AccessDenied module="Business Goals" />;
 
-  const [canEdit, canDelete, canManage, canViewTasks, activity, users, branches] = await Promise.all([
+  const [canEdit, canDelete, canManage, canViewTasks, activity, users, branches, tz] = await Promise.all([
     hasPermission(user.id, "goals", "edit"),
     hasPermission(user.id, "goals", "delete"),
     hasPermission(user.id, "goals", "approve"),
@@ -34,6 +35,7 @@ export default async function GoalDetailPage({ params }: { params: Promise<{ id:
     getGoalActivityLogAction(id),
     getAssignableUsers(),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    getConfiguredTimezone(),
   ]);
   const relatedTasks: GoalTaskRow[] = canViewTasks ? await getTasksForGoal(id) : [];
 
@@ -42,7 +44,7 @@ export default async function GoalDetailPage({ params }: { params: Promise<{ id:
       <div className="page-head">
         <div><div className="page-title">Goal Detail</div><div className="page-sub">Progress, history and management for this goal.</div></div>
       </div>
-      <GoalDetailView goal={goal} activity={activity} relatedTasks={relatedTasks} canEdit={canEdit} canDelete={canDelete} canManage={canManage} users={users} branches={branches} />
+      <GoalDetailView goal={goal} activity={activity} relatedTasks={relatedTasks} canEdit={canEdit} canDelete={canDelete} canManage={canManage} users={users} branches={branches} tz={tz} />
     </>
   );
 }

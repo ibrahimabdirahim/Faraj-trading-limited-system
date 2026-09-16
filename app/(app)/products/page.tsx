@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getProductStockLevels } from "@/lib/distribution";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import ToastButton from "@/components/shared/ToastButton";
 import PageHeader from "@/components/shared/PageHeader";
 import SummaryCard from "@/components/shared/SummaryCard";
@@ -15,10 +16,11 @@ export const dynamic = "force-dynamic";
 export default async function ProductsPage() {
   const { user, allowed } = await checkPageAccess("products", "view");
   if (!allowed) return <AccessDenied module="Products" />;
-  const [canCreateProduct, canEditProduct, canExport] = await Promise.all([
+  const [canCreateProduct, canEditProduct, canExport, tz] = await Promise.all([
     hasPermission(user.id, "products", "create"),
     hasPermission(user.id, "products", "edit"),
     hasPermission(user.id, "products", "export"),
+    getConfiguredTimezone(),
   ]);
 
   const products = await prisma.product.findMany({ orderBy: { createdAt: "desc" }, include: { category: true, updatedBy: true } });
@@ -80,6 +82,7 @@ export default async function ProductsPage() {
         categories={categories.map((c) => ({ id: c.id, name: c.name }))}
         canEdit={canEditProduct}
         canExport={canExport}
+        tz={tz}
       />
     </>
   );

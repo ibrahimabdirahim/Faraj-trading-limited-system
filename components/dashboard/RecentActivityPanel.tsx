@@ -1,0 +1,73 @@
+import Link from "next/link";
+import Icon from "@/components/shared/Icon";
+import { formatLocalDateTime } from "@/lib/timezone";
+import type { RecentActivityRow } from "@/lib/dashboardOverview";
+
+const ACTION_LABEL: Record<string, string> = {
+  create: "Created", update: "Updated", delete: "Deleted", void: "Voided",
+  approve: "Approved", unapprove: "Unapproved", submit: "Submitted", reject: "Rejected", cancel: "Cancelled",
+};
+
+const ENTITY_LABEL: Record<string, string> = {
+  BranchPayment: "Branch Payment", SupplierPayment: "Supplier Payment", CustomerPayment: "Customer Payment",
+  DeclarerPayment: "Declarer Payment", SupplierPurchase: "Purchase", CustomerSale: "Customer Sale",
+  DeclarerDispatch: "Declarer Dispatch", BranchGoodsDispatch: "Branch Goods Dispatch",
+  DailyReport: "Daily Report", CompanyExpense: "Expense",
+};
+
+// Recent Activity (§11) — reads AuditLog rows every one of the 9 real business mutations already
+// writes (audit()/auditChange() in app/actions.ts) via getRecentActivityFeed (lib/
+// dashboardOverview.ts) — a narrower query over existing data, never new event tracking. Gated by
+// the caller on the same "audit-log:view" permission the full Audit Log page itself requires (see
+// app/(app)/page.tsx), so this panel never shows actor-level activity to a user who couldn't
+// already open /audit-log directly.
+//
+// Columns: Time / Type / Description / Entity / User. AuditLog has no separate structured
+// "amount" field (schema intentionally untouched by this ticket) — every money-related detail
+// string already embeds the formatted amount (see app/actions.ts's own audit()/auditChange()
+// call sites, e.g. describePaymentAmounts(...)/money(...)), so Description already carries it
+// rather than duplicating it into a parsed-out column.
+export default function RecentActivityPanel({ rows, tz }: { rows: RecentActivityRow[]; tz: string }) {
+  return (
+    <div className="report-chart-card compact">
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+        <div className="report-section-title" style={{ margin: 0 }}><Icon name="history" size={13} />Recent Activity</div>
+        <Link href="/audit-log" className="mini-btn" style={{ marginLeft: "auto" }}>View Activity →</Link>
+      </div>
+      {rows.length === 0 ? (
+        <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted)", fontSize: 11.5, padding: "10px 0" }}>
+          No recent activity.
+        </div>
+      ) : (
+        <div className="table-wrap">
+          {/* Fixed narrow anchors for Time/Type/Entity/User, Description gets whatever's left —
+              this card is the smaller ~4/12 column next to Top Performing Branches (2026-09-16
+              "Final Dashboard Layout Rebuild"), so every other column is trimmed to its shortest
+              readable width and Description truncates with an ellipsis (title attr on the cell
+              carries the full text) rather than forcing the table wider than the card. */}
+          <table className="dash-table recent-activity-table" style={{ tableLayout: "fixed", width: "100%" }}>
+            <colgroup>
+              <col style={{ width: 92 }} /><col style={{ width: 66 }} /><col /><col style={{ width: 96 }} /><col style={{ width: 54 }} />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Time</th><th>Type</th><th>Description</th><th>Entity</th><th>User</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td style={{ color: "var(--muted)", whiteSpace: "nowrap" }}>{formatLocalDateTime(r.createdAt, tz)}</td>
+                  <td style={{ whiteSpace: "nowrap" }}>{ACTION_LABEL[r.action] ?? r.action}</td>
+                  <td style={{ color: "var(--text-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.detail}>{r.detail}</td>
+                  <td style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{ENTITY_LABEL[r.entity] ?? r.entity}</td>
+                  <td style={{ color: "var(--muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.actorName}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getDrivers } from "@/lib/drivers";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import AccessDenied from "@/components/shared/AccessDenied";
 import Icon from "@/components/shared/Icon";
 import DriverForm from "@/components/inventory/DriverForm";
@@ -15,7 +16,7 @@ export default async function DriversPage() {
   const { user, allowed } = await checkPageAccess("inventory", "view");
   if (!allowed) return <AccessDenied module="Inventory" />;
   const canEdit = await hasPermission(user.id, "inventory", "edit");
-  const drivers = await getDrivers();
+  const [drivers, tz] = await Promise.all([getDrivers(), getConfiguredTimezone()]);
 
   return (
     <>
@@ -26,7 +27,7 @@ export default async function DriversPage() {
           {canEdit && <DriverForm />}
         </div>
       </div>
-      <DriversTable rows={drivers} canEdit={canEdit} />
+      <DriversTable rows={drivers} canEdit={canEdit} tz={tz} />
     </>
   );
 }

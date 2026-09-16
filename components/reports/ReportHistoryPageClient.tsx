@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { fmtDate, fmtTime } from "@/lib/format";
+import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import { downloadReport, printReportUrl } from "@/lib/reportClient";
 import PageHeader from "@/components/shared/PageHeader";
 import DeleteReportButton from "./DeleteReportButton";
@@ -11,11 +11,12 @@ import DeleteReportButton from "./DeleteReportButton";
 type Row = { id: string; slug: string; title: string; documentNo: string; filterLabel: string; generatedAt: string; generatedByName: string };
 
 export default function ReportHistoryPageClient({
-  reportTypes, users, canDelete,
+  reportTypes, users, canDelete, tz,
 }: {
   reportTypes: { slug: string; title: string }[];
   users: { id: string; name: string }[];
   canDelete: boolean;
+  tz: string;
 }) {
   const [search, setSearch] = useState("");
   const [slug, setSlug] = useState("");
@@ -121,7 +122,7 @@ export default function ReportHistoryPageClient({
                 <tr key={r.id}>
                   <td className="t-sub">{r.documentNo}</td>
                   <td><span className="rh-slug-pill">{reportTypes.find((t) => t.slug === r.slug)?.title ?? r.slug}</span></td>
-                  <td className="t-sub">{fmtDate(r.generatedAt)} {fmtTime(r.generatedAt)}</td>
+                  <td className="t-sub">{formatLocalDate(r.generatedAt, tz)} {formatLocalTime(r.generatedAt, tz, { withZone: true })}</td>
                   <td className="t-sub">{r.generatedByName}</td>
                   <td className="t-sub">{r.filterLabel || "—"}</td>
                   <td>

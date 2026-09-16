@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import { getSettings } from "@/lib/settings";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import ReportsTabs from "@/components/reports/ReportsTabs";
 import StatementWorkspace from "@/components/reports/StatementWorkspace";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -37,12 +38,13 @@ export default async function ReportsStatementsPage({ searchParams }: { searchPa
   }
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [branches, suppliers, declarers, customers, settings] = await Promise.all([
+  const [branches, suppliers, declarers, customers, settings, tz] = await Promise.all([
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     prisma.customer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     getSettings(),
+    getConfiguredTimezone(),
   ]);
   const { kind, supplierId, branchId, declarerId, customerId, auto } = await searchParams;
   const initialKind = kind === "supplier" || kind === "branch" || kind === "declarer" || kind === "customer" ? kind : undefined;
@@ -63,6 +65,7 @@ export default async function ReportsStatementsPage({ searchParams }: { searchPa
         customers={canCustomers ? customers : []}
         companyName={settings.companyName}
         companyLogo={settings.companyLogo}
+        tz={tz}
         canSupplier={canSuppliers}
         canBranch={canBranches}
         canDeclarer={canDeclarers}

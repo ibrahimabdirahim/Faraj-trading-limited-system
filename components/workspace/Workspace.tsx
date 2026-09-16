@@ -1,6 +1,7 @@
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
-import { timeAgo, fmtTime } from "@/lib/format";
+import { timeAgo } from "@/lib/format";
+import { formatLocalTime, formatLocalWeekday, formatLocalLongDate } from "@/lib/timezone";
 import type { WorkspaceData } from "@/lib/workspace";
 import type { Module } from "@/lib/permissions";
 
@@ -45,15 +46,18 @@ function ActionTile({ href, label, sub, icon, color }: { href: string; label: st
   );
 }
 
-export default function Workspace({ user, data }: { user: WorkspaceUser; data: WorkspaceData }) {
+export default function Workspace({ user, data, tz }: { user: WorkspaceUser; data: WorkspaceData; tz: string }) {
   const isSingleBranch = !data.allBranches && data.branchNames.length === 1;
   const actions = WORKSPACE_ACTIONS
     .filter((a) => data.permissions[a.module]?.view)
     .map((a) => (isSingleBranch && a.singleBranchLabel ? { ...a, label: a.singleBranchLabel, sub: a.singleBranchSub ?? a.sub } : a));
   const canViewProfile = data.permissions.settings?.view;
   const now = new Date();
-  const dayLabel = now.toLocaleDateString("en-GB", { weekday: "long" });
-  const dateLabel = now.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  // Resolved in the configured business timezone via lib/timezone.ts (never the server process's
+  // own default, UTC on Render) — the same "today" a viewer in Congo actually sees must never
+  // silently roll over 2-3 hours early/late relative to their own wall clock.
+  const dayLabel = formatLocalWeekday(tz);
+  const dateLabel = formatLocalLongDate(tz);
 
   return (
     <div className="workspace">
@@ -85,7 +89,7 @@ export default function Workspace({ user, data }: { user: WorkspaceUser; data: W
           <div className="workspace-card-title"><Icon name="report" size={14} />Today</div>
           <div className="workspace-today-day">{dayLabel}</div>
           <div className="workspace-today-date">{dateLabel}</div>
-          <div className="workspace-today-time">{fmtTime(now)}</div>
+          <div className="workspace-today-time">{formatLocalTime(now, tz, { withZone: true })}</div>
         </div>
       </div>
 

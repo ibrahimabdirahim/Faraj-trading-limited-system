@@ -6,6 +6,7 @@ import { getActiveDrivers } from "@/lib/drivers";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import { compact, fmt, timeAgo } from "@/lib/format";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import Icon from "@/components/shared/Icon";
 import Link from "next/link";
 import StockAdjustmentForm from "@/components/inventory/StockAdjustmentForm";
@@ -33,9 +34,10 @@ export default async function InventoryPage() {
   // comment on setBranchPrice in app/actions.ts. canViewBranchPricing gates the column entirely
   // (e.g. the Warehouse Manager role has no grant on this module at all); canEditBranchPricing
   // further narrows to WHICH branches, resolved into editableBranchIds below.
-  const [canViewBranchPricing, canEditBranchPricing] = await Promise.all([
+  const [canViewBranchPricing, canEditBranchPricing, tz] = await Promise.all([
     hasPermission(user.id, "branch-pricing", "view"),
     hasPermission(user.id, "branch-pricing", "edit"),
+    getConfiguredTimezone(),
   ]);
 
   // Branches (not warehouses — a warehouse is the shared central resource every branch draws
@@ -148,12 +150,14 @@ export default async function InventoryPage() {
         <DeclarerStockTable
           groups={declarerStockGroups}
           productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct}
+          tz={tz}
         />
       </div>
       <div style={{ marginTop: 16 }}>
         <WarehouseStockTable
           warehouses={warehouses} stockByWarehouse={warehouseStockByWarehouse}
           productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct}
+          tz={tz}
         />
       </div>
       <div style={{ marginTop: 16 }}>

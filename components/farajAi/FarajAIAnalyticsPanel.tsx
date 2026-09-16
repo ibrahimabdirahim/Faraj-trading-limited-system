@@ -5,7 +5,8 @@ import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
 import SummaryCard from "@/components/shared/SummaryCard";
 import EmptyState from "@/components/shared/EmptyState";
-import { fmt, fmtDate, fmtTime, compact } from "@/lib/format";
+import { fmt, compact } from "@/lib/format";
+import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import { useDateRangeFilter } from "@/lib/useUrlFilters";
 import { getFarajAIAnalyticsAction } from "@/app/aiActions";
 import type { FarajAIAnalytics, FarajAIAnalyticsPreset } from "@/lib/aiAnalytics";
@@ -50,7 +51,7 @@ function ChartTooltip({ active, payload, label }: { active?: boolean; payload?: 
   );
 }
 
-export default function FarajAIAnalyticsPanel() {
+export default function FarajAIAnalyticsPanel({ tz }: { tz: string }) {
   const { preset, customFrom, customTo, onChange } = useDateRangeFilter<FarajAIAnalyticsPreset>("last7");
   const [data, setData] = useState<FarajAIAnalytics | null>(null);
   const [periodLabel, setPeriodLabel] = useState("");
@@ -236,7 +237,7 @@ export default function FarajAIAnalyticsPanel() {
                   <tbody>
                     {data.recentActivity.map((r) => (
                       <tr key={r.id}>
-                        <td className="t-sub">{fmtDate(r.createdAt)} {fmtTime(r.createdAt)}</td>
+                        <td className="t-sub">{formatLocalDate(r.createdAt, tz)} {formatLocalTime(r.createdAt, tz, { withZone: true })}</td>
                         <td style={{ fontFamily: "var(--mono)", fontSize: 12 }}>{r.intent}</td>
                         <td><StatusBadge status={r.ok ? "Success" : "Failed"} tone={r.ok ? "approved" : "blocked"} /></td>
                         <td className="num">{fmtResponseTime(r.responseMs)}</td>

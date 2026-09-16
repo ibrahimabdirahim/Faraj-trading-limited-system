@@ -179,7 +179,7 @@ function dayBucket(d: Date): "today" | "tomorrow" | "later" | "past" {
   return "later";
 }
 
-export default function TasksDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function TasksDrawer({ open, onClose, tz }: { open: boolean; onClose: () => void; tz: string }) {
   const [data, setData] = useState<DrawerData | null>(null);
   const [tab, setTab] = useState<Tab>("tasks");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -280,7 +280,7 @@ export default function TasksDrawer({ open, onClose }: { open: boolean; onClose:
               task={detail.task} activity={detail.activity}
               canEdit={data.canEdit} canDelete={data.canDelete} canComplete={data.canComplete}
               users={data.users} branches={data.branches} suppliers={data.suppliers}
-              onBack={closeDetail} onChanged={refetchDetail}
+              onBack={closeDetail} onChanged={refetchDetail} tz={tz}
             />
           </div>
         ) : (

@@ -1,7 +1,8 @@
 import Link from "next/link";
 import CashFlowPanel, { type CashFlowRow } from "./CashFlowPanel";
 import GeneralReportActions from "./GeneralReportActions";
-import { fmtDate, fmtUsdCell } from "@/lib/format";
+import { fmtUsdCell } from "@/lib/format";
+import { formatLocalDate } from "@/lib/timezone";
 import type { ManagementSummary } from "@/lib/managementSummary";
 
 type Row = { key: string; label: string; usd: number; href: string };
@@ -22,10 +23,10 @@ type Row = { key: string; label: string; usd: number; href: string };
 // — the same summary.*.usd figures this table always read, never a new calculation. Faraj Cash
 // Flow below (CashFlowPanel) is unaffected and keeps its own USD+CDF columns exactly as before.
 export default function ManagementDashboard({
-  summary, canSuppliers, canBranches, canCustomers, canDeclarers, canExpense, generatedAt,
+  summary, canSuppliers, canBranches, canCustomers, canDeclarers, canExpense, generatedAt, tz,
   cashFlowInitialFrom, cashFlowInitialTo, cashFlowInitialRows,
 }: {
-  summary: ManagementSummary; canSuppliers: boolean; canBranches: boolean; canCustomers: boolean; canDeclarers: boolean; canExpense: boolean; generatedAt: Date;
+  summary: ManagementSummary; canSuppliers: boolean; canBranches: boolean; canCustomers: boolean; canDeclarers: boolean; canExpense: boolean; generatedAt: Date; tz: string;
   cashFlowInitialFrom: string; cashFlowInitialTo: string; cashFlowInitialRows: CashFlowRow[];
 }) {
   // 2026-09-14 "True Drill-Down View" fix — every View link now opens a REAL full detail report
@@ -73,7 +74,7 @@ export default function ManagementDashboard({
     <>
       <div className="mgmt-sheet">
         <div className="mgmt-sheet-title">Faraj General Report</div>
-        <div className="mgmt-sheet-subtitle">Current financial and inventory position as at {fmtDate(generatedAt)}</div>
+        <div className="mgmt-sheet-subtitle">Current financial and inventory position as at {formatLocalDate(generatedAt, tz)}</div>
         <hr className="mgmt-sheet-rule" />
 
         {/* A live, all-time snapshot — see generalTable's own comment (lib/reports.ts) for why
@@ -82,7 +83,7 @@ export default function ManagementDashboard({
             input, so it never implies a control that doesn't actually filter anything. */}
         <div className="mgmt-sheet-date-row" style={{ justifyContent: "center" }}>
           <label>Date</label>
-          <span style={{ fontWeight: 700 }}>{fmtDate(generatedAt)}</span>
+          <span style={{ fontWeight: 700 }}>{formatLocalDate(generatedAt, tz)}</span>
         </div>
 
         <GeneralReportActions />

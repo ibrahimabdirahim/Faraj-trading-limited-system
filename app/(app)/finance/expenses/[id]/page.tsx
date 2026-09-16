@@ -2,7 +2,8 @@ import Link from "next/link";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getCompanyExpenseDetail } from "@/lib/expenses";
 import { getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
-import { companyExpenseNumber, fmtDate, fmtTime, money } from "@/lib/format";
+import { getConfiguredTimezone, formatLocalDate, formatLocalTime } from "@/lib/timezone";
+import { companyExpenseNumber, fmtDate, money } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -17,7 +18,7 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
   const canExport = await hasPermission(user.id, "expense-management", "export");
 
   const { id } = await params;
-  const e = await getCompanyExpenseDetail(id);
+  const [e, tz] = await Promise.all([getCompanyExpenseDetail(id), getConfiguredTimezone()]);
   if (!e) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="This expense no longer exists." hint={false} /></div>;
 
   // Company expenses are branch-scoped (see getCompanyExpenses' own comment: a branch-restricted
@@ -52,9 +53,9 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
           <div><div className="field-label">Branch</div><div style={{ fontWeight: 650 }}>{e.branchName || "Head Office"}</div></div>
           <div><div className="field-label">Payment Method</div><div style={{ fontWeight: 650 }}>{e.paymentMethod}</div></div>
           <div><div className="field-label">Recorded By</div><div style={{ fontWeight: 650 }}>{e.createdByName}</div></div>
-          <div><div className="field-label">Created</div><div style={{ fontWeight: 650 }}>{fmtDate(e.createdAt)} {fmtTime(e.createdAt)}</div></div>
+          <div><div className="field-label">Created</div><div style={{ fontWeight: 650 }}>{formatLocalDate(e.createdAt, tz)} {formatLocalTime(e.createdAt, tz, { withZone: true })}</div></div>
           {e.approvedByName && <div><div className="field-label">Approved By</div><div style={{ fontWeight: 650 }}>{e.approvedByName}</div></div>}
-          {e.approvedAt && <div><div className="field-label">Approved</div><div style={{ fontWeight: 650 }}>{fmtDate(e.approvedAt)} {fmtTime(e.approvedAt)}</div></div>}
+          {e.approvedAt && <div><div className="field-label">Approved</div><div style={{ fontWeight: 650 }}>{formatLocalDate(e.approvedAt, tz)} {formatLocalTime(e.approvedAt, tz, { withZone: true })}</div></div>}
           {e.rejectedByName && <div><div className="field-label">Rejected By</div><div style={{ fontWeight: 650 }}>{e.rejectedByName}</div></div>}
           {e.rejectionReason && <div><div className="field-label">Rejection Reason</div><div style={{ fontWeight: 650 }}>{e.rejectionReason}</div></div>}
           {e.cancelledByName && <div><div className="field-label">Cancelled By</div><div style={{ fontWeight: 650 }}>{e.cancelledByName}</div></div>}

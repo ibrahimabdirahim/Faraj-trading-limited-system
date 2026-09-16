@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
@@ -36,12 +37,13 @@ export default async function PrintReportPage({ params, searchParams }: { params
   if (historyId && !historical) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason="This report is no longer available." hint={false} /></div>;
 
   const filters = parseReportFilters(usp);
-  let table, settings, meta;
+  let table, settings, meta, tz;
   try {
-    [table, settings, meta] = await Promise.all([
+    [table, settings, meta, tz] = await Promise.all([
       historical ? Promise.resolve(historical.table) : getReportTable(type, filters, access),
       getSettings(),
       Promise.resolve(reportMeta(type)),
+      getConfiguredTimezone(),
     ]);
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason={err.message} /></div>;
@@ -72,7 +74,7 @@ export default async function PrintReportPage({ params, searchParams }: { params
 
       <div className="no-print" style={{ height: 14 }} />
 
-      <ReportDocument table={table} settings={settings} meta={meta} userName={historical ? historical.generatedByName : user.name} filterLabel={filterLabel} />
+      <ReportDocument table={table} settings={settings} meta={meta} userName={historical ? historical.generatedByName : user.name} filterLabel={filterLabel} tz={tz} />
 
       <AutoPrint />
     </div>

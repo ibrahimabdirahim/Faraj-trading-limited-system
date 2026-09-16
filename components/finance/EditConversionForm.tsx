@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { updateCurrencyConversion } from "@/app/actions";
-import { fmtDateInput, fmtDate, fmtTime } from "@/lib/format";
+import { fmtDateInput } from "@/lib/format";
+import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import type { CurrencyConversionRow } from "@/lib/metrics";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -13,7 +14,7 @@ const today = () => fmtDateInput(new Date());
 
 // Faraj Trading Limited only ever exchanges CDF → USD — same fixed direction as
 // AddConvertedUsdForm, no toggle to pick a direction.
-export default function EditConversionForm({ conversion }: { conversion: CurrencyConversionRow }) {
+export default function EditConversionForm({ conversion, tz }: { conversion: CurrencyConversionRow; tz: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -58,7 +59,7 @@ export default function EditConversionForm({ conversion }: { conversion: Currenc
               {conversion.updatedAt && (
                 <div className="notice" style={{ background: "var(--surface-2)", borderColor: "var(--border)" }}>
                   <Icon name="info" className="ico" size={18} />
-                  <div>Last edited by <b>{conversion.updatedByName}</b> on {fmtDate(conversion.updatedAt)} at {fmtTime(conversion.updatedAt)}.</div>
+                  <div>Last edited by <b>{conversion.updatedByName}</b> on {formatLocalDate(conversion.updatedAt, tz)} at {formatLocalTime(conversion.updatedAt, tz, { withZone: true })}.</div>
                 </div>
               )}
 

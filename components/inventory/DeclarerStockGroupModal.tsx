@@ -16,9 +16,9 @@ type Option = { id: string; name: string };
 // data, same columns, same canonical `group` (getDeclarerStockByDeclarer, lib/declarers.ts) this
 // table already rendered inline before — only WHERE it renders moved, never a second calculation.
 export default function DeclarerStockGroupModal({
-  group, productCatalog, categories, canEdit, onClose,
+  group, productCatalog, categories, canEdit, onClose, tz,
 }: {
-  group: DeclarerStockGroup; productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean; onClose: () => void;
+  group: DeclarerStockGroup; productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean; onClose: () => void; tz: string;
 }) {
   const [viewingProductId, setViewingProductId] = useState<string | null>(null);
   const productById = new Map(productCatalog.map((p) => [p.id, p]));
@@ -45,7 +45,7 @@ export default function DeclarerStockGroupModal({
                       <td>{r.deficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} />}</td>
                       <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                         <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewingProductId(r.productId)}><Icon name="eye" size={15} /></button>
-                        {canEdit && product && <EditProductForm product={product} categories={categories} />}
+                        {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} />}
                       </td>
                     </tr>
                   );

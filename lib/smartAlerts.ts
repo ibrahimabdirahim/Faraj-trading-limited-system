@@ -28,6 +28,11 @@ export type SmartAlert = {
   icon: string;
   title: string;
   detail: string;
+  // The same integer already embedded in `detail`'s own text (e.g. "9 reports missing today" ->
+  // count: 9) — exposed as its own field so the compact header control (§4 of the "Dashboard
+  // Header Final Adjustment" ticket) can badge it directly instead of parsing it back out of a
+  // sentence. Never a second calculation — always the exact number `detail` was built from.
+  count: number;
   cdf?: number;
   usd?: number;
   href: string;
@@ -71,6 +76,7 @@ export async function getSmartAlerts(
     alerts.push({
       key: "missing-reports", severity: "urgent", icon: "🔴", title: "Daily Reports",
       detail: `${missingReports} report${missingReports === 1 ? "" : "s"} missing today`,
+      count: missingReports,
       href: "/reports-daily", linkLabel: "View Reports",
     });
   } else if (totalBranches > 0) {
@@ -86,6 +92,7 @@ export async function getSmartAlerts(
       alerts.push({
         key: "pending-approvals", severity: "urgent", icon: "🔴", title: "Pending Approvals",
         detail: `${pendingExpenseCount} expense${pendingExpenseCount === 1 ? "" : "s"} need${pendingExpenseCount === 1 ? "s" : ""} approval`,
+        count: pendingExpenseCount,
         href: "/finance/expenses", linkLabel: "Review",
       });
     } else {
@@ -102,6 +109,7 @@ export async function getSmartAlerts(
       alerts.push({
         key: "supplier-payments", severity: "attention", icon: "🟠", title: "Supplier Payments",
         detail: `${needsAttention} supplier${needsAttention === 1 ? "" : "s"} need${needsAttention === 1 ? "s" : ""} payment attention`,
+        count: needsAttention,
         cdf: supplierPaymentSummary.totalOutstandingCdf, usd: supplierPaymentSummary.totalOutstandingUsd,
         href: "/suppliers", linkLabel: "View Suppliers",
       });
@@ -121,6 +129,7 @@ export async function getSmartAlerts(
       alerts.push({
         key: "branch-outstanding", severity: "attention", icon: "🟠", title: "Branch Balances",
         detail: `${owing.length} branch${owing.length === 1 ? "" : "es"} ${owing.length === 1 ? "has" : "have"} outstanding balances`,
+        count: owing.length,
         cdf, usd,
         href: "/branches", linkLabel: "View Branches",
       });
