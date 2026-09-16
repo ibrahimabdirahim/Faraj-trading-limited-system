@@ -7,7 +7,8 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { fmtDate, fmtDateInput, parseBusinessDate, endOfBusinessDate } from "../lib/format";
-import { formatLocalDate, formatLocalTime, formatLocalDateTime } from "../lib/timezone";
+import { isValidBusinessDate, compareBusinessDates } from "../lib/businessDate";
+import { formatLocalDate, formatLocalTime, formatLocalDateTime, parseZonedDateTime } from "../lib/timezone";
 
 const LUBUMBASHI = "Africa/Lubumbashi"; // CAT, UTC+2 — this app's default business timezone.
 
@@ -44,7 +45,7 @@ describe("A2. parseBusinessDate / fmtDateInput — deterministic regardless of a
   const ZONES = ["UTC", "Africa/Nairobi", "Africa/Lubumbashi", "America/New_York", "Asia/Dubai"];
   // 2026 is NOT itself a leap year (not divisible by 4) — 2026-02-29 is correctly invalid (see
   // its own dedicated rejection test below); 2028-02-29 is the nearest real leap day, covered here.
-  const CASES = ["2026-01-01", "2026-02-28", "2028-02-29", "2026-09-12", "2026-12-31"];
+  const CASES = ["2026-01-01", "2026-02-28", "2028-02-29", "2026-03-01", "2026-09-12", "2026-12-31"];
 
   test("the exact same YYYY-MM-DD string always round-trips to itself, in every ambient timezone", () => {
     for (const dateStr of CASES) {
@@ -102,6 +103,48 @@ describe("A2. parseBusinessDate / fmtDateInput — deterministic regardless of a
     const displayed = fmtDateInput(stored);
     process.env.TZ = originalTz;
     assert.equal(displayed, "2026-09-12");
+  });
+
+  test("isValidBusinessDate accepts real calendar dates and rejects malformed/invalid ones", () => {
+    for (const good of CASES) assert.equal(isValidBusinessDate(good), true, good);
+    for (const bad of ["2026-02-30", "2026-02-29", "2026-13-01", "not-a-date", "2026-9-1", ""]) {
+      assert.equal(isValidBusinessDate(bad), false, bad);
+    }
+  });
+
+  test("compareBusinessDates orders string and Date inputs identically, and mixes freely", () => {
+    assert.equal(compareBusinessDates("2026-09-12", "2026-09-13"), -1);
+    assert.equal(compareBusinessDates("2026-09-13", "2026-09-12"), 1);
+    assert.equal(compareBusinessDates("2026-09-12", "2026-09-12"), 0);
+    assert.equal(compareBusinessDates(parseBusinessDate("2026-09-12"), "2026-09-13"), -1);
+    assert.equal(compareBusinessDates("2026-09-13", parseBusinessDate("2026-09-12")), 1);
+    assert.equal(compareBusinessDates(parseBusinessDate("2026-01-01"), parseBusinessDate("2026-01-01")), 0);
+  });
+});
+
+describe("A3. parseZonedDateTime — a DATE+TIME field (e.g. Task.reminderDate), resolved in the COMPANY timezone, never ambient process timezone", () => {
+  const originalTz = process.env.TZ;
+
+  test("the same date+time input produces the same real instant regardless of ambient process timezone", () => {
+    const results: string[] = [];
+    for (const ambientTz of ["UTC", "Africa/Nairobi", "America/New_York", "Asia/Dubai"]) {
+      process.env.TZ = ambientTz;
+      results.push(parseZonedDateTime("2026-09-12", "09:00", LUBUMBASHI).toISOString());
+    }
+    process.env.TZ = originalTz;
+    for (const r of results) assert.equal(r, results[0]);
+    // 09:00 CAT (UTC+2, no DST) is 07:00 UTC.
+    assert.equal(results[0], "2026-09-12T07:00:00.000Z");
+  });
+
+  test("rejects a malformed date or time string", () => {
+    assert.throws(() => parseZonedDateTime("not-a-date", "09:00", LUBUMBASHI));
+    assert.throws(() => parseZonedDateTime("2026-09-12", "9:00", LUBUMBASHI)); // must be zero-padded HH:MM
+    assert.throws(() => parseZonedDateTime("2026-09-12", "25:00", LUBUMBASHI)); // not a real hour
+  });
+
+  test("rejects an invalid calendar date the same way parseBusinessDate does", () => {
+    assert.throws(() => parseZonedDateTime("2026-02-30", "09:00", LUBUMBASHI));
   });
 });
 

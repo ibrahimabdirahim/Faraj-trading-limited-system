@@ -20,12 +20,14 @@ const SKIP_DIR_NAMES = new Set(["node_modules", ".next", ".git"]);
 const KNOWN_EXCEPTIONS: Record<string, string> = {
   "lib/timezone.ts": "The one official timezone utility — every Intl.DateTimeFormat call in the app is supposed to live here.",
   "lib/format.ts": "fmtTime()'s own deprecated-but-kept implementation body (zero production callers — see the regression test).",
+  "lib/businessDate.ts": "THE canonical business-date utility itself — parseBusinessDate's own UTC-anchored construction (Date.UTC(), UTC getters) is the safe replacement every other file is supposed to call instead of inlining its own.",
   "lib/aiAnalytics.ts": "Trend-bucket keys/labels are deliberately pinned to UTC so the grouping key and its label always agree — see that file's own comment.",
   "lib/metrics.ts": "Report-period/chart-axis labels tied to this file's own deliberately server-local startOfToday() (Daily Reports/branch metrics were explicitly scoped out of the CAT-timezone fix in an earlier ticket).",
   "lib/reports.ts": "Same reason as lib/metrics.ts — period labels, not event-timestamp displays.",
   "lib/todaySummary.ts": "Same reason — a period label built from resolveDateRange's own server-local 'today'.",
   "lib/aiPeriod.ts": "Same reason — period labels for the FarajAI period-parsing helpers.",
   "app/(app)/finance/page.tsx": "Chart weekday tick labels / month-comparison header, tied to the same server-local period convention.",
+  "components/tasksGoals/CreateTaskWizard.tsx": "A live, client-side, non-authoritative PREVIEW of a suggested reminder date/time offset — whatever the user actually submits is re-parsed authoritatively server-side via parseZonedDateTime (see createTask/updateTask, app/actions.ts). Documented, tracked follow-up in docs/DATE_TIME_ARCHITECTURE.md, not yet fixed — threading the company tz into this component's own preview math is lower priority than the two now-fixed authoritative write sites.",
 };
 
 type Hit = { file: string; line: number; pattern: string; snippet: string; reason: string; fix: string };
@@ -79,6 +81,34 @@ const PATTERNS: { name: string; re: RegExp; reason: string; fix: string }[] = [
     re: /new\s+Intl\.DateTimeFormat/,
     reason: "Every Intl.DateTimeFormat construction should live in exactly one place — lib/timezone.ts — so the timezone behavior is centrally auditable.",
     fix: "Add a new exported function to lib/timezone.ts instead of inlining one here.",
+  },
+  // 2026-09-16 "Permanent Date/Time Architecture — Zero Recurrence" — the actual root cause of
+  // the production business-date bug this whole document/scanner exists because of. A bare
+  // "YYYY-MM-DD" string alone parses as UTC MIDNIGHT (spec-guaranteed), but appending a
+  // zone-less "T00:00:00"/"T23:59:59" time suffix switches parsing to AMBIENT PROCESS-LOCAL time
+  // — the exact same input can silently resolve to a different stored instant depending on which
+  // timezone happens to be running the process. Deliberately does NOT match a trailing "Z" (e.g.
+  // "T00:00:00Z") — that form IS UTC-safe (see lib/aiAnalytics.ts's own reviewed exception) and
+  // must never be flagged.
+  {
+    name: 'new Date(x + "T00:00:00"/"T23:59:59") [ambient-timezone bug]',
+    re: /new\s+Date\(\s*[^)]*?\+\s*["'`]T\d{2}:\d{2}:\d{2}["'`]/,
+    reason: "A zone-less \"T00:00:00\"/\"T23:59:59\" suffix appended to a business-date string parses as the server's AMBIENT PROCESS-LOCAL time, not UTC — the exact bug that shifted business dates in production.",
+    fix: "Business date: parseBusinessDate()/endOfBusinessDate() (lib/businessDate.ts). System-timestamp range filter by a date-picker: startOfDayInZone()/endOfDayInZone() (lib/timezone.ts).",
+  },
+  // Same root cause, template-literal form combining a date string with a time string (a
+  // DATE+TIME field, e.g. Task.reminderDate + its own free-text reminderTime) —
+  // `` new Date(`${dateStr}T${timeStr}:00`) `` or `` new Date(`${dateStr}T00:00:00`) ``, both
+  // still ambient-process-local with no zone suffix.
+  {
+    name: "new Date(`...T...`) [ambient-timezone bug, date+time template literal]",
+    // Requires "T" immediately followed by either two digits + ":" (a literal time, e.g. "T00:")
+    // or "${" (an interpolated time, e.g. "T${timeStr}:") — the ISO date-time separator
+    // convention specifically, not just any letter "T" appearing somewhere in an unrelated
+    // template literal (a product/report name, etc.).
+    re: /new\s+Date\(\s*`[^`]*T(?:\d{2}:|\$\{)[^`]*`\s*\)/,
+    reason: "A template-literal date+time string with no explicit UTC/offset suffix parses as the server's AMBIENT PROCESS-LOCAL time, not the company's configured timezone.",
+    fix: "Use parseZonedDateTime(dateStr, timeStr, tz) (lib/timezone.ts) with tz = await getConfiguredTimezone().",
   },
 ];
 

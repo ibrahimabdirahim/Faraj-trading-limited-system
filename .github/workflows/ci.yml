@@ -1,0 +1,51 @@
+name: CI
+
+# Level 3 of the permanent date/time protection (2026-09-16 "Permanent Date/Time Architecture —
+# Zero Recurrence", see docs/DATE_TIME_ARCHITECTURE.md): a new unsafe business-date pattern
+# (`new Date(x + "T00:00:00")` and its variants) must fail this pipeline, not just get silently
+# merged. This is the first CI workflow in this repo — previously verification only happened
+# locally/manually. Runs the exact same commands the project's own README/session workflow
+# already establishes as "the" validation suite (tsc/lint/build/test/audit:datetime), so a green
+# check here means the same thing a clean local run has always meant.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    # Runs the whole suite twice, once per ambient container timezone — UTC (ubuntu-latest's own
+    # default) and America/New_York (a negative UTC offset, the exact class of ambient timezone
+    # that silently shifted a business date backward a day before this fix). tests/dateTime.test.ts
+    # already swaps process.env.TZ internally mid-test for its own multi-zone coverage; this
+    # matrix additionally proves the whole toolchain (build included) is clean when the CONTAINER
+    # itself starts in a non-UTC zone, not just when a test temporarily fakes one.
+    strategy:
+      fail-fast: false
+      matrix:
+        tz: ["UTC", "America/New_York"]
+    env:
+      TZ: ${{ matrix.tz }}
+      # prisma generate / next build need a syntactically valid connection string but never
+      # actually connect to it (this app is force-dynamic everywhere — no build-time DB queries)
+      # — a placeholder is safe and correct here, never a real credential.
+      DATABASE_URL: "postgresql://ci:ci@localhost:5432/ci"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Lint
+        run: npm run lint
+      - name: Unit + regression tests
+        run: npm test
+      - name: Date/time architecture audit (must find zero unsafe patterns)
+        run: npm run audit:datetime
+      - name: Production build
+        run: npm run build

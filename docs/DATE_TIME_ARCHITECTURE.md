@@ -14,9 +14,41 @@ input could be stored as a different real instant depending on which server/cont
 happened to write it, and a mismatch between the write-time ambient and the read-time ambient
 silently shifted the displayed calendar day by one — a real, confirmed production bug (see the
 history behind `app/(app)/branches/accounts/payments/page.tsx`'s own `fmtDateInput` comment).
-Business dates are now written via `parseBusinessDate()` (below), anchored at exact UTC midnight
-via `Date.UTC()` — fully deterministic, no ambient timezone involved at any step, in any
-environment, ever.
+Business dates are now written via `parseBusinessDate()`, anchored at exact UTC midnight via
+`Date.UTC()` — fully deterministic, no ambient timezone involved at any step, in any environment,
+ever.
+
+**2026-09-16 "Permanent Date/Time Architecture — Zero Recurrence" update:** that fix patched every
+known call site but left the actual implementation living inside `lib/format.ts`, alongside money/
+number formatting, with no dedicated enforcement for the exact bug pattern that caused it. This
+pass:
+- Moved the canonical implementation to its own dedicated file, **`lib/businessDate.ts`**
+  (`lib/format.ts` now just re-exports `fmtDate`/`fmtDateInput` as aliases, for the 100+ existing
+  call sites — see that file's own comment).
+- Added `isValidBusinessDate()` and `compareBusinessDates()` alongside `parseBusinessDate()`/
+  `endOfBusinessDate()`.
+- Added `parseZonedDateTime()` (`lib/timezone.ts`) for the one related-but-different bug this
+  audit turned up: a genuine DATE+TIME field (`Task.reminderDate` + its own free-text
+  `reminderTime`) built the exact same unsafe way, just combining a date and a time instead of a
+  pure calendar date — see "Category C" below.
+- Taught `scripts/dateTimeAudit.ts` to detect the actual bug pattern itself (`new Date(x +
+  "T00:00:00")` and the template-literal equivalent) — the earlier audit could only catch
+  `toLocaleDateString`/`toLocaleTimeString`/`toISOString`-chaining/bare `Intl.DateTimeFormat`,
+  never this pattern, which is why it didn't catch the original bug.
+- Added a matching `no-restricted-syntax` ESLint rule for the string-concatenation form (the
+  template-literal form isn't reliably expressible as a single false-positive-free ESLint
+  selector — the audit script owns that variant).
+- Added a GitHub Actions CI workflow (`.github/workflows/ci.yml`) — the audit failing now fails
+  the build, in two ambient container timezones (UTC and America/New_York), not just a local run
+  someone might skip.
+
+## THE PERMANENT RULE
+
+> Business dates are calendar dates, not timestamps. They must never be parsed, stored, compared,
+> or displayed using ambient timezone-dependent logic.
+>
+> System timestamps represent real instants and must be formatted using the explicit configured
+> company timezone.
 
 ## Business timezone
 
@@ -44,14 +76,19 @@ Examples already in the schema: `BranchGoodsDispatch.date`, `SupplierPurchase.da
 
 - Stored as a `DateTime` column, but the **time-of-day is never meaningful** — only the calendar
   day is real data.
-- Written from a `"YYYY-MM-DD"` form input via `parseBusinessDate(input.date)` (`lib/format.ts`)
-  — anchored at exact UTC midnight via `Date.UTC()`. **Never** `new Date(input.date +
-  "T00:00:00")` — see this document's own 2026-09-16 update above for why that's unsafe.
-  For a range filter's inclusive upper bound, use `endOfBusinessDate(toStr)`.
-- Displayed with `fmtDate()` / `fmtDateInput()` (`lib/format.ts`) — `fmtDateInput` reads a Date
-  object back via **UTC** getters (`getUTCFullYear`/`getUTCMonth`/`getUTCDate`), the exact
-  complement to `parseBusinessDate`'s UTC-anchored write, so the round trip is deterministic
-  regardless of which process/timezone happens to run either half.
+- Written from a `"YYYY-MM-DD"` form input via `parseBusinessDate(input.date)`
+  (`lib/businessDate.ts`, THE canonical file — see below) — anchored at exact UTC midnight via
+  `Date.UTC()`. **Never** `new Date(input.date + "T00:00:00")` — see this document's own
+  2026-09-16 updates above for why that's unsafe, and never any other inline construction —
+  individual pages/actions must not implement their own date parsing. For a range filter's
+  inclusive upper bound, use `endOfBusinessDate(toStr)`.
+- Validated with `isValidBusinessDate(s)`; compared with `compareBusinessDates(a, b)` (accepts
+  either "YYYY-MM-DD" strings or Dates, mixed freely).
+- Displayed with `fmtDate()` / `fmtDateInput()` (`lib/format.ts`, thin aliases of
+  `formatBusinessDate()`/`formatBusinessDateInput()` in `lib/businessDate.ts`) — the *Input*
+  variant reads a Date object back via **UTC** getters (`getUTCFullYear`/`getUTCMonth`/
+  `getUTCDate`), the exact complement to `parseBusinessDate`'s UTC-anchored write, so the round
+  trip is deterministic regardless of which process/timezone happens to run either half.
 - **Never** converted through `getConfiguredTimezone()`, `formatLocalDate()`, or any
   `Intl.DateTimeFormat` timezone logic. There is no "instant" to convert — converting a business
   date through a timezone is a category error, not a fix.
@@ -72,6 +109,25 @@ button was clicked.
   `formatLocalTime()`, or `formatLocalDateTime()`, using `getConfiguredTimezone()`.
 - Never displayed via the server process's own default timezone (UTC on Render) or a viewer's
   browser timezone — both are wrong for a business run out of the DRC.
+
+### Category C — Date + Time (a scheduled moment, neither pure calendar date nor system-generated)
+
+Rare, but real: a field where a user picks *both* a calendar date and a specific time-of-day for
+something to happen later (not "when did this happen," but "when should this happen"). The only
+example today: `Task.reminderDate`/`Task.dueDate`, each paired with its own free-text
+`reminderTime`/`dueTime` ("HH:MM") field.
+
+- This is **not** a Business Date (the time-of-day genuinely matters) and **not** a System
+  Timestamp (nothing generated it automatically at the moment of an event) — it needs its own
+  handling, never silently treated as either of the other two.
+- Written via `parseZonedDateTime(dateStr, timeStr, tz)` (`lib/timezone.ts`), with
+  `tz = await getConfiguredTimezone()` — resolves the wall-clock date+time **in the company's own
+  configured timezone**, producing a real, deterministic UTC instant. **Never**
+  `` new Date(`${dateStr}T${timeStr}:00`) `` (ambient process-local time — the same bug class as
+  Category A's, just for a combined value).
+- `Task.dueDate` itself (with no time component used in the comparison) is still a plain Business
+  Date for filtering purposes — see `lib/tasks.ts`'s own `parseBusinessDate`/`endOfBusinessDate`
+  use for `filters.from`/`filters.to`.
 
 ### Worked example
 
@@ -102,8 +158,33 @@ startOfTodayInZone(tz): Date                   // "today" as a real UTC instant,
 startOfDayInZone(dateStr, tz) / endOfDayInZone(dateStr, tz): Date
   // a GIVEN "YYYY-MM-DD" day's start/end as real UTC instants, in tz — for range-filtering a
   // SYSTEM TIMESTAMP field (generatedAt, createdAt, ...) by a date-picker's from/to. NOT for a
-  // business date — see parseBusinessDate/endOfBusinessDate (lib/format.ts) for that.
+  // business date — see parseBusinessDate/endOfBusinessDate (lib/businessDate.ts) for that.
+parseZonedDateTime(dateStr, timeStr, tz): Date
+  // "YYYY-MM-DD" + "HH:MM" wall-clock in tz -> real UTC instant, for a Category C date+time field
+  // (Task.reminderDate/dueDate + their own reminderTime/dueTime).
 ```
+
+## THE canonical business-date utility
+
+```
+lib/businessDate.ts
+```
+
+```ts
+parseBusinessDate(s): Date            // "YYYY-MM-DD" -> UTC-midnight-anchored Date. Throws on
+                                       // anything malformed or not a real calendar date.
+endOfBusinessDate(s): Date            // same day, 23:59:59.999 UTC — inclusive range upper bound.
+isValidBusinessDate(s): boolean       // true/false wrapper around parseBusinessDate.
+compareBusinessDates(a, b): -1|0|1    // string or Date, mixed freely — sort()-comparator shape.
+formatBusinessDate(d): string         // "13 Sep 2026" — re-exported from lib/format.ts as fmtDate.
+formatBusinessDateInput(d): string    // "2026-09-13" — re-exported from lib/format.ts as fmtDateInput.
+splitDateOnly(s): {y,m,d} | null      // the shared, zero-Date-construction string parser.
+```
+
+Every business-date parse/validate/compare/format in the app must go through one of these — never
+a page or server action's own inline `new Date(...)` arithmetic. `lib/format.ts` re-exports
+`fmtDate`/`fmtDateInput` as aliases purely for the 100+ existing call sites already using those
+names — new code should prefer importing directly from `lib/businessDate.ts`.
 
 Every one of these is a **pure function around `Intl.DateTimeFormat` with an explicit
 `timeZone`**. `getConfiguredTimezone()` is the only one that touches the database; the rest are
@@ -111,16 +192,20 @@ plain, side-effect-free formatters safe to import from a Server *or* Client Comp
 working today in `LiveClock.tsx`, a client component — tree-shaking drops the unused
 `getSettings`/Prisma import automatically).
 
-**Do not create a second date/time utility file** (`lib/dateTime.ts`, `lib/dateUtils.ts`,
-`lib/timeUtils.ts`, `components/utils/date.ts`, or anything similar). If a new formatting shape is
-needed, add a function to `lib/timezone.ts` — see `formatLocalWeekday`/`formatLocalLongDate` for
-the pattern (added specifically so `Workspace.tsx` never had to construct its own
-`Intl.DateTimeFormat` again).
+**Do not create a second date/time utility file** — there are now exactly two, and their split is
+deliberate: `lib/businessDate.ts` (Category A — calendar dates, no timezone concept at all) and
+`lib/timezone.ts` (Category B — event timestamps, and Category C — date+time). Do not add a third
+(`lib/dateTime.ts`, `lib/dateUtils.ts`, `lib/timeUtils.ts`, `components/utils/date.ts`, or anything
+similar), and do not grow either file into the other's responsibility. If a new event-timestamp
+formatting shape is needed, add a function to `lib/timezone.ts` — see
+`formatLocalWeekday`/`formatLocalLongDate` for the pattern. If a new business-date operation is
+needed, add it to `lib/businessDate.ts`.
 
-`lib/format.ts` still owns `fmtDate()`/`fmtDateInput()` — the business-date-safe formatters. That
-split is deliberate: `lib/format.ts` = business dates and plain number/currency formatting (no
-timezone concept at all); `lib/timezone.ts` = every genuine instant. Neither file should grow the
-other's responsibility.
+`lib/format.ts` keeps `fmtDate()`/`fmtDateInput()` as aliases of `lib/businessDate.ts`'s
+`formatBusinessDate()`/`formatBusinessDateInput()`, purely so the 100+ existing call sites using
+those names don't all need touching — see that file's own comment. It otherwise only holds plain
+number/currency formatting (`fmt`, `money`, `fmtQty`, ...), which has no timezone concept at all
+either.
 
 ### `fmtTime()` is permanently deprecated
 
@@ -213,17 +298,18 @@ formatLocalTime(record.createdAt, tz, { withZone: true })   // event timestamp, 
 formatLocalDateTime(record.createdAt, tz)     // event timestamp, compact combined form
 fmtDate(record.dispatchDate)                  // business date — no tz involved at all
 parseBusinessDate(input.date)                 // "YYYY-MM-DD" string -> storable Date, UTC-anchored
+parseZonedDateTime(dateStr, timeStr, tz)       // date+time -> UTC instant, IN the company timezone
 ```
 
-**Known remaining gap (2026-09-16, not yet fixed):** `Task.reminderDate`/`dueDate` combined with
-their own free-text `reminderTime`/`dueTime` fields are constructed via
-`` new Date(`${dateStr}T${timeStr}:00`) `` in a few places (`app/actions.ts`'s
-createTask/updateTask, `components/tasksGoals/CreateTaskWizard.tsx`'s offset preview) — a genuine
-DATE+TIME instant (Category C, neither a pure Business Date nor a system-generated timestamp),
-which should be interpreted in the configured company timezone rather than ambient process/browser
-time, the same class of bug as the one this document exists to prevent, just for a combined
-date+time value instead of a pure calendar date. No canonical "parse a date+time string in a given
-IANA zone into a UTC instant" helper exists yet in `lib/timezone.ts` — needs its own follow-up.
+**Known remaining gap (2026-09-16):** `app/actions.ts`'s `createTask`/`updateTask` (the
+authoritative, persisted write path) now correctly use `parseZonedDateTime` for
+`Task.reminderDate`. `components/tasksGoals/CreateTaskWizard.tsx`'s `computeReminderFromOffset`
+still uses `` new Date(`${dueDate}T${dueTime}:00`) `` client-side — this is a **live preview only**
+(a suggested reminder date/time shown before submit, offset from the due date/time by a preset
+like "1 hour before"), never persisted directly; whatever the user actually submits is re-parsed
+authoritatively through the now-fixed server action regardless. Threading the company timezone
+into this component's own preview math is a documented, lower-priority follow-up — see this file
+listed in `scripts/dateTimeAudit.ts`'s own `KNOWN_EXCEPTIONS`.
 
 **Legitimate exceptions** (never flagged, never "fixed"): `.toISOString()` for API/JSON transport
 or logging (e.g. `lib/aiContext.ts` serializing a date for the AI's own context), and an
@@ -233,27 +319,56 @@ see that file's own comment for why re-parsing the bucket key must stay UTC-cons
 CAT-consistent). Both are documented inline; don't "fix" either without understanding why they're
 UTC on purpose.
 
-## Enforcement
+## Enforcement — three layers, so this cannot silently come back
 
-- **ESLint** (`eslint.config.mjs`) restricts: importing `fmtTime` from `lib/format`, calling
-  `.toLocaleDateString()`/`.toLocaleTimeString()` directly, calling `.toISOString().split(...)`,
-  and constructing `new Intl.DateTimeFormat(...)` anywhere outside `lib/timezone.ts` itself.
-- **`scripts/dateTimeAudit.ts`** — a repeatable, read-only scanner (`npm run audit:datetime`)
-  that lists every remaining risky pattern in the repo with file/line/reason/recommended fix, for
-  cases ESLint can't safely auto-flag (e.g. `.toLocaleString()` alone, which is also legitimate
-  `Number.prototype.toLocaleString()` everywhere else in this codebase).
-- **Automated tests** (`tests/dateTime.test.ts`, `tests/dateTimeRegression.test.ts`, run via
-  `npm test`) cover business-date preservation, event-timestamp timezone conversion, the two
-  staying independent for the same record, and a per-module regression sweep confirming the
-  specific files this audit fixed haven't regressed back to an unsafe pattern.
+**Level 1 — Code.** One canonical file per category (`lib/businessDate.ts`, `lib/timezone.ts`) —
+see above.
+
+**Level 2 — Tests.** `tests/dateTime.test.ts` (run via `npm test`) covers business-date
+preservation across `TZ=UTC/Africa/Nairobi/Africa/Lubumbashi/America/New_York/Asia/Dubai`, leap
+years (2028-02-29) vs. a deliberately-invalid non-leap-year date (2026-02-29), year/month
+boundaries, `isValidBusinessDate`/`compareBusinessDates`, `parseZonedDateTime`'s own
+company-timezone determinism, event-timestamp conversion, the two staying independent for the same
+record, and — proven, not assumed — a "written under one ambient timezone, read under a
+different one" scenario. `tests/dateTimeRegression.test.ts` is a per-module regression sweep
+confirming the ~18 specific files the original audit fixed haven't regressed back to an unsafe
+pattern. Both new helper functions and the ESLint rule below were verified by temporarily
+reverting the fix and confirming they catch it (see the commit history) — never assume a
+regression test works without watching it fail first.
+
+**Level 3 — Automated audit / CI.**
+- **`scripts/dateTimeAudit.ts`** (`npm run audit:datetime`) — a repeatable, read-only scanner
+  covering, among the patterns from the original audit: `new Date(x + "T00:00:00"/"T23:59:59")`
+  (the exact root cause of this production bug) and the template-literal date+time equivalent
+  (`` new Date(`${d}T${t}:00`) ``) — **exits non-zero** if any unsafe pattern is found, distinct
+  from a reviewed/documented `KNOWN_EXCEPTIONS` entry.
+- **ESLint** (`eslint.config.mjs`) — a `no-restricted-syntax` rule catches the string-concatenation
+  form of the same bug at edit time (in-IDE, before a commit even happens), alongside the
+  pre-existing `fmtTime` import restriction, `.toLocaleDateString()`/`.toLocaleTimeString()`
+  restriction, `.toISOString().split(...)` restriction, and `Intl.DateTimeFormat` restriction.
+- **CI** (`.github/workflows/ci.yml`) — runs `tsc`, `lint`, `test`, `audit:datetime`, and `build`
+  on every push/PR to `main`, in TWO ambient container timezones (`UTC` and `America/New_York`).
+  A newly introduced unsafe pattern fails the pipeline — it cannot reach `main` unreviewed.
 
 ## Do not
 
 - Do not convert a business date through a timezone "to be safe" — that's the bug, not the fix.
-- Do not invent a second timezone utility file.
+- Do not invent a second business-date or timezone utility file, and do not implement per-page/
+  per-action date parsing — always go through `lib/businessDate.ts` (Category A) or
+  `lib/timezone.ts` (Categories B and C).
+- Do not construct a business date via `new Date(str + "T00:00:00")`, a template literal, or any
+  other ambient-timezone-dependent method — always `parseBusinessDate()`.
+- Do not read a business date back via `getFullYear()`/`getMonth()`/`getDate()` — always
+  `fmtDateInput()`/`formatBusinessDateInput()` (UTC getters).
 - Do not hardcode `Africa/Lubumbashi` or any other zone string inside a component — always go
   through `getConfiguredTimezone()`.
 - Do not format the same timestamp twice (once on the server, once again on the client) — pass
   the already-resolved `tz` down and format once.
 - Do not "fix" a business date to match a timestamp, or vice versa, just to make two screens
   visually agree. If they're reading different fields, they're *supposed* to look different.
+- Do not "solve" a business-date bug by setting `TZ=Africa/Lubumbashi` (or any other value) on
+  Render, or by relying on any server/container/developer-machine ambient timezone whatsoever —
+  the whole point of this architecture is that a business date is correct in every environment
+  without any of them needing to agree on a timezone. Setting an operational `TZ` on Render is
+  fine for other reasons (readable server logs, etc.) but must never be load-bearing for
+  correctness here.

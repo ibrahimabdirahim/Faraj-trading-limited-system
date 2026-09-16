@@ -97,16 +97,45 @@ export function getGreeting(tz: string): string {
   return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 }
 
-// Reconstructs the real UTC instant for a given Y-M-D 00:00:00 wall-clock reading IN `tz` — the
+// Reconstructs the real UTC instant for a given Y-M-D H:M:S wall-clock reading IN `tz` — the
 // reverse of what Intl's `timeZone` option does for display. Standard offset-correction: guess
 // the UTC instant, read what wall-clock time that guess actually shows in `tz`, and correct by
 // however far off the guess was. No timezone library needed for this one conversion.
-function zonedMidnightToUtc(y: number, m: number, d: number, tz: string): Date {
-  const guess = Date.UTC(y, m - 1, d, 0, 0, 0);
+function zonedDateTimeToUtc(y: number, m: number, d: number, hour: number, minute: number, second: number, tz: string): Date {
+  const guess = Date.UTC(y, m - 1, d, hour, minute, second);
   const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date(guess));
   const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
   const asIfUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
   return new Date(guess - (asIfUtc - guess));
+}
+
+function zonedMidnightToUtc(y: number, m: number, d: number, tz: string): Date {
+  return zonedDateTimeToUtc(y, m, d, 0, 0, 0, tz);
+}
+
+// Parses a "YYYY-MM-DD" date + "HH:MM" time as wall-clock in `tz`, returning the real UTC instant
+// — for a genuine DATE+TIME field (Category C: neither a pure Business Date nor a system-
+// generated timestamp), e.g. Task.reminderDate/dueDate combined with their own free-text
+// reminderTime/dueTime fields. A user picking "12 Sep, 9:00 AM" means that wall-clock moment AS
+// LIVED IN THE COMPANY'S OWN CONFIGURED TIMEZONE, never the server's ambient process timezone
+// (the same bug class `new Date(dateStr + "T" + timeStr + ":00")` — no zone suffix, parsed as
+// ambient-local per the ECMAScript spec — caused for pure business dates; see
+// docs/DATE_TIME_ARCHITECTURE.md's "Known remaining gap" note this function closes). Throws on a
+// malformed date or time string, same discipline as parseBusinessDate (lib/businessDate.ts).
+export function parseZonedDateTime(dateStr: string, timeStr: string, tz: string): Date {
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!dm) throw new Error(`parseZonedDateTime: "${dateStr}" is not a YYYY-MM-DD date string.`);
+  const tm = /^(\d{2}):(\d{2})$/.exec(timeStr);
+  if (!tm) throw new Error(`parseZonedDateTime: "${timeStr}" is not an HH:MM time string.`);
+  const [y, mo, d] = [Number(dm[1]), Number(dm[2]), Number(dm[3])];
+  const [hour, minute] = [Number(tm[1]), Number(tm[2])];
+  if (hour > 23 || minute > 59) throw new Error(`parseZonedDateTime: "${timeStr}" is not a valid HH:MM time.`);
+  const date = zonedDateTimeToUtc(y, mo, d, hour, minute, 0, tz);
+  // Same out-of-range guard as parseBusinessDate — Date.UTC silently normalizes an invalid
+  // calendar date (e.g. day 30 of February) instead of throwing, so verify it round-trips.
+  const check = civilDateInZone(date, tz);
+  if (check.y !== y || check.m !== mo || check.d !== d) throw new Error(`parseZonedDateTime: "${dateStr}" is not a real calendar date.`);
+  return date;
 }
 
 // "2026-09-16" in `tz`, right now — the machine-readable counterpart to formatLocalDate, for the

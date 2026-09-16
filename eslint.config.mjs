@@ -50,6 +50,22 @@ const DATE_TIME_RULES = {
       selector: "NewExpression[callee.object.name='Intl'][callee.property.name='DateTimeFormat']",
       message: "Do not construct `new Intl.DateTimeFormat(...)` directly — every Intl.DateTimeFormat call must live inside lib/timezone.ts, the one official timezone utility (see docs/DATE_TIME_ARCHITECTURE.md). Add a new exported function there instead of inlining one here.",
     },
+    // 2026-09-16 "Permanent Date/Time Architecture — Zero Recurrence" — the actual root cause of
+    // the production business-date bug: `new Date(x + "T00:00:00")` / `"T23:59:59"`. A bare
+    // "YYYY-MM-DD" string alone parses as UTC midnight (spec-guaranteed); appending a zone-less
+    // time suffix switches parsing to the server's AMBIENT PROCESS-LOCAL time instead — the same
+    // input can silently resolve to a different stored instant depending on which timezone
+    // happens to be running the process. This selector only matches the exact-8-character literal
+    // ("T00:00:00"/"T23:59:59" with nothing else, no trailing "Z") so a deliberately UTC-suffixed
+    // literal like "T00:00:00Z" (lib/aiAnalytics.ts's own reviewed exception) never trips it. The
+    // template-literal form (`` new Date(`${d}T${t}:00`) ``) isn't reliably expressible as a single
+    // ESLint AST selector without real false-positive risk — that variant is instead covered by
+    // scripts/dateTimeAudit.ts (npm run audit:datetime), which is regex-based and already proven
+    // (via a deliberate probe) to catch it correctly.
+    {
+      selector: "NewExpression[callee.name='Date'] > BinaryExpression[operator='+'] > Literal[value=/^T\\d{2}:\\d{2}:\\d{2}$/]",
+      message: "A zone-less \"T00:00:00\"/\"T23:59:59\" suffix appended to a date string parses as the server's AMBIENT PROCESS-LOCAL time, not UTC — this shifted business dates in production. Business date: parseBusinessDate()/endOfBusinessDate() (lib/businessDate.ts). System-timestamp range filter by a date-picker: startOfDayInZone()/endOfDayInZone() (lib/timezone.ts). See docs/DATE_TIME_ARCHITECTURE.md.",
+    },
   ],
 };
 

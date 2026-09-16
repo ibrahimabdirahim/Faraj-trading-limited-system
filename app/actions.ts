@@ -34,7 +34,7 @@ import {
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
 import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate } from "@/lib/format";
-import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime } from "@/lib/timezone";
+import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime } from "@/lib/timezone";
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
@@ -7047,13 +7047,18 @@ export async function createTask(input: TaskInput) {
     const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
     if (branchError) return branchError;
   }
+  // reminderDate is a genuine DATE+TIME instant (Category C — see docs/DATE_TIME_ARCHITECTURE.md's
+  // "Known remaining gap" note), parsed as wall-clock time in the CONFIGURED COMPANY TIMEZONE via
+  // parseZonedDateTime (lib/timezone.ts) — never the server's ambient process timezone (the same
+  // bug class parseBusinessDate exists to prevent for pure calendar dates).
+  const tz = await getConfiguredTimezone();
   const t = await prisma.task.create({
     data: {
       title: input.title.trim(), description: input.description || "", category: input.category, priority: input.priority,
       status: input.status || "todo",
       createdById: user.id, assignedToId: input.assignedToId || null,
       dueDate: input.dueDate ? parseBusinessDate(input.dueDate) : null, dueTime: input.dueTime || "",
-      reminderDate: input.reminderDate ? new Date(`${input.reminderDate}T${input.reminderTime || "09:00"}:00`) : null, reminderTime: input.reminderTime || "",
+      reminderDate: input.reminderDate ? parseZonedDateTime(input.reminderDate, input.reminderTime || "09:00", tz) : null, reminderTime: input.reminderTime || "",
       reminderRepeat: input.reminderRepeat || "never", reminderRepeatDays: input.reminderRepeat === "custom" ? (input.reminderRepeatDays ?? null) : null,
       branchId: input.branchId || null, supplierId: input.supplierId || null,
       linkedRecordType: input.linkedRecordType || null, linkedRecordId: input.linkedRecordId || null, linkedRecordLabel: input.linkedRecordLabel || "",
@@ -7090,12 +7095,15 @@ export async function updateTask(input: TaskUpdateInput) {
     const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
     if (branchError) return branchError;
   }
+  // reminderDate — see createTask's own comment above for why this is parseZonedDateTime
+  // (company timezone), never a bare new Date(dateStr + "T" + timeStr).
+  const tz = await getConfiguredTimezone();
   const claim = await prisma.task.updateMany({
     where: { id: input.id, version: input.version },
     data: {
       title: input.title.trim(), description: input.description || "", category: input.category, priority: input.priority,
       dueDate: input.dueDate ? parseBusinessDate(input.dueDate) : null, dueTime: input.dueTime || "",
-      reminderDate: input.reminderDate ? new Date(`${input.reminderDate}T${input.reminderTime || "09:00"}:00`) : null, reminderTime: input.reminderTime || "",
+      reminderDate: input.reminderDate ? parseZonedDateTime(input.reminderDate, input.reminderTime || "09:00", tz) : null, reminderTime: input.reminderTime || "",
       reminderRepeat: input.reminderRepeat || "never", reminderRepeatDays: input.reminderRepeat === "custom" ? (input.reminderRepeatDays ?? null) : null,
       branchId: input.branchId || null, supplierId: input.supplierId || null,
       linkedRecordType: input.linkedRecordType || null, linkedRecordId: input.linkedRecordId || null, linkedRecordLabel: input.linkedRecordLabel || "",

@@ -1,4 +1,6 @@
 // Money & date formatting. CDF and USD are always kept separate.
+import { splitDateOnly, formatBusinessDate, formatBusinessDateInput } from "./businessDate";
+export { parseBusinessDate, endOfBusinessDate } from "./businessDate";
 
 // Placeholder shown instead of a real figure when the viewer lacks permission to see it (e.g.
 // Dashboard cash/expense/revenue figures for a user without finance/expense-management/suppliers
@@ -87,84 +89,17 @@ export function compact(n: number): string {
   return fmt(n);
 }
 
-const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-// A business transaction date ("2026-09-07") is a calendar day with no time-of-day — it must
-// render identically no matter which OS timezone the server happens to be running in or which
-// timezone the viewer's browser is set to. Parses "YYYY-MM-DD" purely by string-splitting —
-// NEVER via `new Date(str)` (a bare date-only string parses as UTC MIDNIGHT per the JS spec,
-// and re-formatting that instant with any locale-aware method then resolves in whichever
-// timezone happens to be running the code — the exact bug this guards against: a viewer whose
-// browser is west of UTC sees the day shift back by one). Returns null for anything that isn't
-// this exact shape (e.g. a full ISO datetime with a time/zone suffix), so callers can fall back.
-function splitDateOnly(s: string): { y: number; m: number; d: number } | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
-  return m ? { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) } : null;
-}
-
-// THE one canonical way to turn a "YYYY-MM-DD" business-date string (an HTML `<input
-// type="date">` value, a report filter bound, etc.) into a Prisma-storable Date (2026-09-16
-// "Live Date/Time Verification And Fix" — see docs/DATE_TIME_ARCHITECTURE.md). Anchors the
-// instant at UTC midnight via Date.UTC(), which is fully deterministic regardless of
-// process.env.TZ or the server's ambient OS/container timezone — unlike the pattern this
-// replaces everywhere (`new Date(str + "T00:00:00")`), which the ECMAScript spec parses as LOCAL
-// time (no zone suffix = local, unlike a bare "YYYY-MM-DD" alone, which IS always UTC) — so the
-// exact same string could silently resolve to a different stored instant depending on which
-// timezone happened to be running the process at that moment. Throws on anything that isn't a
-// real, well-formed calendar date (including "2026-02-30" — JS's own Date constructor would
-// otherwise silently roll that into March, corrupting the intended date instead of rejecting it).
-export function parseBusinessDate(s: string): Date {
-  const parts = splitDateOnly(s);
-  if (!parts) throw new Error(`parseBusinessDate: "${s}" is not a YYYY-MM-DD date string.`);
-  const { y, m, d } = parts;
-  const date = new Date(Date.UTC(y, m - 1, d));
-  // Date.UTC silently normalizes an out-of-range day/month (e.g. Date.UTC(2026,1,30) becomes
-  // March 2 instead of throwing) — reading the constructed date's own UTC components back out
-  // and comparing catches that instead of storing a quietly-corrupted date.
-  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) {
-    throw new Error(`parseBusinessDate: "${s}" is not a real calendar date.`);
-  }
-  return date;
-}
-
-// The inclusive end-of-day counterpart to parseBusinessDate — for a `lte`/`<=` upper bound on a
-// business-date range filter (e.g. a report's "to" date). Same UTC-anchored determinism; 23:59:59.999
-// UTC on the given calendar day, never the server's ambient midnight-of-tomorrow.
-export function endOfBusinessDate(s: string): Date {
-  const d = parseBusinessDate(s);
-  return new Date(d.getTime() + 24 * 60 * 60 * 1000 - 1);
-}
-
-export function fmtDate(d: Date | string): string {
-  if (typeof d === "string") {
-    const parts = splitDateOnly(d);
-    // The common, correct case: `d` is already a "YYYY-MM-DD" business-date string (from
-    // fmtDateInput, or a table row that was built as a string server-side) — format it with
-    // zero Date construction, so this can never be timezone-shifted by anything downstream.
-    if (parts) return `${String(parts.d).padStart(2, "0")} ${MONTH_ABBR[parts.m - 1]} ${parts.y}`;
-  }
-  // A real Date object (or an unusual non-date-only string, e.g. a full ISO datetime) — reduce
-  // it to the same "YYYY-MM-DD" shape via fmtDateInput's own UTC-getter extraction (deterministic
-  // regardless of which process/timezone happens to be running this code — see fmtDateInput's own
-  // comment) and format via the identical string path above, so a Date and its equivalent string
-  // can never render differently from each other.
-  const date = typeof d === "string" ? new Date(d) : d;
-  return fmtDate(fmtDateInput(date));
-}
-
-// UTC calendar-date components (2026-09-16 fix — was local/ambient getters). A business date is
-// always stored anchored at UTC midnight now (see parseBusinessDate above), so extracting it via
-// UTC getters is what makes the write->store->read round-trip deterministic in EVERY environment
-// — local machine, Render, a redeploy, a different container base image, anything — none of
-// which need to agree on an ambient timezone any more. (A Date built the old way, via `new
-// Date(str + "T00:00:00")` under a non-UTC ambient timezone, would NOT be exactly UTC midnight —
-// see docs/DATE_TIME_ARCHITECTURE.md's own note on auditing any such pre-existing records.)
-export function fmtDateInput(d: Date): string {
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
+// Business-date parsing/validation/comparison/formatting now lives in ONE canonical file,
+// lib/businessDate.ts (2026-09-16 "Permanent Date/Time Architecture — Zero Recurrence") — see
+// that file's own header for the full policy. fmtDate/fmtDateInput are kept here, as thin aliases
+// of formatBusinessDate/formatBusinessDateInput, purely for backward compatibility: they're
+// already used at 100+ call sites across this codebase under these exact names, and renaming
+// every one would be pure churn with no behavior change. New code should prefer importing
+// formatBusinessDate/formatBusinessDateInput (or parseBusinessDate/isValidBusinessDate/
+// compareBusinessDates) directly from "@/lib/businessDate" — these re-exports exist so existing
+// "@/lib/format" imports keep working unchanged, not as the preferred way to reach them.
+export const fmtDate = formatBusinessDate;
+export const fmtDateInput = formatBusinessDateInput;
 
 // @deprecated (2026-09-16 date/time consistency audit) — DO NOT USE for any real event
 // timestamp (createdAt/approvedAt/generatedAt/etc). `toLocaleTimeString` with no `timeZone`
