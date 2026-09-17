@@ -22,12 +22,12 @@ export type ProfitListRow = {
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const FILTER_DEFAULTS = { branch: "all", year: "all" };
 
-function RowActions({ row, canEdit, canDelete, branches }: { row: ProfitListRow; canEdit: boolean; canDelete: boolean; branches: { id: string; name: string }[] }) {
+function RowActions({ row, canEdit, canDelete, branches, tz }: { row: ProfitListRow; canEdit: boolean; canDelete: boolean; branches: { id: string; name: string }[]; tz: string }) {
   const router = useRouter();
   const [showDelete, setShowDelete] = useState(false);
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-      {canEdit && <ProfitEntryForm branches={branches} row={row} trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>} />}
+      {canEdit && <ProfitEntryForm branches={branches} row={row} tz={tz} trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>} />}
       {canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setShowDelete(true)}><Icon name="trash" size={15} /></button>}
       {showDelete && (
         <ConfirmDeleteModal
@@ -80,7 +80,7 @@ export default function ProfitTable({ rows, branches, canEdit, canDelete, canExp
                 <td className="t-sub">{r.notes || "—"}</td>
                 <td className="t-sub">{r.createdByName}</td>
                 <td className="t-sub">{r.updatedAt ? `${r.updatedByName ?? "—"} · ${formatLocalDate(r.updatedAt, tz)}` : "—"}</td>
-                <td><RowActions row={r} canEdit={canEdit} canDelete={canDelete} branches={branches} /></td>
+                <td><RowActions row={r} canEdit={canEdit} canDelete={canDelete} branches={branches} tz={tz} /></td>
               </tr>
             ))}
             {!filtered.length && <tr><td colSpan={7} style={{ textAlign: "center", color: "var(--muted)", padding: 24 }}>No entries match your filters.</td></tr>}

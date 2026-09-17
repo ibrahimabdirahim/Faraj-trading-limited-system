@@ -6,15 +6,23 @@ import { toast } from "@/lib/toast";
 import { createMonthlyBranchProfit, updateMonthlyBranchProfit } from "@/app/actions";
 import { resizeToDataUrl, fileToDataUrl } from "@/lib/image";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
-import { fmt, money } from "@/lib/format";
+import { fmt, money, todayInZone } from "@/lib/format";
 import type { BranchMonthlyPerformanceRow } from "@/lib/metrics";
 
 type Branch = { id: string; name: string };
 type ProfitRow = { id: string; branchId: string; month: number; year: number; amount: number; currency: string; notes: string; attachment: string | null };
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const today = new Date();
-const EMPTY = { branchId: "", month: today.getMonth() + 1, year: today.getFullYear(), amount: "", currency: "CDF", notes: "", attachment: "" };
+const EMPTY_BASE = { branchId: "", amount: "", currency: "CDF", notes: "", attachment: "" };
+// The configured business timezone's own current month/year (never the browser's own local
+// calendar, todayInZone's whole point) — a viewer opening this form from a different region must
+// default to the same month Head Office is currently reporting for, not whatever month/year
+// their own device clock happens to be in (2026-09-17 "LIVE server showing incorrect dates"
+// investigation).
+function currentMonthYear(tz: string): { month: number; year: number } {
+  const [y, m] = todayInZone(tz).split("-").map(Number);
+  return { month: m, year: y };
+}
 // A month can be a genuine loss, not just a profit — a leading "-" is preserved (e.g.
 // "-15000000"), same convention as OpeningBalanceForm's own parseNum for the same reason.
 const parseNum = (s: string) => {
@@ -25,13 +33,13 @@ const parseNum = (s: string) => {
   return negative ? -n : n;
 };
 
-export default function ProfitEntryForm({ branches, row, trigger }: { branches: Branch[]; row?: ProfitRow; trigger?: React.ReactNode }) {
+export default function ProfitEntryForm({ branches, row, trigger, tz }: { branches: Branch[]; row?: ProfitRow; trigger?: React.ReactNode; tz: string }) {
   const router = useRouter();
   const editing = !!row;
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [f, setF] = useState(row ? { branchId: row.branchId, month: row.month, year: row.year, amount: String(row.amount), currency: row.currency, notes: row.notes, attachment: row.attachment ?? "" } : { ...EMPTY, branchId: branches[0]?.id ?? "" });
+  const [f, setF] = useState(row ? { branchId: row.branchId, month: row.month, year: row.year, amount: String(row.amount), currency: row.currency, notes: row.notes, attachment: row.attachment ?? "" } : { ...EMPTY_BASE, ...currentMonthYear(tz), branchId: branches[0]?.id ?? "" });
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((p) => ({ ...p, [k]: v }));
 
   const [perf, setPerf] = useState<BranchMonthlyPerformanceRow | null>(null);
@@ -61,7 +69,7 @@ export default function ProfitEntryForm({ branches, row, trigger }: { branches: 
     return () => { cancelled = true; };
   }, [open, f.branchId, f.month, f.year]);
 
-  function reset() { setF({ ...EMPTY, branchId: branches[0]?.id ?? "" }); setError(null); setPerf(null); }
+  function reset() { setF({ ...EMPTY_BASE, ...currentMonthYear(tz), branchId: branches[0]?.id ?? "" }); setError(null); setPerf(null); }
 
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];

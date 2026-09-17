@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { jsonNoStore } from "@/lib/apiResponse";
 import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
 import { resolveDateRange, type DateRangePreset } from "@/lib/metrics";
@@ -14,9 +14,9 @@ const VALID_PRESETS: DateRangePreset[] = ["today", "yesterday", "week", "month",
 // once (see app/(app)/page.tsx) and never change with the filter.
 export async function GET(req: Request) {
   const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  if (!user) return jsonNoStore({ error: "Not authenticated" }, { status: 401 });
   if (!(await hasPermission(user.id, "dashboard", "view"))) {
-    return NextResponse.json({ error: "You do not have permission to view this." }, { status: 403 });
+    return jsonNoStore({ error: "You do not have permission to view this." }, { status: 403 });
   }
 
   const sp = new URL(req.url).searchParams;
@@ -27,5 +27,5 @@ export async function GET(req: Request) {
 
   const { from, to, label } = resolveDateRange(preset, await getConfiguredTimezone(), customFrom, customTo);
   const data = await getDashboardFilteredData(user.id, from, to, label);
-  return NextResponse.json(data);
+  return jsonNoStore(data);
 }

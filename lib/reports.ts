@@ -804,7 +804,11 @@ async function profitMonthlyTable(filters: ReportFilters): Promise<ReportTableBa
 // single-currency-per-row shape (a totals-by-currency label, not a CDF/USD column pair), since a
 // branch reports in one currency at a time — see the comment above purchaseTable.
 async function profitBranchTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const year = filters.from?.getFullYear();
+  // filters.from is UTC-midnight-anchored (a business-date filter value) — UTC getter, never
+  // .getFullYear(), which read the server process's own local year instead (same bug class as
+  // resolveProfitPeriod above, missed here since this sibling function never called it;
+  // 2026-09-17 "LIVE server showing incorrect dates" investigation).
+  const year = filters.from?.getUTCFullYear();
   let rows = await getMonthlyBranchProfitList({ branchId: filters.branchId, branchIds: filters.branchIds, year });
   if (filters.currency) rows = rows.filter((r) => r.currency === filters.currency);
   rows = [...rows].sort((a, b) => (a.year - b.year) || (a.month - b.month) || a.branchName.localeCompare(b.branchName));
@@ -826,7 +830,11 @@ async function profitBranchTable(filters: ReportFilters): Promise<ReportTableBas
 // branch that reported in USD one month and CDF the next in the same cell, so USD entries are
 // omitted here (noted in the subtitle).
 async function profitAnnualTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const year = filters.from?.getFullYear() ?? new Date().getFullYear();
+  // Same fix as profitBranchTable just above, plus the fallback: resolveProfitPeriod's own
+  // `startOfToday(tz)` default (never new Date().getFullYear(), the server process's own local
+  // year) — reusing the exact canonical helper monthlyTable already calls for this same
+  // "Monthly-Profit-family" period resolution, rather than a second hand-rolled one here.
+  const year = filters.from?.getUTCFullYear() ?? (await resolveProfitPeriod(filters, await getConfiguredTimezone())).year;
   const rows = await getMonthlyBranchProfitList({ branchId: filters.branchId, branchIds: filters.branchIds, year });
   const branchNames = filters.branchId
     ? [...new Set(rows.map((r) => r.branchName))]

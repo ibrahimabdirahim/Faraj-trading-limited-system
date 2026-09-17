@@ -2,6 +2,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getCompanyExpenses, getExpenseCategories, getCompanyExpenseBreakdown, getCompanyExpensePaymentTypeBreakdown, getExpenseManagementDashboardSummary } from "@/lib/expenses";
+import { resolveDateRange } from "@/lib/metrics";
 import { getExpenseOpeningBalances } from "@/app/actions";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import { fmt } from "@/lib/format";
@@ -30,9 +31,11 @@ export default async function ExpensesPage() {
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const now = new Date();
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  // resolveDateRange's own "month" preset (start of this calendar month, in the configured
+  // business timezone, through today) — never new Date().getMonth()/getFullYear(), which read
+  // the server process's own local calendar instead of the business one (2026-09-17 "LIVE
+  // server showing incorrect dates" investigation).
+  const { from: monthStart, to: monthEnd } = resolveDateRange("month", tz);
 
   const [rows, categories, branches, summary, categoryBreakdown, paymentTypeBreakdown, openingBalances] = await Promise.all([
     getCompanyExpenses(access.allBranches ? {} : { branchIds: access.branchIds }),

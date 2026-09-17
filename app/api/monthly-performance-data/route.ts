@@ -1,8 +1,9 @@
-import { NextResponse } from "next/server";
+import { jsonNoStore } from "@/lib/apiResponse";
 import { getCurrentUser } from "@/lib/session";
 import { hasPermission, canManageMonthlyProfit } from "@/lib/permissions";
-import { getBranchMonthlyPerformance } from "@/lib/metrics";
+import { getBranchMonthlyPerformance, startOfToday } from "@/lib/metrics";
 import { getBranchAccess } from "@/lib/branchAccess";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 // Feeds two consumers for one resolved (month, year): the Monthly Profit entry form's read-only
 // operational summary (client picks out the one branch it needs) and the Branch Performance
@@ -11,17 +12,21 @@ import { getBranchAccess } from "@/lib/branchAccess";
 // check, not instead of it.
 export async function GET(req: Request) {
   const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  if (!user) return jsonNoStore({ error: "Not authenticated" }, { status: 401 });
   if (!(await hasPermission(user.id, "monthly-branch-profit", "view")) || !canManageMonthlyProfit(user.roleRef?.key)) {
-    return NextResponse.json({ error: "You do not have permission to view this." }, { status: 403 });
+    return jsonNoStore({ error: "You do not have permission to view this." }, { status: 403 });
   }
 
   const sp = new URL(req.url).searchParams;
-  const now = new Date();
-  const month = Number(sp.get("month")) || now.getMonth() + 1;
-  const year = Number(sp.get("year")) || now.getFullYear();
-  if (!Number.isInteger(month) || month < 1 || month > 12) return NextResponse.json({ error: "Invalid month." }, { status: 400 });
-  if (!Number.isInteger(year) || year < 2000 || year > now.getFullYear() + 1) return NextResponse.json({ error: "Invalid year." }, { status: 400 });
+  // UTC getters on a UTC-midnight-anchored business "today" (startOfToday(tz)) — never local
+  // getters on a fresh `new Date()`, which resolved "current month/year" against the server's own
+  // ambient timezone instead of the configured company one (2026-09-17 "LIVE server showing
+  // incorrect dates" investigation).
+  const now = startOfToday(await getConfiguredTimezone());
+  const month = Number(sp.get("month")) || now.getUTCMonth() + 1;
+  const year = Number(sp.get("year")) || now.getUTCFullYear();
+  if (!Number.isInteger(month) || month < 1 || month > 12) return jsonNoStore({ error: "Invalid month." }, { status: 400 });
+  if (!Number.isInteger(year) || year < 2000 || year > now.getUTCFullYear() + 1) return jsonNoStore({ error: "Invalid year." }, { status: 400 });
 
   // canManageMonthlyProfit already restricts this whole endpoint to Super/General Administrator
   // — both admin-tier, so this always resolves allBranches:true for anyone who can reach it
@@ -31,5 +36,5 @@ export async function GET(req: Request) {
   // rule is ever relaxed later.
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const rows = await getBranchMonthlyPerformance(month, year, access.allBranches ? undefined : access.branchIds);
-  return NextResponse.json({ rows });
+  return jsonNoStore({ rows });
 }

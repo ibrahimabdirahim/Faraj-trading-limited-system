@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { jsonNoStore } from "@/lib/apiResponse";
 import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
 import { REPORTS, SUPPLIER_REPORT_SLUGS } from "@/lib/reports";
@@ -11,13 +11,13 @@ import { getConfiguredTimezone, startOfDayInZone } from "@/lib/timezone";
 // the "reports" and "suppliers" modules, same as every export route already enforces per-type.
 export async function GET(req: Request) {
   const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  if (!user) return jsonNoStore({ error: "Not authenticated" }, { status: 401 });
 
   const [canReports, canSuppliers] = await Promise.all([
     hasPermission(user.id, "reports", "view"),
     hasPermission(user.id, "suppliers", "view"),
   ]);
-  if (!canReports && !canSuppliers) return NextResponse.json({ error: "You do not have permission to view reports." }, { status: 403 });
+  if (!canReports && !canSuppliers) return jsonNoStore({ error: "You do not have permission to view reports." }, { status: 403 });
 
   const sp = new URL(req.url).searchParams;
   const search = sp.get("search") || undefined;
@@ -50,5 +50,5 @@ export async function GET(req: Request) {
     sort,
   });
 
-  return NextResponse.json({ rows });
+  return jsonNoStore({ rows });
 }

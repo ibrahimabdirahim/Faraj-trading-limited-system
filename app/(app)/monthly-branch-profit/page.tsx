@@ -2,7 +2,7 @@ import Link from "next/link";
 import { checkPageAccess, hasPermission, canManageMonthlyProfit } from "@/lib/permissions";
 import { prisma } from "@/lib/db";
 import { getMonthlyBranchProfitList, getBranchOpeningBalances } from "@/lib/branchProfit";
-import { getBranchMonthlyPerformance } from "@/lib/metrics";
+import { getBranchMonthlyPerformance, startOfToday } from "@/lib/metrics";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone } from "@/lib/timezone";
@@ -28,24 +28,29 @@ export default async function MonthlyBranchProfitPage() {
   if (!allowed || !canManageMonthlyProfit(user.roleRef?.key)) {
     return <AccessDenied module="Monthly Branch Performance" reason="Monthly Branch Performance is restricted to Super Administrator and General Administrator." />;
   }
-  const now = new Date();
   // canManageMonthlyProfit already restricts this whole page to Super/General Administrator —
   // both admin-tier, so getBranchAccess always resolves allBranches:true for anyone who can
   // reach this page today. Threaded through anyway for defense-in-depth/consistency with every
   // other branch-scoped page, in case that hard rule is ever relaxed later.
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [canCreate, canEdit, canDelete, canExport, branches, rows, performanceRows, openingBalances, settings, trashedCount, tz] = await Promise.all([
+  const [access, tz] = await Promise.all([getBranchAccess(user.id, user.roleRef?.key), getConfiguredTimezone()]);
+  // UTC getters on a UTC-midnight-anchored business "today" (startOfToday(tz)) — never local
+  // getters on a fresh `new Date()`, which resolved "current month/year" against the server's
+  // own ambient timezone instead of the configured company one, same bug already fixed in this
+  // page's own /api/monthly-performance-data refetch endpoint (2026-09-17 "LIVE server showing
+  // incorrect dates" investigation) — this page's own first render must resolve the identical
+  // default, or the initial paint and the client's own month/year refetch would disagree.
+  const now = startOfToday(tz);
+  const [canCreate, canEdit, canDelete, canExport, branches, rows, performanceRows, openingBalances, settings, trashedCount] = await Promise.all([
     hasPermission(user.id, "monthly-branch-profit", "create"),
     hasPermission(user.id, "monthly-branch-profit", "edit"),
     hasPermission(user.id, "monthly-branch-profit", "delete"),
     hasPermission(user.id, "monthly-branch-profit", "export"),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     getMonthlyBranchProfitList(access.allBranches ? {} : { branchIds: access.branchIds }),
-    getBranchMonthlyPerformance(now.getMonth() + 1, now.getFullYear(), access.allBranches ? undefined : access.branchIds),
+    getBranchMonthlyPerformance(now.getUTCMonth() + 1, now.getUTCFullYear(), access.allBranches ? undefined : access.branchIds),
     getBranchOpeningBalances(access.allBranches ? undefined : access.branchIds),
     getSettings(),
     getDeletedMonthlyBranchProfitCount(),
-    getConfiguredTimezone(),
   ]);
 
   return (
@@ -56,12 +61,12 @@ export default async function MonthlyBranchProfitPage() {
         actions={<>
           <Link href="/monthly-branch-profit/trash" className="btn"><Icon name="trash" className="ico" size={15} />Trash{trashedCount > 0 ? ` (${trashedCount})` : ""}</Link>
           {canEdit && <BranchOpeningBalanceForm branches={branches} existing={openingBalances} tz={tz} />}
-          {canCreate && <ProfitEntryForm branches={branches} />}
+          {canCreate && <ProfitEntryForm branches={branches} tz={tz} />}
         </>}
       />
 
       <div style={{ marginBottom: 16 }}>
-        <PerformanceComparisonTable initialMonth={now.getMonth() + 1} initialYear={now.getFullYear()} initialRows={performanceRows} canExport={canExport} settings={settings} tz={tz} />
+        <PerformanceComparisonTable initialMonth={now.getUTCMonth() + 1} initialYear={now.getUTCFullYear()} initialRows={performanceRows} canExport={canExport} settings={settings} tz={tz} />
       </div>
 
       <div style={{ fontSize: 13.5, fontWeight: 630, margin: "0 0 8px" }}>All Recorded Profit Entries</div>

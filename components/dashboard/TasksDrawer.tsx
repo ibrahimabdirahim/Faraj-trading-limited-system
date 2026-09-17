@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { fmtDate, fmtDateInput } from "@/lib/format";
+import { civilDateAndHourInZone } from "@/lib/timezone";
 import {
   getTasksDrawerData, getTaskDetailAction, getTaskActivityLogAction, completeTask, snoozeReminder, deleteTask,
 } from "@/app/actions";
@@ -169,10 +170,14 @@ function ReminderItem({ t, canEdit, canDelete, users, branches, suppliers, onCha
   );
 }
 
-function dayBucket(d: Date): "today" | "tomorrow" | "later" | "past" {
-  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const today = day(new Date());
-  const diff = (day(d) - today) / 86_400_000;
+// Civil date IN THE CONFIGURED BUSINESS TIMEZONE (never the viewer's own browser timezone via
+// local getters) — a reminder set for today, viewed by someone whose device clock is in a
+// different region, must still bucket as "today" the same way it does for everyone else
+// (2026-09-17 "LIVE server showing incorrect dates" investigation).
+function dayBucket(d: Date, tz: string): "today" | "tomorrow" | "later" | "past" {
+  const civilMs = (x: Date) => { const c = civilDateAndHourInZone(x, tz); return Date.UTC(c.y, c.m - 1, c.d); };
+  const todayMs = civilMs(new Date());
+  const diff = (civilMs(d) - todayMs) / 86_400_000;
   if (diff < 0) return "past";
   if (diff === 0) return "today";
   if (diff === 1) return "tomorrow";
@@ -257,7 +262,7 @@ export default function TasksDrawer({ open, onClose, tz }: { open: boolean; onCl
 
   const reminderRows = (data?.tasks ?? []).filter((t) => isReminderRow(t) && isActive(t));
   const buckets: Record<"today" | "tomorrow" | "later" | "past", TaskRow[]> = { today: [], tomorrow: [], later: [], past: [] };
-  for (const r of reminderRows) if (r.reminderDate) buckets[dayBucket(r.reminderDate)].push(r);
+  for (const r of reminderRows) if (r.reminderDate) buckets[dayBucket(r.reminderDate, tz)].push(r);
   for (const key of Object.keys(buckets) as (keyof typeof buckets)[]) buckets[key].sort((a, b) => (a.reminderDate?.getTime() ?? 0) - (b.reminderDate?.getTime() ?? 0));
 
   const content = (

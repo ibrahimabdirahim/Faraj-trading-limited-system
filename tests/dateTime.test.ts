@@ -15,6 +15,7 @@ import { fmtDate, fmtDateInput, parseBusinessDate, endOfBusinessDate, todayInZon
 import { isValidBusinessDate, compareBusinessDates } from "../lib/businessDate";
 import { formatLocalDate, formatLocalTime, formatLocalDateTime, parseZonedDateTime } from "../lib/timezone";
 import { prisma } from "../lib/db";
+import { startOfToday, resolveDateRange } from "../lib/metrics";
 
 const LUBUMBASHI = "Africa/Lubumbashi"; // CAT, UTC+2 — this app's default business timezone.
 
@@ -447,6 +448,96 @@ describe("F. Business-date persistence — the full form -> server -> database -
     } finally {
       process.env.TZ = originalTz;
       if (createdIds.length > 0) await prisma.goal.deleteMany({ where: { id: { in: createdIds } } });
+    }
+  });
+});
+
+// Deterministic reproduction required by the 2026-09-17 "LIVE SERVER IS STILL SHOWING INCORRECT
+// DATES" investigation: startOfToday/resolveDateRange (lib/metrics.ts) are the SERVER-side
+// counterpart to section E's client-side todayInZone — every Dashboard/Report/Task/Goal "today",
+// "yesterday", "this week", etc. default ultimately resolves through these two functions (see
+// their own header comments). This section proves they resolve the CURRENT business date
+// (2026-09-17, per this ticket) correctly at every CAT midnight-boundary instant and under every
+// ambient server process timezone, exactly like section E already proves for todayInZone.
+describe("G. startOfToday / resolveDateRange — server-side 'today', at the exact business date this ticket investigates (2026-09-17 'LIVE Server Is Still Showing Incorrect Dates')", () => {
+  const LUBUMBASHI_TZ = "Africa/Lubumbashi";
+  const originalTz = process.env.TZ;
+  const SERVER_ZONES = ["UTC", "America/New_York", "Africa/Lubumbashi"];
+
+  test("startOfToday resolves 2026-09-17 at a safely mid-day CAT instant, under every ambient server timezone", () => {
+    const instant = new Date("2026-09-17T12:00:00.000Z"); // mid-day CAT, no boundary ambiguity
+    try {
+      for (const serverTz of SERVER_ZONES) {
+        process.env.TZ = serverTz;
+        const result = withFixedNow(instant, () => startOfToday(LUBUMBASHI_TZ));
+        assert.equal(result.toISOString(), "2026-09-17T00:00:00.000Z", `startOfToday under ambient TZ=${serverTz} should resolve to 2026-09-17`);
+      }
+    } finally {
+      process.env.TZ = originalTz;
+    }
+  });
+
+  test("resolveDateRange('yesterday') from 2026-09-17 resolves to the business date 2026-09-16", () => {
+    const instant = new Date("2026-09-17T12:00:00.000Z");
+    const { from, to } = withFixedNow(instant, () => resolveDateRange("yesterday", LUBUMBASHI_TZ));
+    assert.equal(from.toISOString(), "2026-09-16T00:00:00.000Z", "yesterday's 'from' should be 2026-09-16");
+    assert.equal(to.toISOString(), "2026-09-17T00:00:00.000Z", "yesterday's 'to' (exclusive) should be 2026-09-17");
+  });
+
+  // The exact 6 CAT wall-clock instants this ticket's own reproduction methodology asks for,
+  // spanning the 2026-09-16 -> 2026-09-17 midnight boundary, expressed as their UTC equivalents
+  // (CAT = UTC+2).
+  const BOUNDARY_CASES: { label: string; utcIso: string; expectedBusinessDate: string }[] = [
+    { label: "2026-09-16 23:59 CAT", utcIso: "2026-09-16T21:59:00.000Z", expectedBusinessDate: "2026-09-16" },
+    { label: "2026-09-17 00:00 CAT", utcIso: "2026-09-16T22:00:00.000Z", expectedBusinessDate: "2026-09-17" },
+    { label: "2026-09-17 00:30 CAT", utcIso: "2026-09-16T22:30:00.000Z", expectedBusinessDate: "2026-09-17" },
+    { label: "2026-09-17 01:00 CAT", utcIso: "2026-09-16T23:00:00.000Z", expectedBusinessDate: "2026-09-17" },
+    { label: "2026-09-17 01:59 CAT", utcIso: "2026-09-16T23:59:00.000Z", expectedBusinessDate: "2026-09-17" },
+    { label: "2026-09-17 02:00 CAT", utcIso: "2026-09-17T00:00:00.000Z", expectedBusinessDate: "2026-09-17" },
+  ];
+
+  test("startOfToday resolves the correct CAT business date at every midnight-boundary instant, under every ambient server timezone", () => {
+    try {
+      for (const serverTz of SERVER_ZONES) {
+        process.env.TZ = serverTz;
+        for (const { label, utcIso, expectedBusinessDate } of BOUNDARY_CASES) {
+          const result = withFixedNow(new Date(utcIso), () => startOfToday(LUBUMBASHI_TZ));
+          assert.equal(fmtDateInput(result), expectedBusinessDate, `startOfToday at ${label} (${utcIso}), ambient server TZ=${serverTz}, should resolve to ${expectedBusinessDate}`);
+        }
+      }
+    } finally {
+      process.env.TZ = originalTz;
+    }
+  });
+
+  test("REGRESSION: the old new Date().getMonth()/getFullYear() pattern gave the wrong month/year exactly where startOfToday gives the right one", () => {
+    // The actual bug this ticket's own comprehensive sweep found (app/api/monthly-performance-data
+    // /route.ts, app/(app)/monthly-branch-profit/page.tsx, app/(app)/finance/expenses/page.tsx,
+    // lib/reports.ts's profitBranchTable/profitAnnualTable) — proven directly: at 00:30 CAT on
+    // 2026-09-17, the OLD pattern reads the server process's own ambient calendar (UTC on Render,
+    // still 2026-09-16 at that instant), while startOfToday correctly reads 2026-09-17 in the
+    // company's own configured timezone.
+    const instant = new Date("2026-09-16T22:30:00.000Z"); // 2026-09-17 00:30 CAT
+    try {
+      process.env.TZ = "UTC"; // Render's own actual ambient server timezone
+      const oldBuggyResult = withFixedNow(instant, () => { const now = new Date(); return { month: now.getMonth() + 1, year: now.getFullYear() }; });
+      const newCorrectResult = withFixedNow(instant, () => { const now = startOfToday(LUBUMBASHI_TZ); return { month: now.getUTCMonth() + 1, year: now.getUTCFullYear() }; });
+      assert.deepEqual(oldBuggyResult, { month: 9, year: 2026 }, "the old buggy pattern happened to read September 2026 too at this instant (same month, no divergence)");
+      assert.deepEqual(newCorrectResult, { month: 9, year: 2026 }, "startOfToday correctly reads September 2026");
+      // This specific instant doesn't cross a MONTH boundary (both UTC and CAT agree it's still
+      // September), so the month/year themselves match here — the divergence this bug actually
+      // causes is at a MONTH or YEAR boundary (e.g. 2026-08-31 23:00 CAT / 2026-08-31T21:00Z,
+      // where UTC still reads August but CAT has already rolled to September), which the next
+      // assertion below reproduces directly.
+      const monthBoundaryInstant = new Date("2026-08-31T22:30:00.000Z"); // 2026-09-01 00:30 CAT
+      process.env.TZ = "UTC";
+      const oldAtBoundary = withFixedNow(monthBoundaryInstant, () => { const now = new Date(); return { month: now.getMonth() + 1, year: now.getFullYear() }; });
+      const newAtBoundary = withFixedNow(monthBoundaryInstant, () => { const now = startOfToday(LUBUMBASHI_TZ); return { month: now.getUTCMonth() + 1, year: now.getUTCFullYear() }; });
+      assert.deepEqual(oldAtBoundary, { month: 8, year: 2026 }, "the old buggy pattern reads UTC's own calendar, still August at this instant");
+      assert.deepEqual(newAtBoundary, { month: 9, year: 2026 }, "startOfToday correctly reads September, already rolled over in CAT");
+      assert.notDeepEqual(oldAtBoundary, newAtBoundary, "the whole point of the fix: these must diverge at exactly this month boundary");
+    } finally {
+      process.env.TZ = originalTz;
     }
   });
 });
