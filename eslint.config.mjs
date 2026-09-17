@@ -121,25 +121,16 @@ const eslintConfig = defineConfig([
       ],
     },
   },
-  // Report-period / chart-axis LABEL generators — pre-existing, reviewed uses of
-  // toLocaleDateString tied to lib/metrics.ts's own deliberately server-local startOfToday()
-  // (Daily Reports/branch metrics were explicitly scoped OUT of the CAT-timezone fix in an
-  // earlier ticket; see that function's own comment). These are period labels ("September 2026",
-  // a chart's weekday tick), not event-timestamp displays — changing only the label without also
-  // changing the underlying server-local range math they describe would make the label and the
-  // actual filtered data disagree, a new bug. Left alone deliberately; every other date/time rule
-  // (Intl.DateTimeFormat, toISOString-chaining, fmtTime) still applies to these files.
-  {
-    files: ["lib/metrics.ts", "lib/reports.ts", "lib/todaySummary.ts", "lib/aiPeriod.ts", "app/(app)/finance/page.tsx"],
-    rules: {
-      "no-restricted-imports": DATE_TIME_RULES["no-restricted-imports"],
-      "no-restricted-syntax": [
-        "error",
-        { selector: "CallExpression[callee.object.callee.property.name='toISOString']", message: DATE_TIME_RULES["no-restricted-syntax"][2].message },
-        { selector: "NewExpression[callee.object.name='Intl'][callee.property.name='DateTimeFormat']", message: DATE_TIME_RULES["no-restricted-syntax"][3].message },
-      ],
-    },
-  },
+  // lib/metrics.ts, lib/reports.ts, lib/todaySummary.ts, lib/aiPeriod.ts, and
+  // app/(app)/finance/page.tsx used to need an exception here for toLocaleDateString-based
+  // report-period/chart-axis labels tied to lib/metrics.ts's own then-server-local startOfToday().
+  // 2026-09-17 "Fix and Standardize All Date Handling" fixed startOfToday() itself to resolve in
+  // the CONFIGURED COMPANY TIMEZONE, and replaced every toLocaleDateString label in these 5 files
+  // with an explicit UTC-getter formatter matching the now-business-timezone-anchored range math
+  // it describes — so the exception's own original reasoning ("changing only the label without
+  // also changing the underlying range math would make them disagree") no longer applies, and none
+  // of these files need a reduced rule set anymore. The full DATE_TIME_RULES above now applies to
+  // them like every other file in the app.
 ]);
 
 export default eslintConfig;

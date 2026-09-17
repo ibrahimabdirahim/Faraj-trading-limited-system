@@ -8,6 +8,7 @@
 import { prisma } from "./db";
 import { getEffectivePermissions, type PermissionMap } from "./permissions";
 import { getMissingReportsSummary, startOfToday, addDays } from "./metrics";
+import { getConfiguredTimezone } from "./timezone";
 import { getRecentNotifications, resolveAdminTierUserIds } from "./notifications";
 
 export type WorkspaceTask = { label: string; href: string };
@@ -48,7 +49,7 @@ export async function getWorkspaceData(userId: string): Promise<WorkspaceData> {
   const tasks: WorkspaceTask[] = [];
 
   if (permissions["daily-reports"].view && !allBranches && branches.length > 0) {
-    const today = startOfToday();
+    const today = startOfToday(await getConfiguredTimezone());
     const tomorrow = addDays(today, 1);
     const summaries = await Promise.all(branches.map((b) => getMissingReportsSummary(today, tomorrow, b.id)));
     branches.forEach((b, i) => {

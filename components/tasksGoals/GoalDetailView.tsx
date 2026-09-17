@@ -36,10 +36,10 @@ export default function GoalDetailView({
   const [showDelete, setShowDelete] = useState(false);
   const [progressValue, setProgressValue] = useState(String(goal.currentValue));
   const active = !["achieved", "closed"].includes(goal.status);
-  const overdue = isGoalOverdue(goal);
+  const overdue = isGoalOverdue(goal, tz);
   const meta = GOAL_CATEGORY_META[normalizeGoalCategory(goal.category)];
   const CatIcon = meta.icon;
-  const days = daysUntil(goal.targetDate);
+  const days = daysUntil(goal.targetDate, tz);
 
   async function run(action: () => Promise<{ ok: boolean; error?: string }>, successMsg: string) {
     setBusy(true);

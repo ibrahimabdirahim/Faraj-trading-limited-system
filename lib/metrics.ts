@@ -3,23 +3,39 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { getMonthlyBranchProfits } from "./branchProfit";
 import { getDistributionVsReceivedByBranch } from "./distribution";
-import { getConfiguredTimezone, startOfTodayInZone } from "./timezone";
+import { getConfiguredTimezone, startOfTodayInZone, businessTodayInZone } from "./timezone";
+import { parseBusinessDate } from "./businessDate";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
-import { fmtDateInput } from "./format";
+import { fmtDateInput, endOfBusinessDate } from "./format";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
-export function startOfToday(): Date {
-  const n = new Date();
-  return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+// "Today", as a UTC-midnight-anchored business date, in the CONFIGURED COMPANY TIMEZONE — never
+// the server's own ambient process timezone (2026-09-17 "Fix and Standardize All Date Handling").
+// `tz` is required, not defaulted, so a caller can never silently fall back to server-local by
+// forgetting to pass it — the exact same contract lib/format.ts's todayInZone(tz) already
+// establishes client-side; this is its server-side, business-date-anchored counterpart (delegates
+// to lib/timezone.ts's businessTodayInZone, the one official place every Intl.DateTimeFormat call
+// lives). This used to read `new Date()` through LOCAL getters (getFullYear/getMonth/getDate),
+// which is the server's own ambient timezone (UTC on Render, absent an explicit TZ override) —
+// during the real, recurring 00:00-01:59 CAT window, that returned YESTERDAY's calendar day,
+// silently feeding every "Today"/"This Week"/etc. report/dashboard/filter built on it (see
+// resolveDateRange below) the wrong day's data.
+export function startOfToday(tz: string): Date {
+  return businessTodayInZone(tz);
 }
+// UTC-safe day truncation — for a Date that's ALREADY a UTC-midnight-anchored business date (the
+// only kind this file ever works with), extracting via UTC getters (never local getters, which
+// would re-interpret an already-correct instant through the server's own ambient timezone and can
+// shift it by a day under a non-UTC-offset ambient TZ).
 export function dayStart(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 }
+// Pure millisecond arithmetic — exactly equivalent to calendar-day addition for a UTC-midnight-
+// anchored Date (no DST to account for in UTC), and immune to the local-setter corruption
+// `x.setDate(x.getDate() + n)` risked under a non-UTC ambient server timezone.
 export function addDays(d: Date, n: number): Date {
-  const x = new Date(d);
-  x.setDate(x.getDate() + n);
-  return x;
+  return new Date(d.getTime() + n * 24 * 60 * 60 * 1000);
 }
 
 export type BranchMetric = {
@@ -60,7 +76,7 @@ async function latestValuationUsdByBranch(branchIds: string[], periodType: "week
 
 // `restrictToBranchIds`, when given, narrows to just those branches — see lib/branchAccess.ts.
 export async function getBranchMetrics(restrictToBranchIds?: string[]): Promise<BranchMetric[]> {
-  const today = startOfToday();
+  const today = startOfToday(await getConfiguredTimezone());
   const branches = await prisma.branch.findMany({ where: { type: "branch", active: true, ...(restrictToBranchIds ? { id: { in: restrictToBranchIds } } : {}) }, orderBy: { sortOrder: "asc" } });
   const branchIds = branches.map((b) => b.id);
 
@@ -132,10 +148,13 @@ export async function getBranchMetrics(restrictToBranchIds?: string[]): Promise<
 // Latest 10 audit log entries, today only — feeds the Dashboard's "Recent Business Activity"
 // feed. Deliberately its own lightweight query rather than bundled with a heavier per-branch
 // computation (see getBranchMetrics), since the activity feed is the only thing that needs it.
-// "Today" here is deliberately computed in the configured company timezone (startOfTodayInZone),
-// not lib/metrics.ts's own startOfToday() (server-local) — that function is shared by Daily
-// Reports/branch metrics which are out of scope for this fix and must keep their existing
-// behavior unchanged.
+// "Today" here uses startOfTodayInZone (the real zoned INSTANT of midnight) because
+// AuditLog.createdAt is a genuine system timestamp, not a business date — see that function's own
+// comment in lib/timezone.ts for why the two must never be conflated. startOfToday(tz) just below
+// is the business-date-anchored counterpart, used by DailyReport.date and everything else this
+// file filters that way (2026-09-17 "Fix and Standardize All Date Handling" — this file's own
+// startOfToday() now also resolves in the configured company timezone, so both functions agree on
+// which calendar day is "today," each in the representation its own field type needs).
 export const getRecentActivity = cache(async () => {
   const today = startOfTodayInZone(await getConfiguredTimezone());
   return prisma.auditLog.findMany({ where: { createdAt: { gte: today } }, orderBy: { createdAt: "desc" }, take: 10, include: { user: true } });
@@ -145,7 +164,7 @@ export const getRecentActivity = cache(async () => {
 // deliberately NOT derived from getBranchMetrics() (which computes a lot more than this one
 // number) so the hero can render before the heavier widgets below it resolve.
 export const getSubmittedTodayCount = cache(async (): Promise<number> => {
-  const today = startOfToday();
+  const today = startOfToday(await getConfiguredTimezone());
   return prisma.dailyReport.count({ where: { date: today, deletedAt: null } });
 });
 
@@ -213,28 +232,51 @@ export const getProductsHaveReorderLevels = cache(async (): Promise<boolean> => 
 
 export type DateRangePreset = "today" | "yesterday" | "week" | "month" | "lastMonth" | "year" | "custom";
 
+const MONTH_NAMES_FULL = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const WEEKDAY_ABBR = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+// "September 2026" from a UTC-midnight-anchored business date, via plain UTC getters — never
+// `.toLocaleDateString()` (resolves the calendar month in whatever timezone the executing
+// process happens to be in, which could disagree with the UTC-anchored value's own intended
+// calendar month right at a month boundary — the same class of bug this whole file's fix removes).
+function formatBusinessMonthLabel(d: Date): string {
+  return `${MONTH_NAMES_FULL[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
 // Monday of the calendar week containing `d` — used for "This Week" (calendar week to date,
-// not a rolling "last 7 days" window).
+// not a rolling "last 7 days" window). `d` is always a UTC-midnight-anchored business date here
+// (see resolveDateRange below), so UTC getters — never local ones, which would read the server's
+// own ambient day-of-week and can be off by one near a midnight boundary under a non-UTC offset.
 export function startOfWeek(d: Date): Date {
-  const day = d.getDay(); // 0=Sun..6=Sat
+  const day = d.getUTCDay(); // 0=Sun..6=Sat
   const diffToMonday = day === 0 ? -6 : 1 - day;
   return addDays(dayStart(d), diffToMonday);
 }
 
-export function resolveDateRange(preset: DateRangePreset, customFrom?: string, customTo?: string): { from: Date; to: Date; label: string } {
-  const today = startOfToday();
+// `tz` is required, never defaulted (2026-09-17 "Fix and Standardize All Date Handling") — the
+// same explicit contract todayInZone(tz)/startOfToday(tz) already establish, so a caller can never
+// silently resolve "Today"/"This Week"/etc. against the server's own ambient timezone by
+// forgetting to pass it. Every preset here now ultimately anchors on startOfToday(tz)
+// (businessTodayInZone), and "custom" parses its own from/to through parseBusinessDate — never
+// `new Date(str + "T00:00:00")`, which parses as the server's ambient PROCESS-LOCAL time per the
+// ECMAScript spec (the same banned pattern this app's whole business-date architecture exists to
+// eliminate — see docs/DATE_TIME_ARCHITECTURE.md).
+export function resolveDateRange(preset: DateRangePreset, tz: string, customFrom?: string, customTo?: string): { from: Date; to: Date; label: string } {
+  const today = startOfToday(tz);
   if (preset === "yesterday") return { from: addDays(today, -1), to: today, label: "Yesterday" };
   if (preset === "week") return { from: startOfWeek(today), to: addDays(today, 1), label: "This Week" };
-  if (preset === "month") return { from: new Date(today.getFullYear(), today.getMonth(), 1), to: addDays(today, 1), label: today.toLocaleDateString("en-GB", { month: "long", year: "numeric" }) };
-  if (preset === "lastMonth") {
-    const from = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-    const to = new Date(today.getFullYear(), today.getMonth(), 1);
-    return { from, to, label: from.toLocaleDateString("en-GB", { month: "long", year: "numeric" }) };
+  if (preset === "month") {
+    const from = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+    return { from, to: addDays(today, 1), label: formatBusinessMonthLabel(from) };
   }
-  if (preset === "year") return { from: new Date(today.getFullYear(), 0, 1), to: addDays(today, 1), label: String(today.getFullYear()) };
+  if (preset === "lastMonth") {
+    const from = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1));
+    const to = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+    return { from, to, label: formatBusinessMonthLabel(from) };
+  }
+  if (preset === "year") return { from: new Date(Date.UTC(today.getUTCFullYear(), 0, 1)), to: addDays(today, 1), label: String(today.getUTCFullYear()) };
   if (preset === "custom" && customFrom && customTo) {
-    const from = dayStart(new Date(customFrom + "T00:00:00"));
-    const to = addDays(dayStart(new Date(customTo + "T00:00:00")), 1);
+    const from = parseBusinessDate(customFrom);
+    const to = addDays(parseBusinessDate(customTo), 1);
     return { from, to, label: customFrom === customTo ? customFrom : `${customFrom} → ${customTo}` };
   }
   return { from: today, to: addDays(today, 1), label: "Today" };
@@ -294,10 +336,12 @@ function sumRevenueAndExpenses(reports: { cashCdf: number; cashUsd: number; expe
 // "Today"/"This Week"/"This Year"/any custom range, which have no single matching
 // MonthlyBranchProfit period to look up.
 function asWholeMonth(from: Date, to: Date): { month: number; year: number } | null {
-  if (from.getDate() !== 1) return null;
-  const expectedTo = new Date(from.getFullYear(), from.getMonth() + 1, 1);
+  // UTC getters — from/to are UTC-midnight-anchored business dates (resolveDateRange's own
+  // convention), never local ones.
+  if (from.getUTCDate() !== 1) return null;
+  const expectedTo = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + 1, 1));
   if (to.getTime() !== expectedTo.getTime()) return null;
-  return { month: from.getMonth() + 1, year: from.getFullYear() };
+  return { month: from.getUTCMonth() + 1, year: from.getUTCFullYear() };
 }
 
 // `restrictToBranchIds`, when given, narrows to just those branches at the query level — used
@@ -504,9 +548,12 @@ export type BranchMonthlyPerformanceRow = {
 // ever consulted for branches present in the already-narrowed comparisonRows), so nothing
 // unauthorized reaches this function's return value.
 export async function getBranchMonthlyPerformance(month: number, year: number, branchIds?: string[]): Promise<BranchMonthlyPerformanceRow[]> {
-  const from = new Date(year, month - 1, 1);
-  const to = new Date(year, month, 1);
-  const expectedReports = new Date(year, month, 0).getDate(); // days in month
+  // UTC-anchored — these feed getBranchComparison/getDistributionVsReceivedByBranch, both of
+  // which compare against UTC-midnight-anchored business-date columns; local construction here
+  // would shift the query boundary under a non-UTC ambient server timezone.
+  const from = new Date(Date.UTC(year, month - 1, 1));
+  const to = new Date(Date.UTC(year, month, 1));
+  const expectedReports = new Date(Date.UTC(year, month, 0)).getUTCDate(); // days in month
 
   const [comparisonRows, distributionRows] = await Promise.all([
     getBranchComparison(from, to, branchIds),
@@ -743,8 +790,8 @@ export function bucketByDay<T extends { date: Date }>(rows: T[], start: Date, va
 // The trailing 7 calendar days ending today (inclusive) — the one fixed window every KPI
 // sparkline reads from, independent of whatever range the main dashboard filter is set to (a
 // sparkline is a "recent history" glance, not a resample of an arbitrary custom range).
-export function trailingWeekRange(): { start: Date; end: Date } {
-  const today = startOfToday();
+export async function trailingWeekRange(): Promise<{ start: Date; end: Date }> {
+  const today = startOfToday(await getConfiguredTimezone());
   return { start: addDays(today, -6), end: addDays(today, 1) };
 }
 
@@ -752,7 +799,7 @@ export function trailingWeekRange(): { start: Date; end: Date } {
 // KPI's two sparklines (CDF and USD are two separate cards with two separate trends, never
 // combined into one number — same convention as everywhere else in this app).
 export async function getCashCollectedSeries(): Promise<{ cdf: number[]; usd: number[] }> {
-  const { start, end } = trailingWeekRange();
+  const { start, end } = await trailingWeekRange();
   const reports = await prisma.dailyReport.findMany({
     where: { status: "approved", deletedAt: null, date: { gte: start, lt: end } },
     select: { date: true, cashCdf: true, cashUsd: true },
@@ -783,7 +830,7 @@ export async function getBranchDetail(branchId: string): Promise<BranchDetail | 
   const branch = await prisma.branch.findUnique({ where: { id: branchId } });
   if (!branch) return null;
 
-  const today = startOfToday();
+  const today = startOfToday(await getConfiguredTimezone());
   const todayReport = await prisma.dailyReport.findUnique({ where: { branchId_date: { branchId, date: today }, deletedAt: null }, include: { expenses: true } });
   const lastReport = await prisma.dailyReport.findFirst({ where: { branchId, deletedAt: null }, orderBy: { date: "desc" } });
   // "Today" money is gated to approved only, same "confirmed money" boundary getBranchMetrics
@@ -798,7 +845,7 @@ export async function getBranchDetail(branchId: string): Promise<BranchDetail | 
   const receipts = await prisma.stockReceipt.findMany({ where: { branchId, date: { gte: today, lt: addDays(today, 1) } } });
 
   const weeklyRange = await branchRevenueBetween(branchId, addDays(today, -6), addDays(today, 1));
-  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+  const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
   const monthlyRange = await branchRevenueBetween(branchId, monthStart, addDays(today, 1));
 
   const weeklyVal = await prisma.inventoryValuation.findFirst({ where: { branchId, periodType: "weekly" }, orderBy: { periodEnding: "desc" } });
@@ -808,7 +855,7 @@ export async function getBranchDetail(branchId: string): Promise<BranchDetail | 
   for (let i = 6; i >= 0; i--) {
     const d = addDays(today, -i);
     const r = await branchRevenueBetween(branchId, d, addDays(d, 1));
-    history.push({ label: d.toLocaleDateString("en-GB", { weekday: "short" }), revenueCdf: r.revenueCdf });
+    history.push({ label: WEEKDAY_ABBR[d.getUTCDay()], revenueCdf: r.revenueCdf });
   }
 
   const activityRows = await prisma.auditLog.findMany({ where: { branchName: branch.name }, orderBy: { createdAt: "desc" }, take: 8, include: { user: true } });
@@ -1584,8 +1631,14 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
     return total;
   }
 
-  const now = new Date();
-  const endOfDaysAgo = (n: number) => { const d = new Date(now); d.setDate(d.getDate() - n); d.setHours(23, 59, 59, 999); return d; };
+  // Anchored on startOfToday(tz) — the configured COMPANY TIMEZONE's business-date "today" — never
+  // a fresh `new Date()` read through local setters, which resolved "today" and "end of day N
+  // days ago" against the server's own ambient timezone (2026-09-17 "Fix and Standardize All Date
+  // Handling"). endOfBusinessDate gives the exact same "23:59:59.999 UTC of that calendar day"
+  // cutoff every other business-date range boundary in this app already uses.
+  const today = startOfToday(await getConfiguredTimezone());
+  const now = endOfBusinessDate(fmtDateInput(today));
+  const endOfDaysAgo = (n: number) => endOfBusinessDate(fmtDateInput(addDays(today, -n)));
 
   return {
     today: [endOfDaysAgo(1), now].map(totalAsOf),
@@ -1598,7 +1651,7 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
 // Overall. Used to deduct from Total Cash Collected when computing Available Cash. Only
 // *approved* payments count — a pending payment hasn't actually left the till yet.
 export const getSupplierPaymentsTotal = cache(async (scope: "today" | "all"): Promise<{ cdf: number; usd: number }> => {
-  const where = { status: "approved", ...(scope === "today" ? { date: startOfToday() } : {}) };
+  const where = { status: "approved", ...(scope === "today" ? { date: startOfToday(await getConfiguredTimezone()) } : {}) };
   const rows = await prisma.supplierPayment.findMany({ where, select: { amountCdf: true, amountUsd: true } });
   return sumPayments(rows);
 });

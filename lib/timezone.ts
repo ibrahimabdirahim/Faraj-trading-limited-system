@@ -45,6 +45,16 @@ function civilDateInZone(date: Date, tz: string): { y: number; m: number; d: num
   return { y: get("year"), m: get("month"), d: get("day") };
 }
 
+// The civil calendar date AND wall-clock hour of an ARBITRARY instant in `tz` — e.g. for a
+// read-only diagnostic deciding whether a stored `createdAt` fell inside a specific hour window
+// of its own CAT calendar day (scripts/auditHistoricalBusinessDates.ts). Every Intl.DateTimeFormat
+// call in this app lives here, never inlined at the call site (see docs/DATE_TIME_ARCHITECTURE.md).
+export function civilDateAndHourInZone(date: Date, tz: string): { y: number; m: number; d: number; hour: number } {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" }).formatToParts(date);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  return { y: get("year"), m: get("month"), d: get("day"), hour: get("hour") };
+}
+
 // "21 Aug 2026" — matches lib/format.ts's fmtDate output shape, but resolved in `tz` instead of
 // the runtime's own local timezone. For call sites (like Audit Log's export) that need the date
 // and time as separate columns rather than formatLocalDateTime's combined compact form.
@@ -156,6 +166,24 @@ export function formatLocalDateStamp(tz: string): string {
 export function startOfTodayInZone(tz: string): Date {
   const { y, m, d } = civilDateInZone(new Date(), tz);
   return zonedMidnightToUtc(y, m, d, tz);
+}
+
+// Start of "today" in `tz`, as a UTC-MIDNIGHT-ANCHORED business-date Date — the SAME anchoring
+// convention parseBusinessDate (lib/businessDate.ts) uses for every business-date column
+// (DailyReport.date, CompanyExpense.date, SupplierPurchase.date, Task.dueDate, Goal.startDate,
+// ...). Deliberately DIFFERENT from startOfTodayInZone just above, which returns the actual zoned
+// INSTANT of midnight (for filtering a real timestamp field like createdAt) — comparing a
+// business-date column against that would silently be off by the timezone's own UTC offset (2
+// hours for CAT), since a business-date row's stored instant is always UTC midnight, never
+// "midnight AS LIVED in tz". Use this one for any "Today"/"This Week"/etc. preset that ultimately
+// filters a business-date field (lib/metrics.ts's resolveDateRange/startOfToday and everything
+// built on them); use startOfTodayInZone for a timestamp field. (2026-09-17 "Fix and Standardize
+// All Date Handling" — this closes the gap startOfTodayInZone's own original comment documented as
+// deliberately out of scope: "Daily Reports/branch metrics... must keep their existing (server-
+// local) behavior unchanged" no longer applies once this exists.)
+export function businessTodayInZone(tz: string): Date {
+  const { y, m, d } = civilDateInZone(new Date(), tz);
+  return new Date(Date.UTC(y, m - 1, d));
 }
 
 // Start/end of a GIVEN "YYYY-MM-DD" calendar day, as real UTC instants, in `tz` (2026-09-16 "Live

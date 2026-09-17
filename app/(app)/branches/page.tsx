@@ -39,7 +39,7 @@ export default async function BranchesPage() {
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const branchIds = access.allBranches ? undefined : access.branchIds;
-  const today = resolveDateRange("today");
+  const today = resolveDateRange("today", tz);
 
   const [metrics, goodsBalances, comparison, trend] = await withPerf("navigation:branches", () => Promise.all([
     getBranchMetrics(branchIds),

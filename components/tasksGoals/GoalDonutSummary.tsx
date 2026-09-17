@@ -21,10 +21,10 @@ function ChartTooltip({ active, payload }: { active?: boolean; payload?: { name:
 // Donut of the caller's already branch-scoped goals, excluding closed ones (a closed goal is no
 // longer "in play", so it would only dilute the 3 slices requested: Active/Achieved/Overdue).
 // Overdue reuses isGoalOverdue — never a stored status — same as the filter row and goal cards.
-export default function GoalDonutSummary({ goals }: { goals: GoalRow[] }) {
+export default function GoalDonutSummary({ goals, tz }: { goals: GoalRow[]; tz: string }) {
   const relevant = goals.filter((g) => g.status !== "closed");
   const achieved = relevant.filter((g) => g.status === "achieved").length;
-  const overdue = relevant.filter((g) => isGoalOverdue(g)).length;
+  const overdue = relevant.filter((g) => isGoalOverdue(g, tz)).length;
   const active = relevant.length - achieved - overdue;
 
   const slices: Slice[] = [

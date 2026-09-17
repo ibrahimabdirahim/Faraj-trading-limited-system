@@ -29,6 +29,16 @@ function signColor(n: number): string {
   return n < 0 ? "var(--crit)" : "var(--good)";
 }
 
+const WEEKDAY_ABBR = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// "Sep 2026" from a UTC-midnight-anchored business date, via plain UTC getters — never
+// .toLocaleDateString() (resolves the calendar month in whatever timezone the executing process
+// happens to be in, which could disagree with the UTC-anchored value's own intended month right
+// at a boundary).
+function monthYearAbbr(d: Date): string {
+  return `${MONTH_ABBR[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
 export default async function FinancePage() {
   const { user, allowed } = await checkPageAccess("finance", "view");
   if (!allowed) return <AccessDenied module="Finance" />;
@@ -42,24 +52,27 @@ export default async function FinancePage() {
   // branch-scoped surface. Opening Cash Balance / Available Cash / company expenses stay
   // company-wide, deliberately unrestricted (same scope decision as the Dashboard — see
   // lib/branchAccess.ts's own design notes).
-  const [canAddConversion, canEditConversion, canDeleteConversion, canApproveConversion, canExport, access] = await Promise.all([
+  const [canAddConversion, canEditConversion, canDeleteConversion, canApproveConversion, canExport, access, tz] = await Promise.all([
     hasPermission(user.id, "finance", "create"),
     hasPermission(user.id, "finance", "edit"),
     hasPermission(user.id, "finance", "delete"),
     hasPermission(user.id, "finance", "approve"),
     hasPermission(user.id, "finance", "export"),
     getBranchAccess(user.id, user.roleRef?.key),
+    getConfiguredTimezone(),
   ]);
 
-  const today = startOfToday();
+  const today = startOfToday(tz);
 
   // last 7 days / this month / previous month are three independent DailyReport queries (no
   // query depends on another's result) — batched into one Promise.all instead of three
   // sequential round-trips (2026-09-16 "Live Interaction & Performance Optimization"), same
-  // data/filters as before, just fetched concurrently.
+  // data/filters as before, just fetched concurrently. `today` is UTC-midnight-anchored (business
+  // date, per startOfToday(tz)) — UTC getters here, never local ones, to avoid re-interpreting it
+  // through the server's own ambient timezone.
   const weekStart = addDays(today, -6);
-  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-  const prevMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+  const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+  const prevMonthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1));
   const [weekReports, thisMonth, prevMonth] = await Promise.all([
     prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: weekStart, lt: addDays(today, 1) }, deletedAt: null, ...branchWhere(access) }, include: { expenses: true } }),
     prisma.dailyReport.findMany({ where: { status: "approved", date: { gte: monthStart }, deletedAt: null, ...branchWhere(access) }, include: { expenses: true } }),
@@ -77,7 +90,11 @@ export default async function FinancePage() {
     const reps = weekReportsByDay.get(d.getTime()) ?? [];
     const rev = reps.reduce((a, r) => a + r.cashCdf, 0);
     const exp = reps.reduce((a, r) => a + r.expenses.filter((e) => e.currency === "CDF").reduce((s, e) => s + e.amount, 0), 0);
-    days.push({ label: d.toLocaleDateString("en-GB", { weekday: "short" }), rev, exp });
+    // WEEKDAY_ABBR[d.getUTCDay()], never .toLocaleDateString() (resolves the weekday in whatever
+    // timezone the executing process happens to be in — `d` is UTC-midnight-anchored, so that
+    // could disagree with its own intended weekday right at a boundary, the same class of bug
+    // this whole file's fix removes).
+    days.push({ label: WEEKDAY_ABBR[d.getUTCDay()], rev, exp });
   }
   const todayRev = days[6].rev, todayExp = days[6].exp;
 
@@ -95,9 +112,9 @@ export default async function FinancePage() {
 
   // Opening Cash Balance + the Available Cash figures it feeds into (see lib/metrics.ts —
   // never counted toward Cash Collected Today / Total Cash Collected / Daily Reports above).
-  const [opening, overallCash, conversions, expenseSummary, currentRate, rateHistory, tz] = await withPerf("navigation:finance", () => Promise.all([
+  const [opening, overallCash, conversions, expenseSummary, currentRate, rateHistory] = await withPerf("navigation:finance", () => Promise.all([
     getOpeningCashBalance(), getOverallCashCollected(), getCurrencyConversionHistory(), getExpenseManagementDashboardSummary(),
-    getCurrentExchangeRate(), getExchangeRateHistory(), getConfiguredTimezone(),
+    getCurrentExchangeRate(), getExchangeRateHistory(),
   ]));
   const availableCash = await getAvailableCash(overallCash);
 
@@ -190,7 +207,7 @@ export default async function FinancePage() {
           <div className="legend"><span><i style={{ background: "var(--good)" }} />Revenue</span><span><i style={{ background: "var(--warn)" }} />Expenses</span></div>
         </div>
         <div className="card">
-          <div className="card-head"><div><h3>Month vs previous</h3><div className="sub">{today.toLocaleDateString("en-GB", { month: "short", year: "numeric" })} vs {prevMonthStart.toLocaleDateString("en-GB", { month: "short", year: "numeric" })}</div></div></div>
+          <div className="card-head"><div><h3>Month vs previous</h3><div className="sub">{monthYearAbbr(today)} vs {monthYearAbbr(prevMonthStart)}</div></div></div>
           <div style={{ padding: "6px 18px 18px" }}>
             {rows.map((r) => (
               <div key={r[0]} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 0", borderTop: "1px solid var(--border)" }}>

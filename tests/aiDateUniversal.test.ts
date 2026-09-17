@@ -11,7 +11,7 @@ import { parseWrittenDate, resolvePeriodPhrase, resolveComparisonPeriods } from 
 import { detectModules, isBalanceQuestion, isLikelyFollowUp } from "../lib/aiIntent";
 import { resolveSectionsAndPeriod, resolveEntityScope } from "../lib/aiConversationContext";
 
-const NOW = new Date(2026, 8, 16); // 16 September 2026 (Wednesday) — fixed reference "today"
+const NOW = new Date(Date.UTC(2026, 8, 16)); // 16 September 2026 (Wednesday) — fixed reference "today" (UTC-anchored, matching startOfToday(tz)'s own business-date convention, 2026-09-17 "Fix and Standardize All Date Handling")
 
 // ============================================================================
 // TODAY
@@ -344,11 +344,19 @@ describe("Universal Date — timezone determinism (2026-09-16 regression: local/
   const originalTz = process.env.TZ;
   const ZONES = ["UTC", "Africa/Nairobi", "Africa/Lubumbashi", "America/New_York", "Asia/Dubai"];
 
+  // A fixed, explicit "now" (UTC-anchored, matching startOfToday(tz)'s own business-date
+  // convention) — these 3 tests are proving zone-independence of parsing/resolving an EXPLICIT
+  // date the phrase itself names, not "what is today," so any fixed reference value works;
+  // passed explicitly now that parseWrittenDate/resolvePeriodPhrase require `now` (2026-09-17
+  // "Fix and Standardize All Date Handling" — no synchronous default is possible once "today"
+  // itself must resolve via the async getConfiguredTimezone()).
+  const FIXED_NOW = new Date(Date.UTC(2026, 8, 16));
+
   test("an ISO date resolves to the exact same customFrom/customTo in every zone", () => {
     const results: string[] = [];
     for (const tz of ZONES) {
       process.env.TZ = tz;
-      const r = resolvePeriodPhrase("what happened on 2026-09-01");
+      const r = resolvePeriodPhrase("what happened on 2026-09-01", FIXED_NOW);
       results.push(`${r?.customFrom}|${r?.customTo}`);
     }
     process.env.TZ = originalTz;
@@ -359,7 +367,7 @@ describe("Universal Date — timezone determinism (2026-09-16 regression: local/
     const results: string[] = [];
     for (const tz of ZONES) {
       process.env.TZ = tz;
-      results.push(JSON.stringify(parseWrittenDate("16 September 2026")));
+      results.push(JSON.stringify(parseWrittenDate("16 September 2026", FIXED_NOW)));
     }
     process.env.TZ = originalTz;
     const expected = JSON.stringify({ y: 2026, m0: 8, d: 16 });
@@ -370,7 +378,7 @@ describe("Universal Date — timezone determinism (2026-09-16 regression: local/
     const results: string[] = [];
     for (const tz of ZONES) {
       process.env.TZ = tz;
-      const r = resolvePeriodPhrase("from September 1 to September 10");
+      const r = resolvePeriodPhrase("from September 1 to September 10", FIXED_NOW);
       results.push(`${r?.customFrom}|${r?.customTo}`);
     }
     process.env.TZ = originalTz;
@@ -378,19 +386,17 @@ describe("Universal Date — timezone determinism (2026-09-16 regression: local/
   });
 
   test("'since X'/'before X'/'after X' resolve identically in every zone, for the SAME calendar 'today'", () => {
-    // "today" is deliberately fixed to the same Y/M/D in every iteration (reconstructed fresh
-    // AFTER each TZ switch, the same way startOfToday() itself would under that zone) — isolating
-    // exactly what this test needs to prove (parsing "September 1"/"September 10" and formatting
-    // the result never shifts by zone) from a question this test is NOT trying to answer (two
-    // people in different real-world zones can legitimately disagree about what "today" itself is
-    // at any given instant — that's correct behavior, not a bug, and asserting sameness there
-    // would be testing the wrong thing).
+    // "today" is deliberately fixed to the same Y/M/D in every iteration — isolating exactly what
+    // this test needs to prove (parsing "September 1"/"September 10" and formatting the result
+    // never shifts by zone) from a question this test is NOT trying to answer (two people in
+    // different real-world zones can legitimately disagree about what "today" itself is at any
+    // given instant — that's correct behavior, not a bug, and asserting sameness there would be
+    // testing the wrong thing).
     for (const phrase of ["since September 1", "before September 10", "after September 10"]) {
       const results: string[] = [];
       for (const tz of ZONES) {
         process.env.TZ = tz;
-        const fixedNow = new Date(2026, 8, 16);
-        const r = resolvePeriodPhrase(phrase, fixedNow);
+        const r = resolvePeriodPhrase(phrase, FIXED_NOW);
         results.push(`${r?.customFrom}|${r?.customTo}`);
       }
       process.env.TZ = originalTz;
@@ -403,7 +409,7 @@ describe("Universal Date — timezone determinism (2026-09-16 regression: local/
     const results: string[] = [];
     for (const tz of ZONES) {
       process.env.TZ = tz;
-      const c = resolveComparisonPeriods("compare July and August");
+      const c = resolveComparisonPeriods("compare July and August", FIXED_NOW);
       results.push(`${c?.a.customFrom}-${c?.a.customTo}|${c?.b.customFrom}-${c?.b.customTo}`);
     }
     process.env.TZ = originalTz;

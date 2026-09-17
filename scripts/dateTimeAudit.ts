@@ -22,11 +22,6 @@ const KNOWN_EXCEPTIONS: Record<string, string> = {
   "lib/format.ts": "fmtTime()'s own deprecated-but-kept implementation body (zero production callers — see the regression test); and todayInZone()'s own Intl.DateTimeFormat construction (2026-09-16 'Trace One Wrong Date Against Audit Log') — the one client-bundle-safe place a second construction site is genuinely necessary, since lib/timezone.ts transitively imports Prisma and cannot be imported into client components at all. See that function's own comment.",
   "lib/businessDate.ts": "THE canonical business-date utility itself — parseBusinessDate's own UTC-anchored construction (Date.UTC(), UTC getters) is the safe replacement every other file is supposed to call instead of inlining its own.",
   "lib/aiAnalytics.ts": "Trend-bucket keys/labels are deliberately pinned to UTC so the grouping key and its label always agree — see that file's own comment.",
-  "lib/metrics.ts": "Report-period/chart-axis labels tied to this file's own deliberately server-local startOfToday() (Daily Reports/branch metrics were explicitly scoped out of the CAT-timezone fix in an earlier ticket).",
-  "lib/reports.ts": "Same reason as lib/metrics.ts — period labels, not event-timestamp displays.",
-  "lib/todaySummary.ts": "Same reason — a period label built from resolveDateRange's own server-local 'today'.",
-  "lib/aiPeriod.ts": "Same reason — period labels for the FarajAI period-parsing helpers.",
-  "app/(app)/finance/page.tsx": "Chart weekday tick labels / month-comparison header, tied to the same server-local period convention.",
   "components/tasksGoals/CreateTaskWizard.tsx": "A live, client-side, non-authoritative PREVIEW of a suggested reminder date/time offset — whatever the user actually submits is re-parsed authoritatively server-side via parseZonedDateTime (see createTask/updateTask, app/actions.ts). Documented, tracked follow-up in docs/DATE_TIME_ARCHITECTURE.md, not yet fixed — threading the company tz into this component's own preview math is lower priority than the two now-fixed authoritative write sites.",
 };
 

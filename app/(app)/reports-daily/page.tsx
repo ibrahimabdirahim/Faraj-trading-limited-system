@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { startOfToday } from "@/lib/metrics";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import { getEffectivePermissions, checkPageAccess } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
@@ -15,7 +16,7 @@ export default async function DailyReportsPage() {
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
 
-  const [reports, branches, permissions, trashedCount] = await Promise.all([
+  const [reports, branches, permissions, trashedCount, tz] = await Promise.all([
     prisma.dailyReport.findMany({
       where: { deletedAt: null, ...branchWhere(access) },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
@@ -25,9 +26,10 @@ export default async function DailyReportsPage() {
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
     getEffectivePermissions(user.id),
     prisma.dailyReport.count({ where: { NOT: { deletedAt: null }, ...branchWhere(access) } }),
+    getConfiguredTimezone(),
   ]);
 
-  const today = startOfToday();
+  const today = startOfToday(tz);
   const branchCount = branches.length;
   const reportedToday = reports.filter((r) => r.date.getTime() === today.getTime()).length;
   const pendingToday = reports.filter((r) => r.date.getTime() === today.getTime() && r.status === "pending").length;

@@ -15,7 +15,7 @@
 // project's own investigation only ever ran it against the designated local test database
 // (faraj_test), never production. Run with: npx tsx scripts/auditHistoricalBusinessDates.ts
 import { PrismaClient } from "@prisma/client";
-import { DEFAULT_TIMEZONE } from "../lib/timezone";
+import { DEFAULT_TIMEZONE, civilDateAndHourInZone } from "../lib/timezone";
 
 const prisma = new PrismaClient();
 
@@ -23,12 +23,11 @@ const prisma = new PrismaClient();
 // own calendar date hasn't yet rolled into the new day).
 const CAT_HOUR_WINDOW_END = 2;
 
+// civilDateAndHourInZone (lib/timezone.ts) — every Intl.DateTimeFormat call in this app lives
+// there, never inlined at a call site (see docs/DATE_TIME_ARCHITECTURE.md).
 function catDateParts(d: Date, tz: string): { dateStr: string; hour: number } {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
-  }).formatToParts(d);
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
-  return { dateStr: `${get("year")}-${get("month")}-${get("day")}`, hour: Number(get("hour")) };
+  const { y, m, d: day, hour } = civilDateAndHourInZone(d, tz);
+  return { dateStr: `${y}-${String(m).padStart(2, "0")}-${String(day).padStart(2, "0")}`, hour };
 }
 
 // Business dates are always UTC-midnight-anchored (parseBusinessDate/formatBusinessDateInput,

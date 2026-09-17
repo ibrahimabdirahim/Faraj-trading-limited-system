@@ -6810,7 +6810,7 @@ function statementPeriodLabel(preset: StatementDateRangePreset, customFrom: stri
 
 export async function getSupplierStatementAction(input: { supplierId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
   const user = await requirePermission("suppliers", "view");
-  const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
+  const { from, to } = resolveStatementDateRange(input.preset, await getConfiguredTimezone(), input.customFrom, input.customTo);
   const result = input.supplierId
     ? await (async () => {
         const data = await getSupplierStatement({ supplierId: input.supplierId!, from, to, currency: input.currency });
@@ -6839,7 +6839,7 @@ export async function getSupplierStatementAction(input: { supplierId?: string; p
 // query path server-side rather than the history snapshot.
 export async function getDeclarerStatementAction(input: { declarerId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
   await requirePermission("suppliers", "view");
-  const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
+  const { from, to } = resolveStatementDateRange(input.preset, await getConfiguredTimezone(), input.customFrom, input.customTo);
   const result = input.declarerId
     ? await (async () => {
         const data = await getDeclarerStatement({ declarerId: input.declarerId!, from, to, currency: input.currency });
@@ -6859,7 +6859,7 @@ export async function getDeclarerStatementAction(input: { declarerId?: string; p
 // positive-balance display (applyCustomerPositiveDisplay) the on-screen statement already uses.
 export async function getCustomerStatementAction(input: { customerId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
   await requirePermission("customers", "view");
-  const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
+  const { from, to } = resolveStatementDateRange(input.preset, await getConfiguredTimezone(), input.customFrom, input.customTo);
   const result = input.customerId
     ? await (async () => {
         const data = await getCustomerStatement({ customerId: input.customerId!, from, to, currency: input.currency });
@@ -6880,7 +6880,7 @@ export async function getCustomerStatementAction(input: { customerId?: string; p
 export async function getBranchStatementAction(input: { branchId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const { from, to } = resolveStatementDateRange(input.preset, input.customFrom, input.customTo);
+  const { from, to } = resolveStatementDateRange(input.preset, await getConfiguredTimezone(), input.customFrom, input.customTo);
 
   let result: AllBranchesStatement | { error: string };
   let entityName: string;
@@ -7651,7 +7651,7 @@ export async function getManagementSuggestions(access: BranchAccess): Promise<At
 
   // Branches this caller can actually see — the floor every branch-scoped item below filters
   // against.
-  const today = startOfToday();
+  const today = startOfToday(await getConfiguredTimezone());
   const accessibleBranches = await prisma.branch.findMany({
     where: { type: "branch", active: true, ...branchWhere(access) },
     select: { id: true, name: true },
@@ -7718,8 +7718,8 @@ export async function getManagementSuggestions(access: BranchAccess): Promise<At
   // Goal — at-risk or overdue goals (gated on goals:view, since a caller without it shouldn't
   // even know goal names/counts exist).
   if (await hasPermission(user.id, "goals", "view")) {
-    const goals = await getGoalList(access.allBranches ? null : access.branchIds, {});
-    const needsAttention = goals.filter((g) => g.status === "at_risk" || isGoalOverdue(g));
+    const [goals, tzForGoals] = await Promise.all([getGoalList(access.allBranches ? null : access.branchIds, {}), getConfiguredTimezone()]);
+    const needsAttention = goals.filter((g) => g.status === "at_risk" || isGoalOverdue(g, tzForGoals));
     if (needsAttention.length > 0) {
       items.push({
         id: "goal-at-risk", area: "goal", kind: "view", priority: "high",

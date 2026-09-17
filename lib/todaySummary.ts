@@ -18,6 +18,7 @@ import "server-only";
 // turn.
 import { prisma } from "./db";
 import { resolveDateRange } from "./metrics";
+import { getConfiguredTimezone } from "./timezone";
 import { type BusinessContext } from "./aiContext";
 import { type BranchAccess } from "./branchAccess";
 import { applyCurrencySettlementDirection } from "./currencySettlementMath";
@@ -80,9 +81,19 @@ function cdfMagnitude(cdf: number, usd: number, rate: number | null): number {
   return applyCurrencySettlementDirection(cdf, usd, "both", rate).cdf;
 }
 
+const WEEKDAY_NAMES_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTH_NAMES_FULL = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+// "Wednesday, 16 September 2026" from a UTC-midnight-anchored business date, via plain UTC
+// getters — never .toLocaleDateString() (resolves the calendar day/weekday in whatever timezone
+// the executing process happens to be in, which could disagree with the UTC-anchored value's own
+// intended calendar day right at a boundary).
+function formatBusinessDateLabel(d: Date): string {
+  return `${WEEKDAY_NAMES_FULL[d.getUTCDay()]}, ${d.getUTCDate()} ${MONTH_NAMES_FULL[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
 export async function getTodaySummaryData(context: BusinessContext, access: BranchAccess, canViewProducts: boolean): Promise<TodaySummaryData> {
-  const { from, to } = resolveDateRange("today");
-  const dateLabel = from.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const { from, to } = resolveDateRange("today", await getConfiguredTimezone());
+  const dateLabel = formatBusinessDateLabel(from);
   const branchIds = access.allBranches ? undefined : access.branchIds;
 
   const canViewSuppliers = context.suppliers !== null;

@@ -48,7 +48,6 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     // navigation — reduced to 2 sequential waves instead of 4 (2026-09-16 "Live Interaction &
     // Performance Optimization"; was: getBranchAccess, then checkTaskNotifications, then a
     // 5-way Promise.all — 3 blocking round-trips before the KPI-adjacent batch even started).
-    const today = startOfToday();
     // Opportunistic sweep for due task reminders/due-today notifications — see
     // findDueTaskNotifications' own comment (lib/tasks.ts) for why this runs here instead of a
     // cron job, and checkTaskNotifications' own comment (app/actions.ts) for its throttle. Never
@@ -79,6 +78,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         getConfiguredTimezone(),
       ]),
     );
+    // Business-date "today" (startOfToday(tz)) — needs `tz` from wave 1 above, so this can't be
+    // computed before that resolves (see 2026-09-17 "Fix and Standardize All Date Handling" —
+    // startOfToday() now resolves in the configured company timezone, never the server's own
+    // ambient one).
+    const today = startOfToday(tz);
     let reportsToday: number;
     [branches, reportsToday] = await perf.stage(
       "wave 2: branches+reportsToday (parallel)",

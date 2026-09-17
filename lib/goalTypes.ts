@@ -3,6 +3,8 @@
 // that touches the database lives in lib/goals.ts instead. Mirrors lib/taskTypes.ts's split.
 // Icon/color metadata lives separately in components/tasksGoals/goalCategoryMeta.ts (this file
 // stays React-free, matching every other file in this pure/impure split throughout the app).
+import { todayInZone } from "./format";
+import { parseBusinessDate } from "./businessDate";
 
 // The 10 categories offered when creating or editing a goal going forward.
 export type GoalCategory =
@@ -71,23 +73,27 @@ export function goalProgressPct(targetValue: number, currentValue: number): numb
   return Math.max(0, Math.min(100, Math.round((currentValue / targetValue) * 100)));
 }
 
-// Local midnight helpers — deliberately re-declared here rather than imported from a server
-// module, exactly matching lib/taskTypes.ts's own isTaskOverdue/isTaskDueToday precedent (these
-// two lines are cheaper to duplicate than pulling a Prisma-adjacent module into the client bundle
-// just for this file).
-function dayStart(d: Date): Date { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
-function startOfToday(): Date { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()); }
+// targetDate is ALREADY a UTC-midnight-anchored business date (written via parseBusinessDate,
+// lib/businessDate.ts) — UTC getters here, never local ones, matching lib/taskTypes.ts's own
+// isTaskOverdue fix exactly. todayInZone/parseBusinessDate (lib/format.ts, lib/businessDate.ts)
+// are both zero-Prisma, client-safe, and already the canonical way every other part of this app
+// resolves "today, as a business date, in the configured company timezone" (2026-09-17 "Fix and
+// Standardize All Date Handling"). `tz` is a required parameter (never defaulted or read from an
+// ambient clock) so a caller — server or client — can never silently resolve "today" against the
+// wrong timezone by forgetting to pass it.
+function dayStart(d: Date): Date { return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())); }
+function startOfToday(tz: string): Date { return parseBusinessDate(todayInZone(tz)); }
 
 // Never stored — derived live from targetDate/status, same convention as Task's isTaskOverdue. A
 // goal that's already been achieved or closed is never "overdue" no matter how far past its
 // targetDate it is; a goal due exactly today is not yet overdue, only once the day has fully passed.
-export function isGoalOverdue(goal: { targetDate: Date; status: string }): boolean {
+export function isGoalOverdue(goal: { targetDate: Date; status: string }, tz: string): boolean {
   if (goal.status === "achieved" || goal.status === "closed") return false;
-  return dayStart(goal.targetDate).getTime() < startOfToday().getTime();
+  return dayStart(goal.targetDate).getTime() < startOfToday(tz).getTime();
 }
 
 // Whole days between today and a goal's targetDate — negative once overdue. Used by the
 // Upcoming Deadlines panel; day-granular to match isGoalOverdue's own boundary exactly.
-export function daysUntil(targetDate: Date): number {
-  return Math.round((dayStart(targetDate).getTime() - startOfToday().getTime()) / 86400000);
+export function daysUntil(targetDate: Date, tz: string): number {
+  return Math.round((dayStart(targetDate).getTime() - startOfToday(tz).getTime()) / 86400000);
 }

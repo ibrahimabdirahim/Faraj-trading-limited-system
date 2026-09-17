@@ -1,6 +1,7 @@
 import "server-only";
 import { prisma } from "./db";
 import { addDays, startOfToday as metricsStartOfToday } from "./metrics";
+import { getConfiguredTimezone } from "./timezone";
 import { parseBusinessDate, endOfBusinessDate } from "./format";
 import type { BranchAccess } from "./branchAccess";
 import { branchWhere } from "./branchAccess";
@@ -8,8 +9,8 @@ import { isTaskOverdue, isTaskDueToday, taskUrgencyRank, type TaskRow } from "./
 
 export * from "./taskTypes";
 
-function compareTasks(a: { dueDate: Date | null; status: string; priority: string }, b: typeof a): number {
-  const rankDiff = taskUrgencyRank(a) - taskUrgencyRank(b);
+function compareTasks(a: { dueDate: Date | null; status: string; priority: string }, b: typeof a, tz: string): number {
+  const rankDiff = taskUrgencyRank(a, tz) - taskUrgencyRank(b, tz);
   if (rankDiff !== 0) return rankDiff;
   const aTime = a.dueDate?.getTime() ?? Infinity;
   const bTime = b.dueDate?.getTime() ?? Infinity;
@@ -41,7 +42,7 @@ function toTaskRow(t: {
   assignedToId: string | null; assignedTo: { name: string } | null;
   createdById: string | null; createdBy: { name: string } | null;
   goalId: string | null; goal: { name: string } | null; version: number; createdAt: Date; updatedAt: Date;
-}): TaskRow {
+}, tz: string): TaskRow {
   return {
     id: t.id, title: t.title, description: t.description, category: t.category, priority: t.priority, status: t.status,
     dueDate: t.dueDate, dueTime: t.dueTime, reminderDate: t.reminderDate, reminderTime: t.reminderTime,
@@ -53,7 +54,7 @@ function toTaskRow(t: {
     assignedToId: t.assignedToId, assignedToName: t.assignedTo?.name ?? null,
     createdById: t.createdById, createdByName: t.createdBy?.name ?? null,
     goalId: t.goalId, goalName: t.goal?.name ?? null, version: t.version, createdAt: t.createdAt, updatedAt: t.updatedAt,
-    overdue: isTaskOverdue(t), dueToday: isTaskDueToday(t),
+    overdue: isTaskOverdue(t, tz), dueToday: isTaskDueToday(t, tz),
   };
 }
 
@@ -67,6 +68,7 @@ function toTaskRow(t: {
 // "Overdue 7" badge even though it only lists the first couple of titles under it.
 export type DashboardTaskSummary = { overdueCount: number; dueTodayCount: number; upcomingCount: number; rows: TaskRow[] };
 export async function getDashboardTaskPanel(userId: string, isAdminTier: boolean, access: BranchAccess, limit = 5): Promise<DashboardTaskSummary> {
+  const tz = await getConfiguredTimezone();
   const rows = await prisma.task.findMany({
     where: {
       status: { in: ["todo", "in_progress"] },
@@ -74,8 +76,8 @@ export async function getDashboardTaskPanel(userId: string, isAdminTier: boolean
     },
     select: TASK_LIST_SELECT,
   });
-  const mapped = rows.map(toTaskRow);
-  mapped.sort(compareTasks);
+  const mapped = rows.map((r) => toTaskRow(r, tz));
+  mapped.sort((a, b) => compareTasks(a, b, tz));
   return {
     overdueCount: mapped.filter((t) => t.overdue).length,
     dueTodayCount: mapped.filter((t) => t.dueToday).length,
@@ -86,6 +88,7 @@ export async function getDashboardTaskPanel(userId: string, isAdminTier: boolean
 
 export type MyTaskSummary = { overdue: number; dueToday: number; upcoming: number; completed: number };
 export async function getMyTaskSummary(userId: string): Promise<MyTaskSummary> {
+  const tz = await getConfiguredTimezone();
   const rows = await prisma.task.findMany({
     where: { assignedToId: userId },
     select: { status: true, dueDate: true },
@@ -94,8 +97,8 @@ export async function getMyTaskSummary(userId: string): Promise<MyTaskSummary> {
   for (const r of rows) {
     if (r.status === "completed") { completed++; continue; }
     if (r.status === "cancelled") continue;
-    if (isTaskOverdue(r)) overdue++;
-    else if (isTaskDueToday(r)) dueToday++;
+    if (isTaskOverdue(r, tz)) overdue++;
+    else if (isTaskDueToday(r, tz)) dueToday++;
     else upcoming++;
   }
   return { overdue, dueToday, upcoming, completed };
@@ -137,22 +140,23 @@ export async function getTaskList(userId: string, isAdminTier: boolean, access: 
   // returns is arbitrary and can change between calls, silently hiding different tasks each
   // time. Ordered to match compareTasks' own priority (soonest due date first, nulls last) so
   // if a filter genuinely matches more than 500 tasks, the ones truncated are the least urgent.
+  const tz = await getConfiguredTimezone();
   const rows = await prisma.task.findMany({
     where, select: TASK_LIST_SELECT,
     orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
     take: 500,
   });
-  let mapped = rows.map(toTaskRow);
+  let mapped = rows.map((r) => toTaskRow(r, tz));
   if (filters.view === "overdue") mapped = mapped.filter((t) => t.overdue);
   else if (filters.view === "due-today") mapped = mapped.filter((t) => t.dueToday);
   else if (filters.view === "upcoming") mapped = mapped.filter((t) => !t.overdue && !t.dueToday);
-  mapped.sort(compareTasks);
+  mapped.sort((a, b) => compareTasks(a, b, tz));
   return mapped;
 }
 
 export async function getTaskDetail(id: string): Promise<TaskRow | null> {
   const t = await prisma.task.findUnique({ where: { id }, select: TASK_LIST_SELECT });
-  return t ? toTaskRow(t) : null;
+  return t ? toTaskRow(t, await getConfiguredTimezone()) : null;
 }
 
 // The one-time notification sweep — called opportunistically on every authenticated page load
@@ -162,7 +166,7 @@ export async function getTaskDetail(id: string): Promise<TaskRow | null> {
 // task, mirroring how the rest of the app prevents duplicates at the source-record level rather
 // than in the notification table itself (see lib/notifications.ts).
 export async function findDueTaskNotifications(): Promise<{ id: string; title: string; assignedToId: string | null; kind: "reminder" | "due-today" }[]> {
-  const today = metricsStartOfToday();
+  const today = metricsStartOfToday(await getConfiguredTimezone());
   const now = new Date();
   const [dueReminders, dueToday] = await Promise.all([
     prisma.task.findMany({
@@ -213,6 +217,7 @@ export async function getTaskActivityLog(taskId: string): Promise<TaskActivityRo
 // task tied to a goal the caller is authorized to view is fair to list alongside it.
 export type GoalTaskRow = { id: string; title: string; status: string; priority: string; assignedToName: string | null; dueDate: Date | null; overdue: boolean };
 export async function getTasksForGoal(goalId: string): Promise<GoalTaskRow[]> {
+  const tz = await getConfiguredTimezone();
   const rows = await prisma.task.findMany({
     where: { goalId },
     select: { id: true, title: true, status: true, priority: true, dueDate: true, assignedTo: { select: { name: true } } },
@@ -220,7 +225,7 @@ export async function getTasksForGoal(goalId: string): Promise<GoalTaskRow[]> {
   });
   return rows.map((r) => ({
     id: r.id, title: r.title, status: r.status, priority: r.priority, dueDate: r.dueDate,
-    assignedToName: r.assignedTo?.name ?? null, overdue: isTaskOverdue(r),
+    assignedToName: r.assignedTo?.name ?? null, overdue: isTaskOverdue(r, tz),
   }));
 }
 

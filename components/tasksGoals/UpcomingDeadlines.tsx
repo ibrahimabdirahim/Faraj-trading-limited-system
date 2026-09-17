@@ -5,7 +5,7 @@ import { normalizeGoalCategory, daysUntil, isGoalOverdue, type GoalRow } from "@
 
 // Nearest-deadline-first list of still-open goals, computed from the same already branch-scoped
 // goal list GoalsBoard fetched (no new query) — same convention as GoalDonutSummary.
-export default function UpcomingDeadlines({ goals }: { goals: GoalRow[] }) {
+export default function UpcomingDeadlines({ goals, tz }: { goals: GoalRow[]; tz: string }) {
   const upcoming = [...goals]
     .filter((g) => g.status !== "achieved" && g.status !== "closed")
     .sort((a, b) => a.targetDate.getTime() - b.targetDate.getTime())
@@ -20,8 +20,8 @@ export default function UpcomingDeadlines({ goals }: { goals: GoalRow[] }) {
         <div>
           {upcoming.map((g) => {
             const meta = GOAL_CATEGORY_META[normalizeGoalCategory(g.category)];
-            const days = daysUntil(g.targetDate);
-            const overdue = isGoalOverdue(g);
+            const days = daysUntil(g.targetDate, tz);
+            const overdue = isGoalOverdue(g, tz);
             const CatIcon = meta.icon;
             return (
               <Link key={g.id} href={`/tasks-goals/goals/${g.id}`} className="goal-deadline-row">

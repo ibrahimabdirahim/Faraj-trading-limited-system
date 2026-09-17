@@ -2,6 +2,8 @@
 // file is safe to import from client components (e.g. TasksBoard's filter labels). Anything
 // that touches the database lives in lib/tasks.ts instead. Mirrors the same split already
 // established for permissions (lib/permissionTypes.ts vs lib/permissions.ts).
+import { todayInZone } from "./format";
+import { parseBusinessDate } from "./businessDate";
 
 // The 11 categories offered when creating or editing a task going forward. "business-goals" is a
 // pure classification tag — independent of whether the task is actually linked to a specific
@@ -53,34 +55,40 @@ export type TaskRow = {
   overdue: boolean; dueToday: boolean;
 };
 
-// Local midnight helpers — deliberately re-declared here rather than imported from lib/metrics
-// (a server-only file that itself has no "server-only" guard but pulls in Prisma-adjacent
-// modules); these two lines are trivial enough that duplicating them is cheaper than pulling a
-// whole server module into the client bundle just for this.
-function dayStart(d: Date): Date { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
-function startOfToday(): Date { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()); }
+// task.dueDate is ALREADY a UTC-midnight-anchored business date (written via parseBusinessDate,
+// lib/businessDate.ts) — UTC getters here, never local ones, which would re-interpret an
+// already-correct instant through whichever ambient timezone happens to be running this code and
+// can shift it by a day. todayInZone/parseBusinessDate (lib/format.ts, lib/businessDate.ts) are
+// both zero-Prisma, client-safe, and already the canonical way every other part of this app
+// resolves "today, as a business date, in the configured company timezone" — reused here rather
+// than a third implementation of the same thing (2026-09-17 "Fix and Standardize All Date
+// Handling"). `tz` is a required parameter (never defaulted or read from an ambient clock) so a
+// caller — server or client — can never silently resolve "today" against the wrong timezone by
+// forgetting to pass it.
+function dayStart(d: Date): Date { return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())); }
+function startOfToday(tz: string): Date { return parseBusinessDate(todayInZone(tz)); }
 
 // Overdue is never stored — see the schema comment on the Task model. "IF Due Date < Current
 // Date AND Status != Completed AND Status != Cancelled" per spec — a task due TODAY is not yet
 // overdue, only one whose due date has fully passed.
-export function isTaskOverdue(task: { dueDate: Date | null; status: string }): boolean {
+export function isTaskOverdue(task: { dueDate: Date | null; status: string }, tz: string): boolean {
   if (!task.dueDate) return false;
   if (task.status === "completed" || task.status === "cancelled") return false;
-  return dayStart(task.dueDate).getTime() < startOfToday().getTime();
+  return dayStart(task.dueDate).getTime() < startOfToday(tz).getTime();
 }
 
-export function isTaskDueToday(task: { dueDate: Date | null; status: string }): boolean {
+export function isTaskDueToday(task: { dueDate: Date | null; status: string }, tz: string): boolean {
   if (!task.dueDate) return false;
   if (task.status === "completed" || task.status === "cancelled") return false;
-  return dayStart(task.dueDate).getTime() === startOfToday().getTime();
+  return dayStart(task.dueDate).getTime() === startOfToday(tz).getTime();
 }
 
 // The exact 5-bucket ordering the Dashboard panel and Tasks list use — see lib/tasks.ts's
 // compareTasks for the fuller rationale. Lower rank sorts first.
-export function taskUrgencyRank(task: { dueDate: Date | null; status: string; priority: string }): number {
-  if (isTaskOverdue(task)) return 0;
+export function taskUrgencyRank(task: { dueDate: Date | null; status: string; priority: string }, tz: string): number {
+  if (isTaskOverdue(task, tz)) return 0;
   if (task.priority === "high") return 1;
-  if (isTaskDueToday(task)) return 2;
+  if (isTaskDueToday(task, tz)) return 2;
   if (task.priority === "medium") return 3;
   return 4;
 }

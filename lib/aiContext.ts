@@ -29,6 +29,7 @@ import { getMyTaskSummary, getTaskList } from "./tasks";
 import { getGoalList } from "./goals";
 import { isGoalOverdue } from "./goalTypes";
 import { getBranchAccess, type BranchAccess } from "./branchAccess";
+import { getConfiguredTimezone } from "./timezone";
 import { hasPermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "./permissions";
 import { getManagementSuggestions, type ManagementSuggestion } from "@/app/actions";
 
@@ -205,7 +206,7 @@ export type BusinessContext = {
 // balance as of a wholly-past period; every other caller (the overwhelming majority) omits it and
 // gets exactly today's pre-existing behavior, historicalBalance always null.
 export async function getBusinessContext(userId: string, roleKey: string | null | undefined, preset: DateRangePreset, customFrom?: string, customTo?: string, sections?: SectionKey[], asOfDate?: { exclusiveTo: Date; label: string }): Promise<BusinessContext> {
-  const { from, to, label } = resolveDateRange(preset, customFrom, customTo);
+  const { from, to, label } = resolveDateRange(preset, await getConfiguredTimezone(), customFrom, customTo);
   const prev = previousPeriod(from, to);
   const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
   const wants = (key: SectionKey) => !sections || sections.includes(key);
@@ -522,15 +523,15 @@ async function buildTasks(userId: string, isAdminTier: boolean, access: BranchAc
 }
 
 async function buildGoals(access: BranchAccess): Promise<NonNullable<BusinessContext["goals"]>> {
-  const rows = await getGoalList(access.allBranches ? null : access.branchIds, {});
+  const [rows, tz] = await Promise.all([getGoalList(access.allBranches ? null : access.branchIds, {}), getConfiguredTimezone()]);
   return {
     totalCount: rows.length,
     atRiskCount: rows.filter((g) => g.status === "at_risk").length,
     achievedCount: rows.filter((g) => g.status === "achieved").length,
-    overdueCount: rows.filter((g) => isGoalOverdue(g)).length,
+    overdueCount: rows.filter((g) => isGoalOverdue(g, tz)).length,
     rows: rows.slice(0, 15).map((g) => ({
       id: g.id, name: g.name, category: g.category, status: g.status, progressPct: g.progressPct, targetDate: g.targetDate.toISOString(),
-      currentValue: g.currentValue, targetValue: g.targetValue, currency: g.currency, autoTracked: g.autoTracked, overdue: isGoalOverdue(g),
+      currentValue: g.currentValue, targetValue: g.targetValue, currency: g.currency, autoTracked: g.autoTracked, overdue: isGoalOverdue(g, tz),
     })),
   };
 }

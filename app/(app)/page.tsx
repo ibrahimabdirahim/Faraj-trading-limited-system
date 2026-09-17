@@ -44,7 +44,7 @@ async function FilteredDashboardSection({
   canSuppliers: boolean; canBranches: boolean; canInventory: boolean; tz: string;
 }) {
   const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
-  const { from, to, label } = resolveDateRange("today");
+  const { from, to, label } = resolveDateRange("today", tz);
   const [data, overallCash, canViewFinance, canViewTasks, branchAccess] = await Promise.all([
     getDashboardFilteredData(userId, from, to, label),
     getOverallCashCollected(),

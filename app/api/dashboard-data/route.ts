@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
 import { resolveDateRange, type DateRangePreset } from "@/lib/metrics";
 import { getDashboardFilteredData } from "@/lib/dashboardData";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 const VALID_PRESETS: DateRangePreset[] = ["today", "yesterday", "week", "month", "lastMonth", "year", "custom"];
 
@@ -24,7 +25,7 @@ export async function GET(req: Request) {
   const customFrom = sp.get("from") ?? undefined;
   const customTo = sp.get("to") ?? undefined;
 
-  const { from, to, label } = resolveDateRange(preset, customFrom, customTo);
+  const { from, to, label } = resolveDateRange(preset, await getConfiguredTimezone(), customFrom, customTo);
   const data = await getDashboardFilteredData(user.id, from, to, label);
   return NextResponse.json(data);
 }

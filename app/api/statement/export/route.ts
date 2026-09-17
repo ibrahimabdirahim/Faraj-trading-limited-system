@@ -17,6 +17,7 @@ import { DOC_THEME, docColor } from "@/lib/docTheme";
 import { fmtDate, money } from "@/lib/format";
 import { audit } from "@/lib/audit";
 import { getSavedStatement } from "@/lib/statementHistory";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 // One continuous professional ledger — every supplier/branch (or just the one selected) in ONE
 // table, grouped by a bold separator row per entity, each entity's own Total Debit/Total Credit/
@@ -413,7 +414,7 @@ export async function POST(req: Request) {
     entityName = saved.entityName;
     currency = saved.filters.currency ?? "CDF";
   } else {
-    const { from, to } = resolveDateRange(body.preset, body.customFrom, body.customTo);
+    const { from, to } = resolveDateRange(body.preset, await getConfiguredTimezone(), body.customFrom, body.customTo);
     periodLabel = `${fmtDate(from)} – ${fmtDate(new Date(to.getTime() - 86400000))}`;
     isSingle = !!body.entityId;
     currency = body.currency ?? "CDF";

@@ -35,6 +35,7 @@ import {
 } from "@/lib/aiConversationContext";
 import { resolveTransactionReference } from "@/lib/aiTransactionLookup";
 import { resolveDateRange, startOfToday, type DateRangePreset } from "@/lib/metrics";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 const SECTION_KEYS: SectionKey[] = ["cash", "branches", "suppliers", "customers", "declarers", "goodsSettlements", "inventory", "expenses", "tasks", "goals"];
 
@@ -65,7 +66,7 @@ export async function getFarajAIAnalyticsAction(input: { preset: FarajAIAnalytic
     return { ok: false, error: "Only Administrators can view Faraj AI Analytics." };
   }
   try {
-    const { range, label } = resolveFarajAIAnalyticsRange(input.preset, input.customFrom, input.customTo);
+    const { range, label } = resolveFarajAIAnalyticsRange(input.preset, await getConfiguredTimezone(), input.customFrom, input.customTo);
     const data = await getFarajAIAnalytics(range);
     return { ok: true, data, label };
   } catch (err) {
@@ -133,6 +134,13 @@ export async function askFarajAI(
 ): Promise<AskFarajAIResult> {
   const user = await requirePermission("dashboard", "view");
   const start = Date.now();
+  // Resolved ONCE, up front — every period-phrase/period-range resolution in this function must
+  // agree on the SAME "today," in the CONFIGURED COMPANY TIMEZONE, never the server's own ambient
+  // one (2026-09-17 "Fix and Standardize All Date Handling"). getConfiguredTimezone() is
+  // cache()-wrapped per request, so this is never a second DB round trip even though other
+  // functions this same request touches (e.g. getBusinessContext) also call it.
+  const tz = await getConfiguredTimezone();
+  const today = startOfToday(tz);
 
   // Writes an AiUsageLog row (best-effort — see lib/aiAnalytics.ts) and appends whatever
   // module/period this branch actually used (if any) to the result. Centralized here so every
@@ -270,7 +278,7 @@ export async function askFarajAI(
   // a period but no module keyword of its own; "Do we have supplier payments pending?" has a
   // module but no period phrase; "Supplier payments last month" has both.
   const matchedModules = detectModules(question);
-  const explicitPeriod = resolvePeriodPhrase(question);
+  const explicitPeriod = resolvePeriodPhrase(question, today);
   // A follow-up is a message that either explicitly refers back to a prior entity ("their",
   // "those", "them", "what about", "and their" — hasReferentialContinuation) or is short/
   // pronoun-heavy in the older canned sense (isLikelyFollowUp). Deliberately NOT gated on
@@ -326,7 +334,7 @@ export async function askFarajAI(
   // modules THIS message itself names (never inherited from a prior turn — a comparison is always
   // a fresh, self-contained request); no module keyword at all falls back to every authorized
   // section, same default the rest of this pipeline uses.
-  const comparison = resolveComparisonPeriods(question);
+  const comparison = resolveComparisonPeriods(question, today);
   if (comparison) {
     const compareSections = matchedModules.size > 0 ? [...matchedModules] : undefined;
     const [contextA, contextB] = await Promise.all([
@@ -362,8 +370,8 @@ export async function askFarajAI(
   // does NOT trigger this — the live balance IS the current answer for an ongoing period.
   let asOfDate: { exclusiveTo: Date; label: string } | undefined;
   if (isBalanceQuestion(question)) {
-    const resolved = resolveDateRange(preset, customFrom, customTo);
-    if (resolved.to.getTime() <= startOfToday().getTime()) asOfDate = { exclusiveTo: resolved.to, label: resolved.label };
+    const resolved = resolveDateRange(preset, tz, customFrom, customTo);
+    if (resolved.to.getTime() <= today.getTime()) asOfDate = { exclusiveTo: resolved.to, label: resolved.label };
   }
 
   const context = await getBusinessContext(user.id, user.roleRef?.key, preset, customFrom, customTo, sections, asOfDate);

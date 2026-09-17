@@ -6,6 +6,7 @@ import { fmt, fmtDate, fmtQty, fmtUsdCell, money, reportNumber, goodsSettlementN
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
+import { getConfiguredTimezone } from "./timezone";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { getManagementSummary } from "./managementSummary";
 import { getCustomersWithBalances } from "./customers";
@@ -324,7 +325,7 @@ async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSu
   // query genuinely unbounded whenever no filter was picked). Bounded here too, independent of
   // whichever builder ran, so this can't silently become an unbounded fetch just because one
   // particular report type doesn't have a natural date concept of its own.
-  const { from, to } = resolveUnboundedRange(filters);
+  const { from, to } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const dateWhere = { date: { gte: from, lt: to } };
   const branchWhere = filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {};
   const reportBranchIds = filters.branchId ? [filters.branchId] : filters.branchIds;
@@ -403,10 +404,12 @@ function rangeLabel(from: Date, to: Date): string {
 // a user who genuinely needs a wider window can always pick an explicit Custom Date Range in the
 // toolbar, which is never bounded by this.
 const UNBOUNDED_REPORT_YEARS = 3;
-function resolveUnboundedRange(filters: ReportFilters): { from: Date; to: Date; defaulted: boolean } {
+function resolveUnboundedRange(filters: ReportFilters, tz: string): { from: Date; to: Date; defaulted: boolean } {
   if (filters.from && filters.to) return { from: filters.from, to: filters.to, defaulted: false };
-  const to = addDays(startOfToday(), 1);
-  const from = new Date(to.getFullYear() - UNBOUNDED_REPORT_YEARS, to.getMonth(), to.getDate());
+  const to = addDays(startOfToday(tz), 1);
+  // UTC getters — `to` is already UTC-midnight-anchored (business-date convention), never local
+  // ones, which would re-interpret it through the server's own ambient timezone.
+  const from = new Date(Date.UTC(to.getUTCFullYear() - UNBOUNDED_REPORT_YEARS, to.getUTCMonth(), to.getUTCDate()));
   return { from, to, defaulted: true };
 }
 function unboundedSubtitle(prefix: string, from: Date, to: Date, defaulted: boolean): string {
@@ -500,13 +503,13 @@ async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
 }
 
 async function dailyTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const from = filters.from ?? startOfToday();
+  const from = filters.from ?? startOfToday(await getConfiguredTimezone());
   const to = filters.to ?? addDays(from, 1);
   return branchSummaryTable({ slug: "daily", title: "Daily Report", subtitle: `Branch snapshot — ${rangeLabel(from, to)}`, from, to, filters });
 }
 
 async function customTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const from = filters.from ?? startOfToday();
+  const from = filters.from ?? startOfToday(await getConfiguredTimezone());
   const to = filters.to ?? addDays(from, 1);
   return branchSummaryTable({ slug: "custom", title: "Custom Date Report", subtitle: rangeLabel(from, to), from, to, filters });
 }
@@ -517,10 +520,12 @@ async function monthlyTable(filters: ReportFilters): Promise<ReportTableBase> {
   if (from && to) {
     label = rangeLabel(from, to);
   } else {
-    const now = new Date();
-    from = new Date(now.getFullYear(), now.getMonth(), 1);
-    to = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-    label = now.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+    // UTC getters — `now` is already business-timezone-anchored via startOfToday(tz), never local
+    // getters, which would re-interpret it through the server's own ambient timezone.
+    const now = startOfToday(await getConfiguredTimezone());
+    from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+    label = `${MONTH_NAMES[now.getUTCMonth()]} ${now.getUTCFullYear()}`;
   }
   return branchSummaryTable({ slug: "monthly", title: "Monthly Report", subtitle: label, from, to, filters });
 }
@@ -531,28 +536,27 @@ async function annualTable(filters: ReportFilters): Promise<ReportTableBase> {
   if (from && to) {
     label = rangeLabel(from, to);
   } else {
-    const now = new Date();
-    from = new Date(now.getFullYear(), 0, 1);
-    to = new Date(now.getFullYear() + 1, 0, 1);
-    label = String(now.getFullYear());
+    const now = startOfToday(await getConfiguredTimezone());
+    from = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
+    to = new Date(Date.UTC(now.getUTCFullYear() + 1, 0, 1));
+    label = String(now.getUTCFullYear());
   }
   return branchSummaryTable({ slug: "annual", title: "Annual Report", subtitle: label, from, to, filters });
 }
 
 async function financeTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const from = filters.from ?? startOfToday();
+  const from = filters.from ?? startOfToday(await getConfiguredTimezone());
   const to = filters.to ?? addDays(from, 1);
   return branchSummaryTable({ slug: "finance", title: "Finance Report", subtitle: `Cash, expenses & profit — ${rangeLabel(from, to)}`, from, to, filters });
 }
 
 async function weeklyTable(filters: ReportFilters): Promise<ReportTableBase> {
-  // dayStart/startOfToday here are this file's own established server-local day-bucketing
-  // convention (lib/metrics.ts), deliberately unchanged by the 2026-09-16 business-date fix —
-  // see that fix's own note in lib/format.ts/lib/timezone.ts on why this specific family of
-  // functions (used consistently for both boundaries AND the row buckets below, so it can never
-  // disagree with itself) stays out of scope here, same as the earlier "Permanent Date/Time
-  // Protection" ticket's own documented decision to leave it untouched.
-  const endDay = filters.to ? dayStart(addDays(filters.to, -1)) : startOfToday();
+  // dayStart/startOfToday now both resolve in the CONFIGURED COMPANY TIMEZONE (2026-09-17 "Fix
+  // and Standardize All Date Handling" — startOfToday() itself was fixed; dayStart is UTC-safe
+  // truncation of an already business-timezone-anchored Date, so both boundaries AND the row
+  // buckets below stay internally consistent, same as before this fix, just against the correct
+  // "today" now).
+  const endDay = filters.to ? dayStart(addDays(filters.to, -1)) : startOfToday(await getConfiguredTimezone());
   const startDay = addDays(endDay, -6);
   const columns = ["Date", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD"];
   const rows: (string | number)[][] = [];
@@ -610,7 +614,7 @@ async function weeklyTable(filters: ReportFilters): Promise<ReportTableBase> {
 }
 
 async function branchTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const from = filters.from ?? startOfToday();
+  const from = filters.from ?? startOfToday(await getConfiguredTimezone());
   const to = filters.to ?? addDays(from, 1);
   let rows = await getBranchComparison(from, to);
   if (filters.branchId) rows = rows.filter((r) => r.id === filters.branchId);
@@ -727,7 +731,7 @@ async function declarerStockTable(filters: ReportFilters): Promise<ReportTableBa
 }
 
 async function expenseTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const from = filters.from ?? startOfToday();
+  const from = filters.from ?? startOfToday(await getConfiguredTimezone());
   const to = filters.to ?? addDays(from, 1);
   const expenses = await prisma.expense.findMany({
     where: { report: { date: { gte: from, lt: to }, deletedAt: null, ...(filters.branchId ? { branchId: filters.branchId } : {}), ...(filters.status ? { status: filters.status } : {}) } },
@@ -746,7 +750,7 @@ async function expenseTable(filters: ReportFilters): Promise<ReportTableBase> {
 }
 
 async function profitTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const from = filters.from ?? startOfToday();
+  const from = filters.from ?? startOfToday(await getConfiguredTimezone());
   const to = filters.to ?? addDays(from, 1);
   let rows = await getBranchComparison(from, to);
   if (filters.branchId) rows = rows.filter((r) => r.id === filters.branchId);
@@ -765,16 +769,18 @@ const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "Ju
 // from/to filter (Branch/Month/Year/Custom Range all resolve through the same ReportToolbar as
 // every other report, per the module's design decision) — `from`'s own month/year when a range
 // was picked, defaulting to the current month otherwise, same fallback style as monthlyTable.
-function resolveProfitPeriod(filters: ReportFilters): { month: number; year: number; label: string } {
-  const d = filters.from ?? new Date();
-  return { month: d.getMonth() + 1, year: d.getFullYear(), label: `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}` };
+// `d` is always UTC-midnight-anchored here (either a business-date filter value or
+// startOfToday(tz)) — UTC getters, never local ones.
+function resolveProfitPeriod(filters: ReportFilters, tz: string): { month: number; year: number; label: string } {
+  const d = filters.from ?? startOfToday(tz);
+  return { month: d.getUTCMonth() + 1, year: d.getUTCFullYear(), label: `${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCFullYear()}` };
 }
 
 // One row per branch for one resolved period — includes branches that haven't reported yet
 // (Amount/Currency blank, Notes says so) rather than silently omitting them, same left-join
 // shape getMonthlyBranchProfits already returns.
 async function profitMonthlyTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { month, year, label } = resolveProfitPeriod(filters);
+  const { month, year, label } = resolveProfitPeriod(filters, await getConfiguredTimezone());
   let rows = await getMonthlyBranchProfits(month, year);
   if (filters.branchId) rows = rows.filter((r) => r.branchId === filters.branchId);
   else if (filters.branchIds) rows = rows.filter((r) => filters.branchIds!.includes(r.branchId));
@@ -785,7 +791,7 @@ async function profitMonthlyTable(filters: ReportFilters): Promise<ReportTableBa
   const totalsByCurrency: Record<string, number> = {};
   for (const r of rows) if (r.currency && r.amount != null) totalsByCurrency[r.currency] = (totalsByCurrency[r.currency] ?? 0) + r.amount;
   const totalsLabel = Object.entries(totalsByCurrency).map(([cur, amt]) => `${cur} ${amt.toLocaleString()}`).join(" · ") || "—";
-  const from = new Date(year, month - 1, 1), to = new Date(year, month, 1);
+  const from = new Date(Date.UTC(year, month - 1, 1)), to = new Date(Date.UTC(year, month, 1));
   return {
     slug: "profit-monthly", title: "Monthly Profit Report", subtitle: `Official month-end profit — ${label}`,
     generatedAt: new Date(), columns, rows: tableRows, totals: ["Total", totalsLabel, "", ""], numericCols: [1],
@@ -872,7 +878,7 @@ function purchaseRef(p: { invoiceNumber: string; id: string }): string {
   return p.invoiceNumber || shortRef("PR", p.id);
 }
 async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const purchases = await prisma.supplierPurchase.findMany({
     where: {
       date: { gte: from, lt: to },
@@ -929,7 +935,7 @@ async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
 }
 
 async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   let payments = await prisma.supplierPayment.findMany({
     where: {
       date: { gte: from, lt: to },
@@ -1003,7 +1009,7 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
 // already covers the PAYMENT side; this is the missing DECLARATION (invoice-level) side, the
 // same "two separate reports" split Supplier already has (Purchase Report vs Payment Report).
 async function declarationTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const purchases = await prisma.supplierPurchase.findMany({
     where: {
       declarerId: { not: null },
@@ -1060,7 +1066,7 @@ async function declarationTable(filters: ReportFilters): Promise<ReportTableBase
 // Method/Reference/Status), plus Supplier/Purchase/Products (§3/§21) read from the payment's own
 // linked SupplierPurchase — never re-entered, never a second source of truth.
 async function declarerPaymentTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   let payments = await prisma.declarerPayment.findMany({
     where: {
       date: { gte: from, lt: to },
@@ -1122,7 +1128,7 @@ async function declarerPaymentTable(filters: ReportFilters): Promise<ReportTable
 // all read, never a second valuation. Never declarationFee (that is the DECLARATION report's own
 // figure, a completely different amount — see purchaseTable/declarationTable's own split).
 async function declarerDispatchTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const statusWhere = filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: "pending" } : {};
   const dispatches = await prisma.declarerDispatch.findMany({
     where: {
@@ -1165,7 +1171,7 @@ async function declarerDispatchTable(filters: ReportFilters): Promise<ReportTabl
 // via the sale's own stored exchangeRate, one row per product line, §17 of the feature spec:
 // "For multiple products, show the actual products. Do NOT show only one generic total").
 async function customerSalesTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const sales = await prisma.customerSale.findMany({
     where: {
       date: { gte: from, lt: to },
@@ -1219,7 +1225,7 @@ async function customerSalesTable(filters: ReportFilters): Promise<ReportTableBa
 // features share shape (currency-affects-row filter, USD/CDF Received, Method/Reference/Status),
 // plus Related Sale (§18) read from the payment's own linked CustomerSale — never re-entered.
 async function customerPaymentTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const payments = await prisma.customerPayment.findMany({
     where: {
       date: { gte: from, lt: to },
@@ -1268,7 +1274,7 @@ async function customerPaymentTable(filters: ReportFilters): Promise<ReportTable
 }
 
 async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const receipts = await prisma.stockReceipt.findMany({
     where: {
       goodsReceiptId: { not: null },
@@ -1312,7 +1318,7 @@ async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBa
 // the goods are worth). A settlement with no itemized lines (optional since the 2026-09-08
 // redesign) still gets exactly one row, with the goods columns blank — never silently dropped.
 async function goodsSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   // Same 3-way status mapping companyExpenseTable already uses — SupplierGoodsSettlement has the
   // same richer draft/submitted/approved/rejected/cancelled lifecycle as CompanyExpense, not the
   // simple approved/pending binary the shared toolbar's Status filter assumes.
@@ -1382,7 +1388,7 @@ async function goodsSettlementTable(filters: ReportFilters): Promise<ReportTable
 // comment in app/actions.ts). Never a second calculation of Amount Settled — these are the exact
 // stored amountCdf/amountUsd/exchangeRate fields, the same ones foldBranchGoodsBalance folds.
 async function branchGoodsSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   // Same 3-way status mapping goodsSettlementTable/companyExpenseTable already use — this feature
   // shares the same draft/submitted/approved/rejected/cancelled lifecycle.
   const statusWhere = filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {};
@@ -1447,7 +1453,7 @@ async function branchGoodsSettlementTable(filters: ReportFilters): Promise<Repor
 // the SAME "never combine USD+CDF into one number" convention, and filters.currency's shared
 // column-stripping pass (applyCurrencyFilter) works on this table exactly like every other one.
 async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const { from, to, defaulted } = resolveUnboundedRange(filters);
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const statusWhere = filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {};
   const expenses = await prisma.companyExpense.findMany({
     where: {
@@ -1491,7 +1497,7 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
 // Count/Average Expense), which stay purely transaction-based — this section is additive/
 // informational only, read here for display, not fed back into any transaction total.
 async function buildExpenseBalanceSection(filters: ReportFilters): Promise<SupplierSection> {
-  const { from, to } = resolveUnboundedRange(filters);
+  const { from, to } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const balances = await getExpenseCategoryBalances(from, to, { branchId: filters.branchId, branchIds: filters.branchIds });
   const columns = ["Category", "Branch", "Currency", "Opening Balance", "Period Expenses", "Ending Balance", "Effective Date"];
   const rows = balances.map((b) => [
@@ -1515,7 +1521,7 @@ async function buildExpenseBalanceSection(filters: ReportFilters): Promise<Suppl
 }
 
 async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const resolved = resolveUnboundedRange(filters);
+  const resolved = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const { to, defaulted } = resolved;
   let from = resolved.from;
   if (defaulted && !filters.branchId && !filters.supplierId) {
@@ -1685,7 +1691,7 @@ async function branchSettlementTable(filters: ReportFilters): Promise<ReportTabl
 // already shown correctly in the balance-summary table above; this section only adds the goods
 // that balance is derived from.
 async function buildBranchGoodsSection(filters: ReportFilters): Promise<SupplierSection> {
-  const { from, to } = resolveUnboundedRange(filters);
+  const { from, to } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const dispatches = await prisma.branchGoodsDispatch.findMany({
     where: {
       date: { gte: from, lt: to }, status: "approved",

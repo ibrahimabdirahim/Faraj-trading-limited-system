@@ -27,21 +27,21 @@ const STATUS_TAG: Record<string, string> = {
 // unscoped query — so a restricted user's category/status filters can never surface a goal
 // outside their branch access.
 export default function GoalsBoard({
-  goals, users, branches, canCreate,
+  goals, users, branches, canCreate, tz,
 }: {
   goals: GoalRow[]; users: { id: string; name: string; roleName: string }[]; branches: { id: string; name: string }[];
-  canCreate: boolean;
+  canCreate: boolean; tz: string;
 }) {
   const [statusFilter, setStatusFilter] = useState("all");
   const [category, setCategory] = useState<string | null>(null);
 
   const kpis = useMemo(() => ({
     total: goals.length,
-    active: goals.filter((g) => !["achieved", "closed"].includes(g.status) && !isGoalOverdue(g)).length,
+    active: goals.filter((g) => !["achieved", "closed"].includes(g.status) && !isGoalOverdue(g, tz)).length,
     atRisk: goals.filter((g) => g.status === "at_risk").length,
     achieved: goals.filter((g) => g.status === "achieved").length,
-    overdue: goals.filter((g) => isGoalOverdue(g)).length,
-  }), [goals]);
+    overdue: goals.filter((g) => isGoalOverdue(g, tz)).length,
+  }), [goals, tz]);
 
   const byCategory = useMemo(
     () => (category ? goals.filter((g) => normalizeGoalCategory(g.category) === category) : goals),
@@ -49,13 +49,13 @@ export default function GoalsBoard({
   );
 
   const filtered = useMemo(() => byCategory.filter((g) => {
-    if (statusFilter === "active") return !["achieved", "closed"].includes(g.status) && !isGoalOverdue(g);
+    if (statusFilter === "active") return !["achieved", "closed"].includes(g.status) && !isGoalOverdue(g, tz);
     if (statusFilter === "at-risk") return g.status === "at_risk";
-    if (statusFilter === "overdue") return isGoalOverdue(g);
+    if (statusFilter === "overdue") return isGoalOverdue(g, tz);
     if (statusFilter === "achieved") return g.status === "achieved";
     if (statusFilter === "completed") return g.status === "closed";
     return true;
-  }), [byCategory, statusFilter]);
+  }), [byCategory, statusFilter, tz]);
 
   return (
     <>
@@ -95,7 +95,7 @@ export default function GoalsBoard({
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 14 }}>
               {filtered.map((g) => {
                 const meta = GOAL_CATEGORY_META[normalizeGoalCategory(g.category)];
-                const overdue = isGoalOverdue(g);
+                const overdue = isGoalOverdue(g, tz);
                 const CatIcon = meta.icon;
                 return (
                   <Link key={g.id} href={`/tasks-goals/goals/${g.id}`} className="card hover-lift" style={{ padding: 18, display: "block", color: "inherit", textDecoration: "none" }}>
@@ -126,8 +126,8 @@ export default function GoalsBoard({
           )}
 
           <div className="goal-insight-row">
-            <GoalDonutSummary goals={goals} />
-            <UpcomingDeadlines goals={goals} />
+            <GoalDonutSummary goals={goals} tz={tz} />
+            <UpcomingDeadlines goals={goals} tz={tz} />
           </div>
         </div>
       </div>

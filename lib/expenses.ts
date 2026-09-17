@@ -5,6 +5,7 @@
 import { cache } from "react";
 import { prisma } from "./db";
 import { startOfToday, addDays, getApprovedCompanyExpensesTotal, trailingWeekRange, bucketByDay } from "./metrics";
+import { getConfiguredTimezone } from "./timezone";
 import { fmtDateInput } from "./format";
 
 export type ExpenseCategoryRow = {
@@ -144,7 +145,7 @@ export async function getCompanyExpensePaymentTypeBreakdown(from: Date, to: Date
 // 7-day trailing daily series of approved company-expense CDF totals — the Today's Expenses
 // KPI's sparkline. Mirrors getCashCollectedSeries's bucketByDay pattern in lib/metrics.ts.
 export async function getCompanyExpenseSeries(): Promise<number[]> {
-  const { start, end } = trailingWeekRange();
+  const { start, end } = await trailingWeekRange();
   const rows = await prisma.companyExpense.findMany({
     where: { status: "approved", date: { gte: start, lt: end } },
     select: { date: true, amount: true, currency: true },
@@ -164,10 +165,12 @@ export type ExpenseManagementDashboardSummary = {
 // Fixed today/week/month windows for the Finance page's Expense Management summary —
 // historical rollups belong in Reports, not here.
 export const getExpenseManagementDashboardSummary = cache(async (): Promise<ExpenseManagementDashboardSummary> => {
-  const today = startOfToday();
+  const today = startOfToday(await getConfiguredTimezone());
   const weekStart = addDays(today, -6);
-  const now = new Date();
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  // UTC getters on `today` (already business-timezone-anchored), never a fresh `new Date()` +
+  // local getters — that would silently re-derive "this month" from the server's own ambient
+  // timezone instead of the same CAT calendar day `today` already resolved.
+  const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
 
   const [todayRows, weekRows, monthRows, largestRows, pendingApprovalCount, allTime] = await Promise.all([
     prisma.companyExpense.findMany({ where: { status: "approved", date: { gte: today, lt: addDays(today, 1) } }, select: { amount: true, currency: true } }),

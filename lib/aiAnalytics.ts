@@ -8,6 +8,10 @@ import type { AnalyticsIntent } from "./aiIntent";
 import type { SectionKey } from "./aiContext";
 import type { Prisma } from "@prisma/client";
 import { startOfToday, addDays } from "./metrics";
+import { parseZonedDateTime } from "./timezone";
+import { fmtDateInput, parseBusinessDate } from "./format";
+
+const MONTH_NAMES_FULL = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 export async function logAiUsage(input: {
   userId: string;
@@ -122,18 +126,32 @@ export type FarajAIAnalyticsPreset = "today" | "last7" | "last30" | "thisMonth" 
 // range: null means "All Time" — no createdAt filter at all, matching how this app's other
 // unbounded reports (e.g. outstandingBalanceTable) represent "no period selected" as literally
 // no date predicate, never a magic sentinel date.
-export function resolveFarajAIAnalyticsRange(preset: FarajAIAnalyticsPreset, customFrom?: string, customTo?: string): { range: { from: Date; to: Date } | null; label: string } {
-  const today = startOfToday();
-  if (preset === "today") return { range: { from: today, to: addDays(today, 1) }, label: "Today" };
-  if (preset === "last7") return { range: { from: addDays(today, -6), to: addDays(today, 1) }, label: "Last 7 Days" };
-  if (preset === "last30") return { range: { from: addDays(today, -29), to: addDays(today, 1) }, label: "Last 30 Days" };
+// AiUsageLog.createdAt is a genuine system TIMESTAMP, not a business date — every boundary this
+// function returns must be the real ZONED INSTANT of a calendar day's midnight in `tz` (via
+// parseZonedDateTime), never that day's UTC-midnight BUSINESS-DATE representation (startOfToday/
+// addDays), which would silently shift the `createdAt` filter by the timezone's own UTC offset
+// (2 hours for CAT) — see docs/DATE_TIME_ARCHITECTURE.md's Business Date vs Timestamp split.
+// startOfToday(tz)/addDays are still used internally purely as CALENDAR arithmetic (correctly
+// resolving which civil day is "today," "7 days ago," "start of this month" in `tz`) — each
+// resulting calendar day is then converted to its own zoned-instant midnight via
+// parseZonedDateTime before being returned. (2026-09-17 "Fix and Standardize All Date Handling")
+function zonedMidnightOf(businessDate: Date, tz: string): Date {
+  return parseZonedDateTime(fmtDateInput(businessDate), "00:00", tz);
+}
+
+export function resolveFarajAIAnalyticsRange(preset: FarajAIAnalyticsPreset, tz: string, customFrom?: string, customTo?: string): { range: { from: Date; to: Date } | null; label: string } {
+  const today = startOfToday(tz);
+  if (preset === "today") return { range: { from: zonedMidnightOf(today, tz), to: zonedMidnightOf(addDays(today, 1), tz) }, label: "Today" };
+  if (preset === "last7") return { range: { from: zonedMidnightOf(addDays(today, -6), tz), to: zonedMidnightOf(addDays(today, 1), tz) }, label: "Last 7 Days" };
+  if (preset === "last30") return { range: { from: zonedMidnightOf(addDays(today, -29), tz), to: zonedMidnightOf(addDays(today, 1), tz) }, label: "Last 30 Days" };
   if (preset === "thisMonth") {
-    const from = new Date(today.getFullYear(), today.getMonth(), 1);
-    return { range: { from, to: addDays(today, 1) }, label: today.toLocaleDateString("en-GB", { month: "long", year: "numeric" }) };
+    const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+    const label = `${MONTH_NAMES_FULL[monthStart.getUTCMonth()]} ${monthStart.getUTCFullYear()}`;
+    return { range: { from: zonedMidnightOf(monthStart, tz), to: zonedMidnightOf(addDays(today, 1), tz) }, label };
   }
   if (preset === "custom" && customFrom && customTo) {
-    const from = new Date(customFrom + "T00:00:00");
-    const to = addDays(new Date(customTo + "T00:00:00"), 1);
+    const from = parseZonedDateTime(customFrom, "00:00", tz);
+    const to = zonedMidnightOf(addDays(parseBusinessDate(customTo), 1), tz);
     return { range: { from, to }, label: customFrom === customTo ? customFrom : `${customFrom} → ${customTo}` };
   }
   return { range: null, label: "All Time" }; // "allTime", or a custom range missing its dates

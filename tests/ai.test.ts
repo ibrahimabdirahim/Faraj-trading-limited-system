@@ -206,21 +206,21 @@ describe("AI Intent — summaryResultToAnswerText", () => {
 // ============================================================================
 // AI PERIOD
 // ============================================================================
-const NOW = new Date(2026, 8, 16); // 16 September 2026 — fixed reference "today" for determinism
+const NOW = new Date(Date.UTC(2026, 8, 16)); // 16 September 2026 — fixed reference "today" for determinism (UTC-anchored, matching startOfToday(tz)'s own business-date convention)
 
 describe("AI Period — parseWrittenDate", () => {
   test("ISO date", () => {
-    assert.deepEqual(parseWrittenDate("2026-09-01"), { y: 2026, m0: 8, d: 1 });
+    assert.deepEqual(parseWrittenDate("2026-09-01", NOW), { y: 2026, m0: 8, d: 1 });
   });
 
   test("DD/MM/YYYY (this app's own convention, never MM/DD)", () => {
     // 01/09/2026 must mean 1 September, not 9 January — the ambiguous case this convention exists to resolve.
-    assert.deepEqual(parseWrittenDate("01/09/2026"), { y: 2026, m0: 8, d: 1 });
+    assert.deepEqual(parseWrittenDate("01/09/2026", NOW), { y: 2026, m0: 8, d: 1 });
   });
 
   test("'1st September 2026' / 'September 1, 2026'", () => {
-    assert.deepEqual(parseWrittenDate("1st September 2026"), { y: 2026, m0: 8, d: 1 });
-    assert.deepEqual(parseWrittenDate("September 1, 2026"), { y: 2026, m0: 8, d: 1 });
+    assert.deepEqual(parseWrittenDate("1st September 2026", NOW), { y: 2026, m0: 8, d: 1 });
+    assert.deepEqual(parseWrittenDate("September 1, 2026", NOW), { y: 2026, m0: 8, d: 1 });
   });
 
   test("bare '1 September' (no year) infers the most recent occurrence, never a future date", () => {
@@ -236,8 +236,8 @@ describe("AI Period — parseWrittenDate", () => {
   });
 
   test("unrecognizable/invalid text returns null, never a guess", () => {
-    assert.equal(parseWrittenDate("not a date at all"), null);
-    assert.equal(parseWrittenDate(""), null);
+    assert.equal(parseWrittenDate("not a date at all", NOW), null);
+    assert.equal(parseWrittenDate("", NOW), null);
   });
 });
 
