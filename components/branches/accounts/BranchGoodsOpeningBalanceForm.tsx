@@ -4,13 +4,12 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { setBranchGoodsOpeningBalance } from "@/app/actions";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
 type ExistingRow = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string | null; notes: string };
 
-const today = () => fmtDateInput(new Date());
 // Plain non-negative magnitude — the sign is applied separately from the explicit "owes"/"credit"
 // direction toggle below (2026-09-14 fix), never typed by hand. Previously this parsed a literal
 // leading "-" out of the text field itself with no direction control at all, which silently
@@ -22,7 +21,7 @@ const today = () => fmtDateInput(new Date());
 // See this component's own module comment for the full incident this fixes.
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
-export default function BranchGoodsOpeningBalanceForm({ branches, existing, editBranchId }: { branches: Branch[]; existing: ExistingRow[]; editBranchId?: string }) {
+export default function BranchGoodsOpeningBalanceForm({ branches, existing, editBranchId, tz }: { branches: Branch[]; existing: ExistingRow[]; editBranchId?: string; tz: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -36,7 +35,7 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
   // implicitly assuming too. "owes" is the far more common real case (goods dispatched on
   // credit before this branch was ever entered into Faraj OS) and is the safer default.
   const [direction, setDirection] = useState<"owes" | "credit">("owes");
-  const [effectiveDate, setEffectiveDate] = useState(today());
+  const [effectiveDate, setEffectiveDate] = useState(todayInZone(tz));
   const [notes, setNotes] = useState("");
 
   const existingByBranch = new Map(existing.map((r) => [r.branchId, r]));
@@ -51,7 +50,7 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
     // No existing row (brand-new entry) defaults to "owes" — see the state's own comment.
     const signedSample = row ? (row.amountCdf || row.amountUsd) : null;
     setDirection(signedSample !== null && signedSample > 0 ? "credit" : "owes");
-    setEffectiveDate(row?.effectiveDate ?? today());
+    setEffectiveDate(row?.effectiveDate ?? todayInZone(tz));
     setNotes(row?.notes ?? "");
   }
 

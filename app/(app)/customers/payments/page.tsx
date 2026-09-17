@@ -8,6 +8,7 @@ import ReceiveCustomerPaymentForm from "@/components/customers/ReceiveCustomerPa
 import CustomerPaymentsTable, { type CustomerPaymentRow } from "@/components/customers/CustomerPaymentsTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
@@ -17,12 +18,13 @@ export const dynamic = "force-dynamic";
 export default async function CustomerPaymentsPage() {
   const { user, allowed } = await checkPageAccess("customers", "view");
   if (!allowed) return <AccessDenied module="Customer Payments" />;
-  const [canCreate, canEdit, canDelete, canApprove, canExport] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canApprove, canExport, tz] = await Promise.all([
     hasPermission(user.id, "customers", "create"),
     hasPermission(user.id, "customers", "edit"),
     hasPermission(user.id, "customers", "delete"),
     hasPermission(user.id, "customers", "approve"),
     hasPermission(user.id, "customers", "export"),
+    getConfiguredTimezone(),
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -51,10 +53,10 @@ export default async function CustomerPaymentsPage() {
       <PageHeader
         title="Payments"
         subtitle="Customer payment history & remaining balance"
-        actions={canCreate && <ReceiveCustomerPaymentForm customers={activeCustomers} branches={branches} />}
+        actions={canCreate && <ReceiveCustomerPaymentForm customers={activeCustomers} branches={branches} tz={tz} />}
       />
       <CustomerTabs />
-      <CustomerPaymentsTable rows={rows} customers={customers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
+      <CustomerPaymentsTable rows={rows} customers={customers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} tz={tz} />
     </>
   );
 }

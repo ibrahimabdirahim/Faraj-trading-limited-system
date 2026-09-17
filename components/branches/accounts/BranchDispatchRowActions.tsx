@@ -69,11 +69,11 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function BranchDispatchRowActions({
-  row, branches, canEdit, canApprove, canDelete, products, canCreateProduct,
+  row, branches, canEdit, canApprove, canDelete, products, canCreateProduct, tz,
 }: {
   row: BranchDispatchRow; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean;
-  products: ProductOption[]; canCreateProduct: boolean;
+  products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -132,7 +132,7 @@ export default function BranchDispatchRowActions({
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordBranchDispatchForm
-          branches={branches} products={products} canCreateProduct={canCreateProduct}
+          branches={branches} products={products} canCreateProduct={canCreateProduct} tz={tz}
           dispatch={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes, lines: row.lines }}
         />
       )}

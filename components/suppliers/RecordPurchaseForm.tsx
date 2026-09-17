@@ -5,7 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createSupplierPurchase, updateSupplierPurchase, getCurrentExchangeRateForForm } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
-import { fmt, fmtDateInput, money } from "@/lib/format";
+import { fmt, todayInZone, money } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
@@ -28,12 +28,11 @@ type Purchase = {
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number; declarationFee: number }[];
 };
 
-const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const EMPTY_LINE: PurchaseLine = EMPTY_TRANSACTION_LINE;
 
-export default function RecordPurchaseForm({ suppliers, declarers = [], goodsReceipts, purchase, products = [], canCreateProduct = false }: {
-  suppliers: Supplier[]; declarers?: Declarer[]; goodsReceipts: GoodsReceiptOption[]; purchase?: Purchase; products?: ProductOption[]; canCreateProduct?: boolean;
+export default function RecordPurchaseForm({ suppliers, declarers = [], goodsReceipts, purchase, products = [], canCreateProduct = false, tz }: {
+  suppliers: Supplier[]; declarers?: Declarer[]; goodsReceipts: GoodsReceiptOption[]; purchase?: Purchase; products?: ProductOption[]; canCreateProduct?: boolean; tz: string;
 }) {
   const router = useRouter();
   const editing = !!purchase;
@@ -42,7 +41,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
   const [error, setError] = useState<string | null>(null);
   const [supplierId, setSupplierId] = useState(purchase?.supplierId ?? suppliers[0]?.id ?? "");
   const [declarerId, setDeclarerId] = useState(purchase?.declarerId ?? "");
-  const [date, setDate] = useState(purchase?.date ?? today());
+  const [date, setDate] = useState(purchase?.date ?? todayInZone(tz));
   const [invoiceNumber, setInvoiceNumber] = useState(purchase?.invoiceNumber ?? "");
   const [amount, setAmount] = useState(purchase ? String(purchase.totalAmount) : "");
   const [currency, setCurrency] = useState(purchase?.currency ?? "CDF");
@@ -113,7 +112,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
   }
 
   function reset() {
-    setSupplierId(suppliers[0]?.id ?? ""); setDeclarerId(""); setDate(today()); setInvoiceNumber(""); setAmount(""); setCurrency("CDF"); setExchangeRate(""); setNotes("");
+    setSupplierId(suppliers[0]?.id ?? ""); setDeclarerId(""); setDate(todayInZone(tz)); setInvoiceNumber(""); setAmount(""); setCurrency("CDF"); setExchangeRate(""); setNotes("");
     setDueDate(""); setAttachment(""); setGoodsReceiptId(""); setLines([{ ...EMPTY_LINE }]);
   }
 

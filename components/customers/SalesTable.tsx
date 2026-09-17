@@ -44,9 +44,9 @@ function saleEffectOf(r: { amountCdf: number; amountUsd: number; exchangeRate: n
 // hard "Delete" button (unlike PurchasesTable's own unified void-or-delete shortcut), since the
 // spec never asks for one; deleteCustomerSale stays available server-side as a safety valve for
 // an already-voided row, without a dedicated UI hook in this pass.
-function RowActions({ row, customers, products, canCreateProduct, canEdit, canDelete, onVoided }: {
+function RowActions({ row, customers, products, canCreateProduct, canEdit, canDelete, onVoided, tz }: {
   row: SaleRow; customers: Customer[]; products: ProductOption[]; canCreateProduct: boolean; canEdit: boolean; canDelete: boolean;
-  onVoided: (id: string) => void;
+  onVoided: (id: string) => void; tz: string;
 }) {
   const [showView, setShowView] = useState(false);
   const [confirmVoid, setConfirmVoid] = useState(false);
@@ -55,7 +55,7 @@ function RowActions({ row, customers, products, canCreateProduct, canEdit, canDe
       <button type="button" className="icon-btn" title="View" aria-label="View" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {!row.voided && canEdit && (
         <RecordSaleForm
-          customers={customers} products={products} canCreateProduct={canCreateProduct}
+          customers={customers} products={products} canCreateProduct={canCreateProduct} tz={tz}
           sale={{
             id: row.id, version: row.version, customerId: row.customerId, date: row.date, referenceNumber: row.referenceNumber,
             currency: row.currency, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, notes: row.notes, lines: row.lines,
@@ -83,9 +83,9 @@ function RowActions({ row, customers, products, canCreateProduct, canEdit, canDe
   );
 }
 
-export default function SalesTable({ rows: initialRows, customers, canEdit, canDelete, canExport, products, canCreateProduct }: {
+export default function SalesTable({ rows: initialRows, customers, canEdit, canDelete, canExport, products, canCreateProduct, tz }: {
   rows: SaleRow[]; customers: Customer[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
-  products: ProductOption[]; canCreateProduct: boolean;
+  products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
   const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<SaleRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getCustomerSalesPage,
@@ -182,7 +182,7 @@ export default function SalesTable({ rows: initialRows, customers, canEdit, canD
                     <td className="num">{eff.cdf > 0 ? `${fmt(eff.cdf)} FC` : "—"}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                     <td>{r.voided ? <span className="status blocked" title={r.voidReason}><i />Voided</span> : <span className="status approved"><i />Active</span>}</td>
-                    <td><RowActions row={r} customers={customers} products={products} canCreateProduct={canCreateProduct} canEdit={canEdit} canDelete={canDelete} onVoided={handleVoided} /></td>
+                    <td><RowActions row={r} customers={customers} products={products} canCreateProduct={canCreateProduct} canEdit={canEdit} canDelete={canDelete} onVoided={handleVoided} tz={tz} /></td>
                   </tr>
                 );
               })}

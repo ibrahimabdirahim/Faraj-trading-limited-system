@@ -4,6 +4,7 @@ import { canExportReports } from "@/lib/permissionTypes";
 import { REPORTS, CUSTOMER_REPORT_SLUGS } from "@/lib/reports";
 import ReportWorkspaceClient from "@/components/reports/ReportWorkspaceClient";
 import AccessDenied from "@/components/shared/AccessDenied";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +19,7 @@ export default async function CustomerReportsPage() {
   const { user, allowed } = await checkPageAccess("customers", "view");
   if (!allowed) return <AccessDenied module="Customer Reports" />;
   const reports = REPORTS.filter((r) => CUSTOMER_REPORT_SLUGS.includes(r.slug));
-  const [customers, recentReportRows, canDeleteCustomers] = await Promise.all([
+  const [customers, recentReportRows, canDeleteCustomers, tz] = await Promise.all([
     prisma.customer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     prisma.generatedReport.findMany({
       where: { generatedById: user.id, deletedAt: null, slug: { in: CUSTOMER_REPORT_SLUGS } },
@@ -26,6 +27,7 @@ export default async function CustomerReportsPage() {
       select: { id: true, slug: true, title: true, generatedAt: true },
     }),
     hasPermission(user.id, "customers", "delete"),
+    getConfiguredTimezone(),
   ]);
 
   return (
@@ -34,6 +36,7 @@ export default async function CustomerReportsPage() {
       canExport={canExportReports(user.roleRef?.key)} defaultSlug={reports[0]?.slug} recentReports={recentReportRows}
       allBranches={true}
       canDeletePurchase={canDeleteCustomers || canExportReports(user.roleRef?.key)}
+      tz={tz}
     />
   );
 }

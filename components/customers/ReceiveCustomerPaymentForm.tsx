@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCustomerPayment, updateCustomerPayment, getCurrentExchangeRateForForm, getCustomerSaleOptionsAction } from "@/app/actions";
-import { fmt, fmtDateInput, money } from "@/lib/format";
+import { fmt, todayInZone, money } from "@/lib/format";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -18,7 +18,6 @@ type Payment = {
   method: string; referenceNumber: string; notes: string; branchId: string | null; saleId: string | null;
 };
 
-const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 
@@ -29,14 +28,14 @@ const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 // confirmed against the spec's own worked example (Outstanding -$2,500 + Payment effect $850 =
 // -$1,650) — see foldCustomerBalance's own comment. The "Related Sale" picker (§9) and its Sale
 // Details breakdown (§12) mirror PayDeclarerForm's "Related Purchase/Declaration" picker exactly.
-export default function ReceiveCustomerPaymentForm({ customers, branches = [], payment, trigger }: { customers: CustomerOption[]; branches?: BranchOption[]; payment?: Payment; trigger?: React.ReactNode }) {
+export default function ReceiveCustomerPaymentForm({ customers, branches = [], payment, trigger, tz }: { customers: CustomerOption[]; branches?: BranchOption[]; payment?: Payment; trigger?: React.ReactNode; tz: string }) {
   const router = useRouter();
   const editing = !!payment;
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [customerId, setCustomerId] = useState(payment?.customerId ?? customers[0]?.id ?? "");
-  const [date, setDate] = useState(payment?.date ?? today());
+  const [date, setDate] = useState(payment?.date ?? todayInZone(tz));
   const [amountUsd, setAmountUsd] = useState(payment?.amountUsd ? String(payment.amountUsd) : "");
   const [amountCdf, setAmountCdf] = useState(payment?.amountCdf ? String(payment.amountCdf) : "");
   const [exchangeRate, setExchangeRate] = useState(payment?.exchangeRate ? String(payment.exchangeRate) : "");
@@ -78,7 +77,7 @@ export default function ReceiveCustomerPaymentForm({ customers, branches = [], p
   const afterUsd = selectedCustomer ? selectedCustomer.balanceUsd + applied.usd : null;
 
   function reset() {
-    setCustomerId(customers[0]?.id ?? ""); setDate(today()); setAmountUsd(""); setAmountCdf("");
+    setCustomerId(customers[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountUsd(""); setAmountCdf("");
     setExchangeRate(""); setBranchId(""); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setSaleId("");
   }
 

@@ -16,8 +16,8 @@ export type BranchAccountRow = {
 type Branch = { id: string; name: string };
 type ExistingOpeningRow = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string | null; notes: string };
 
-export default function BranchAccountsListTable({ rows, branches, openingRows, canEdit }: {
-  rows: BranchAccountRow[]; branches: Branch[]; openingRows: ExistingOpeningRow[]; canEdit: boolean;
+export default function BranchAccountsListTable({ rows, branches, openingRows, canEdit, tz }: {
+  rows: BranchAccountRow[]; branches: Branch[]; openingRows: ExistingOpeningRow[]; canEdit: boolean; tz: string;
 }) {
   const [viewing, setViewing] = useState<string | null>(null);
 
@@ -50,7 +50,7 @@ export default function BranchAccountsListTable({ rows, branches, openingRows, c
                 <td className="num" style={{ fontWeight: 700, color: negColor(r.balanceCdf) }}>{fmt(r.balanceCdf)}</td>
                 <td className="num" style={{ fontWeight: 700, color: negColor(r.balanceUsd) }}>{r.balanceUsd ? `$${fmt(r.balanceUsd)}` : "—"}</td>
                 <td style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-                  {canEdit && <BranchGoodsOpeningBalanceForm branches={branches} existing={openingRows} editBranchId={r.id} />}
+                  {canEdit && <BranchGoodsOpeningBalanceForm branches={branches} existing={openingRows} editBranchId={r.id} tz={tz} />}
                   <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setViewing(r.id)}><Icon name="eye" size={15} /></button>
                 </td>
               </tr>

@@ -5,6 +5,7 @@ import { REPORTS, DECLARER_REPORT_SLUGS } from "@/lib/reports";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import ReportWorkspaceClient from "@/components/reports/ReportWorkspaceClient";
 import AccessDenied from "@/components/shared/AccessDenied";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +19,7 @@ export default async function DeclarerReportsPage() {
   if (!allowed) return <AccessDenied module="Declarer Reports" />;
   const reports = REPORTS.filter((r) => DECLARER_REPORT_SLUGS.includes(r.slug));
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [suppliers, declarers, branches, recentReportRows, canDeleteSuppliers] = await Promise.all([
+  const [suppliers, declarers, branches, recentReportRows, canDeleteSuppliers, tz] = await Promise.all([
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
@@ -28,6 +29,7 @@ export default async function DeclarerReportsPage() {
       select: { id: true, slug: true, title: true, generatedAt: true },
     }),
     hasPermission(user.id, "suppliers", "delete"),
+    getConfiguredTimezone(),
   ]);
 
   return (
@@ -36,6 +38,7 @@ export default async function DeclarerReportsPage() {
       canExport={canExportReports(user.roleRef?.key)} defaultSlug={reports[0]?.slug} recentReports={recentReportRows}
       allBranches={access.allBranches}
       canDeletePurchase={canDeleteSuppliers || canExportReports(user.roleRef?.key)}
+      tz={tz}
     />
   );
 }

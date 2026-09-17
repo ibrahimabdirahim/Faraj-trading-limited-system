@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranchPayment, updateBranchPayment, getBranchGoodsBalanceForForm } from "@/app/actions";
-import { fmt, fmtDateInput } from "@/lib/format";
+import { fmt, todayInZone } from "@/lib/format";
 import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -15,7 +15,6 @@ type Payment = {
   method: string; referenceNumber: string; notes: string;
 };
 
-const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank", "Mobile Money"];
 
@@ -35,14 +34,14 @@ const METHODS = ["Cash", "Bank", "Mobile Money"];
 // FURTHER negative by a payment, never toward zero. This is the exact same function
 // createBranchPayment/updateBranchPayment call server-side to decide and persist the real
 // flowDirection, so this preview can never disagree with what actually gets saved.
-export default function RecordBranchPaymentForm({ branches, payment }: { branches: Branch[]; payment?: Payment }) {
+export default function RecordBranchPaymentForm({ branches, payment, tz }: { branches: Branch[]; payment?: Payment; tz: string }) {
   const router = useRouter();
   const editing = !!payment;
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [branchId, setBranchId] = useState(payment?.branchId ?? branches[0]?.id ?? "");
-  const [date, setDate] = useState(payment?.date ?? today());
+  const [date, setDate] = useState(payment?.date ?? todayInZone(tz));
   const [amountCdf, setAmountCdf] = useState(payment ? String(payment.amountCdf) : "");
   const [amountUsd, setAmountUsd] = useState(payment ? String(payment.amountUsd) : "");
   const [exchangeRate, setExchangeRate] = useState(payment?.exchangeRate ? String(payment.exchangeRate) : "");
@@ -82,7 +81,7 @@ export default function RecordBranchPaymentForm({ branches, payment }: { branche
   const afterUsd = effect?.afterUsd ?? null;
 
   function reset() {
-    setBranchId(branches[0]?.id ?? ""); setDate(today()); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
+    setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
     setMethod("Cash"); setReferenceNumber(""); setNotes("");
   }
 

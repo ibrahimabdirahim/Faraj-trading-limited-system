@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { saveExpenseOpeningBalance } from "@/app/actions";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Category = { id: string; name: string };
@@ -13,24 +13,26 @@ export type ExpenseOpeningBalanceRow = {
   id: string; categoryId: string; branchId: string | null; currency: string; amount: number; effectiveDate: string; notes: string;
 };
 
-const today = () => fmtDateInput(new Date());
 // Preserves a leading "-" (unlike a plain digit-strip regex) — an opening balance may
 // legitimately be negative (a category can start already over-committed), same reasoning as
 // validateOpeningBalanceAmounts (app/actions.ts) already documents for every other opening
 // balance in this app.
 const parseSignedNum = (s: string) => { const n = Number(String(s).replace(/[^0-9.-]/g, "")); return Number.isFinite(n) ? n : 0; };
-const EMPTY = { categoryId: "", branchId: "", scope: "company", currency: "CDF", amount: "", effectiveDate: today(), notes: "" };
+// A function of `tz`, not a module-level constant — see NewExpenseForm.tsx's own emptyForm for
+// why (2026-09-16 "Trace One Wrong Date Against Audit Log").
+const emptyForm = (tz: string) => ({ categoryId: "", branchId: "", scope: "company", currency: "CDF", amount: "", effectiveDate: todayInZone(tz), notes: "" });
+type OpeningBalanceFormState = ReturnType<typeof emptyForm>;
 
 // Mirrors NewExpenseForm/NewCategoryForm's own trigger+modal shape exactly — a plain button
 // rendered directly inside ExpenseOpeningBalancesButton's always-mounted list modal (never inside
 // something that conditionally unmounts on the same click, which is what broke the Expense Edit
 // flow this form's own sibling, NewExpenseForm, had to add controlled-open support for — no such
 // risk here, so the simpler self-managed `open` state is safe and deliberate).
-export default function ExpenseOpeningBalanceForm({ categories, branches, existing, trigger, onSaved }: {
+export default function ExpenseOpeningBalanceForm({ categories, branches, existing, trigger, onSaved, tz }: {
   categories: Category[]; branches: Branch[]; existing?: ExpenseOpeningBalanceRow; trigger?: React.ReactNode;
   // Called after a successful save — ExpenseOpeningBalancesButton uses this to refresh its own
   // list instead of router.refresh() (see that component's own comment for why).
-  onSaved: () => void;
+  onSaved: () => void; tz: string;
 }) {
   const router = useRouter();
   const editing = !!existing;
@@ -39,14 +41,14 @@ export default function ExpenseOpeningBalanceForm({ categories, branches, existi
   const [error, setError] = useState<string | null>(null);
   const [f, setF] = useState(existing
     ? { categoryId: existing.categoryId, branchId: existing.branchId ?? "", scope: existing.branchId ? "branch" : "company", currency: existing.currency, amount: String(existing.amount), effectiveDate: existing.effectiveDate, notes: existing.notes }
-    : { ...EMPTY, categoryId: categories[0]?.id ?? "" });
-  const set = (k: keyof typeof EMPTY, v: string) => setF((p) => ({ ...p, [k]: v }));
+    : { ...emptyForm(tz), categoryId: categories[0]?.id ?? "" });
+  const set = (k: keyof OpeningBalanceFormState, v: string) => setF((p) => ({ ...p, [k]: v }));
 
   function openModal() {
     setError(null);
     setF(existing
       ? { categoryId: existing.categoryId, branchId: existing.branchId ?? "", scope: existing.branchId ? "branch" : "company", currency: existing.currency, amount: String(existing.amount), effectiveDate: existing.effectiveDate, notes: existing.notes }
-      : { ...EMPTY, categoryId: categories[0]?.id ?? "" });
+      : { ...emptyForm(tz), categoryId: categories[0]?.id ?? "" });
     setOpen(true);
   }
 

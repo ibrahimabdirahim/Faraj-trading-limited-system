@@ -52,7 +52,7 @@ function ChartTooltip({ active, payload, label }: { active?: boolean; payload?: 
 }
 
 export default function FarajAIAnalyticsPanel({ tz }: { tz: string }) {
-  const { preset, customFrom, customTo, onChange } = useDateRangeFilter<FarajAIAnalyticsPreset>("last7");
+  const { preset, customFrom, customTo, onChange } = useDateRangeFilter<FarajAIAnalyticsPreset>("last7", tz);
   const [data, setData] = useState<FarajAIAnalytics | null>(null);
   const [periodLabel, setPeriodLabel] = useState("");
   const [loading, setLoading] = useState(true);

@@ -3,6 +3,7 @@ import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import { fmtDateInput } from "@/lib/format";
 import { BRANCH_PAYMENT_SOURCE } from "@/lib/branchDailyLink";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import BranchAccountsTabs from "@/components/branches/accounts/BranchAccountsTabs";
 import RecordBranchPaymentForm from "@/components/branches/accounts/RecordBranchPaymentForm";
 import BranchPaymentsTable, { type BranchPaymentRow } from "@/components/branches/accounts/BranchPaymentsTable";
@@ -20,12 +21,13 @@ export default async function BranchPaymentsPage() {
   // approver to see the Approve action, which is what makes a correctly-signed, correctly-saved
   // payment look like it "isn't affecting the balance" — it never got past pending in the first
   // place. Mirrors the Branch Dispatch/Goods Settlement pages' own canApprove wiring exactly.
-  const [canCreate, canEdit, canApprove, canDelete, canExport] = await Promise.all([
+  const [canCreate, canEdit, canApprove, canDelete, canExport, tz] = await Promise.all([
     hasPermission(user.id, "branches", "create"),
     hasPermission(user.id, "branches", "edit"),
     hasPermission(user.id, "branches", "approve"),
     hasPermission(user.id, "branches", "delete"),
     hasPermission(user.id, "branches", "export"),
+    getConfiguredTimezone(),
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -81,10 +83,10 @@ export default async function BranchPaymentsPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Branch Payment</div><div className="page-sub">Payments received from a branch, reducing its outstanding balance</div></div>
-        <div className="head-actions">{canCreate && <RecordBranchPaymentForm branches={branches} />}</div>
+        <div className="head-actions">{canCreate && <RecordBranchPaymentForm branches={branches} tz={tz} />}</div>
       </div>
       <BranchAccountsTabs />
-      <BranchPaymentsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} />
+      <BranchPaymentsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} />
     </>
   );
 }

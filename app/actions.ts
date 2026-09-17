@@ -34,7 +34,7 @@ import {
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
 import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate } from "@/lib/format";
-import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime } from "@/lib/timezone";
+import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp } from "@/lib/timezone";
 import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type OperationStat } from "@/lib/perfMonitor";
 export type { PerfEntry, OperationStat };
 import { calculateLineTotal } from "@/lib/calc";
@@ -1751,7 +1751,14 @@ function parseDeclarerOpeningStockLines(lines: DeclarerOpeningStockLineInput[] |
 async function saveDeclarerOpeningStock(userId: string, declarerId: string, declarerName: string, dateStr: string, lines: { productId: string; quantity: number; unitCost: number; currency: string; goodsValue: number }[]) {
   const existing = await prisma.declarerOpeningStock.findMany({ where: { declarerId } });
   if (existing.length === 0 && lines.length === 0) return;
-  const date = parseBusinessDate(dateStr || fmtDateInput(new Date()));
+  // formatLocalDateStamp(tz), never fmtDateInput(new Date()) (2026-09-16 "Trace One Wrong Date
+  // Against Audit Log") — `new Date()` is the real-world instant, not a business date, so a
+  // UTC-getter read of it (fmtDateInput) silently gave the WRONG calendar day during the
+  // ~2-hour daily window when the server's own UTC clock hasn't yet rolled into the company's
+  // (Africa/Lubumbashi, UTC+2) new day. Same root cause as the client-side forms this ticket
+  // fixed, just server-side (this function runs on the server, this fallback only fires when
+  // the caller submits no explicit effective date).
+  const date = parseBusinessDate(dateStr || formatLocalDateStamp(await getConfiguredTimezone()));
   const keepIds = new Set(lines.map((l) => l.productId));
   const toDelete = existing.filter((e) => !keepIds.has(e.productId));
   await prisma.$transaction([

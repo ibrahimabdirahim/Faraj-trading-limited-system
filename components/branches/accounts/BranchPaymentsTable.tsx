@@ -63,7 +63,7 @@ function effectsOf(r: { amountCdf: number; amountUsd: number; settlementDirectio
 // balance" from the outside — the persistence and ledger math were never broken, the button that
 // finishes the transaction just wasn't reachable by the person who needed to click it. Unapprove
 // stays gated on canEdit (unapproveBranchPayment itself requires "branches:edit", not "approve").
-function RowActions({ row, branches, canEdit, canApprove, canDelete }: { row: BranchPaymentRow; branches: Branch[]; canEdit: boolean; canApprove: boolean; canDelete: boolean }) {
+function RowActions({ row, branches, canEdit, canApprove, canDelete, tz }: { row: BranchPaymentRow; branches: Branch[]; canEdit: boolean; canApprove: boolean; canDelete: boolean; tz: string }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showView, setShowView] = useState(false);
@@ -104,6 +104,7 @@ function RowActions({ row, branches, canEdit, canApprove, canDelete }: { row: Br
       {!row.locked && canEdit && (
         <RecordBranchPaymentForm
           branches={branches}
+          tz={tz}
           payment={{
             id: row.id, version: row.version, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd,
             exchangeRate: row.exchangeRate,
@@ -146,8 +147,8 @@ async function fetchBranchPaymentsPage(offset: number): Promise<{ items: BranchP
   return { items: page.items as BranchPaymentRow[], hasMore: page.hasMore };
 }
 
-export default function BranchPaymentsTable({ rows: initialRows, branches, canEdit, canApprove, canDelete, canExport }: {
-  rows: BranchPaymentRow[]; branches: Branch[]; canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
+export default function BranchPaymentsTable({ rows: initialRows, branches, canEdit, canApprove, canDelete, canExport, tz }: {
+  rows: BranchPaymentRow[]; branches: Branch[]; canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
   // useLoadMore gives "Load more" pagination past the page's own capped initial query (both
   // merged sources were previously hard-capped at 300 with no way to see the rest).
@@ -271,7 +272,7 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
                     {r.isReference ? "Via Daily Report" : r.reportingStatus === "approved" ? "Reported · Approved" : r.reportingStatus === "pending" ? "Reported · Pending" : "—"}
                   </td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td>{!r.isReference && <RowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} />}</td>
+                  <td>{!r.isReference && <RowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} tz={tz} />}</td>
                 </tr>
                 );
               })}

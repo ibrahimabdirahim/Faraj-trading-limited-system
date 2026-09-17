@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranchGoodsSettlement, updateBranchGoodsSettlement, getBranchGoodsBalanceForSettlementForm, getBranchStockOptionsAction } from "@/app/actions";
-import { fmt, fmtDateInput, unitMoney } from "@/lib/format";
+import { fmt, todayInZone, unitMoney } from "@/lib/format";
 import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -17,7 +17,6 @@ type EditingSettlement = {
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number }[];
 };
 
-const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const EMPTY_LINE: Line = { productId: "", quantity: "" };
 
@@ -30,8 +29,8 @@ const EMPTY_LINE: Line = { productId: "", quantity: "" };
 // when present), Notes. computeBranchPaymentEffect is the SAME function
 // createBranchGoodsSettlement/updateBranchGoodsSettlement call server-side to decide the real
 // effect, so this preview can never disagree with what actually gets saved.
-export default function RecordBranchGoodsSettlementForm({ branches, settlement, trigger }: {
-  branches: Branch[]; settlement?: EditingSettlement; trigger?: React.ReactNode;
+export default function RecordBranchGoodsSettlementForm({ branches, settlement, trigger, tz }: {
+  branches: Branch[]; settlement?: EditingSettlement; trigger?: React.ReactNode; tz: string;
 }) {
   const router = useRouter();
   const editing = !!settlement;
@@ -39,7 +38,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [branchId, setBranchId] = useState(settlement?.branchId ?? branches[0]?.id ?? "");
-  const [date, setDate] = useState(settlement?.date ?? today());
+  const [date, setDate] = useState(settlement?.date ?? todayInZone(tz));
   const [amountCdf, setAmountCdf] = useState(settlement ? String(settlement.amountCdf) : "");
   const [amountUsd, setAmountUsd] = useState(settlement ? String(settlement.amountUsd) : "");
   const [exchangeRate, setExchangeRate] = useState(settlement?.exchangeRate ? String(settlement.exchangeRate) : "");
@@ -121,7 +120,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
   }, 0);
 
   function reset() {
-    setBranchId(branches[0]?.id ?? ""); setDate(today()); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
+    setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
     setNotes(""); setLines([{ ...EMPTY_LINE }]); setLinesOpen(false);
     setError(null);
   }

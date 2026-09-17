@@ -32,10 +32,10 @@ const SORTERS = { date: (r: ExpenseListRow) => r.date, amount: (r: ExpenseListRo
 const PAGE_SIZE_OPTIONS = [15, 30, 50];
 
 export default function ExpensesTable({
-  rows, categories, branches, canEdit, canApprove, canDelete, canExport,
+  rows, categories, branches, canEdit, canApprove, canDelete, canExport, tz,
 }: {
   rows: ExpenseListRow[]; categories: Category[]; branches: Branch[];
-  canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
+  canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
   const [{ q, status, branch, category, method, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
   const [page, setPage] = useState(1);
@@ -127,7 +127,7 @@ export default function ExpensesTable({
                     <td className="t-sub">{r.paymentMethod}</td>
                     <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
                     <td className="t-sub">{r.createdByName}</td>
-                    <td><ExpenseRowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} /></td>
+                    <td><ExpenseRowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} tz={tz} /></td>
                   </tr>
                 ))}
               </tbody>

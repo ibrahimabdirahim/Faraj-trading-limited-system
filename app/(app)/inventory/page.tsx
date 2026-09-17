@@ -126,7 +126,7 @@ export default async function InventoryPage() {
       <PageHeader
         title="Inventory"
         subtitle="Declarer, central & branch stock · valuations · movement history"
-        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}{canAdjustStock && <DeclarerDispatchForm declarers={activeDeclarers} drivers={activeDrivers} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}</>}
+        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}{canAdjustStock && <DeclarerDispatchForm declarers={activeDeclarers} drivers={activeDrivers} tz={tz} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}</>}
       />
 
       <div className="grid mini-stats">

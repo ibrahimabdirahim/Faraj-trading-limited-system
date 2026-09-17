@@ -49,11 +49,11 @@ function goodsSummaryOf(r: { lines: { productName: string; quantity: number }[] 
 }
 
 export default function GoodsSettlementsTable({
-  rows: initialRows, suppliers, branches, branchNames, canEdit, canApprove, canDelete, canExport, products, canCreateProduct,
+  rows: initialRows, suppliers, branches, branchNames, canEdit, canApprove, canDelete, canExport, products, canCreateProduct, tz,
 }: {
   rows: GoodsSettlementRow[]; suppliers: Supplier[]; branches: Branch[]; branchNames: Record<string, string>;
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
-  products: ProductOption[]; canCreateProduct: boolean;
+  products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
   // useLoadMore both gives "Load more" pagination past the page's own capped initial query
   // (Phase 3 Item 9 — previously there was no way to see settlements beyond the first 300) and
@@ -156,7 +156,7 @@ export default function GoodsSettlementsTable({
                   <td className="num" style={{ fontWeight: 600 }}>{usd > 0 ? `$${fmt(usd, 2)}` : "—"}</td>
                   <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                  <td><GoodsSettlementRowActions row={r} suppliers={suppliers} branches={branches} branchName={branchNames[r.branchId] ?? "—"} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
+                  <td><GoodsSettlementRowActions row={r} suppliers={suppliers} branches={branches} branchName={branchNames[r.branchId] ?? "—"} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} tz={tz} /></td>
                 </tr>
                 );
               })}

@@ -7,6 +7,7 @@ import BranchGoodsOpeningBalanceForm from "@/components/branches/accounts/Branch
 import BranchAccountsListTable, { type BranchAccountRow } from "@/components/branches/accounts/BranchAccountsListTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
@@ -16,9 +17,10 @@ export default async function BranchAccountsListPage() {
   const canEdit = await hasPermission(user.id, "branches", "edit");
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [balances, branches] = await Promise.all([
+  const [balances, branches, tz] = await Promise.all([
     getBranchesWithGoodsBalances(access.allBranches ? undefined : access.branchIds),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    getConfiguredTimezone(),
   ]);
 
   const openingRows = balances
@@ -38,10 +40,10 @@ export default async function BranchAccountsListPage() {
       <PageHeader
         title="Branch Accounts"
         subtitle="Goods dispatched to each branch, payments received, and the remaining outstanding balance"
-        actions={canEdit && <BranchGoodsOpeningBalanceForm branches={branches} existing={openingRows} />}
+        actions={canEdit && <BranchGoodsOpeningBalanceForm branches={branches} existing={openingRows} tz={tz} />}
       />
       <BranchAccountsTabs />
-      <BranchAccountsListTable rows={rows} branches={branches} openingRows={openingRows} canEdit={canEdit} />
+      <BranchAccountsListTable rows={rows} branches={branches} openingRows={openingRows} canEdit={canEdit} tz={tz} />
     </>
   );
 }

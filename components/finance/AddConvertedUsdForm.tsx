@@ -5,20 +5,19 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCurrencyConversion } from "@/app/actions";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const today = () => fmtDateInput(new Date());
 
 // Faraj Trading Limited only ever exchanges CDF → USD — Available CDF Cash is always the
 // source, Available USD Cash always the destination. There is no direction to pick.
-export default function AddConvertedUsdForm() {
+export default function AddConvertedUsdForm({ tz }: { tz: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [date, setDate] = useState(today());
+  const [date, setDate] = useState(todayInZone(tz));
   const [amount, setAmount] = useState("");
   const [exchangeRate, setExchangeRate] = useState("");
   const [convertedAmount, setConvertedAmount] = useState("");
@@ -37,7 +36,7 @@ export default function AddConvertedUsdForm() {
   }
 
   function reset() {
-    setDate(today()); setAmount(""); setExchangeRate(""); setConvertedAmount(""); setConvertedTouched(false); setNotes(""); setError(null);
+    setDate(todayInZone(tz)); setAmount(""); setExchangeRate(""); setConvertedAmount(""); setConvertedTouched(false); setNotes(""); setError(null);
   }
 
   async function save() {
@@ -77,7 +76,7 @@ export default function AddConvertedUsdForm() {
               </div>
 
               <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Conversion date</label>
-                <input type="date" className="field num" value={date} max={today()} onChange={(e) => setDate(e.target.value)} /></div>
+                <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /></div>
 
               <div className="field-row" style={{ marginBottom: 16 }}>
                 <div className="fg"><label className="field-label">Amount to Convert (CDF)</label>

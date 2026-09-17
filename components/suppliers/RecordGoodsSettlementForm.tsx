@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createSupplierGoodsSettlement, updateSupplierGoodsSettlement, getSupplierBalanceForSettlement } from "@/app/actions";
-import { fmt, fmtDateInput } from "@/lib/format";
+import { fmt, todayInZone } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
@@ -30,7 +30,6 @@ type Settlement = {
   lines: { productId: string | null; productName: string; quantity: number; value: number }[];
 };
 
-const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // Preserves a leading "-" (unlike parseNum above, which strips signs — right for currency
 // amounts, wrong for quantity, which must fail validation rather than silently become positive).
@@ -46,8 +45,8 @@ const EMPTY_LINE: SettlementLine = { productId: null, productName: "", quantity:
 // below is a separate, purely descriptive record of which physical products this corresponds to
 // — it can auto-fill one of the two amount fields as a convenience, but never determines the
 // settlement's own financial effect on its own; the user can always override either amount.
-export default function RecordGoodsSettlementForm({ suppliers, branches, settlement, products = [], canCreateProduct = false }: {
-  suppliers: Supplier[]; branches: Branch[]; settlement?: Settlement; products?: ProductOption[]; canCreateProduct?: boolean;
+export default function RecordGoodsSettlementForm({ suppliers, branches, settlement, products = [], canCreateProduct = false, tz }: {
+  suppliers: Supplier[]; branches: Branch[]; settlement?: Settlement; products?: ProductOption[]; canCreateProduct?: boolean; tz: string;
 }) {
   const router = useRouter();
   const editing = !!settlement;
@@ -56,7 +55,7 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
   const [error, setError] = useState<string | null>(null);
   const [supplierId, setSupplierId] = useState(settlement?.supplierId ?? suppliers[0]?.id ?? "");
   const [branchId, setBranchId] = useState(settlement?.branchId ?? branches[0]?.id ?? "");
-  const [date, setDate] = useState(settlement?.date ?? today());
+  const [date, setDate] = useState(settlement?.date ?? todayInZone(tz));
   const [amountCdf, setAmountCdf] = useState(settlement ? String(settlement.amountCdf) : "");
   const [amountUsd, setAmountUsd] = useState(settlement ? String(settlement.amountUsd) : "");
   const [exchangeRate, setExchangeRate] = useState(settlement?.exchangeRate ? String(settlement.exchangeRate) : "");
@@ -116,7 +115,7 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
   const afterUsd = balance ? balance.balanceUsd + applied.usd : null;
 
   function reset() {
-    setSupplierId(suppliers[0]?.id ?? ""); setBranchId(branches[0]?.id ?? ""); setDate(today()); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
+    setSupplierId(suppliers[0]?.id ?? ""); setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
     setNotes(""); setLineCurrency("CDF"); setLines([{ ...EMPTY_LINE }]); setLinesOpen(false);
     setError(null);
   }

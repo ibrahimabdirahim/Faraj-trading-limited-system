@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createDailyReport, getProductOptionsForDailyReport } from "@/app/actions";
-import { fmt, fmtDateInput } from "@/lib/format";
+import { fmt, todayInZone } from "@/lib/format";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -18,16 +18,15 @@ type Expense = { description: string; amount: string; currency: string };
 
 const STEP_LABELS = ["Setup", "Stock In", "Cash", "Expenses", "Review"];
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const today = () => fmtDateInput(new Date());
 
-export default function ReportWizard({ branches, canCreateProduct = false }: { branches: Branch[]; canCreateProduct?: boolean }) {
+export default function ReportWizard({ branches, canCreateProduct = false, tz }: { branches: Branch[]; canCreateProduct?: boolean; tz: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(0);
   const [saving, setSaving] = useState(false);
 
   const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
-  const [date, setDate] = useState(today());
+  const [date, setDate] = useState(todayInZone(tz));
   const [note, setNote] = useState("");
   const [cashCdf, setCashCdf] = useState("");
   const [cashUsd, setCashUsd] = useState("");
@@ -44,11 +43,11 @@ export default function ReportWizard({ branches, canCreateProduct = false }: { b
   const [productList, setProductList] = useState<ProductOption[]>([]);
 
   const reset = useCallback(() => {
-    setStep(0); setBranchId(branches[0]?.id ?? ""); setDate(today());
+    setStep(0); setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz));
     setNote(""); setCashCdf(""); setCashUsd(""); setExpenses([{ description: "", amount: "", currency: "CDF" }]);
     setHasStock(false); setReceipts([{ productId: null, productName: "", quantity: "", supplier: "" }]);
     setStockError(null);
-  }, [branches]);
+  }, [branches, tz]);
 
   useEffect(() => {
     const handler = (e: Event) => {

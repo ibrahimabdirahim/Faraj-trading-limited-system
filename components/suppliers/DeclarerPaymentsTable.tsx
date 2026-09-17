@@ -45,10 +45,10 @@ function effectsOf(r: { amountCdf: number; amountUsd: number; usdSettlesCdf: boo
   return applyCurrencySettlementDirection(r.amountCdf, r.amountUsd, directionOf(r), r.exchangeRate);
 }
 
-function RowActions({ row, declarers, branches, canApprove, canEdit, canDelete, onDeleted }: {
+function RowActions({ row, declarers, branches, canApprove, canEdit, canDelete, onDeleted, tz }: {
   row: DeclarerPaymentRow; declarers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[]; branches: { id: string; name: string }[];
   canApprove: boolean; canEdit: boolean; canDelete: boolean;
-  onDeleted: (id: string) => void;
+  onDeleted: (id: string) => void; tz: string;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -89,7 +89,7 @@ function RowActions({ row, declarers, branches, canApprove, canEdit, canDelete, 
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {!row.locked && canEdit && (
         <PayDeclarerForm
-          declarers={declarers} branches={branches}
+          declarers={declarers} branches={branches} tz={tz}
           payment={{
             id: row.id, version: row.version, declarerId: row.declarerId, date: row.date,
             amountUsd: row.amountUsd, amountCdf: row.amountCdf, exchangeRate: row.exchangeRate,
@@ -121,9 +121,9 @@ const PAGE_SIZE = 300;
 const SORTERS = { date: (r: DeclarerPaymentRow) => r.date, usd: (r: DeclarerPaymentRow) => r.amountUsd, cdf: (r: DeclarerPaymentRow) => r.amountCdf };
 const getId = (r: DeclarerPaymentRow) => r.id;
 
-export default function DeclarerPaymentsTable({ rows: initialRows, declarers, branches, canApprove, canEdit, canDelete, canExport }: {
+export default function DeclarerPaymentsTable({ rows: initialRows, declarers, branches, canApprove, canEdit, canDelete, canExport, tz }: {
   rows: DeclarerPaymentRow[]; declarers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[]; branches: { id: string; name: string }[];
-  canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+  canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
   const router = useRouter();
   const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<DeclarerPaymentRow>({
@@ -266,7 +266,7 @@ export default function DeclarerPaymentsTable({ rows: initialRows, declarers, br
                   <td className="t-sub">{r.referenceNumber || "—"}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} declarers={declarers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} /></td>
+                  <td><RowActions row={r} declarers={declarers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} tz={tz} /></td>
                 </tr>
                 );
               })}

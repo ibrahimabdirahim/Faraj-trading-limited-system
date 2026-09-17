@@ -47,14 +47,14 @@ function effectsOf(r: { amountCdf: number; amountUsd: number; usdSettlesCdf: boo
   return applyCurrencySettlementDirection(r.amountCdf, r.amountUsd, directionOf(r), r.exchangeRate);
 }
 
-function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete, onDeleted }: {
+function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete, onDeleted, tz }: {
   row: PaymentRow; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[]; branches: { id: string; name: string }[];
   canApprove: boolean; canEdit: boolean; canDelete: boolean;
   // Removes this row from PaymentsTable's own client-side state directly instead of
   // router.refresh() on delete — see PurchasesTable/SuppliersTable's own comment for why: a full
   // route refresh re-suspends this page under the shared app/(app)/suppliers/loading.tsx
   // skeleton, which is what caused "No X match these filters" to flash up.
-  onDeleted: (id: string) => void;
+  onDeleted: (id: string) => void; tz: string;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -95,7 +95,7 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete, 
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {!row.locked && canEdit && (
         <PaySupplierForm
-          suppliers={suppliers} branches={branches}
+          suppliers={suppliers} branches={branches} tz={tz}
           payment={{
             id: row.id, version: row.version, supplierId: row.supplierId, date: row.date,
             amountUsd: row.amountUsd, amountCdf: row.amountCdf, exchangeRate: row.exchangeRate,
@@ -131,9 +131,9 @@ const PAGE_SIZE = 300;
 const SORTERS = { date: (r: PaymentRow) => r.date, usd: (r: PaymentRow) => r.amountUsd, cdf: (r: PaymentRow) => r.amountCdf };
 const getId = (r: PaymentRow) => r.id;
 
-export default function PaymentsTable({ rows: initialRows, suppliers, branches, canApprove, canEdit, canDelete, canExport }: {
+export default function PaymentsTable({ rows: initialRows, suppliers, branches, canApprove, canEdit, canDelete, canExport, tz }: {
   rows: PaymentRow[]; suppliers: { id: string; name: string; balanceCdf: number; balanceUsd: number }[]; branches: { id: string; name: string }[];
-  canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+  canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
   const router = useRouter();
   const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<PaymentRow>({
@@ -282,7 +282,7 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
                   <td className="t-sub">{r.branchName || "—"}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} /></td>
+                  <td><RowActions row={r} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} tz={tz} /></td>
                 </tr>
                 );
               })}

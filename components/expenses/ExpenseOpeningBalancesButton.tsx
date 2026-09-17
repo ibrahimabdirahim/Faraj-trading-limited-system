@@ -14,9 +14,9 @@ type Category = { id: string; name: string };
 type Branch = { id: string; name: string };
 export type ExpenseOpeningBalanceListRow = ExpenseOpeningBalanceRow & { categoryName: string; branchName: string };
 
-function RowActions({ row, categories, branches, canEdit, canDelete, onSaved }: {
+function RowActions({ row, categories, branches, canEdit, canDelete, onSaved, tz }: {
   row: ExpenseOpeningBalanceListRow; categories: Category[]; branches: Branch[]; canEdit: boolean; canDelete: boolean;
-  onSaved: () => void;
+  onSaved: () => void; tz: string;
 }) {
   const router = useRouter();
   const [showDelete, setShowDelete] = useState(false);
@@ -24,7 +24,7 @@ function RowActions({ row, categories, branches, canEdit, canDelete, onSaved }: 
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {canEdit && (
         <ExpenseOpeningBalanceForm
-          categories={categories} branches={branches} existing={row} onSaved={onSaved}
+          categories={categories} branches={branches} existing={row} onSaved={onSaved} tz={tz}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}
@@ -49,9 +49,9 @@ function RowActions({ row, categories, branches, canEdit, canDelete, onSaved }: 
 // use their own simple self-managed open state — no controlled-open plumbing needed, unlike the
 // Expense Edit fix this component's sibling required (see NewExpenseForm's own comment for why
 // that one case was different: its trigger lived inside a dropdown that unmounted on click).
-export default function ExpenseOpeningBalancesButton({ rows, categories, branches, canCreate, canEdit, canDelete }: {
+export default function ExpenseOpeningBalancesButton({ rows, categories, branches, canCreate, canEdit, canDelete, tz }: {
   rows: ExpenseOpeningBalanceListRow[]; categories: Category[]; branches: Branch[];
-  canCreate: boolean; canEdit: boolean; canDelete: boolean;
+  canCreate: boolean; canEdit: boolean; canDelete: boolean; tz: string;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -78,7 +78,7 @@ export default function ExpenseOpeningBalancesButton({ rows, categories, branche
                   Set the starting expense balance for a category/branch/currency — this is folded into the Expenses Report as
                   Opening Balance, never as a normal expense transaction.
                 </p>
-                {canCreate && <ExpenseOpeningBalanceForm categories={categories} branches={branches} onSaved={refresh} />}
+                {canCreate && <ExpenseOpeningBalanceForm categories={categories} branches={branches} onSaved={refresh} tz={tz} />}
               </div>
               {rows.length === 0 ? (
                 <EmptyState icon="coins" title="No opening balances yet" description="Add one to give a category/branch a real starting figure instead of assuming it began at zero." />
@@ -95,7 +95,7 @@ export default function ExpenseOpeningBalancesButton({ rows, categories, branche
                           <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? `$${fmt(r.amount, 2)}` : `${fmt(r.amount)} FC`}</td>
                           <td className="num">{fmtDate(r.effectiveDate)}</td>
                           <td className="t-sub">{r.notes || "—"}</td>
-                          <td><RowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canDelete={canDelete} onSaved={refresh} /></td>
+                          <td><RowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canDelete={canDelete} onSaved={refresh} tz={tz} /></td>
                         </tr>
                       ))}
                     </tbody>

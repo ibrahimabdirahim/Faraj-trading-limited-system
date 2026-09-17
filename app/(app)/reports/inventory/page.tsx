@@ -7,6 +7,7 @@ import ReportsTabs from "@/components/reports/ReportsTabs";
 import ReportWorkspaceClient from "@/components/reports/ReportWorkspaceClient";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
@@ -44,7 +45,7 @@ export default async function ReportsInventoryPage({ searchParams }: { searchPar
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const { slug, auto } = await searchParams;
-  const [suppliers, declarers, branches, recentReportRows] = await Promise.all([
+  const [suppliers, declarers, branches, recentReportRows, tz] = await Promise.all([
     canSuppliers ? prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }) : Promise.resolve([]),
     canSuppliers ? prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }) : Promise.resolve([]),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
@@ -53,6 +54,7 @@ export default async function ReportsInventoryPage({ searchParams }: { searchPar
       orderBy: { generatedAt: "desc" }, take: 5,
       select: { id: true, slug: true, title: true, generatedAt: true },
     }),
+    getConfiguredTimezone(),
   ]);
 
   const defaultSlug = slug && reports.some((r) => r.slug === slug) ? slug : reports[0]?.slug;
@@ -65,6 +67,7 @@ export default async function ReportsInventoryPage({ searchParams }: { searchPar
         reports={reports} suppliers={suppliers} declarers={declarers} branches={branches}
         canExport={canExportReports(user.roleRef?.key)} defaultSlug={defaultSlug} recentReports={recentReportRows}
         allBranches={access.allBranches} autoGenerate={auto === "1" && defaultSlug === slug}
+        tz={tz}
       />
     </>
   );

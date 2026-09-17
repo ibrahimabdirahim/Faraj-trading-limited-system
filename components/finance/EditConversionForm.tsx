@@ -4,13 +4,12 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { updateCurrencyConversion } from "@/app/actions";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import type { CurrencyConversionRow } from "@/lib/metrics";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const today = () => fmtDateInput(new Date());
 
 // Faraj Trading Limited only ever exchanges CDF → USD — same fixed direction as
 // AddConvertedUsdForm, no toggle to pick a direction.
@@ -64,7 +63,7 @@ export default function EditConversionForm({ conversion, tz }: { conversion: Cur
               )}
 
               <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Conversion date</label>
-                <input type="date" className="field num" value={date} max={today()} onChange={(e) => setDate(e.target.value)} /></div>
+                <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /></div>
 
               <div className="field-row" style={{ marginBottom: 16 }}>
                 <div className="fg"><label className="field-label">Amount to Convert (CDF)</label>

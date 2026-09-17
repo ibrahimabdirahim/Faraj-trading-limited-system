@@ -19,7 +19,7 @@ const SKIP_DIR_NAMES = new Set(["node_modules", ".next", ".git"]);
 // report explains itself instead of silently agreeing with the lint config.
 const KNOWN_EXCEPTIONS: Record<string, string> = {
   "lib/timezone.ts": "The one official timezone utility — every Intl.DateTimeFormat call in the app is supposed to live here.",
-  "lib/format.ts": "fmtTime()'s own deprecated-but-kept implementation body (zero production callers — see the regression test).",
+  "lib/format.ts": "fmtTime()'s own deprecated-but-kept implementation body (zero production callers — see the regression test); and todayInZone()'s own Intl.DateTimeFormat construction (2026-09-16 'Trace One Wrong Date Against Audit Log') — the one client-bundle-safe place a second construction site is genuinely necessary, since lib/timezone.ts transitively imports Prisma and cannot be imported into client components at all. See that function's own comment.",
   "lib/businessDate.ts": "THE canonical business-date utility itself — parseBusinessDate's own UTC-anchored construction (Date.UTC(), UTC getters) is the safe replacement every other file is supposed to call instead of inlining its own.",
   "lib/aiAnalytics.ts": "Trend-bucket keys/labels are deliberately pinned to UTC so the grouping key and its label always agree — see that file's own comment.",
   "lib/metrics.ts": "Report-period/chart-axis labels tied to this file's own deliberately server-local startOfToday() (Daily Reports/branch metrics were explicitly scoped out of the CAT-timezone fix in an earlier ticket).",

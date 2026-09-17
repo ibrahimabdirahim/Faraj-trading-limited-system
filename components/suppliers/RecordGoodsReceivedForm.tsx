@@ -5,7 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createGoodsReceipt, updateGoodsReceipt } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 import SupplierSelect from "./SupplierSelect";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import TransactionProductLines, { type TransactionLine, EMPTY_TRANSACTION_LINE, parseLineNum } from "./TransactionProductLines";
@@ -29,13 +29,11 @@ type EditingReceipt = {
   lines: { productId: string; productName: string; quantity: number }[];
 };
 
-const today = () => fmtDateInput(new Date());
-
 export default function RecordGoodsReceivedForm({
-  suppliers, declarers = [], branches, products, purchases = [], receipt, trigger, canCreateProduct = false,
+  suppliers, declarers = [], branches, products, purchases = [], receipt, trigger, canCreateProduct = false, tz,
 }: {
   suppliers: Supplier[]; declarers?: Declarer[]; branches: Branch[]; products: ProductOption[]; purchases?: PurchaseLinkOption[]; receipt?: EditingReceipt; trigger?: React.ReactNode;
-  canCreateProduct?: boolean;
+  canCreateProduct?: boolean; tz: string;
 }) {
   const router = useRouter();
   const editing = !!receipt;
@@ -45,7 +43,7 @@ export default function RecordGoodsReceivedForm({
   const [supplierId, setSupplierId] = useState(receipt?.supplierId ?? "");
   const [declarerId, setDeclarerId] = useState(receipt?.declarerId ?? "");
   const [branchId, setBranchId] = useState(receipt?.branchId ?? branches[0]?.id ?? "");
-  const [date, setDate] = useState(receipt?.date ?? today());
+  const [date, setDate] = useState(receipt?.date ?? todayInZone(tz));
   const [reference, setReference] = useState(receipt?.note ?? "");
   const [attachment, setAttachment] = useState(receipt?.attachment ?? "");
   const [linkPurchaseId, setLinkPurchaseId] = useState(receipt?.linkedPurchaseId ?? "");
@@ -69,7 +67,7 @@ export default function RecordGoodsReceivedForm({
   const hasDeclarer = !!declarerId;
 
   function reset() {
-    setSupplierId(""); setDeclarerId(""); setBranchId(branches[0]?.id ?? ""); setDate(today()); setReference(""); setAttachment("");
+    setSupplierId(""); setDeclarerId(""); setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz)); setReference(""); setAttachment("");
     setLinkPurchaseId(""); setLines([{ ...EMPTY_TRANSACTION_LINE }]);
   }
 

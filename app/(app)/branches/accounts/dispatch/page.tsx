@@ -7,19 +7,21 @@ import BranchDispatchesTable from "@/components/branches/accounts/BranchDispatch
 import type { BranchDispatchRow } from "@/components/branches/accounts/BranchDispatchRowActions";
 import AccessDenied from "@/components/shared/AccessDenied";
 import { fmtDateInput } from "@/lib/format";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
 export default async function BranchGoodsDispatchPage() {
   const { user, allowed } = await checkPageAccess("branches", "view");
   if (!allowed) return <AccessDenied module="Goods Dispatched" />;
-  const [canCreate, canEdit, canDelete, canApprove, canExport, canCreateProduct] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canApprove, canExport, canCreateProduct, tz] = await Promise.all([
     hasPermission(user.id, "branches", "create"),
     hasPermission(user.id, "branches", "edit"),
     hasPermission(user.id, "branches", "delete"),
     hasPermission(user.id, "branches", "approve"),
     hasPermission(user.id, "branches", "export"),
     hasPermission(user.id, "products", "create"),
+    getConfiguredTimezone(),
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -68,13 +70,13 @@ export default async function BranchGoodsDispatchPage() {
     <div className="wide-page">
       <div className="page-head">
         <div><div className="page-title">Goods Dispatched</div><div className="page-sub">Goods sent from the warehouse to a branch</div></div>
-        <div className="head-actions">{canCreate && <RecordBranchDispatchForm branches={branches} products={productsWithPurchasePrice} canCreateProduct={canCreateProduct} />}</div>
+        <div className="head-actions">{canCreate && <RecordBranchDispatchForm branches={branches} products={productsWithPurchasePrice} canCreateProduct={canCreateProduct} tz={tz} />}</div>
       </div>
       <BranchAccountsTabs />
       {branches.length === 0 && (
         <div className="notice" style={{ marginBottom: 16 }}>No branch assigned to your account — goods dispatches can&apos;t be recorded here.</div>
       )}
-      <BranchDispatchesTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} products={productsWithPurchasePrice} canCreateProduct={canCreateProduct} />
+      <BranchDispatchesTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} products={productsWithPurchasePrice} canCreateProduct={canCreateProduct} tz={tz} />
     </div>
   );
 }

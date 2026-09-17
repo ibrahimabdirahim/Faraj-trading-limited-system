@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranchGoodsDispatch, updateBranchGoodsDispatch, getBranchGoodsBalanceForForm } from "@/app/actions";
-import { fmt, fmtDateInput } from "@/lib/format";
+import { fmt, todayInZone } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay, applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
@@ -35,7 +35,6 @@ type Dispatch = {
   lines: { productId: string | null; productName: string; quantity: number; unitPrice: number }[];
 };
 
-const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // Preserves a leading "-" (unlike parseNum above, which strips signs — right for currency
 // amounts, wrong for quantity, which must fail validation rather than silently become positive).
@@ -49,8 +48,8 @@ const EMPTY_LINE: DispatchLine = { productId: null, productName: "", quantity: "
 // for display as the user types (pure local state, no request per keystroke) — the server
 // independently recalculates and stores the authoritative total on submit. Deliberately never
 // touches Branch Goods Outstanding — see BranchGoodsDispatchLine's schema comment.
-export default function RecordBranchDispatchForm({ branches, dispatch, products = [], canCreateProduct = false }: {
-  branches: Branch[]; dispatch?: Dispatch; products?: ProductOption[]; canCreateProduct?: boolean;
+export default function RecordBranchDispatchForm({ branches, dispatch, products = [], canCreateProduct = false, tz }: {
+  branches: Branch[]; dispatch?: Dispatch; products?: ProductOption[]; canCreateProduct?: boolean; tz: string;
 }) {
   const router = useRouter();
   const editing = !!dispatch;
@@ -58,7 +57,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [branchId, setBranchId] = useState(dispatch?.branchId ?? branches[0]?.id ?? "");
-  const [date, setDate] = useState(dispatch?.date ?? today());
+  const [date, setDate] = useState(dispatch?.date ?? todayInZone(tz));
   const [currency, setCurrency] = useState(dispatch?.currency ?? "CDF");
   // Purely informational (2026-09-03) — never affects totalValue/currency or Branch Goods
   // Outstanding, which stay derived from those two exactly as before (see
@@ -124,7 +123,7 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
   const convertedTotal = totalValue > 0 ? convertOneWay(totalValue, currency as "CDF" | "USD", rateNum || null) : null;
 
   function reset() {
-    setBranchId(branches[0]?.id ?? ""); setDate(today()); setCurrency("CDF"); setExchangeRate(""); setNotes(""); setLines([{ ...EMPTY_LINE }]);
+    setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz)); setCurrency("CDF"); setExchangeRate(""); setNotes(""); setLines([{ ...EMPTY_LINE }]);
     setError(null);
   }
 

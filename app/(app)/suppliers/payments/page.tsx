@@ -11,18 +11,20 @@ import PayDeclarerForm from "@/components/suppliers/PayDeclarerForm";
 import DeclarerPaymentsTable, { type DeclarerPaymentRow } from "@/components/suppliers/DeclarerPaymentsTable";
 import PaymentsTypeSwitch from "@/components/suppliers/PaymentsTypeSwitch";
 import AccessDenied from "@/components/shared/AccessDenied";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
 export default async function PaymentsPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Supplier Payments" />;
-  const [canCreate, canEdit, canDelete, canApprove, canExport] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canApprove, canExport, tz] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "approve"),
     hasPermission(user.id, "suppliers", "export"),
+    getConfiguredTimezone(),
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -71,10 +73,10 @@ export default async function PaymentsPage() {
           — a payment already tied to a since-deactivated supplier/declarer still needs it in its
           own edit dropdown, same convention as GoodsReceivedTable. */}
       <PaymentsTypeSwitch
-        supplierAction={canCreate ? <PaySupplierForm suppliers={activeSuppliers} branches={branches} /> : null}
-        declarerAction={canCreate ? <PayDeclarerForm declarers={activeDeclarers} branches={branches} /> : null}
-        supplierPanel={<PaymentsTable rows={rows} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />}
-        declarerPanel={<DeclarerPaymentsTable rows={declarerRows} declarers={declarers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />}
+        supplierAction={canCreate ? <PaySupplierForm suppliers={activeSuppliers} branches={branches} tz={tz} /> : null}
+        declarerAction={canCreate ? <PayDeclarerForm declarers={activeDeclarers} branches={branches} tz={tz} /> : null}
+        supplierPanel={<PaymentsTable rows={rows} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} tz={tz} />}
+        declarerPanel={<DeclarerPaymentsTable rows={declarerRows} declarers={declarers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} tz={tz} />}
       />
     </>
   );

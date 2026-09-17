@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useState } from "react";
 import Icon from "@/components/shared/Icon";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 import type { DateRangePreset } from "@/lib/metrics";
 import type { ReportFilterState } from "@/lib/reportClient";
 import ReportExportActions from "./ReportExportActions";
@@ -17,33 +17,43 @@ const PRESETS: { key: DateRangePreset; label: string }[] = [
   { key: "year", label: "This Year" },
 ];
 
-const today = () => fmtDateInput(new Date());
-
 export const EMPTY_FILTERS: ReportFilterState = { from: "", to: "", branchId: "", myBranches: "", supplierId: "", declarerId: "", customerId: "", status: "", currency: "", includeInactive: "" };
 
 // Resolves a date-range preset's from/to strings the same way lib/metrics.ts's
 // resolveDateRange does server-side, so the toolbar and the eventual generated report always
 // agree on what "This Week"/"This Month"/etc. actually mean — kept in sync deliberately rather
 // than re-implemented, but computed client-side (no fetch) since we only need the wire strings.
-function presetRange(preset: DateRangePreset, customFrom?: string, customTo?: string): { from: string; to: string } {
-  const now = new Date();
-  const y = now.getFullYear(), m = now.getMonth(), d = now.getDate();
-  const iso = (dt: Date) => fmtDateInput(dt);
-  if (preset === "today") return { from: iso(now), to: iso(now) };
-  if (preset === "yesterday") { const yst = new Date(y, m, d - 1); return { from: iso(yst), to: iso(yst) }; }
+//
+// Anchored on `todayInZone(tz)` (the COMPANY calendar day), never on the browser's own ambient
+// `new Date()` reading — and formatted via LOCAL getters (`localIso`, matching the LOCAL-getter
+// Dates constructed from that anchor throughout this function), never `fmtDateInput` (UTC
+// getters) — that exact local/UTC-getter mismatch was the real root cause of a previously-shipped
+// bug (2026-09-16 "Trace One Wrong Date Against Audit Log"): this function's own "Today"/"This
+// Week"/etc. buttons silently resolved to the WRONG calendar day whenever the browser's own
+// timezone was east of UTC (which includes Africa/Lubumbashi itself), specifically between
+// midnight and ~2 AM company time every single day.
+function localIso(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function presetRange(preset: DateRangePreset, tz: string, customFrom?: string, customTo?: string): { from: string; to: string } {
+  const [ty, tm, td] = todayInZone(tz).split("-").map(Number);
+  const y = ty, m = tm - 1, d = td;
+  const now = new Date(y, m, d); // local-getter Date anchored on the COMPANY's "today", not the browser's own
+  if (preset === "today") return { from: localIso(now), to: localIso(now) };
+  if (preset === "yesterday") { const yst = new Date(y, m, d - 1); return { from: localIso(yst), to: localIso(yst) }; }
   if (preset === "week") {
     const day = now.getDay();
     const monday = new Date(y, m, d - (day === 0 ? 6 : day - 1));
-    return { from: iso(monday), to: iso(now) };
+    return { from: localIso(monday), to: localIso(now) };
   }
-  if (preset === "month") return { from: iso(new Date(y, m, 1)), to: iso(now) };
-  if (preset === "lastMonth") return { from: iso(new Date(y, m - 1, 1)), to: iso(new Date(y, m, 0)) };
-  if (preset === "year") return { from: iso(new Date(y, 0, 1)), to: iso(now) };
-  return { from: customFrom ?? iso(now), to: customTo ?? iso(now) };
+  if (preset === "month") return { from: localIso(new Date(y, m, 1)), to: localIso(now) };
+  if (preset === "lastMonth") return { from: localIso(new Date(y, m - 1, 1)), to: localIso(new Date(y, m, 0)) };
+  if (preset === "year") return { from: localIso(new Date(y, 0, 1)), to: localIso(now) };
+  return { from: customFrom ?? localIso(now), to: customTo ?? localIso(now) };
 }
 
 export default function ReportToolbar({
-  reports, branches, suppliers, declarers = [], customers = [], canExport, generating, current, filters, onFiltersChange, slug, onGenerate, allBranches = true,
+  reports, branches, suppliers, declarers = [], customers = [], canExport, generating, current, filters, onFiltersChange, slug, onGenerate, allBranches = true, tz,
 }: {
   reports: ReportMetaLite[];
   branches: { id: string; name: string }[];
@@ -62,6 +72,7 @@ export default function ReportToolbar({
   // lib/branchAccess.ts / getReportTable's myBranches handling in lib/reports.ts). Defaults to
   // true so every existing caller (all admin-tier in practice today) keeps "All branches".
   allBranches?: boolean;
+  tz: string;
 }) {
   const [customOpen, setCustomOpen] = useState(false);
 
@@ -71,13 +82,13 @@ export default function ReportToolbar({
   // the highlighted button never drifts out of sync with the actual filter values (e.g. after
   // a manual date edit or a page reload).
   const activePreset = useMemo(() => PRESETS.find((p) => {
-    const r = presetRange(p.key);
+    const r = presetRange(p.key, tz);
     return r.from === filters.from && r.to === filters.to;
-  })?.key ?? null, [filters.from, filters.to]);
+  })?.key ?? null, [filters.from, filters.to, tz]);
 
   function selectPreset(p: DateRangePreset) {
     setCustomOpen(false);
-    const r = presetRange(p);
+    const r = presetRange(p, tz);
     onFiltersChange({ ...filters, from: r.from, to: r.to });
   }
 
@@ -210,9 +221,9 @@ export default function ReportToolbar({
         <button className={`rank-filter-btn ${customOpen || (!activePreset && (filters.from || filters.to)) ? "active" : ""}`} onClick={() => setCustomOpen(true)}><Icon name="filter" size={12} style={{ marginRight: 4 }} />Custom Date Range</button>
         {(customOpen || (!activePreset && (filters.from || filters.to))) && (
           <div className="rank-filter-dates">
-            <input type="date" className="field" style={{ width: "auto" }} value={filters.from} max={filters.to || today()} onChange={(e) => onFiltersChange({ ...filters, from: e.target.value })} />
+            <input type="date" className="field" style={{ width: "auto" }} value={filters.from} max={filters.to || todayInZone(tz)} onChange={(e) => onFiltersChange({ ...filters, from: e.target.value })} />
             <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
-            <input type="date" className="field" style={{ width: "auto" }} value={filters.to} min={filters.from} max={today()} onChange={(e) => onFiltersChange({ ...filters, to: e.target.value })} />
+            <input type="date" className="field" style={{ width: "auto" }} value={filters.to} min={filters.from} max={todayInZone(tz)} onChange={(e) => onFiltersChange({ ...filters, to: e.target.value })} />
           </div>
         )}
       </div>

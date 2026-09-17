@@ -8,17 +8,19 @@ import DeclarerForm from "@/components/suppliers/DeclarerForm";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import Icon from "@/components/shared/Icon";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
 export default async function DeclarersPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Declarers" />;
-  const [canCreate, canEdit, canDelete, canCreateProduct] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canCreateProduct, tz] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "products", "create"),
+    getConfiguredTimezone(),
   ]);
 
   // `products` powers the Opening Goods Balance section's product picker (2026-09-14) — every
@@ -43,7 +45,7 @@ export default async function DeclarersPage() {
         }
       />
       <SupplierTabs />
-      <DeclarersTable rows={declarers} canEdit={canEdit} canDelete={canDelete} canPay={canCreate} products={products} canCreateProduct={canCreateProduct} />
+      <DeclarersTable rows={declarers} canEdit={canEdit} canDelete={canDelete} canPay={canCreate} products={products} canCreateProduct={canCreateProduct} tz={tz} />
     </>
   );
 }

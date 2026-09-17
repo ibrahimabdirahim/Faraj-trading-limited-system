@@ -6,18 +6,20 @@ import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import RecordPurchaseForm from "@/components/suppliers/RecordPurchaseForm";
 import PurchasesTable, { type PurchaseRow } from "@/components/suppliers/PurchasesTable";
 import AccessDenied from "@/components/shared/AccessDenied";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
 export default async function PurchasesPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Purchases" />;
-  const [canCreate, canEdit, canDelete, canExport, canCreateProduct] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canExport, canCreateProduct, tz] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "export"),
     hasPermission(user.id, "products", "create"),
+    getConfiguredTimezone(),
   ]);
 
   const [purchases, allSuppliers, allDeclarers, goodsReceipts, balanceSupplierIds, products] = await Promise.all([
@@ -55,10 +57,10 @@ export default async function PurchasesPage() {
     <div className="wide-page">
       <div className="page-head">
         <div><div className="page-title">Purchases</div><div className="page-sub">Supplier invoices &amp; outstanding balance</div></div>
-        <div className="head-actions">{canCreate && <RecordPurchaseForm suppliers={activeSuppliers} declarers={activeDeclarers} goodsReceipts={goodsReceiptOptions} products={products} canCreateProduct={canCreateProduct} />}</div>
+        <div className="head-actions">{canCreate && <RecordPurchaseForm suppliers={activeSuppliers} declarers={activeDeclarers} goodsReceipts={goodsReceiptOptions} products={products} canCreateProduct={canCreateProduct} tz={tz} />}</div>
       </div>
       <SupplierTabs />
-      <PurchasesTable rows={rows} suppliers={allSuppliers} declarers={allDeclarers} goodsReceipts={goodsReceiptOptions} canEdit={canEdit} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} />
+      <PurchasesTable rows={rows} suppliers={allSuppliers} declarers={allDeclarers} goodsReceipts={goodsReceiptOptions} canEdit={canEdit} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} tz={tz} />
     </div>
   );
 }

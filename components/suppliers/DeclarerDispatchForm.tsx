@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createDeclarerDispatch, updateDeclarerDispatch, getDeclarerStockOptionsAction } from "@/app/actions";
-import { fmt, fmtDateInput, unitMoney, money } from "@/lib/format";
+import { fmt, todayInZone, unitMoney, money } from "@/lib/format";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import DriverForm from "@/components/inventory/DriverForm";
 import DriverDetailModal from "@/components/inventory/DriverDetailModal";
@@ -19,7 +19,6 @@ type EditingDispatch = {
   lines: { productId: string; productName: string; quantity: number; unitCost: number; currency: string }[];
 };
 
-const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const EMPTY_LINE: Line = { productId: "", quantity: "" };
 
@@ -33,8 +32,8 @@ const EMPTY_LINE: Line = { productId: "", quantity: "" };
 // accounting/inventory effect of its own (see resolveDeclarerDispatchDriver/
 // resolveDeclarerDispatchLineCosts in app/actions.ts, both server-derived and independent of each
 // other). Arrival Date is optional — no workflow gates on it, matching §7 of that spec.
-export default function DeclarerDispatchForm({ declarers, drivers, dispatch, trigger }: {
-  declarers: Declarer[]; drivers: Driver[]; dispatch?: EditingDispatch; trigger?: React.ReactNode;
+export default function DeclarerDispatchForm({ declarers, drivers, dispatch, trigger, tz }: {
+  declarers: Declarer[]; drivers: Driver[]; dispatch?: EditingDispatch; trigger?: React.ReactNode; tz: string;
 }) {
   const router = useRouter();
   const editing = !!dispatch;
@@ -44,7 +43,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
   const [declarerId, setDeclarerId] = useState(dispatch?.declarerId ?? declarers[0]?.id ?? "");
   const [driverId, setDriverId] = useState(dispatch?.driverId ?? "");
   const [viewingDriver, setViewingDriver] = useState(false);
-  const [date, setDate] = useState(dispatch?.date ?? today());
+  const [date, setDate] = useState(dispatch?.date ?? todayInZone(tz));
   const [arrivalDate, setArrivalDate] = useState(dispatch?.arrivalDate ?? "");
   const [advanceAmount, setAdvanceAmount] = useState(dispatch?.advanceAmount ? String(dispatch.advanceAmount) : "");
   const [advanceCurrency, setAdvanceCurrency] = useState(dispatch?.advanceCurrency ?? "CDF");
@@ -95,7 +94,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
   const hasExceedingLine = lines.some((l) => exceedingLine(l) !== null);
 
   function reset() {
-    setDeclarerId(declarers[0]?.id ?? ""); setDriverId(""); setDate(today()); setArrivalDate("");
+    setDeclarerId(declarers[0]?.id ?? ""); setDriverId(""); setDate(todayInZone(tz)); setArrivalDate("");
     setAdvanceAmount(""); setAdvanceCurrency("CDF"); setReference(""); setNotes(""); setLines([{ ...EMPTY_LINE }]);
   }
 

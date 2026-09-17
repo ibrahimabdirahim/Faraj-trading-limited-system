@@ -6,7 +6,7 @@
 // runs anywhere `tsx --test` runs (locally, in CI, regardless of the machine's own timezone).
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { fmtDate, fmtDateInput, parseBusinessDate, endOfBusinessDate } from "../lib/format";
+import { fmtDate, fmtDateInput, parseBusinessDate, endOfBusinessDate, todayInZone } from "../lib/format";
 import { isValidBusinessDate, compareBusinessDates } from "../lib/businessDate";
 import { formatLocalDate, formatLocalTime, formatLocalDateTime, parseZonedDateTime } from "../lib/timezone";
 
@@ -213,5 +213,100 @@ describe("D. Browser vs Server — the SAME instant must display identically reg
     }
     process.env.TZ = originalTz;
     assert.equal(results[0], results[1]);
+  });
+});
+
+// Monkey-patches global.Date so any internal, argument-less `new Date()` (i.e. "right now")
+// returns a fixed instant, the same technique this ticket's own investigation used to reproduce
+// the midnight-boundary bug deterministically without waiting for the real 00:00-01:59 CAT
+// window. Restores the real Date afterward even if `fn` throws.
+function withFixedNow<T>(instant: Date, fn: () => T): T {
+  const OriginalDate = global.Date;
+  // Only the no-arg form ("right now") needs faking — todayInZone's own internal `new Date()`
+  // call is the only constructor form this helper is ever used against.
+  class FixedDate extends OriginalDate {
+    constructor(...args: [] | [value: number | string]) {
+      if (args.length === 0) super(instant.getTime());
+      else super(args[0] as string);
+    }
+    static override now() { return instant.getTime(); }
+  }
+  global.Date = FixedDate as DateConstructor;
+  try {
+    return fn();
+  } finally {
+    global.Date = OriginalDate;
+  }
+}
+
+describe("E. todayInZone — client-safe 'today' for a date-input default (2026-09-16 'Trace One Wrong Date Against Audit Log')", () => {
+  // The actual, previously-shipped bug: ~23 client "Create X" forms each computed their own
+  // date-input default as `fmtDateInput(new Date())` — fmtDateInput/formatBusinessDateInput reads
+  // UTC getters, which is correct for an already business-date-anchored Date, but wrong for
+  // `new Date()` (the current real-world instant). During the real, recurring ~2-hour daily
+  // window from 00:00 to 01:59 CAT (Africa/Lubumbashi is UTC+2 — during that window UTC's own
+  // calendar date has not yet rolled to the new day), that pattern silently defaulted every one
+  // of those forms to YESTERDAY. todayInZone(tz) replaces it, using Intl.DateTimeFormat resolved
+  // explicitly in the company's configured timezone.
+  const LUBUMBASHI_TZ = "Africa/Lubumbashi";
+  const originalTz = process.env.TZ;
+
+  // The exact 5 CAT wall-clock instants specified by this ticket's own midnight-boundary
+  // reproduction methodology, expressed as their UTC equivalents (CAT = UTC+2).
+  const BOUNDARY_CASES: { label: string; utcIso: string; expectedCatDay: string }[] = [
+    { label: "2026-09-15 23:59 CAT", utcIso: "2026-09-15T21:59:00.000Z", expectedCatDay: "2026-09-15" },
+    { label: "2026-09-16 00:00 CAT", utcIso: "2026-09-15T22:00:00.000Z", expectedCatDay: "2026-09-16" },
+    { label: "2026-09-16 00:30 CAT", utcIso: "2026-09-15T22:30:00.000Z", expectedCatDay: "2026-09-16" },
+    { label: "2026-09-16 23:59 CAT", utcIso: "2026-09-16T21:59:00.000Z", expectedCatDay: "2026-09-16" },
+    { label: "2026-09-17 00:00 CAT", utcIso: "2026-09-16T22:00:00.000Z", expectedCatDay: "2026-09-17" },
+  ];
+
+  test("resolves the correct CAT calendar day at every midnight-boundary instant", () => {
+    for (const { label, utcIso, expectedCatDay } of BOUNDARY_CASES) {
+      const result = withFixedNow(new Date(utcIso), () => todayInZone(LUBUMBASHI_TZ));
+      assert.equal(result, expectedCatDay, `todayInZone at ${label} (${utcIso}) should resolve to ${expectedCatDay}`);
+    }
+  });
+
+  test("REGRESSION: the old fmtDateInput(new Date()) pattern gave the wrong day exactly where todayInZone gives the right one", () => {
+    // This is the actual bug, proven directly: at 00:00 CAT on 2026-09-16, the OLD pattern
+    // (fmtDateInput applied to "now") reads UTC's own calendar day — which is still 2026-09-15 at
+    // that instant — while todayInZone correctly reads 2026-09-16 in the company's own timezone.
+    // A test that asserted these two agreed here would itself be reintroducing the bug.
+    const instant = new Date("2026-09-15T22:00:00.000Z"); // 2026-09-16 00:00 CAT
+    const oldBuggyResult = fmtDateInput(instant);
+    const newCorrectResult = withFixedNow(instant, () => todayInZone(LUBUMBASHI_TZ));
+    assert.equal(oldBuggyResult, "2026-09-15", "the old buggy pattern read UTC's calendar day, still 2026-09-15 at this instant");
+    assert.equal(newCorrectResult, "2026-09-16", "todayInZone correctly reads the CAT calendar day, already 2026-09-16 at this instant");
+    assert.notEqual(oldBuggyResult, newCorrectResult, "the whole point of the fix: these must diverge at exactly this boundary");
+  });
+
+  test("a business date string (2026-09-16) stays 2026-09-16 regardless of the AMBIENT process timezone", () => {
+    // todayInZone itself only ever reports 'now', so this exercises the business-date invariant
+    // (§9 of the ticket) via the sibling function it must never be confused with: fmtDate/
+    // parseBusinessDate must keep a stored business date fixed no matter what TZ the process runs
+    // under, exactly the guarantee todayInZone provides for 'today' via its own explicit timeZone
+    // argument instead.
+    const ZONES = ["UTC", "Africa/Nairobi", "Africa/Lubumbashi", "America/New_York", "Asia/Dubai"];
+    for (const tz of ZONES) {
+      process.env.TZ = tz;
+      assert.equal(fmtDateInput(parseBusinessDate("2026-09-16")), "2026-09-16", `business date shifted under ambient TZ=${tz}`);
+      assert.equal(fmtDate("2026-09-16"), "16 Sep 2026", `business date display shifted under ambient TZ=${tz}`);
+    }
+    process.env.TZ = originalTz;
+  });
+
+  test("todayInZone itself is invariant to the AMBIENT process timezone — only the explicit tz argument controls the result", () => {
+    const instant = new Date("2026-09-16T12:00:00.000Z"); // safely mid-day CAT, no boundary ambiguity
+    try {
+      const results: string[] = [];
+      for (const fakeProcessTz of ["UTC", "America/New_York", "Asia/Tokyo", "Africa/Lubumbashi"]) {
+        process.env.TZ = fakeProcessTz;
+        results.push(withFixedNow(instant, () => todayInZone(LUBUMBASHI_TZ)));
+      }
+      for (const r of results) assert.equal(r, "2026-09-16", "todayInZone must resolve the same CAT day regardless of the process's own ambient TZ");
+    } finally {
+      process.env.TZ = originalTz;
+    }
   });
 });

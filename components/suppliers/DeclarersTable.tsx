@@ -21,8 +21,8 @@ export type DeclarerRow = {
 
 function negColor(n: number) { return n < 0 ? "var(--crit)" : n > 0 ? "var(--good)" : "var(--muted)"; }
 
-function RowActions({ row, canEdit, canDelete, canPay, products, canCreateProduct }: {
-  row: DeclarerRow; canEdit: boolean; canDelete: boolean; canPay: boolean; products: ProductOption[]; canCreateProduct: boolean;
+function RowActions({ row, canEdit, canDelete, canPay, products, canCreateProduct, tz }: {
+  row: DeclarerRow; canEdit: boolean; canDelete: boolean; canPay: boolean; products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -34,6 +34,7 @@ function RowActions({ row, canEdit, canDelete, canPay, products, canCreateProduc
         <PayDeclarerForm
           declarers={[{ id: row.id, name: row.name, balanceCdf: row.balanceCdf, balanceUsd: row.balanceUsd }]}
           branches={[]}
+          tz={tz}
           trigger={<button type="button" className="icon-btn" title="Pay declarer" aria-label="Pay declarer"><Icon name="coins" size={15} /></button>}
         />
       )}
@@ -64,8 +65,8 @@ function RowActions({ row, canEdit, canDelete, canPay, products, canCreateProduc
 // Current (Outstanding) USD/CDF, Stock, Status, Actions. Never mixes in a Supplier balance — every
 // figure here comes from getDeclarersWithBalances (lib/declarers.ts), the one canonical Declarer
 // balance/stock source, same as every other Declarer surface in this app.
-export default function DeclarersTable({ rows, canEdit, canDelete, canPay, products, canCreateProduct }: {
-  rows: DeclarerRow[]; canEdit: boolean; canDelete: boolean; canPay: boolean; products: ProductOption[]; canCreateProduct: boolean;
+export default function DeclarersTable({ rows, canEdit, canDelete, canPay, products, canCreateProduct, tz }: {
+  rows: DeclarerRow[]; canEdit: boolean; canDelete: boolean; canPay: boolean; products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
   if (rows.length === 0) {
     return <EmptyState icon="file" title="No declarers yet" description="Add a customs/import declaration agent to route purchases through Declarer Stock." />;
@@ -93,7 +94,7 @@ export default function DeclarersTable({ rows, canEdit, canDelete, canPay, produ
               <td className="num" style={{ fontWeight: 700, color: negColor(r.balanceUsd) }}>{money(r.balanceUsd, "USD")}</td>
               <td className="num">{fmt(r.stockQuantity)}</td>
               <td><StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : "missing"} /></td>
-              <td><RowActions row={r} canEdit={canEdit} canDelete={canDelete} canPay={canPay} products={products} canCreateProduct={canCreateProduct} /></td>
+              <td><RowActions row={r} canEdit={canEdit} canDelete={canDelete} canPay={canPay} products={products} canCreateProduct={canCreateProduct} tz={tz} /></td>
             </tr>
           ))}
         </tbody>

@@ -4,12 +4,11 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createOpeningCashBalance, updateOpeningCashBalance } from "@/app/actions";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Existing = { id: string; amountUsd: number; amountCdf: number; effectiveDate: string; notes: string } | null;
 
-const today = () => fmtDateInput(new Date());
 // Unlike every other money input in the app, the opening balance may legitimately be negative
 // (the company started with an outstanding liability rather than cash on hand) — so a leading
 // "-" is preserved rather than stripped. Anything else non-numeric is still dropped, and only
@@ -22,7 +21,7 @@ const parseNum = (s: string) => {
   return negative ? -n : n;
 };
 
-export default function OpeningBalanceForm({ existing }: { existing: Existing }) {
+export default function OpeningBalanceForm({ existing, tz }: { existing: Existing; tz: string }) {
   const router = useRouter();
   const editing = !!existing;
   const [open, setOpen] = useState(false);
@@ -30,7 +29,7 @@ export default function OpeningBalanceForm({ existing }: { existing: Existing })
   const [error, setError] = useState<string | null>(null);
   const [amountUsd, setAmountUsd] = useState(existing?.amountUsd ? String(existing.amountUsd) : "");
   const [amountCdf, setAmountCdf] = useState(existing?.amountCdf ? String(existing.amountCdf) : "");
-  const [effectiveDate, setEffectiveDate] = useState(existing ? existing.effectiveDate : today());
+  const [effectiveDate, setEffectiveDate] = useState(existing ? existing.effectiveDate : todayInZone(tz));
   const [notes, setNotes] = useState(existing?.notes ?? "");
 
   async function save() {

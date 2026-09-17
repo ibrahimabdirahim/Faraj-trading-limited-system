@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { Coins, PiggyBank, Receipt, Truck, Building2, Boxes } from "lucide-react";
-import { fmt, fmtDateInput, MASKED_AMOUNT } from "@/lib/format";
+import { fmt, todayInZone, MASKED_AMOUNT } from "@/lib/format";
 import type { BranchComparisonRow, DateRangePreset } from "@/lib/metrics";
 import type { DashboardOverview } from "@/lib/dashboardOverview";
 import type { DashboardTaskSummary } from "@/lib/tasks";
@@ -35,7 +35,6 @@ const PRESETS: { key: DateRangePreset; label: string }[] = [
   { key: "year", label: "This Year" },
 ];
 
-const today = () => fmtDateInput(new Date());
 
 // One-screen Dashboard redesign (2026-09-16) — this component now owns exactly two of the
 // Dashboard's flex rows: the period-filter bar (rendered alongside `heroSlot`, the server-
@@ -66,8 +65,8 @@ export default function DashboardFilteredSection({
 }) {
   const [preset, setPreset] = useState<DateRangePreset>(initialPreset);
   const [customMode, setCustomMode] = useState<"single" | "range" | null>(null);
-  const [customFrom, setCustomFrom] = useState(today());
-  const [customTo, setCustomTo] = useState(today());
+  const [customFrom, setCustomFrom] = useState(todayInZone(tz));
+  const [customTo, setCustomTo] = useState(todayInZone(tz));
   const [data, setData] = useState(initialData);
   const [loading, setLoading] = useState(false);
 
@@ -128,14 +127,14 @@ export default function DashboardFilteredSection({
 
           {customMode === "single" && (
             <div className="rank-filter-dates">
-              <input type="date" className="field" style={{ width: "auto" }} value={customFrom} max={today()} onChange={(e) => onCustomFromChange(e.target.value)} />
+              <input type="date" className="field" style={{ width: "auto" }} value={customFrom} max={todayInZone(tz)} onChange={(e) => onCustomFromChange(e.target.value)} />
             </div>
           )}
           {customMode === "range" && (
             <div className="rank-filter-dates">
               <input type="date" className="field" style={{ width: "auto" }} value={customFrom} max={customTo} onChange={(e) => onCustomFromChange(e.target.value)} />
               <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
-              <input type="date" className="field" style={{ width: "auto" }} value={customTo} min={customFrom} max={today()} onChange={(e) => onCustomToChange(e.target.value)} />
+              <input type="date" className="field" style={{ width: "auto" }} value={customTo} min={customFrom} max={todayInZone(tz)} onChange={(e) => onCustomToChange(e.target.value)} />
             </div>
           )}
 

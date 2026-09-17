@@ -185,7 +185,7 @@ export default async function DashboardPage() {
           see that panel's own header comment) | Inventory Position (28%). Matches the reference
           image's own composition (2026-09-16 "Dashboard UI Rebuild"). */}
       <div className="dash-content-row r1">
-        <DashboardCashFlowPanel />
+        <DashboardCashFlowPanel tz={tz} />
         <FinancialPositionPanel overview={overview} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} />
         {canInventory && <InventoryPositionPanel overview={overview} />}
       </div>

@@ -119,9 +119,9 @@ export default async function FinancePage() {
         <div className="card-head" style={{ padding: 0, marginBottom: 14 }}>
           <div><h3>Opening Cash Balance</h3><div className="sub">One company-wide starting cash position — feeds Available Cash only</div></div>
           <div style={{ display: "flex", gap: 8 }}>
-            {canAddConversion && <AddConvertedUsdForm />}
+            {canAddConversion && <AddConvertedUsdForm tz={tz} />}
             {canManageOpening && (
-              <OpeningBalanceForm existing={opening ? { id: opening.id, amountUsd: opening.amountUsd, amountCdf: opening.amountCdf, effectiveDate: fmtDateInput(opening.effectiveDate), notes: opening.notes } : null} />
+              <OpeningBalanceForm existing={opening ? { id: opening.id, amountUsd: opening.amountUsd, amountCdf: opening.amountCdf, effectiveDate: fmtDateInput(opening.effectiveDate), notes: opening.notes } : null} tz={tz} />
             )}
           </div>
         </div>

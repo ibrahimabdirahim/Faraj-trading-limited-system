@@ -8,6 +8,7 @@ import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
 import DeclarerDispatchTable, { type DeclarerDispatchRow } from "@/components/suppliers/DeclarerDispatchTable";
 import DeclarerDispatchForm from "@/components/suppliers/DeclarerDispatchForm";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +21,7 @@ export const dynamic = "force-dynamic";
 export default async function DeclarerDispatchPage() {
   const { user, allowed } = await checkPageAccess("inventory", "view");
   if (!allowed) return <AccessDenied module="Inventory" />;
-  const [canApprove, canEdit, canDelete, declarers, drivers, dispatches] = await Promise.all([
+  const [canApprove, canEdit, canDelete, declarers, drivers, dispatches, tz] = await Promise.all([
     hasPermission(user.id, "inventory", "approve"),
     hasPermission(user.id, "inventory", "edit"),
     hasPermission(user.id, "inventory", "edit"),
@@ -30,6 +31,7 @@ export default async function DeclarerDispatchPage() {
       orderBy: { date: "desc" }, take: 500,
       include: { declarer: true, lines: { include: { product: true } } },
     }),
+    getConfiguredTimezone(),
   ]);
 
   const rows: DeclarerDispatchRow[] = dispatches.map((d) => ({
@@ -47,12 +49,12 @@ export default async function DeclarerDispatchPage() {
         title="Declarer Dispatch"
         subtitle="Move goods from Declarer Stock into Central Stock"
         actions={<>
-          {canEdit && <DeclarerDispatchForm declarers={declarers} drivers={drivers} />}
+          {canEdit && <DeclarerDispatchForm declarers={declarers} drivers={drivers} tz={tz} />}
           {canEdit && <Link href="/inventory/drivers" className="btn"><Icon name="users" className="ico" size={15} />Manage Drivers</Link>}
           <Link href="/inventory" className="btn"><Icon name="history" className="ico" size={15} />Back to Inventory</Link>
         </>}
       />
-      <DeclarerDispatchTable rows={rows} declarers={declarers} drivers={drivers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} />
+      <DeclarerDispatchTable rows={rows} declarers={declarers} drivers={drivers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} tz={tz} />
     </>
   );
 }

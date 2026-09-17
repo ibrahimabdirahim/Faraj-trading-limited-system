@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createSupplierPayment, updateSupplierPayment, getCurrentExchangeRateForForm } from "@/app/actions";
-import { fmt, fmtDateInput } from "@/lib/format";
+import { fmt, todayInZone } from "@/lib/format";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -17,7 +17,6 @@ type Payment = {
   method: string; referenceNumber: string; notes: string; branchId: string | null;
 };
 
-const today = () => fmtDateInput(new Date());
 // Strips anything that isn't a digit or a decimal point — a "-" typed by the user is silently
 // dropped here, so a negative amount can never actually reach the server in the first place.
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
@@ -30,14 +29,14 @@ const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 // see applyCurrencySettlementDirection's own comment for the shared formula this form's live
 // preview and the server both call, so they can never disagree. Mirrors RecordBranchPaymentForm
 // exactly (§16 — no different logic between Branch and Supplier Payment).
-export default function PaySupplierForm({ suppliers, branches, payment }: { suppliers: SupplierOption[]; branches: BranchOption[]; payment?: Payment }) {
+export default function PaySupplierForm({ suppliers, branches, payment, tz }: { suppliers: SupplierOption[]; branches: BranchOption[]; payment?: Payment; tz: string }) {
   const router = useRouter();
   const editing = !!payment;
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [supplierId, setSupplierId] = useState(payment?.supplierId ?? suppliers[0]?.id ?? "");
-  const [date, setDate] = useState(payment?.date ?? today());
+  const [date, setDate] = useState(payment?.date ?? todayInZone(tz));
   const [amountUsd, setAmountUsd] = useState(payment?.amountUsd ? String(payment.amountUsd) : "");
   const [amountCdf, setAmountCdf] = useState(payment?.amountCdf ? String(payment.amountCdf) : "");
   const [exchangeRate, setExchangeRate] = useState(payment?.exchangeRate ? String(payment.exchangeRate) : "");
@@ -74,7 +73,7 @@ export default function PaySupplierForm({ suppliers, branches, payment }: { supp
   const afterUsd = selectedSupplier ? selectedSupplier.balanceUsd + applied.usd : null;
 
   function reset() {
-    setSupplierId(suppliers[0]?.id ?? ""); setDate(today()); setAmountUsd(""); setAmountCdf("");
+    setSupplierId(suppliers[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountUsd(""); setAmountCdf("");
     setExchangeRate(""); setBranchId(""); setMethod("Cash"); setReferenceNumber(""); setNotes("");
   }
 

@@ -89,17 +89,21 @@ const eslintConfig = defineConfig([
     ignores: ["lib/timezone.ts", "lib/format.ts"],
     rules: DATE_TIME_RULES,
   },
-  // lib/format.ts still gets the fmtTime-import restriction and the Intl.DateTimeFormat
-  // restriction (it has no legitimate reason to construct one) — only toLocaleDateString/
-  // toLocaleTimeString/toISOString-chaining are exempted, for fmtTime's own body.
+  // lib/format.ts still gets the fmtTime-import restriction — toLocaleDateString/
+  // toLocaleTimeString/toISOString-chaining are exempted, for fmtTime's own body. As of
+  // 2026-09-16 ("Trace One Wrong Date Against Audit Log") it also needs one genuine, reviewed
+  // Intl.DateTimeFormat construction site of its own — todayInZone() — because lib/timezone.ts
+  // (the one official timezone utility, per the message below) cannot be imported into CLIENT
+  // components at all: it transitively imports getSettings (lib/settings.ts) -> Prisma Client
+  // (lib/db.ts), which is Node-only and cannot be bundled for the browser. lib/format.ts is the
+  // one file every affected client form already safely imports, so todayInZone() lives there,
+  // reusing the exact same Intl.DateTimeFormat technique lib/timezone.ts's own
+  // civilDateInZone/formatLocalDateStamp use server-side — never a second, diverging
+  // implementation of "what day is it in this timezone."
   {
     files: ["lib/format.ts"],
     rules: {
       "no-restricted-imports": DATE_TIME_RULES["no-restricted-imports"],
-      "no-restricted-syntax": [
-        "error",
-        { selector: "NewExpression[callee.object.name='Intl'][callee.property.name='DateTimeFormat']", message: DATE_TIME_RULES["no-restricted-syntax"][3].message },
-      ],
     },
   },
   // lib/aiAnalytics.ts — reviewed, deliberate exception: its trend-bucket keys/labels are

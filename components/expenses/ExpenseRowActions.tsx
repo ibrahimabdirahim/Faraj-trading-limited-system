@@ -63,10 +63,10 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function ExpenseRowActions({
-  row, categories, branches, canEdit, canApprove, canDelete,
+  row, categories, branches, canEdit, canApprove, canDelete, tz,
 }: {
   row: ExpenseRow; categories: Category[]; branches: Branch[];
-  canEdit: boolean; canApprove: boolean; canDelete: boolean;
+  canEdit: boolean; canApprove: boolean; canDelete: boolean; tz: string;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -177,7 +177,7 @@ export default function ExpenseRowActions({
 
       {canShowEdit && (
         <NewExpenseForm
-          categories={categories} branches={branches} expenseId={row.id}
+          categories={categories} branches={branches} expenseId={row.id} tz={tz}
           open={showEdit} onOpenChange={setShowEdit}
         />
       )}

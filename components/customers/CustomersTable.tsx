@@ -20,7 +20,7 @@ export type CustomerRow = {
 
 function negColor(n: number) { return n < 0 ? "var(--crit)" : n > 0 ? "var(--good)" : "var(--muted)"; }
 
-function RowActions({ row, canEdit, canDelete, canPay }: { row: CustomerRow; canEdit: boolean; canDelete: boolean; canPay: boolean }) {
+function RowActions({ row, canEdit, canDelete, canPay, tz }: { row: CustomerRow; canEdit: boolean; canDelete: boolean; canPay: boolean; tz: string }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showView, setShowView] = useState(false);
@@ -30,6 +30,7 @@ function RowActions({ row, canEdit, canDelete, canPay }: { row: CustomerRow; can
       {canPay && (
         <ReceiveCustomerPaymentForm
           customers={[{ id: row.id, name: row.name, balanceCdf: row.balanceCdf, balanceUsd: row.balanceUsd }]}
+          tz={tz}
           trigger={<button type="button" className="icon-btn" title="Receive payment" aria-label="Receive payment"><Icon name="coins" size={15} /></button>}
         />
       )}
@@ -61,7 +62,7 @@ function RowActions({ row, canEdit, canDelete, canPay }: { row: CustomerRow; can
 // CDF/USD columns (this app's dual-currency convention — see DeclarersTable/SuppliersTable's own
 // identical split), never a single blended figure. Every figure here comes from
 // getCustomersWithBalances (lib/customers.ts), the one canonical Customer balance source.
-export default function CustomersTable({ rows, canEdit, canDelete, canPay }: { rows: CustomerRow[]; canEdit: boolean; canDelete: boolean; canPay: boolean }) {
+export default function CustomersTable({ rows, canEdit, canDelete, canPay, tz }: { rows: CustomerRow[]; canEdit: boolean; canDelete: boolean; canPay: boolean; tz: string }) {
   if (rows.length === 0) {
     return <EmptyState icon="users" title="No customers yet" description="Add a customer to start recording sales and payments." />;
   }
@@ -92,7 +93,7 @@ export default function CustomersTable({ rows, canEdit, canDelete, canPay }: { r
               <td className="num" style={{ fontWeight: 700, color: negColor(r.balanceCdf) }}>{money(r.balanceCdf, "CDF")}</td>
               <td className="num" style={{ fontWeight: 700, color: negColor(r.balanceUsd) }}>{money(r.balanceUsd, "USD")}</td>
               <td><StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : "missing"} /></td>
-              <td><RowActions row={r} canEdit={canEdit} canDelete={canDelete} canPay={canPay} /></td>
+              <td><RowActions row={r} canEdit={canEdit} canDelete={canDelete} canPay={canPay} tz={tz} /></td>
             </tr>
           ))}
         </tbody>

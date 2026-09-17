@@ -2,7 +2,7 @@
 import { useCallback, useMemo } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { DateRangePreset } from "@/lib/metrics";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 
 // Backs a filter's state with a URL search param instead of local useState, so refreshing or
 // sharing a page's URL preserves whatever search/filter/date-range the user had set — the gap
@@ -69,7 +69,7 @@ export function useUrlFilters<T extends Record<string, string>>(defaults: T): [T
 // sync with the URL, and is generic over the preset type so a page with its own distinct preset
 // set (e.g. Faraj AI Analytics' Today/Last 7 Days/Last 30 Days/This Month/All Time/Custom, which
 // doesn't map onto DateRangePreset) can reuse this exact mechanism instead of a second one.
-export function useDateRangeFilter<P extends string = DateRangePreset>(defaultPreset: P): {
+export function useDateRangeFilter<P extends string = DateRangePreset>(defaultPreset: P, tz: string): {
   preset: P; customFrom: string; customTo: string;
   onChange: (preset: P, customFrom: string, customTo: string) => void;
 } {
@@ -78,7 +78,10 @@ export function useDateRangeFilter<P extends string = DateRangePreset>(defaultPr
   const searchParams = useSearchParams();
 
   const preset = (searchParams.get("preset") as P | null) ?? defaultPreset;
-  const today = fmtDateInput(new Date());
+  // todayInZone(tz), never fmtDateInput(new Date()) (2026-09-16 "Trace One Wrong Date Against
+  // Audit Log") — see that function's own comment in lib/format.ts for the real, previously-
+  // shipped bug this replaces.
+  const today = todayInZone(tz);
   const customFrom = searchParams.get("from") ?? today;
   const customTo = searchParams.get("to") ?? today;
 

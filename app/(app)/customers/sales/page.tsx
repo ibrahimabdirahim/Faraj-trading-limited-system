@@ -7,6 +7,7 @@ import RecordSaleForm from "@/components/customers/RecordSaleForm";
 import SalesTable, { type SaleRow } from "@/components/customers/SalesTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
@@ -18,12 +19,13 @@ export const dynamic = "force-dynamic";
 export default async function CustomerSalesPage() {
   const { user, allowed } = await checkPageAccess("customers", "view");
   if (!allowed) return <AccessDenied module="Customer Sales" />;
-  const [canCreate, canEdit, canDelete, canExport, canCreateProduct] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canExport, canCreateProduct, tz] = await Promise.all([
     hasPermission(user.id, "customers", "create"),
     hasPermission(user.id, "customers", "edit"),
     hasPermission(user.id, "customers", "delete"),
     hasPermission(user.id, "customers", "export"),
     hasPermission(user.id, "products", "create"),
+    getConfiguredTimezone(),
   ]);
 
   const [sales, customers, products] = await Promise.all([
@@ -48,10 +50,10 @@ export default async function CustomerSalesPage() {
       <PageHeader
         title="Sales"
         subtitle="Customer sales invoices & product detail"
-        actions={canCreate && <RecordSaleForm customers={activeCustomers} products={products} canCreateProduct={canCreateProduct} />}
+        actions={canCreate && <RecordSaleForm customers={activeCustomers} products={products} canCreateProduct={canCreateProduct} tz={tz} />}
       />
       <CustomerTabs />
-      <SalesTable rows={rows} customers={customers} canEdit={canEdit} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} />
+      <SalesTable rows={rows} customers={customers} canEdit={canEdit} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} tz={tz} />
     </>
   );
 }

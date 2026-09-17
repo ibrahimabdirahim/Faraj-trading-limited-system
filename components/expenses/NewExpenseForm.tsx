@@ -6,20 +6,23 @@ import { toast } from "@/lib/toast";
 import { createCompanyExpense, updateCompanyExpense, getCompanyExpenseDetailAction } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 
 type Category = { id: string; name: string };
 type Branch = { id: string; name: string };
 
-const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const PAYMENT_METHODS = ["Cash", "Bank", "Mobile Money"];
-const EMPTY = { date: today(), categoryId: "", description: "", vendorName: "", branchId: "", scope: "company", currency: "CDF", amount: "", paymentMethod: "Cash", receiptImage: "", notes: "" };
+// A function of `tz`, not a module-level constant — "today" must be resolved in the COMPANY
+// timezone (see lib/format.ts's todayInZone), which this module has no way to know until the
+// component itself receives it as a prop (2026-09-16 "Trace One Wrong Date Against Audit Log").
+const emptyForm = (tz: string) => ({ date: todayInZone(tz), categoryId: "", description: "", vendorName: "", branchId: "", scope: "company", currency: "CDF", amount: "", paymentMethod: "Cash", receiptImage: "", notes: "" });
+type ExpenseFormState = ReturnType<typeof emptyForm>;
 
 export default function NewExpenseForm({
-  categories, branches, expenseId, trigger, open: controlledOpen, onOpenChange,
+  categories, branches, expenseId, trigger, open: controlledOpen, onOpenChange, tz,
 }: {
-  categories: Category[]; branches: Branch[]; expenseId?: string; trigger?: React.ReactNode;
+  categories: Category[]; branches: Branch[]; expenseId?: string; trigger?: React.ReactNode; tz: string;
   // Optional controlled-open mode (2026-09-09) — for a caller whose own trigger element lives
   // inside something that unmounts as part of the SAME click that's supposed to open this modal
   // (e.g. ExpenseRowActions' "More" dropdown, which closes itself via router-state the instant an
@@ -42,10 +45,10 @@ export default function NewExpenseForm({
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [f, setF] = useState(EMPTY);
+  const [f, setF] = useState<ExpenseFormState>(() => emptyForm(tz));
   const [version, setVersion] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const set = (k: keyof typeof EMPTY, v: string) => setF((p) => ({ ...p, [k]: v }));
+  const set = (k: keyof ExpenseFormState, v: string) => setF((p) => ({ ...p, [k]: v }));
   const loading = editing && open && !loaded && !loadError;
 
   // Resets to a blank slate every time the modal opens (both trigger-click and controlled-prop
@@ -82,7 +85,7 @@ export default function NewExpenseForm({
     return () => { cancelled = true; };
   }, [open, expenseId]);
 
-  function reset() { setF({ ...EMPTY, categoryId: categories[0]?.id ?? "" }); setVersion(null); setLoaded(false); setLoadError(null); }
+  function reset() { setF({ ...emptyForm(tz), categoryId: categories[0]?.id ?? "" }); setVersion(null); setLoaded(false); setLoadError(null); }
 
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];

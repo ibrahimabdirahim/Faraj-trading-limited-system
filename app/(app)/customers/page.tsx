@@ -6,6 +6,7 @@ import CustomersTable from "@/components/customers/CustomersTable";
 import CustomerForm from "@/components/customers/CustomerForm";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
@@ -15,11 +16,12 @@ export const dynamic = "force-dynamic";
 export default async function CustomersPage() {
   const { user, allowed } = await checkPageAccess("customers", "view");
   if (!allowed) return <AccessDenied module="Customers" />;
-  const [canCreate, canEdit, canDelete, canPay] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canPay, tz] = await Promise.all([
     hasPermission(user.id, "customers", "create"),
     hasPermission(user.id, "customers", "edit"),
     hasPermission(user.id, "customers", "delete"),
     hasPermission(user.id, "customers", "create"),
+    getConfiguredTimezone(),
   ]);
 
   const customers = await withPerf("navigation:customers", () => getCustomersWithBalances());
@@ -32,7 +34,7 @@ export default async function CustomersPage() {
         actions={canCreate && <CustomerForm />}
       />
       <CustomerTabs />
-      <CustomersTable rows={customers} canEdit={canEdit} canDelete={canDelete} canPay={canPay} />
+      <CustomersTable rows={customers} canEdit={canEdit} canDelete={canDelete} canPay={canPay} tz={tz} />
     </>
   );
 }

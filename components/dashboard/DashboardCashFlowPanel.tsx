@@ -3,16 +3,19 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { getCashFlowChartDataAction } from "@/app/actions";
-import { fmt, fmtDateInput } from "@/lib/format";
+import { fmt, todayInZone } from "@/lib/format";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 
 type Window = 7 | 30 | 90;
 type Currency = "CDF" | "USD";
 
-function daysAgo(n: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - n);
-  return fmtDateInput(d);
+// Anchored on todayInZone(tz) (the COMPANY calendar day), never the browser's own ambient
+// `new Date()` — see lib/format.ts's todayInZone for the real, previously-shipped bug this
+// pattern replaces app-wide (2026-09-16 "Trace One Wrong Date Against Audit Log").
+function daysAgo(n: number, tz: string): string {
+  const [y, m, day] = todayInZone(tz).split("-").map(Number);
+  const d = new Date(y, m - 1, day - n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function amt(n: number): string {
@@ -26,7 +29,7 @@ function amt(n: number): string {
 // plain sums over the already-fetched ledger rows for the chosen window, the same arithmetic the
 // Reports Center's own table footer ("Cash at Hand" = last row's running balance) already relies
 // on — not a new formula.
-export default function DashboardCashFlowPanel() {
+export default function DashboardCashFlowPanel({ tz }: { tz: string }) {
   const [win, setWin] = useState<Window>(7);
   const [currency, setCurrency] = useState<Currency>("USD");
   const [rows, setRows] = useState<Awaited<ReturnType<typeof getCashFlowChartDataAction>>>([]);
@@ -35,7 +38,7 @@ export default function DashboardCashFlowPanel() {
 
   useEffect(() => {
     let cancelled = false;
-    getCashFlowChartDataAction(daysAgo(win), fmtDateInput(new Date()))
+    getCashFlowChartDataAction(daysAgo(win, tz), todayInZone(tz))
       .then((data) => { if (!cancelled) { setRows(data); setError(false); } })
       .catch((err) => {
         if (isNextRedirectError(err)) throw err;
@@ -43,7 +46,7 @@ export default function DashboardCashFlowPanel() {
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [win]);
+  }, [win, tz]);
 
   // Loading/error reset lives in the click handler, not the effect body, so no setState call runs
   // synchronously inside the effect itself (the effect only sets state from its async .then/.catch

@@ -7,6 +7,7 @@ import { startOfToday } from "@/lib/metrics";
 import { getUnreadCount } from "@/lib/notifications";
 import { checkTaskNotifications } from "@/app/actions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import { createPerfRecorder } from "@/lib/perfMonitor";
 import Sidebar from "@/components/layout/Sidebar";
 import Topbar from "@/components/layout/Topbar";
@@ -37,7 +38,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   // in this component's own body — eslint-plugin-react-hooks's `purity` rule (this project's
   // Next.js lint config) correctly rejects an impure call inlined in a Server Component's render.
   const perf = createPerfRecorder("layout");
-  let user, settings, permissions, branches, pending, unreadNotifications;
+  let user, settings, permissions, branches, pending, unreadNotifications, tz;
   try {
     // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts).
     user = await perf.stage("getCurrentUser (session lookup)", () => getCurrentUser());
@@ -64,13 +65,18 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     // don't need `access`, and `access` doesn't need them) — the only real dependency is the
     // SECOND batch below, which needs `access` itself.
     let access;
-    [access, settings, permissions, unreadNotifications] = await perf.stage(
-      "wave 1: branchAccess+settings+permissions+unreadCount (parallel)",
+    [access, settings, permissions, unreadNotifications, tz] = await perf.stage(
+      "wave 1: branchAccess+settings+permissions+unreadCount+tz (parallel)",
       () => Promise.all([
         getBranchAccess(user!.id, user!.roleRef?.key),
         getSettings(),
         getEffectivePermissions(user!.id),
         getUnreadCount(user!.id),
+        // Free — getConfiguredTimezone() calls the SAME cache()-wrapped getSettings() already
+        // being fetched above, so this is never a second DB round trip. Needed by ReportWizard's
+        // own Date field default (2026-09-16 "Trace One Wrong Date Against Audit Log" — see
+        // lib/format.ts's todayInZone for the real bug this closes).
+        getConfiguredTimezone(),
       ]),
     );
     let reportsToday: number;
@@ -105,7 +111,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             above the mobile breakpoint so there's no layout shift crossing it. */}
         <MobileBottomNav permissions={permissions} pending={pending} />
         <ToastHost />
-        <ReportWizard branches={branches} canCreateProduct={permissions["products"].create} />
+        <ReportWizard branches={branches} canCreateProduct={permissions["products"].create} tz={tz} />
         <IdleTimeoutMonitor />
       </div>
     </>

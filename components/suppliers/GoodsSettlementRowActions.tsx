@@ -74,14 +74,14 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function GoodsSettlementRowActions({
-  row, suppliers, branches, branchName, canEdit, canApprove, canDelete, products, canCreateProduct, onDeleted,
+  row, suppliers, branches, branchName, canEdit, canApprove, canDelete, products, canCreateProduct, onDeleted, tz,
 }: {
   row: GoodsSettlementRow; suppliers: Supplier[]; branches: Branch[]; branchName: string;
   canEdit: boolean; canApprove: boolean; canDelete: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
   // Removes this row from GoodsSettlementsTable's own client-side state directly instead of
   // router.refresh() on delete — see SuppliersTable's own comment for why.
-  onDeleted: (id: string) => void;
+  onDeleted: (id: string) => void; tz: string;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -140,7 +140,7 @@ export default function GoodsSettlementRowActions({
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordGoodsSettlementForm
-          suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct}
+          suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct} tz={tz}
           settlement={{ id: row.id, version: row.version, supplierId: row.supplierId, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, lines: row.lines }}
         />
       )}

@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createDeclarerPayment, updateDeclarerPayment, getCurrentExchangeRateForForm, getDeclarerPurchaseOptionsAction } from "@/app/actions";
-import { fmt, fmtDateInput, money } from "@/lib/format";
+import { fmt, todayInZone, money } from "@/lib/format";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -18,7 +18,6 @@ type Payment = {
   method: string; referenceNumber: string; notes: string; branchId: string | null; purchaseId: string | null;
 };
 
-const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 
@@ -29,14 +28,14 @@ const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 // "Related Purchase / Declaration" picker (§6) and its Declaration Details breakdown (§7) — a
 // payment can trace back to exactly which goods generated the amount being paid, never just a
 // bare figure. §8: one Purchase per payment — no multi-purchase allocation engine exists yet.
-export default function PayDeclarerForm({ declarers, branches, payment, trigger }: { declarers: DeclarerOption[]; branches: BranchOption[]; payment?: Payment; trigger?: React.ReactNode }) {
+export default function PayDeclarerForm({ declarers, branches, payment, trigger, tz }: { declarers: DeclarerOption[]; branches: BranchOption[]; payment?: Payment; trigger?: React.ReactNode; tz: string }) {
   const router = useRouter();
   const editing = !!payment;
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [declarerId, setDeclarerId] = useState(payment?.declarerId ?? declarers[0]?.id ?? "");
-  const [date, setDate] = useState(payment?.date ?? today());
+  const [date, setDate] = useState(payment?.date ?? todayInZone(tz));
   const [amountUsd, setAmountUsd] = useState(payment?.amountUsd ? String(payment.amountUsd) : "");
   const [amountCdf, setAmountCdf] = useState(payment?.amountCdf ? String(payment.amountCdf) : "");
   const [exchangeRate, setExchangeRate] = useState(payment?.exchangeRate ? String(payment.exchangeRate) : "");
@@ -84,7 +83,7 @@ export default function PayDeclarerForm({ declarers, branches, payment, trigger 
   const afterUsd = selectedDeclarer ? selectedDeclarer.balanceUsd + applied.usd : null;
 
   function reset() {
-    setDeclarerId(declarers[0]?.id ?? ""); setDate(today()); setAmountUsd(""); setAmountCdf("");
+    setDeclarerId(declarers[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountUsd(""); setAmountCdf("");
     setExchangeRate(""); setBranchId(""); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setPurchaseId("");
   }
 

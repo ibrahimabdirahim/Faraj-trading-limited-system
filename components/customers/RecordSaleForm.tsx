@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCustomerSale, updateCustomerSale, getCurrentExchangeRateForForm } from "@/app/actions";
-import { fmt, fmtDateInput } from "@/lib/format";
+import { fmt, todayInZone } from "@/lib/format";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
@@ -17,7 +17,6 @@ type Sale = {
   lines: { productId: string | null; productName: string; quantity: number; unit: string; unitPrice: number }[];
 };
 
-const today = () => fmtDateInput(new Date());
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
 // New Sale form — full dual-currency redesign (2026-09-13): mirrors ReceiveCustomerPaymentForm's
@@ -33,8 +32,8 @@ const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // applyCurrencySettlementDirection the server uses (never re-derived), and when EDITING an
 // existing (always-live, never-pending) sale, the preview first adds back that sale's OWN current
 // effect before applying the newly-typed one, so it can never double-count.
-export default function RecordSaleForm({ customers, sale, products = [], canCreateProduct = false }: {
-  customers: Customer[]; sale?: Sale; products?: ProductOption[]; canCreateProduct?: boolean;
+export default function RecordSaleForm({ customers, sale, products = [], canCreateProduct = false, tz }: {
+  customers: Customer[]; sale?: Sale; products?: ProductOption[]; canCreateProduct?: boolean; tz: string;
 }) {
   const router = useRouter();
   const editing = !!sale;
@@ -42,7 +41,7 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [customerId, setCustomerId] = useState(sale?.customerId ?? customers[0]?.id ?? "");
-  const [date, setDate] = useState(sale?.date ?? today());
+  const [date, setDate] = useState(sale?.date ?? todayInZone(tz));
   const [referenceNumber, setReferenceNumber] = useState(sale?.referenceNumber ?? "");
   const [lineCurrency, setLineCurrency] = useState<"CDF" | "USD">((sale?.currency as "CDF" | "USD") ?? "CDF");
   const [amountCdf, setAmountCdf] = useState(sale ? String(sale.amountCdf) : "");
@@ -111,7 +110,7 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
   }
 
   function reset() {
-    setCustomerId(customers[0]?.id ?? ""); setDate(today()); setReferenceNumber(""); setLineCurrency("CDF");
+    setCustomerId(customers[0]?.id ?? ""); setDate(todayInZone(tz)); setReferenceNumber(""); setLineCurrency("CDF");
     setAmountCdf(""); setAmountUsd(""); setExchangeRate(""); setNotes("");
     setLines([{ ...EMPTY_SALE_LINE }]);
   }

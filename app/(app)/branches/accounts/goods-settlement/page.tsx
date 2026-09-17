@@ -7,18 +7,20 @@ import BranchGoodsSettlementsTable from "@/components/branches/accounts/BranchGo
 import type { BranchGoodsSettlementRow } from "@/components/branches/accounts/BranchGoodsSettlementRowActions";
 import AccessDenied from "@/components/shared/AccessDenied";
 import { fmtDateInput } from "@/lib/format";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
 export default async function BranchGoodsSettlementPage() {
   const { user, allowed } = await checkPageAccess("branches", "view");
   if (!allowed) return <AccessDenied module="Goods Settlement" />;
-  const [canCreate, canEdit, canDelete, canApprove, canExport] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canApprove, canExport, tz] = await Promise.all([
     hasPermission(user.id, "branches", "create"),
     hasPermission(user.id, "branches", "edit"),
     hasPermission(user.id, "branches", "delete"),
     hasPermission(user.id, "branches", "approve"),
     hasPermission(user.id, "branches", "export"),
+    getConfiguredTimezone(),
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -39,13 +41,13 @@ export default async function BranchGoodsSettlementPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Goods Settlement</div><div className="page-sub">Return physical goods from a branch back to Central Stock</div></div>
-        <div className="head-actions">{canCreate && <RecordBranchGoodsSettlementForm branches={branches} />}</div>
+        <div className="head-actions">{canCreate && <RecordBranchGoodsSettlementForm branches={branches} tz={tz} />}</div>
       </div>
       <BranchAccountsTabs />
       {branches.length === 0 && (
         <div className="notice" style={{ marginBottom: 16 }}>No branch assigned to your account — goods settlements can&apos;t be recorded here.</div>
       )}
-      <BranchGoodsSettlementsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} />
+      <BranchGoodsSettlementsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} />
     </>
   );
 }

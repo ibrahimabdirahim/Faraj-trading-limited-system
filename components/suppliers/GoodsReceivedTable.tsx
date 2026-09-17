@@ -40,14 +40,14 @@ const PAGE_SIZE = 300;
 const SORTERS = { date: (r: GoodsReceiptRow) => r.date };
 const getId = (r: GoodsReceiptRow) => r.id;
 
-function RowActions({ row, suppliers, declarers, branches, products, purchases, canApprove, canEdit, canDelete, canCreateProduct, onDeleted }: {
+function RowActions({ row, suppliers, declarers, branches, products, purchases, canApprove, canEdit, canDelete, canCreateProduct, onDeleted, tz }: {
   row: GoodsReceiptRow; suppliers: Supplier[]; declarers: Declarer[]; branches: Branch[]; products: ProductOption[]; purchases: PurchaseLinkOption[];
   canApprove: boolean; canEdit: boolean; canDelete: boolean; canCreateProduct: boolean;
   // Removes this row from GoodsReceivedTable's own client-side state directly instead of
   // router.refresh() on delete — a full route refresh re-suspends this page under the shared
   // app/(app)/suppliers/loading.tsx skeleton, which is what caused "No X match these filters" to
   // flash up on both the Purchases and Supplier List pages (same root cause, fixed here too).
-  onDeleted: (id: string) => void;
+  onDeleted: (id: string) => void; tz: string;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -87,7 +87,7 @@ function RowActions({ row, suppliers, declarers, branches, products, purchases, 
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {!row.locked && canEdit && (
         <RecordGoodsReceivedForm
-          suppliers={suppliers} declarers={declarers} branches={branches} products={products} purchases={purchases} canCreateProduct={canCreateProduct}
+          suppliers={suppliers} declarers={declarers} branches={branches} products={products} purchases={purchases} canCreateProduct={canCreateProduct} tz={tz}
           receipt={{ id: row.id, supplierId: row.supplierId, branchId: row.branchId, date: row.date, note: row.note, attachment: row.attachment, declarerId: row.declarerId, linkedPurchaseId: row.linkedPurchaseId, lines: row.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity })) }}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
@@ -108,9 +108,9 @@ function RowActions({ row, suppliers, declarers, branches, products, purchases, 
   );
 }
 
-export default function GoodsReceivedTable({ rows: initialRows, suppliers, declarers = [], branches, products, purchases = [], canApprove, canEdit, canDelete, canExport, canCreateProduct }: {
+export default function GoodsReceivedTable({ rows: initialRows, suppliers, declarers = [], branches, products, purchases = [], canApprove, canEdit, canDelete, canExport, canCreateProduct, tz }: {
   rows: GoodsReceiptRow[]; suppliers: Supplier[]; declarers?: Declarer[]; branches: Branch[]; products: ProductOption[]; purchases?: PurchaseLinkOption[];
-  canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean; canCreateProduct: boolean;
+  canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean; canCreateProduct: boolean; tz: string;
 }) {
   const router = useRouter();
   const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<GoodsReceiptRow>({
@@ -209,7 +209,7 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, decla
                   <td className="t-sub">{r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
                   <td className="t-sub">{r.createdByName}</td>
-                  <td><RowActions row={r} suppliers={suppliers} declarers={declarers} branches={branches} products={products} purchases={purchases} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
+                  <td><RowActions row={r} suppliers={suppliers} declarers={declarers} branches={branches} products={products} purchases={purchases} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} tz={tz} /></td>
                 </tr>
               ))}
             </tbody>

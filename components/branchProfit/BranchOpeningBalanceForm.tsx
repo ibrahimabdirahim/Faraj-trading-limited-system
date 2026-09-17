@@ -4,13 +4,12 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { setBranchOpeningBalance } from "@/app/actions";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
 type ExistingRow = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string | null; notes: string };
 
-const today = () => fmtDateInput(new Date());
 // Unlike every other money input in the app, the opening balance may legitimately be negative
 // (a branch can start with an outstanding liability instead of cash on hand) — mirrors
 // OpeningBalanceForm's own parseNum for the company-wide figure.
@@ -26,7 +25,7 @@ const parseNum = (s: string) => {
 // company-wide figure, there's no single "the" branch), pre-filling from whichever branch's
 // existing record (if any) is selected. Upsert on the server (setBranchOpeningBalance), so this
 // never needs to know in advance whether the selected branch already has one.
-export default function BranchOpeningBalanceForm({ branches, existing }: { branches: Branch[]; existing: ExistingRow[] }) {
+export default function BranchOpeningBalanceForm({ branches, existing, tz }: { branches: Branch[]; existing: ExistingRow[]; tz: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -34,7 +33,7 @@ export default function BranchOpeningBalanceForm({ branches, existing }: { branc
   const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
   const [amountCdf, setAmountCdf] = useState("");
   const [amountUsd, setAmountUsd] = useState("");
-  const [effectiveDate, setEffectiveDate] = useState(today());
+  const [effectiveDate, setEffectiveDate] = useState(todayInZone(tz));
   const [notes, setNotes] = useState("");
 
   const existingByBranch = new Map(existing.map((r) => [r.branchId, r]));
@@ -46,7 +45,7 @@ export default function BranchOpeningBalanceForm({ branches, existing }: { branc
     const row = existingByBranch.get(id);
     setAmountCdf(row?.amountCdf ? String(row.amountCdf) : "");
     setAmountUsd(row?.amountUsd ? String(row.amountUsd) : "");
-    setEffectiveDate(row?.effectiveDate ?? today());
+    setEffectiveDate(row?.effectiveDate ?? todayInZone(tz));
     setNotes(row?.notes ?? "");
   }
 

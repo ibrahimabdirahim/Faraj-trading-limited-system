@@ -13,18 +13,20 @@ import NewExpenseForm from "@/components/expenses/NewExpenseForm";
 import ExpensesTable from "@/components/expenses/ExpensesTable";
 import ExpenseSummaryPanel from "@/components/expenses/ExpenseSummaryPanel";
 import ExpenseOpeningBalancesButton from "@/components/expenses/ExpenseOpeningBalancesButton";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
 export default async function ExpensesPage() {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
   if (!allowed) return <AccessDenied module="Expenses" />;
-  const [canCreate, canEdit, canApprove, canDelete, canExport] = await Promise.all([
+  const [canCreate, canEdit, canApprove, canDelete, canExport, tz] = await Promise.all([
     hasPermission(user.id, "expense-management", "create"),
     hasPermission(user.id, "expense-management", "edit"),
     hasPermission(user.id, "expense-management", "approve"),
     hasPermission(user.id, "expense-management", "delete"),
     hasPermission(user.id, "expense-management", "export"),
+    getConfiguredTimezone(),
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -59,8 +61,8 @@ export default async function ExpensesPage() {
         subtitle="All company and branch expenses in one place"
         actions={<>
           <Link href="/finance/expenses/categories" className="btn"><Icon name="coins" className="ico" size={15} />Manage Categories</Link>
-          <ExpenseOpeningBalancesButton rows={openingBalances} categories={categories} branches={branches} canCreate={canCreate} canEdit={canEdit} canDelete={canDelete} />
-          {canCreate && <NewExpenseForm categories={categories} branches={branches} />}
+          <ExpenseOpeningBalancesButton rows={openingBalances} categories={categories} branches={branches} canCreate={canCreate} canEdit={canEdit} canDelete={canDelete} tz={tz} />
+          {canCreate && <NewExpenseForm categories={categories} branches={branches} tz={tz} />}
         </>}
       />
 
@@ -91,7 +93,7 @@ export default async function ExpensesPage() {
           panel BELOW it (never beside it as a .dash-2col sidebar; that arrangement flattened
           ExpensesTable's own multi-element return into the grid's second, 320px-wide column,
           which is what squeezed the table itself into that narrow column). */}
-      <ExpensesTable rows={rows} categories={categories} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} />
+      <ExpensesTable rows={rows} categories={categories} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} />
       <ExpenseSummaryPanel monthCdf={summary.monthCdf} monthUsd={summary.monthUsd} byCategory={categoryBreakdown.byCategory} byPaymentType={paymentTypeBreakdown} />
     </>
   );

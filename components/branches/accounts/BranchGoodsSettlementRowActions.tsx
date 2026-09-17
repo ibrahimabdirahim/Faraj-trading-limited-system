@@ -72,10 +72,10 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function BranchGoodsSettlementRowActions({
-  row, branches, canEdit, canApprove, canDelete,
+  row, branches, canEdit, canApprove, canDelete, tz,
 }: {
   row: BranchGoodsSettlementRow; branches: Branch[];
-  canEdit: boolean; canApprove: boolean; canDelete: boolean;
+  canEdit: boolean; canApprove: boolean; canDelete: boolean; tz: string;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -134,7 +134,7 @@ export default function BranchGoodsSettlementRowActions({
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordBranchGoodsSettlementForm
-          branches={branches}
+          branches={branches} tz={tz}
           settlement={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, lines: row.lines }}
         />
       )}

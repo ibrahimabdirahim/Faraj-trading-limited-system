@@ -6,19 +6,21 @@ import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import RecordGoodsReceivedForm from "@/components/suppliers/RecordGoodsReceivedForm";
 import GoodsReceivedTable, { type GoodsReceiptRow } from "@/components/suppliers/GoodsReceivedTable";
 import AccessDenied from "@/components/shared/AccessDenied";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
 export default async function GoodsReceivedPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Goods Received" />;
-  const [canCreate, canEdit, canDelete, canApprove, canExport, canCreateProduct] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canApprove, canExport, canCreateProduct, tz] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "approve"),
     hasPermission(user.id, "suppliers", "export"),
     hasPermission(user.id, "products", "create"),
+    getConfiguredTimezone(),
   ]);
 
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -68,12 +70,12 @@ export default async function GoodsReceivedPage() {
     <>
       <div className="page-head">
         <div><div className="page-title">Goods Received</div><div className="page-sub">Stock delivered from suppliers into branches and the Main Warehouse</div></div>
-        <div className="head-actions">{canCreate && <RecordGoodsReceivedForm suppliers={activeSuppliers} declarers={activeDeclarers} branches={branches} products={products} purchases={purchaseOptions} canCreateProduct={canCreateProduct} />}</div>
+        <div className="head-actions">{canCreate && <RecordGoodsReceivedForm suppliers={activeSuppliers} declarers={activeDeclarers} branches={branches} products={products} purchases={purchaseOptions} canCreateProduct={canCreateProduct} tz={tz} />}</div>
       </div>
       <SupplierTabs />
       {/* Unfiltered (allSuppliers/allDeclarers) — a receipt already tied to a since-deactivated
           supplier/declarer still needs it in its own edit dropdown. */}
-      <GoodsReceivedTable rows={rows} suppliers={allSuppliers} declarers={allDeclarers} branches={branches} products={products} purchases={purchaseOptions} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} canCreateProduct={canCreateProduct} />
+      <GoodsReceivedTable rows={rows} suppliers={allSuppliers} declarers={allDeclarers} branches={branches} products={products} purchases={purchaseOptions} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} canCreateProduct={canCreateProduct} tz={tz} />
     </>
   );
 }

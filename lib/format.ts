@@ -101,6 +101,30 @@ export function compact(n: number): string {
 export const fmtDate = formatBusinessDate;
 export const fmtDateInput = formatBusinessDateInput;
 
+// THE canonical way to compute "today, as a business-date string, in the company's configured
+// timezone" — for a CLIENT component's own date-input default (2026-09-16 "Trace One Wrong Date
+// Against Audit Log"). Takes `tz` as a plain string, already resolved server-side and passed down
+// as a prop (the exact same pattern app/(app)/audit-log/page.tsx already uses for AuditLogTable's
+// own `tz` prop) — never fetched here, since lib/timezone.ts's getConfiguredTimezone() transitively
+// imports lib/settings.ts -> lib/db.ts (Prisma), which cannot be bundled into client code at all.
+//
+// Root cause this replaces: ~20 client "Create X" forms across the app each defined their own
+// `const today = () => fmtDateInput(new Date())` — fmtDateInput/formatBusinessDateInput is UTC-
+// getter-based, CORRECT for an already business-date-anchored Date, but WRONG for `new Date()` (the
+// current real-world instant, not a business date) — it silently extracted the UTC calendar day of
+// "right now" instead of the COMPANY TIMEZONE (Africa/Lubumbashi, UTC+2) calendar day. Confirmed
+// live: between 00:00 and 01:59 CAT (a real, recurring ~2-hour window every single day — UTC has
+// not yet rolled into the new day), every one of those forms defaulted its Date field to
+// YESTERDAY. This function uses the same Intl.DateTimeFormat technique lib/timezone.ts's own
+// civilDateInZone/formatLocalDateStamp already use server-side (never a second, diverging
+// implementation of "what day is it in this timezone" — just the one that's safe to call from a
+// browser once `tz` has already been resolved server-side).
+export function todayInZone(tz: string): string {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
 // @deprecated (2026-09-16 date/time consistency audit) — DO NOT USE for any real event
 // timestamp (createdAt/approvedAt/generatedAt/etc). `toLocaleTimeString` with no `timeZone`
 // resolves in whichever timezone the CURRENT PROCESS happens to run in — the server's own

@@ -6,6 +6,7 @@ import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import BranchAccountsTabs from "@/components/branches/accounts/BranchAccountsTabs";
 import ReportWorkspaceClient from "@/components/reports/ReportWorkspaceClient";
 import AccessDenied from "@/components/shared/AccessDenied";
+import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
@@ -18,13 +19,14 @@ export default async function BranchSettlementReportPage() {
   if (!allowed) return <AccessDenied module="Branch Settlement Report" />;
   const reports = REPORTS.filter((r) => BRANCH_ACCOUNTS_REPORT_SLUGS.includes(r.slug));
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const [branches, recentReportRows] = await Promise.all([
+  const [branches, recentReportRows, tz] = await Promise.all([
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.generatedReport.findMany({
       where: { generatedById: user.id, deletedAt: null, slug: { in: BRANCH_ACCOUNTS_REPORT_SLUGS } },
       orderBy: { generatedAt: "desc" }, take: 5,
       select: { id: true, slug: true, title: true, generatedAt: true },
     }),
+    getConfiguredTimezone(),
   ]);
 
   return (
@@ -37,6 +39,7 @@ export default async function BranchSettlementReportPage() {
         reports={reports} suppliers={[]} branches={branches}
         canExport={canExportReports(user.roleRef?.key)} defaultSlug={reports[0]?.slug} recentReports={recentReportRows}
         allBranches={access.allBranches}
+        tz={tz}
       />
     </>
   );

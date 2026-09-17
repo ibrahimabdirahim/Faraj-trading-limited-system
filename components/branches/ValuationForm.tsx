@@ -5,16 +5,15 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { saveValuation } from "@/app/actions";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const today = () => fmtDateInput(new Date());
 
-export default function ValuationForm({ branches, defaultPeriodType = "weekly", trigger }: { branches: { id: string; name: string }[]; defaultPeriodType?: "weekly" | "monthly"; trigger?: (open: () => void) => React.ReactNode }) {
+export default function ValuationForm({ branches, defaultPeriodType = "weekly", trigger, tz }: { branches: { id: string; name: string }[]; defaultPeriodType?: "weekly" | "monthly"; trigger?: (open: () => void) => React.ReactNode; tz: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [f, setF] = useState({ branchId: branches[0]?.id ?? "", periodType: defaultPeriodType, periodEnding: today(), valueCdf: "", valueUsd: "", remarks: "" });
+  const [f, setF] = useState({ branchId: branches[0]?.id ?? "", periodType: defaultPeriodType, periodEnding: todayInZone(tz), valueCdf: "", valueUsd: "", remarks: "" });
   const set = (k: string, v: string) => setF((p) => ({ ...p, [k]: v }));
 
   async function save() {

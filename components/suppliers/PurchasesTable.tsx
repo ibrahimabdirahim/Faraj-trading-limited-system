@@ -12,7 +12,7 @@ import { useLoadMore } from "@/lib/useLoadMore";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteSupplierPurchase, voidSupplierPurchase, getSupplierPurchasesPage, getSupplierPurchasesExportData } from "@/app/actions";
-import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
+import { fmt, fmtDate, todayInZone } from "@/lib/format";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import RecordPurchaseForm from "./RecordPurchaseForm";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
@@ -48,12 +48,13 @@ function purchaseEffectOf(r: { totalAmount: number; currency: string; exchangeRa
   return applyCurrencySettlementDirection(r.currency === "CDF" ? r.totalAmount : 0, r.currency === "USD" ? r.totalAmount : 0, "both", r.exchangeRate);
 }
 
-function isOverdue(row: PurchaseRow): boolean {
+function isOverdue(row: PurchaseRow, tz: string): boolean {
   // "Today" here is a genuine live/current-moment comparison (is this due date overdue AS OF
-  // RIGHT NOW, for whoever is looking at this) — correctly computed client-side, in the
-  // viewer's own real "today", via fmtDateInput(new Date()) — unlike row.dueDate itself, which
-  // is a STORED business date and must never be touched with a Date object (see SORTERS above).
-  return !!row.dueDate && row.dueDate < fmtDateInput(new Date()) && row.supplierHasBalance;
+  // RIGHT NOW, for whoever is looking at this) — correctly computed in the COMPANY timezone via
+  // todayInZone(tz), never the browser's own ambient reading (see that function's own comment for
+  // the real, previously-shipped bug this replaced) — unlike row.dueDate itself, which is a
+  // STORED business date and must never be touched with a Date object (see SORTERS above).
+  return !!row.dueDate && row.dueDate < todayInZone(tz) && row.supplierHasBalance;
 }
 
 // A single "Delete Purchase" action per row, regardless of whether the purchase is still live
@@ -73,9 +74,9 @@ async function unifiedDeletePurchase(row: PurchaseRow, password: string) {
   return voidSupplierPurchase(row.id, "Deleted via Purchases page", password);
 }
 
-function RowActions({ row, suppliers, declarers, goodsReceipts, canEdit, canDelete, products, canCreateProduct, onDeleted }: {
+function RowActions({ row, suppliers, declarers, goodsReceipts, canEdit, canDelete, products, canCreateProduct, onDeleted, tz }: {
   row: PurchaseRow; suppliers: Supplier[]; declarers: Declarer[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean;
-  products: ProductOption[]; canCreateProduct: boolean;
+  products: ProductOption[]; canCreateProduct: boolean; tz: string;
   // Updates this table's own client-side row state directly instead of router.refresh() — see
   // PurchasesTable's own comment on why: a full route refresh re-suspends this page under
   // app/(app)/suppliers/loading.tsx, which was the actual cause of "the whole page
@@ -88,7 +89,7 @@ function RowActions({ row, suppliers, declarers, goodsReceipts, canEdit, canDele
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {!row.voided && canEdit && (
         <RecordPurchaseForm
-          suppliers={suppliers} declarers={declarers} goodsReceipts={goodsReceipts} products={products} canCreateProduct={canCreateProduct}
+          suppliers={suppliers} declarers={declarers} goodsReceipts={goodsReceipts} products={products} canCreateProduct={canCreateProduct} tz={tz}
           purchase={{
             id: row.id, version: row.version, supplierId: row.supplierId, date: row.date, invoiceNumber: row.invoiceNumber,
             totalAmount: row.totalAmount, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes,
@@ -112,9 +113,9 @@ function RowActions({ row, suppliers, declarers, goodsReceipts, canEdit, canDele
   );
 }
 
-export default function PurchasesTable({ rows: initialRows, suppliers, declarers = [], goodsReceipts, canEdit, canDelete, canExport, products, canCreateProduct }: {
+export default function PurchasesTable({ rows: initialRows, suppliers, declarers = [], goodsReceipts, canEdit, canDelete, canExport, products, canCreateProduct, tz }: {
   rows: PurchaseRow[]; suppliers: Supplier[]; declarers?: Declarer[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
-  products: ProductOption[]; canCreateProduct: boolean;
+  products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
   const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<PurchaseRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getSupplierPurchasesPage,
@@ -225,7 +226,7 @@ export default function PurchasesTable({ rows: initialRows, suppliers, declarers
                           <i />Voided
                         </span>
                       )}
-                      {isOverdue(r) && (
+                      {isOverdue(r, tz) && (
                         <span className="status blocked" style={{ marginLeft: 6 }} title="This supplier has an outstanding balance past this invoice's due date — payments aren't tracked per invoice, so this is an approximation.">
                           <i />Overdue
                         </span>
@@ -238,7 +239,7 @@ export default function PurchasesTable({ rows: initialRows, suppliers, declarers
                     <td className="num">{eff.cdf > 0 ? `${fmt(eff.cdf)} FC` : "—"}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                     <td className="t-sub">{r.createdByName}</td>
-                    <td><RowActions row={r} suppliers={suppliers} declarers={declarers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} /></td>
+                    <td><RowActions row={r} suppliers={suppliers} declarers={declarers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} tz={tz} /></td>
                   </tr>
                 );
               })}

@@ -11,7 +11,7 @@ import type { ReportFilterState } from "@/lib/reportClient";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function ReportWorkspaceClient({
-  reports, branches, suppliers, declarers = [], customers = [], canExport, defaultSlug, allBranches = true, autoGenerate = false,
+  reports, branches, suppliers, declarers = [], customers = [], canExport, defaultSlug, allBranches = true, autoGenerate = false, tz,
 }: {
   reports: ReportMetaLite[];
   branches: { id: string; name: string }[];
@@ -20,6 +20,7 @@ export default function ReportWorkspaceClient({
   customers?: { id: string; name: string }[];
   canExport: boolean;
   defaultSlug?: string;
+  tz: string;
   // recentReports/canDeletePurchase intentionally NOT destructured — Report History moved to its
   // own dedicated page (/reports/history, linked below); ReportsCenter no longer renders a
   // history list at all (see that file's own header comment). Still accepted here (and every
@@ -124,6 +125,7 @@ export default function ReportWorkspaceClient({
         slug={slug}
         onGenerate={handleGenerate}
         allBranches={allBranches}
+        tz={tz}
       />
 
       {previewData ? (
