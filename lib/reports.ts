@@ -2,7 +2,7 @@ import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances } from "./expenses";
-import { fmt, fmtDate, fmtQty, fmtUsdCell, money, reportNumber, goodsSettlementNumber, branchDispatchNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
+import { fmt, fmtDate, fmtQty, fmtUsdCell, fmtCdfCell, money, reportNumber, goodsSettlementNumber, branchDispatchNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -468,36 +468,53 @@ async function branchSummaryTable(opts: { slug: string; title: string; subtitle:
 // own "Faraj General Report" card can offer real Print/PDF/Excel/CSV through the SAME generic
 // export pipeline every other report type uses, instead of a one-off export path — see §13's own
 // "must not independently recalculate" rule.
-// 2026-09-14 "General Report USD-only" fix — Faraj General Report is now a USD-only management
-// summary; it never shows a CDF column, a CDF value under a USD figure, or a rate-converted CDF
-// estimate. Every underlying balance/value calculation is exactly as before (getManagementSummary
-// itself is untouched) — this only drops the CDF figure from what this one table displays. The
-// Faraj Cash Flow report (cashTable, below) is a separate table entirely and keeps its own
-// Debit/Credit USD+CDF columns unchanged. Value (USD) cells are pre-formatted strings (fmtUsdCell:
-// always 2 decimals, "$" prefix, "$0.00" for zero, parentheses for negative) rather than raw
-// numbers — this column's index stays in numericCols purely so the shared table renderers
-// (ReportPreview/ReportDocument/Excel route) still right-align it exactly like any other numeric
-// column; each renderer already falls back to printing a non-number cell's value as-is, so this
-// exact string reaches the screen, Print, PDF, Excel, and CSV identically.
+// 2026-09-14 "General Report USD-only" fix, narrowed 2026-09-17 — every balance row (Suppliers/
+// Branches/Customers/Declarers/Expenses) still shows exactly one USD figure, never a
+// rate-converted CDF estimate. Central Stock/Declarer Stock/Cash are the one exception: each is
+// split into its own FC row and USD row (see rowDefs below) since those are genuine,
+// already-computed native totals per currency (never blended, never converted at today's rate) —
+// the same rule ManagementDashboard.tsx's own header comment documents; this table and that
+// dashboard card must always agree, since both read the same summary and the same row-split
+// convention. The Faraj Cash Flow report (cashTable, below) is a separate table entirely and
+// keeps its own Debit/Credit USD+CDF columns unchanged. Cells are pre-formatted strings
+// (fmtUsdCell/fmtCdfCell) rather than raw numbers — the column's index stays in numericCols purely
+// so the shared table renderers (ReportPreview/ReportDocument/Excel route) still right-align it
+// like any other numeric column; each renderer already falls back to printing a non-number cell's
+// value as-is, so this exact string reaches the screen, Print, PDF, Excel, and CSV identically.
+//
+// 2026-09-17 "General Report period selection" — filters.from/filters.to, when both present,
+// scope Suppliers/Branches/Customers/Declarers to that period (see getManagementSummary's own
+// `range` param comment for exactly what "as of"/"period closing" means for each). Central
+// Stock/Declarer Stock/Cash are NEVER scoped to a period — always the live, current-state figure
+// — so the subtitle spells out both dates whenever a period is selected, rather than implying
+// every row obeys it.
 async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const summary = await getManagementSummary(filters.branchIds);
-  const columns = ["Description", "Value (USD)"];
-  const rowDefs: { label: string; usd: number }[] = [
+  const range = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
+  const summary = await getManagementSummary(filters.branchIds, range);
+  const columns = ["Description", "Value"];
+  const rowDefs: { label: string; usd?: number; cdf?: number }[] = [
     { label: "Suppliers", usd: summary.suppliers.usd },
     { label: "Branches", usd: summary.branches.usd },
     { label: "Customers", usd: summary.customers.usd },
-    { label: "Central Stock", usd: summary.centralStock.usd },
-    { label: "Declarer Stock", usd: summary.declarerStock.usd },
+    { label: "Declarers", usd: summary.declarers.usd },
+    { label: "Central Stock — FC", cdf: summary.centralStock.cdf },
+    { label: "Central Stock — USD", usd: summary.centralStock.usd },
+    { label: "Declarer Stock — FC", cdf: summary.declarerStock.cdf },
+    { label: "Declarer Stock — USD", usd: summary.declarerStock.usd },
     { label: "Expenses", usd: summary.expenses.usd },
-    { label: "Cash", usd: summary.cash.usd },
+    { label: "Cash — FC", cdf: summary.cash.cdf },
+    { label: "Cash — USD", usd: summary.cash.usd },
   ];
-  const rows: (string | number)[][] = rowDefs.map((r) => [r.label, fmtUsdCell(r.usd)]);
-  // Variance — a plain sum-check across the rows above, never a new accounting rule (see
-  // ManagementDashboard.tsx's own identical comment on this exact figure — this table and that
-  // dashboard card must always agree, since both read the same rowDefs shape from the same summary).
-  const varianceUsd = rowDefs.reduce((a, r) => a + r.usd, 0);
+  const rows: (string | number)[][] = rowDefs.map((r) => [r.label, r.cdf !== undefined ? fmtCdfCell(r.cdf) : fmtUsdCell(r.usd!)]);
+  // Variance — a plain sum-check across every USD row above, never a new accounting rule (see
+  // ManagementDashboard.tsx's own identical comment) — the FC rows are additional display, never
+  // summed into a USD-denominated total, so this is byte-identical to before the row-split.
+  const varianceUsd = rowDefs.reduce((a, r) => a + (r.usd ?? 0), 0);
+  const subtitle = range
+    ? `Suppliers/Branches/Customers/Declarers — ${rangeLabel(range.from, range.to)}; Central Stock/Declarer Stock/Cash as of today (${fmtDate(new Date())})`
+    : `Current financial and inventory position — as of ${fmtDate(new Date())}`;
   return {
-    slug: "general", title: "Faraj General Report", subtitle: `Current financial and inventory position — as of ${fmtDate(new Date())}`,
+    slug: "general", title: "Faraj General Report", subtitle,
     generatedAt: new Date(), columns, rows, totals: ["Variance", fmtUsdCell(varianceUsd)], numericCols: [1],
   };
 }

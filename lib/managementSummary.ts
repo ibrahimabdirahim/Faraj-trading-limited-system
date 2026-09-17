@@ -4,9 +4,9 @@
 // Inventory page, Finance page). Nothing here recalculates a balance, reinterprets a sign, or
 // introduces a second formula — this file only sums/groups numbers that already exist, for one
 // dashboard-level "at a glance" view. See each function's own home file for the real math.
-import { getSuppliersWithBalances, getBranchesWithGoodsBalances, getApprovedCompanyExpensesTotal, getOverallCashCollected, getAvailableCash } from "./metrics";
-import { getCustomersWithBalances } from "./customers";
-import { getAllDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
+import { getSuppliersWithBalances, getSupplierBalancesAsOf, getBranchesWithGoodsBalances, getApprovedCompanyExpensesTotal, getOverallCashCollected, getAvailableCash } from "./metrics";
+import { getCustomersWithBalances, getCustomerBalancesAsOf } from "./customers";
+import { getAllDeclarerStockRows, getDeclarersWithBalances, getDeclarerBalancesAsOf } from "./declarers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 
 export type CurrencyAmount = { cdf: number; usd: number };
@@ -53,12 +53,22 @@ function currencyMapToAmount(map: Map<string, number>): CurrencyAmount {
 // branches, same "undefined = all, array = only these" convention getBranchesWithGoodsBalances
 // itself already uses everywhere else (Branch Accounts list page, dashboards, reports) — never a
 // second access-filtering mechanism.
-export async function getManagementSummary(branchIds?: string[]): Promise<ManagementSummary> {
+//
+// `range` (optional, 2026-09-17 "General Report period selection") — when given, Suppliers/
+// Customers/Declarers become their balance AS OF `range.to` (getSupplierBalancesAsOf/
+// getCustomerBalancesAsOf/getDeclarerBalancesAsOf — the same "as of a past date" primitives Faraj
+// AI's buildHistoricalBalance already uses, never a new formula), and Branches becomes the real
+// PERIOD closing balance via getBranchesWithGoodsBalances' own `range` param. Central Stock,
+// Declarer Stock, Expenses, and Cash are deliberately NEVER scoped to `range` — there is no
+// historical reconstruction for stock or cash anywhere in this app (see docs), so those four stay
+// the live, current-state figure regardless of what period is selected; callers must label them
+// "as of today" whenever a period is active so this isn't mistaken for period-scoped data.
+export async function getManagementSummary(branchIds?: string[], range?: { from: Date; to: Date }): Promise<ManagementSummary> {
   const [supplierBalances, branchBalances, customerBalances, declarerBalances, declarerStock, centralBranch, expenses, overallCash] = await Promise.all([
-    getSuppliersWithBalances(),
-    getBranchesWithGoodsBalances(branchIds),
-    getCustomersWithBalances(),
-    getDeclarersWithBalances(),
+    range ? getSupplierBalancesAsOf(range.to) : getSuppliersWithBalances(),
+    getBranchesWithGoodsBalances(branchIds, range),
+    range ? getCustomerBalancesAsOf(range.to) : getCustomersWithBalances(),
+    range ? getDeclarerBalancesAsOf(range.to) : getDeclarersWithBalances(),
     getAllDeclarerStockRows(),
     getCentralBranch(),
     getApprovedCompanyExpensesTotal(),

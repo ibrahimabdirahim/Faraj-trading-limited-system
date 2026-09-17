@@ -6,7 +6,7 @@ import { getDistributionVsReceivedByBranch } from "./distribution";
 import { getConfiguredTimezone, startOfTodayInZone, businessTodayInZone } from "./timezone";
 import { parseBusinessDate } from "./businessDate";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
-import { fmtDateInput, endOfBusinessDate } from "./format";
+import { fmt, fmtDateInput, endOfBusinessDate } from "./format";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
@@ -1735,6 +1735,28 @@ export const getBranchPaymentsTotal = cache(async (reportsNetFloor: Date | null)
   return { cdf: total.cdf - orphaned.cdf, usd: total.usd - orphaned.usd };
 });
 
+// Total Declarer payments, all-time, approved only — SUBTRACTED from Available Cash below
+// (2026-09-17 "Cash Flow — Declarer Payments Missing"): a Declarer Payment is Faraj paying cash TO
+// a Declarer to settle declaration fees (foldDeclarerBalance's own sign convention, lib/declarers.ts
+// — a payment REDUCES what the Declarer owes us), the same direction as a Supplier Payment, never
+// an inflow like Branch/Customer Payment. No linked-Daily-Report double-count concern exists for
+// this model (that mechanism is specific to BranchPayment — see getBranchPaymentsTotal's own
+// comment), so a plain all-time approved sum is correct and complete.
+export const getDeclarerPaymentsTotal = cache(async (): Promise<{ cdf: number; usd: number }> => {
+  const rows = await prisma.declarerPayment.findMany({ where: { status: "approved" }, select: { amountCdf: true, amountUsd: true } });
+  return sumPayments(rows);
+});
+
+// Total Customer payments, all-time, approved only — ADDED to Available Cash below (2026-09-17
+// "Cash Flow — Customer Payments Missing"): a Customer Payment is a customer paying Faraj cash
+// (foldCustomerBalance's own sign convention, lib/customers.ts — a payment REDUCES the customer's
+// receivable), the same direction as a Branch Payment. No linked-Daily-Report double-count concern
+// here either — same reasoning as getDeclarerPaymentsTotal above.
+export const getCustomerPaymentsTotal = cache(async (): Promise<{ cdf: number; usd: number }> => {
+  const rows = await prisma.customerPayment.findMany({ where: { status: "approved" }, select: { amountCdf: true, amountUsd: true } });
+  return sumPayments(rows);
+});
+
 // All-time expenses on *approved* reports only — mirrors getOverallCashCollected's
 // approved-only boundary, so Overall Available Cash and Overall Total Cash Collected are
 // computed over the exact same set of reports.
@@ -1780,11 +1802,40 @@ export const getOpeningCashBalance = cache(async (): Promise<OpeningBalance | nu
 });
 
 // Currency Exchange only ever runs one direction — Available CDF Cash is always the source,
-// Available USD Cash always the destination, matching how the business actually exchanges money
-// (physically taking CDF to a bureau de change and coming back with USD). A single-value literal
-// rather than a plain string so any leftover "USD_TO_CDF" comparison elsewhere would fail to
-// type-check instead of silently compiling.
-export type ConversionType = "CDF_TO_USD";
+// 2026-09-17 "Currency Exchange — both sides" — the reverse direction (USD -> CDF) is now
+// supported alongside the original CDF -> USD (physically taking CDF to a bureau de change and
+// coming back with USD, or vice versa). `amount`/`exchangeRate`/`convertedAmount` on
+// CurrencyConversion already store both sides explicitly regardless of direction — only which
+// currency is the SOURCE vs the DESTINATION changes per `type`.
+export type ConversionType = "CDF_TO_USD" | "USD_TO_CDF";
+
+export const CONVERSION_RATE_TOLERANCE = 0.10; // 10% — generous enough for real bureau-de-change fees/rounding
+export const DEFAULT_CONVERSION_TYPE: ConversionType = "CDF_TO_USD";
+
+export function conversionDirectionLabel(type: ConversionType): string {
+  return type === "USD_TO_CDF" ? "USD → CDF" : "CDF → USD";
+}
+
+// Rejects two distinct kinds of bad data: amounts that aren't positive numbers, and an
+// amount/rate/convertedAmount combination that's mathematically inconsistent (e.g. a stray digit
+// on one field) — checked against the expected converted amount, within a tolerance that still
+// allows for real exchange fees. `exchangeRate` is always CDF-per-1-USD regardless of direction,
+// so the expected converted amount is amount/rate for CDF->USD (dividing CDF by the CDF-per-USD
+// rate gives USD) and amount*rate for USD->CDF (multiplying USD by the same rate gives CDF) — the
+// mirror-image of the same formula, never a second independent one. Lives here (not
+// app/actions.ts, a "use server" module whose exports must all be async) so it's directly
+// unit-testable and importable by both the create/update server actions and their client-side
+// form previews without duplicating the rule.
+export function validateConversionAmounts(type: ConversionType, amount: number, exchangeRate: number, convertedAmount: number): string | null {
+  if (!Number.isFinite(amount) || amount <= 0) return "Enter the amount to convert.";
+  if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) return "Enter the exchange rate used.";
+  if (!Number.isFinite(convertedAmount) || convertedAmount <= 0) return "Enter the converted amount.";
+  const expected = type === "USD_TO_CDF" ? amount * exchangeRate : amount / exchangeRate;
+  if (Math.abs(convertedAmount - expected) / expected > CONVERSION_RATE_TOLERANCE) {
+    return `This doesn't add up — converting ${fmt(amount)} at that rate should give about ${fmt(expected, 2)}, not ${fmt(convertedAmount, 2)}. Double-check the figures.`;
+  }
+  return null;
+}
 
 // Gross USD received via recorded conversions — optionally scoped to a date range. Purely
 // informational (used by report summaries to show "how much was converted this period") and is
@@ -1810,13 +1861,23 @@ export async function getCurrencyConversionsTotal(from?: Date, to?: Date): Promi
 // "Currency Conversions" for just that one day) — with no range, this is the all-time figure
 // that feeds getAvailableCash below. Conversions aren't tied to any branch in the schema, so a
 // date-scoped call here is always company-wide, never per-branch.
+//
+// 2026-09-17 "Currency Exchange — both sides" — now folds BOTH directions: a CDF_TO_USD row
+// deducts `amount` (CDF) and credits `convertedAmount` (USD), exactly as before; a USD_TO_CDF row
+// is the mirror image (deducts `amount` as USD, credits `convertedAmount` as CDF). Every existing
+// CDF_TO_USD row folds through the exact same arithmetic as before this change — see
+// tests/currencyConversionReverse.test.ts's byte-identical regression check.
 export async function getCurrencyConversionCashImpact(from?: Date, to?: Date): Promise<{ cdf: number; usd: number }> {
   const dateWhere = from && to ? { date: { gte: from, lt: to } } : {};
-  const agg = await prisma.currencyConversion.aggregate({ where: { ...dateWhere, type: "CDF_TO_USD", status: "approved", deletedAt: null }, _sum: { amount: true, convertedAmount: true } });
-  return {
-    cdf: -(agg._sum.amount ?? 0),
-    usd: agg._sum.convertedAmount ?? 0,
-  };
+  const rows = await prisma.currencyConversion.findMany({
+    where: { ...dateWhere, status: "approved", deletedAt: null },
+    select: { type: true, amount: true, convertedAmount: true },
+  });
+  let cdf = 0, usd = 0;
+  for (const r of rows) {
+    if (r.type === "USD_TO_CDF") { usd -= r.amount; cdf += r.convertedAmount; } else { cdf -= r.amount; usd += r.convertedAmount; }
+  }
+  return { cdf, usd };
 }
 
 // date is a "YYYY-MM-DD" string, never Date — this crosses into CurrencyConversionHistory/
@@ -1896,12 +1957,14 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
   // payment regardless of its date, matching that unbounded sum exactly.
   const reportsNetFloor = opening && opening.effectiveDate <= new Date() ? opening.effectiveDate : null;
 
-  const [allTimeExpenses, allTimePayments, allTimeBranchPayments, conversions, otherCompanyExpenses] = await Promise.all([
+  const [allTimeExpenses, allTimePayments, allTimeBranchPayments, conversions, otherCompanyExpenses, declarerPayments, customerPayments] = await Promise.all([
     getAllTimeApprovedExpenses(),
     getSupplierPaymentsTotal("all"),
     getBranchPaymentsTotal(reportsNetFloor),
     getCurrencyConversionCashImpact(),
     getApprovedCompanyExpensesTotal(),
+    getDeclarerPaymentsTotal(),
+    getCustomerPaymentsTotal(),
   ]);
   const openingCdf = opening?.amountCdf ?? 0;
   const openingUsd = opening?.amountUsd ?? 0;
@@ -1929,9 +1992,15 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
     ? await branchNetApprovedCash(undefined, { gte: reportsNetFloor })
     : { cdf: overallCash.cashCdf - allTimeExpenses.cdf, usd: overallCash.cashUsd - allTimeExpenses.usd };
 
+  // 2026-09-17 "Cash Flow — Declarer/Customer Payments Missing" — declarerPayments/customerPayments
+  // were previously computed nowhere at all (approving either was a financial no-op). Declarer
+  // Payment is an outflow (Faraj pays the Declarer, see getDeclarerPaymentsTotal's own comment);
+  // Customer Payment is an inflow (the customer pays Faraj), same direction as Branch Payment.
   return {
-    cdf: openingCdf + reportsNet.cdf + allTimeBranchPayments.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf,
-    usd: openingUsd + reportsNet.usd + allTimeBranchPayments.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd,
+    cdf: openingCdf + reportsNet.cdf + allTimeBranchPayments.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf
+      - declarerPayments.cdf + customerPayments.cdf,
+    usd: openingUsd + reportsNet.usd + allTimeBranchPayments.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd
+      - declarerPayments.usd + customerPayments.usd,
   };
 }
 
@@ -2027,7 +2096,7 @@ export async function getBranchOpeningPositionForMonthlyProfit(branchId: string,
 // ---- Cash Ledger ----
 
 export type CashLedgerRow = {
-  date: Date; type: "Opening Balance" | "Revenue" | "Expense" | "Supplier Payment" | "Branch Payment" | "Company Expense" | "Currency Conversion"; description: string;
+  date: Date; type: "Opening Balance" | "Revenue" | "Expense" | "Supplier Payment" | "Branch Payment" | "Company Expense" | "Currency Conversion" | "Declarer Payment" | "Customer Payment"; description: string;
   inCdf: number; outCdf: number; inUsd: number; outUsd: number;
   balanceCdf: number; balanceUsd: number;
 };
@@ -2038,9 +2107,9 @@ export type CashLedgerRow = {
 // generated, with no separate write path that could fall out of sync (same philosophy as
 // Outstanding Balance and Available Cash elsewhere in this file). `branchId` narrows the
 // revenue/expense/branch-payment/company-expense side; `supplierId` narrows the supplier-payment
-// side — the two dimensions don't overlap in the schema. Currency Conversions have neither
-// dimension in the schema (company-wide only) and always appear regardless of either filter,
-// exactly like Supplier Payments always appear regardless of `branchId`.
+// side — the two dimensions don't overlap in the schema. Currency Conversions, Declarer Payments,
+// and Customer Payments have neither dimension in the schema (company/party-wide only) and only
+// appear in the fully unfiltered view — same convention for all three.
 //
 // 2026-09-14 "canonical cash movements" fix — this is now the EXACT SAME universe of real
 // transactions getAvailableCash (Dashboard/General Report) reads, not a narrower four-source
@@ -2102,8 +2171,22 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
   // — company-wide only) — same approved/not-deleted rule as getCurrencyConversionCashImpact,
   // and only pulled into a branch- or supplier-scoped ledger's view when neither filter is set,
   // mirroring how the Opening Balance row below is also whole-company-only.
+  // Both conversion directions (2026-09-17 "Currency Exchange — both sides") — no longer filtered
+  // to type: "CDF_TO_USD" only; each row's own `type` decides which way it moves cash below.
   const conversions = (filters.branchId || filters.supplierId) ? [] : await prisma.currencyConversion.findMany({
-    where: { status: "approved", deletedAt: null, type: "CDF_TO_USD", ...dateWhere },
+    where: { status: "approved", deletedAt: null, ...dateWhere },
+  });
+  // Declarer/Customer Payment (2026-09-17 "Cash Flow — Declarer/Customer Payments Missing") —
+  // neither model has a branchId or supplierId in the schema (company/party-wide only, same as
+  // Currency Conversion above), so both are only pulled into a fully unfiltered ledger view,
+  // exactly mirroring the conversions convention right above.
+  const declarerPayments = (filters.branchId || filters.supplierId) ? [] : await prisma.declarerPayment.findMany({
+    where: { status: "approved", ...dateWhere },
+    include: { declarer: true },
+  });
+  const customerPayments = (filters.branchId || filters.supplierId) ? [] : await prisma.customerPayment.findMany({
+    where: { status: "approved", ...dateWhere },
+    include: { customer: true },
   });
 
   type RawEntry = Omit<CashLedgerRow, "balanceCdf" | "balanceUsd">;
@@ -2167,11 +2250,34 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
   for (const cc of conversions) {
     // Uses the conversion's own stored amount/convertedAmount — the historical rate it was
     // actually recorded at, never today's rate (see getCurrencyConversionCashImpact's own
-    // comment). CDF_TO_USD is the only direction the app supports (ConversionType), so this is
-    // always CDF out / USD in — never re-derived, never guessed.
+    // comment). 2026-09-17 "Currency Exchange — both sides": direction now comes from the row's
+    // own `type`, never assumed — a USD_TO_CDF row is the mirror image of CDF_TO_USD.
+    if (cc.type === "USD_TO_CDF") {
+      entries.push({
+        date: cc.date, type: "Currency Conversion", description: "Currency Conversion — USD to CDF",
+        inCdf: cc.convertedAmount, outCdf: 0, inUsd: 0, outUsd: cc.amount,
+      });
+    } else {
+      entries.push({
+        date: cc.date, type: "Currency Conversion", description: "Currency Conversion — CDF to USD",
+        inCdf: 0, outCdf: cc.amount, inUsd: cc.convertedAmount, outUsd: 0,
+      });
+    }
+  }
+  for (const dp of declarerPayments) {
+    // Outflow — same direction as Supplier Payment above (see getDeclarerPaymentsTotal's own
+    // comment: a Declarer Payment is Faraj paying cash TO the Declarer).
     entries.push({
-      date: cc.date, type: "Currency Conversion", description: "Currency Conversion — CDF to USD",
-      inCdf: 0, outCdf: cc.amount, inUsd: cc.convertedAmount, outUsd: 0,
+      date: dp.date, type: "Declarer Payment", description: `Cash to Declarer — ${dp.declarer.name}`,
+      inCdf: 0, outCdf: dp.amountCdf, inUsd: 0, outUsd: dp.amountUsd,
+    });
+  }
+  for (const cp of customerPayments) {
+    // Inflow — same direction as Branch Payment above (see getCustomerPaymentsTotal's own
+    // comment: a Customer Payment is the customer paying cash TO Faraj).
+    entries.push({
+      date: cp.date, type: "Customer Payment", description: `Cash from Customer — ${cp.customer.name}`,
+      inCdf: cp.amountCdf, outCdf: 0, inUsd: cp.amountUsd, outUsd: 0,
     });
   }
 

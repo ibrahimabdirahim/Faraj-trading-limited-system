@@ -36,31 +36,32 @@ export function applyCurrencySettlementDirection(
   return { cdf: amountCdf, usd: amountUsd };
 }
 
-// THE canonical Branch Payment sign-direction rule (2026-09-14 FINAL CORRECTION — supersedes the
-// earlier "always moves toward zero" rule this same function used to implement). Confirmed
-// explicitly against a direct conflict: a Branch Payment SUBTRACTS the paid amount from the
-// outstanding balance UNCONDITIONALLY, regardless of the balance's own sign — it never adds.
-//
-// The business rule, as given, is stated as two cases:
-//   positive outstanding: paymentEffect = +amount, balanceAfter = outstanding - paymentEffect
-//   negative outstanding: paymentEffect = -amount, balanceAfter = outstanding + paymentEffect
-// Both reduce to the exact same identity for every value of outstanding and every payment amount:
-//   balanceAfter = outstanding - amount
-// i.e. a negative outstanding is NOT walked toward zero by a payment — it is walked FURTHER
-// negative (-10,000 with a 5,000 payment -> -15,000, not -5,000). This is a deliberate reversal of
-// the negative-outstanding case only; the positive case (subtract) is unchanged from before.
+// THE canonical Branch Payment sign-direction rule (2026-09-17 correction — supersedes the
+// 2026-09-14 "FINAL CORRECTION" this same function used to implement, which had it backwards). A
+// Branch Payment is a branch remitting cash it collected TO Head Office — a real inflow that must
+// REDUCE what the branch owes, unconditionally, regardless of the balance's own sign:
+//   balanceAfter = outstanding + amount
+// (An outstanding of -10,000 with a 5,000 payment becomes -5,000, not -15,000; a positive
+// outstanding of 10,000 becomes 15,000 — either way, the payment moves the balance in the
+// branch's favor.) This is the SAME direction getAvailableCash/getBranchPaymentsTotal/
+// getCashLedger already treat a Branch Payment as (a debt-reducing cash inflow to Head Office,
+// "never an outflow" — see getBranchPaymentsTotal's own comment) — the 2026-09-14 rule had this
+// file's own Branch Goods Outstanding Balance formula disagreeing with that, deepening debt
+// instead of reducing it. Existing rows created under the wrong 2026-09-14 rule are corrected by
+// scripts/fix-branch-payment-flow-direction.ts (run manually, dry-run first — never auto-applied)
+// — this function only controls NEW payments going forward.
 //
 // flowDirection is kept as a stored, per-payment FIXED FACT (same architecture as before — see
 // BranchPayment.flowDirection's own schema comment for why a payment's sign must never be
 // re-derived live from a running balance at fold/render time, which would make the branch's total
-// depend on transaction order) — it's just now a CONSTANT ("us_to_branch", i.e. "subtract") for
-// every payment going forward, since the balance's sign no longer changes which way a NEW payment
-// applies. Historical rows keep whatever value they were already given; foldBranchGoodsBalance
-// itself is untouched.
+// depend on transaction order) — it's a CONSTANT ("branch_to_us", i.e. "add") for every payment
+// going forward, since there is no longer any conditional logic at all: every payment applies the
+// same way regardless of the balance's sign. foldBranchGoodsBalance itself is untouched — it
+// already reads flowDirection generically and applies the matching sign.
 export type BranchPaymentFlowDirection = "branch_to_us" | "us_to_branch";
 
 export function deriveBranchPaymentFlowDirection(): BranchPaymentFlowDirection {
-  return "us_to_branch";
+  return "branch_to_us";
 }
 
 // THE canonical "what will this payment do" calculation — the ONE function the Create/Edit form's

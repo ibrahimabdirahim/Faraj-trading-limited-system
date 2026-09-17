@@ -6,19 +6,21 @@ import { toast } from "@/lib/toast";
 import { updateCurrencyConversion } from "@/app/actions";
 import { todayInZone } from "@/lib/format";
 import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
-import type { CurrencyConversionRow } from "@/lib/metrics";
+import type { CurrencyConversionRow, ConversionType } from "@/lib/metrics";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
-// Faraj Trading Limited only ever exchanges CDF → USD — same fixed direction as
-// AddConvertedUsdForm, no toggle to pick a direction.
+// 2026-09-17 "Currency Exchange — both sides" — direction is editable here exactly like every
+// other field on this form (only reachable for a pending, unlocked conversion — see
+// CurrencyConversionHistory's own gating), same toggle as AddConvertedUsdForm.
 export default function EditConversionForm({ conversion, tz }: { conversion: CurrencyConversionRow; tz: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [type, setType] = useState<ConversionType>(conversion.type);
   const [date, setDate] = useState(conversion.date);
   const [amount, setAmount] = useState(String(conversion.amount));
   const [exchangeRate, setExchangeRate] = useState(String(conversion.exchangeRate));
@@ -30,7 +32,7 @@ export default function EditConversionForm({ conversion, tz }: { conversion: Cur
     setSaving(true);
     try {
       const res = await updateCurrencyConversion({
-        id: conversion.id, version: conversion.version, date, amount: parseNum(amount), exchangeRate: parseNum(exchangeRate), convertedAmount: parseNum(convertedAmount), notes,
+        id: conversion.id, version: conversion.version, date, type, amount: parseNum(amount), exchangeRate: parseNum(exchangeRate), convertedAmount: parseNum(convertedAmount), notes,
       });
       if (res.ok) {
         setOpen(false);
@@ -62,18 +64,26 @@ export default function EditConversionForm({ conversion, tz }: { conversion: Cur
                 </div>
               )}
 
+              <div className="fg" style={{ marginBottom: 16 }}>
+                <label className="field-label">Direction</label>
+                <div className="choice-row">
+                  <div className={`choice ${type === "CDF_TO_USD" ? "sel" : ""}`} onClick={() => setType("CDF_TO_USD")}>CDF → USD</div>
+                  <div className={`choice ${type === "USD_TO_CDF" ? "sel" : ""}`} onClick={() => setType("USD_TO_CDF")}>USD → CDF</div>
+                </div>
+              </div>
+
               <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Conversion date</label>
                 <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /></div>
 
               <div className="field-row" style={{ marginBottom: 16 }}>
-                <div className="fg"><label className="field-label">Amount to Convert (CDF)</label>
-                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>
+                <div className="fg"><label className="field-label">Amount to Convert ({type === "USD_TO_CDF" ? "USD" : "CDF"})</label>
+                  <div className="cur-input"><span className="pre">{type === "USD_TO_CDF" ? "$" : "FC"}</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>
                 <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
                   <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 2700" /></div></div>
               </div>
 
-              <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Converted Amount (USD)</label>
-                <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={convertedAmount} onChange={(e) => setConvertedAmount(e.target.value)} placeholder="0" /></div></div>
+              <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Converted Amount ({type === "USD_TO_CDF" ? "CDF" : "USD"})</label>
+                <div className="cur-input"><span className="pre">{type === "USD_TO_CDF" ? "FC" : "$"}</span><input className="num" inputMode="numeric" value={convertedAmount} onChange={(e) => setConvertedAmount(e.target.value)} placeholder="0" /></div></div>
 
               <label className="field-label">Notes (optional)</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />

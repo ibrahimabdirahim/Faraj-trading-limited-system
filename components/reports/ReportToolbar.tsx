@@ -8,7 +8,7 @@ import ReportExportActions from "./ReportExportActions";
 
 export type ReportMetaLite = { slug: string; title: string; subtitle: string; color: string };
 
-const PRESETS: { key: DateRangePreset; label: string }[] = [
+export const PRESETS: { key: DateRangePreset; label: string }[] = [
   { key: "today", label: "Today" },
   { key: "yesterday", label: "Yesterday" },
   { key: "week", label: "This Week" },
@@ -32,10 +32,10 @@ export const EMPTY_FILTERS: ReportFilterState = { from: "", to: "", branchId: ""
 // Week"/etc. buttons silently resolved to the WRONG calendar day whenever the browser's own
 // timezone was east of UTC (which includes Africa/Lubumbashi itself), specifically between
 // midnight and ~2 AM company time every single day.
-function localIso(d: Date): string {
+export function localIso(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
-function presetRange(preset: DateRangePreset, tz: string, customFrom?: string, customTo?: string): { from: string; to: string } {
+export function presetRange(preset: DateRangePreset, tz: string, customFrom?: string, customTo?: string): { from: string; to: string } {
   const [ty, tm, td] = todayInZone(tz).split("-").map(Number);
   const y = ty, m = tm - 1, d = td;
   const now = new Date(y, m, d); // local-getter Date anchored on the COMPANY's "today", not the browser's own

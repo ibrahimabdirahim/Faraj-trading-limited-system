@@ -10,7 +10,7 @@ import { requirePermission, hasPermission, ADMIN_TIER_ROLE_KEYS, canManageOpenin
 import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
-import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, addDays, foldBranchGoodsBalance, foldOpeningBalance, getCashLedger, type ConversionType } from "@/lib/metrics";
+import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, addDays, foldBranchGoodsBalance, foldOpeningBalance, getCashLedger, validateConversionAmounts, conversionDirectionLabel, DEFAULT_CONVERSION_TYPE, type ConversionType } from "@/lib/metrics";
 import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchPaymentEffect, type SettlementDirection } from "@/lib/currencySettlementMath";
 import {
   findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
@@ -2019,14 +2019,31 @@ export async function deleteDeclarerPayment(id: string, password: string) {
   return { ok: true };
 }
 
+// 2026-09-17 "Cash Flow — Declarer Payments Missing" — approving a Declarer Payment now actually
+// deducts Available Cash (it previously just flipped status, a financial no-op — see
+// getDeclarerPaymentsTotal in lib/metrics.ts), mirroring approveCompanyExpense's exact pattern:
+// the status flip and the "no one else beat us to it" check happen inside the SAME
+// LOCK.AVAILABLE_CASH advisory lock getAvailableCash's other writers already use, and the
+// before/after Available Cash figures are recorded in the audit trail.
 export async function approveDeclarerPayment(id: string) {
   const user = await requirePermission("suppliers", "approve");
   const existing = await prisma.declarerPayment.findUnique({ where: { id }, include: { declarer: true } });
   if (!existing) return { ok: false, error: "Payment not found." };
   if (existing.status === "approved") return { ok: false, error: "This payment is already approved." };
-  const claim = await prisma.declarerPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date() } });
-  if (claim.count === 0) return { ok: false, error: "This payment was already approved by someone else." };
-  await audit(user.id, "approve", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)}`);
+
+  const before = await getAvailableCash(await getOverallCashCollected());
+  try {
+    await withAdvisoryLock(LOCK.AVAILABLE_CASH, "global", async (tx) => {
+      const claim = await tx.declarerPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date() } });
+      if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+  const after = await getAvailableCash(await getOverallCashCollected());
+  await audit(user.id, "approve", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)} · Available Cash USD ${money(before.usd, "USD")} → ${money(after.usd, "USD")}, CDF ${money(before.cdf, "CDF")} → ${money(after.cdf, "CDF")}${negativeBalanceNote(after.cdf, after.usd)}`);
   revalidateDeclarers();
   return { ok: true };
 }
@@ -2035,8 +2052,10 @@ export async function unapproveDeclarerPayment(id: string) {
   const user = await requirePermission("suppliers", "edit");
   const existing = await prisma.declarerPayment.findUnique({ where: { id }, include: { declarer: true } });
   if (!existing) return { ok: false, error: "Payment not found." };
+  const before = await getAvailableCash(await getOverallCashCollected());
   await prisma.declarerPayment.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null } });
-  await audit(user.id, "unapprove", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)}`);
+  const after = await getAvailableCash(await getOverallCashCollected());
+  await audit(user.id, "unapprove", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)} · Available Cash USD ${money(before.usd, "USD")} → ${money(after.usd, "USD")}, CDF ${money(before.cdf, "CDF")} → ${money(after.cdf, "CDF")}`);
   revalidateDeclarers();
   return { ok: true };
 }
@@ -3393,48 +3412,33 @@ export async function updateOpeningCashBalance(input: OpeningCashBalanceInput & 
 
 // ============================================================================
 // CURRENCY CONVERSION — a manual record of a physical currency exchange done outside the
-// system. Faraj Trading Limited only ever exchanges CDF → USD (Available CDF Cash is always the
-// source, Available USD Cash always the destination) — there is no reverse direction anywhere
-// in this module. Never automatic, never a percentage of "remaining" balance — the user decides
-// the exact amount converted. Once approved, a conversion deducts the entered amount from
-// Available CDF Cash and adds the converted amount to Available USD Cash — exactly like a real
-// currency exchange (see getCurrencyConversionCashImpact/getAvailableCash in lib/metrics.ts).
-// Pending (not yet approved) conversions affect neither currency. Editing is allowed while
-// pending (to correct a typo after the fact) but every edit is fully audited — see
-// updateCurrencyConversion — with the complete before/after snapshot, not just a summary line.
+// system. 2026-09-17 "Currency Exchange — both sides": both CDF -> USD and USD -> CDF are
+// supported (`type`, defaulting to "CDF_TO_USD" so every existing caller/record keeps behaving
+// byte-identically) — `amount` is always the SOURCE currency's amount, `convertedAmount` always
+// the DESTINATION currency's amount, `exchangeRate` always CDF-per-1-USD regardless of direction.
+// Never automatic, never a percentage of "remaining" balance — the user decides the exact amount
+// converted. Once approved, a conversion deducts `amount` from the source currency's Available
+// Cash and adds `convertedAmount` to the destination currency's — exactly like a real currency
+// exchange (see getCurrencyConversionCashImpact/getAvailableCash in lib/metrics.ts). Pending (not
+// yet approved) conversions affect neither currency. Editing is allowed while pending (to correct
+// a typo after the fact) but every edit is fully audited — see updateCurrencyConversion — with
+// the complete before/after snapshot, not just a summary line.
 // ============================================================================
 
-export type CurrencyConversionInput = { date: string; amount: number; exchangeRate: number; convertedAmount: number; notes: string };
+export type CurrencyConversionInput = { date: string; type?: ConversionType; amount: number; exchangeRate: number; convertedAmount: number; notes: string };
 
-const CONVERSION_RATE_TOLERANCE = 0.10; // 10% — generous enough for real bureau-de-change fees/rounding
-const CONVERSION_TYPE: ConversionType = "CDF_TO_USD";
-
-// Rejects two distinct kinds of bad data: amounts that aren't positive numbers, and an
-// amount/rate/convertedAmount combination that's mathematically inconsistent (e.g. a stray
-// digit on one field) — checked against the expected converted amount (CDF ÷ rate = USD),
-// within a tolerance that still allows for real exchange fees.
-function validateConversionAmounts(amount: number, exchangeRate: number, convertedAmount: number): string | null {
-  if (!Number.isFinite(amount) || amount <= 0) return "Enter the amount to convert.";
-  if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) return "Enter the exchange rate used.";
-  if (!Number.isFinite(convertedAmount) || convertedAmount <= 0) return "Enter the converted amount.";
-  const expected = amount / exchangeRate;
-  if (Math.abs(convertedAmount - expected) / expected > CONVERSION_RATE_TOLERANCE) {
-    return `This doesn't add up — converting ${fmt(amount)} at that rate should give about ${fmt(expected, 2)}, not ${fmt(convertedAmount, 2)}. Double-check the figures.`;
-  }
-  return null;
-}
-
-function conversionSnapshot(row: { date: Date; amount: number; exchangeRate: number; convertedAmount: number; notes: string }) {
-  return { date: fmtDateInput(row.date), type: CONVERSION_TYPE, amount: row.amount, exchangeRate: row.exchangeRate, convertedAmount: row.convertedAmount, notes: row.notes };
+function conversionSnapshot(row: { date: Date; type: ConversionType; amount: number; exchangeRate: number; convertedAmount: number; notes: string }) {
+  return { date: fmtDateInput(row.date), type: row.type, amount: row.amount, exchangeRate: row.exchangeRate, convertedAmount: row.convertedAmount, notes: row.notes };
 }
 
 export async function createCurrencyConversion(input: CurrencyConversionInput) {
   const user = await requirePermission("finance", "create");
 
+  const type = input.type ?? DEFAULT_CONVERSION_TYPE;
   const amount = Number(input.amount);
   const exchangeRate = Number(input.exchangeRate);
   const convertedAmount = Number(input.convertedAmount);
-  const amountError = validateConversionAmounts(amount, exchangeRate, convertedAmount);
+  const amountError = validateConversionAmounts(type, amount, exchangeRate, convertedAmount);
   if (amountError) return { ok: false, error: amountError };
   if (!input.date) return { ok: false, error: "Conversion date is required." };
   const date = parseBusinessDate(input.date);
@@ -3447,15 +3451,16 @@ export async function createCurrencyConversion(input: CurrencyConversionInput) {
   // createBranchGoodsDispatch/createSupplierGoodsSettlement. CurrencyConversion has no
   // supplier/branch to key the lock on (it's a company-wide record), so this serializes against
   // a single fixed key — acceptable since conversion creation is a low-frequency, admin-only
-  // action, not a high-throughput path.
+  // action, not a high-throughput path. `type` is part of the duplicate key — a CDF->USD and a
+  // USD->CDF conversion with otherwise-identical numbers are never treated as duplicates.
   const notes = input.notes || "";
   let row;
   try {
     row = await withAdvisoryLock(LOCK.CREATE_DEDUP, "currency-conversion", async (tx) => {
-      const existing = await tx.currencyConversion.findFirst({ where: { date, type: CONVERSION_TYPE, amount, convertedAmount, exchangeRate, deletedAt: null } });
+      const existing = await tx.currencyConversion.findFirst({ where: { date, type, amount, convertedAmount, exchangeRate, deletedAt: null } });
       if (existing) throw new RejectedError("An identical conversion for this date already exists — this looks like a duplicate entry.");
       return tx.currencyConversion.create({
-        data: { date, type: CONVERSION_TYPE, amount, exchangeRate, convertedAmount, notes, createdById: user.id, status: "pending" },
+        data: { date, type, amount, exchangeRate, convertedAmount, notes, createdById: user.id, status: "pending" },
       });
     });
   } catch (err) {
@@ -3464,8 +3469,8 @@ export async function createCurrencyConversion(input: CurrencyConversionInput) {
   }
   await auditChange(
     user.id, "create", "CurrencyConversion",
-    `CDF → USD: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate} (pending approval)`,
-    null, conversionSnapshot({ date, amount, exchangeRate, convertedAmount, notes }),
+    `${conversionDirectionLabel(type)}: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate} (pending approval)`,
+    null, conversionSnapshot({ date, type, amount, exchangeRate, convertedAmount, notes }),
   );
   revalidatePath("/finance");
   revalidatePath("/");
@@ -3478,10 +3483,11 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
   if (!existing) return { ok: false, error: "Conversion record not found." };
   if (existing.locked) return { ok: false, error: "This conversion is approved and locked — unapprove it first to make changes." };
 
+  const type = input.type ?? DEFAULT_CONVERSION_TYPE;
   const amount = Number(input.amount);
   const exchangeRate = Number(input.exchangeRate);
   const convertedAmount = Number(input.convertedAmount);
-  const amountError = validateConversionAmounts(amount, exchangeRate, convertedAmount);
+  const amountError = validateConversionAmounts(type, amount, exchangeRate, convertedAmount);
   if (amountError) return { ok: false, error: amountError };
   if (!input.date) return { ok: false, error: "Conversion date is required." };
   const date = parseBusinessDate(input.date);
@@ -3495,11 +3501,11 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
   let claimCount;
   try {
     claimCount = await withAdvisoryLock(LOCK.CREATE_DEDUP, "currency-conversion", async (tx) => {
-      const duplicate = await tx.currencyConversion.findFirst({ where: { date, type: CONVERSION_TYPE, amount, convertedAmount, exchangeRate, deletedAt: null, NOT: { id: input.id } } });
+      const duplicate = await tx.currencyConversion.findFirst({ where: { date, type, amount, convertedAmount, exchangeRate, deletedAt: null, NOT: { id: input.id } } });
       if (duplicate) throw new RejectedError("Another conversion already has these exact date/amounts — this would be a duplicate.");
       const claim = await tx.currencyConversion.updateMany({
         where: { id: input.id, version: input.version },
-        data: { date, type: CONVERSION_TYPE, amount, exchangeRate, convertedAmount, notes, updatedById: user.id, updatedAt: new Date(), version: { increment: 1 } },
+        data: { date, type, amount, exchangeRate, convertedAmount, notes, updatedById: user.id, updatedAt: new Date(), version: { increment: 1 } },
       });
       return claim.count;
     });
@@ -3510,9 +3516,9 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
   if (claimCount === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await auditChange(
     user.id, "update", "CurrencyConversion",
-    `CDF → USD: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate}`,
-    conversionSnapshot(existing),
-    conversionSnapshot({ date, amount, exchangeRate, convertedAmount, notes }),
+    `${conversionDirectionLabel(type)}: ${fmt(amount)} → ${fmt(convertedAmount, 2)} @ ${exchangeRate}`,
+    conversionSnapshot({ ...existing, type: existing.type as ConversionType }),
+    conversionSnapshot({ date, type, amount, exchangeRate, convertedAmount, notes }),
   );
   revalidatePath("/finance");
   revalidatePath("/");
@@ -3540,13 +3546,16 @@ export async function deleteCurrencyConversion(id: string, reason?: string) {
   // A pending (never-approved) conversion never touched Available Cash in the first place —
   // the detail message should say so rather than implying money that was never moved is being
   // "restored."
+  const deleteType = existing.type as ConversionType;
+  const sourceCurrency = deleteType === "USD_TO_CDF" ? "USD" : "CDF";
+  const destCurrency = deleteType === "USD_TO_CDF" ? "CDF" : "USD";
   const impactNote = existing.status === "approved"
-    ? `${fmt(existing.amount, 2)} CDF restored, ${fmt(existing.convertedAmount, 2)} USD removed from Available Cash`
+    ? `${fmt(existing.amount, 2)} ${sourceCurrency} restored, ${fmt(existing.convertedAmount, 2)} ${destCurrency} removed from Available Cash`
     : `was still pending approval — no impact on Available Cash`;
   await auditChange(
     user.id, "delete", "CurrencyConversion",
     `Deleted conversion ${id} — ${impactNote}${deletionReason ? ` · Reason: ${deletionReason}` : ""}`,
-    { ...conversionSnapshot(existing), recordId: id, amountRestored: existing.status === "approved" ? existing.amount : 0, currencyRestored: "CDF", amountRemoved: existing.status === "approved" ? existing.convertedAmount : 0, currencyRemoved: "USD", deletionReason },
+    { ...conversionSnapshot({ ...existing, type: deleteType }), recordId: id, amountRestored: existing.status === "approved" ? existing.amount : 0, currencyRestored: sourceCurrency, amountRemoved: existing.status === "approved" ? existing.convertedAmount : 0, currencyRemoved: destCurrency, deletionReason },
     null,
   );
   revalidatePath("/finance");
@@ -3585,7 +3594,9 @@ export async function approveCurrencyConversion(id: string) {
   }
 
   const after = await getAvailableCash(await getOverallCashCollected());
-  await audit(user.id, "approve", "CurrencyConversion", `CDF → USD: ${fmt(existing.amount, 2)} CDF deducted, ${fmt(existing.convertedAmount, 2)} USD added to Available Cash${negativeBalanceNote(after.cdf, after.usd)}`);
+  const type = existing.type as ConversionType;
+  const sourceLabel = type === "USD_TO_CDF" ? `${fmt(existing.amount, 2)} USD deducted, ${fmt(existing.convertedAmount, 2)} CDF added` : `${fmt(existing.amount, 2)} CDF deducted, ${fmt(existing.convertedAmount, 2)} USD added`;
+  await audit(user.id, "approve", "CurrencyConversion", `${conversionDirectionLabel(type)}: ${sourceLabel} to Available Cash${negativeBalanceNote(after.cdf, after.usd)}`);
   revalidatePath("/finance");
   revalidatePath("/");
   return { ok: true };
@@ -3605,7 +3616,9 @@ export async function unapproveCurrencyConversion(id: string) {
     where: { id },
     data: { status: "pending", locked: false, approvedAt: null, approvedById: null },
   });
-  await audit(user.id, "unapprove", "CurrencyConversion", `CDF → USD: ${fmt(existing.amount, 2)} CDF restored, ${fmt(existing.convertedAmount, 2)} USD removed pending re-approval`);
+  const unapproveType = existing.type as ConversionType;
+  const restoreLabel = unapproveType === "USD_TO_CDF" ? `${fmt(existing.amount, 2)} USD restored, ${fmt(existing.convertedAmount, 2)} CDF removed` : `${fmt(existing.amount, 2)} CDF restored, ${fmt(existing.convertedAmount, 2)} USD removed`;
+  await audit(user.id, "unapprove", "CurrencyConversion", `${conversionDirectionLabel(unapproveType)}: ${restoreLabel} pending re-approval`);
   revalidatePath("/finance");
   revalidatePath("/");
   return { ok: true };
@@ -4457,12 +4470,14 @@ export async function createCustomerPayment(input: CustomerPaymentInput) {
   await audit(user.id, "create", "CustomerPayment", `${customer.name} · ${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate, cdfSettlesUsd)}`);
   revalidateCustomers();
 
-  // Deliberately NOT wired into Available Cash/Cash Collection (§27 of the feature spec:
-  // "Customer money must NEVER be mixed with... Cash Collection unless there is an explicit
-  // existing accounting transaction that connects them" — no such transaction exists here). A
-  // pending Customer Payment only reaches the customer's own receivable once approved (see
-  // foldCustomerBalance's callers, which all filter status:"approved") — this notification is
-  // purely the same "awaiting approval" queue every other payment type already has.
+  // Recording alone still does nothing to Available Cash or the customer's own receivable — both
+  // only move once this is approved (approveCustomerPayment, 2026-09-17 "Cash Flow — Customer
+  // Payments Missing" — see foldCustomerBalance's callers, which all filter status:"approved", and
+  // getCustomerPaymentsTotal in lib/metrics.ts). The earlier "§27" rule that kept a Customer
+  // Payment permanently disconnected from Available Cash/Cash Collection has been superseded: that
+  // rule was waiting for "an explicit existing accounting transaction that connects them," which
+  // this ticket's own requirement to show Customer Payments in Cash Flow now is. This notification
+  // is purely the same "awaiting approval" queue every other payment type already has.
   const admins = await resolveAdminTierUserIds();
   await notifyUsers(admins, {
     type: "customer-payment-pending",
@@ -4523,19 +4538,34 @@ export async function deleteCustomerPayment(id: string, password: string) {
 }
 
 // Approving is what actually applies a Customer Payment to the receivable (see
-// foldCustomerBalance's callers) — recording one only puts it in the pending queue. No advisory
-// lock/Available Cash interaction needed here (unlike approveSupplierPayment) — mirrors
-// approveDeclarerPayment's simpler shape exactly, since Customer Payment doesn't touch Available
-// Cash either (§27 — see createCustomerPayment's own comment).
+// foldCustomerBalance's callers) — recording one only puts it in the pending queue.
+// 2026-09-17 "Cash Flow — Customer Payments Missing" — approving a Customer Payment now also
+// credits Available Cash (real physical cash Faraj received), reversing the earlier "§27" rule
+// (createCustomerPayment's own comment) that deliberately kept Customer Payment
+// disconnected from Cash Collection absent an explicit connecting transaction — this ticket is
+// that transaction. Mirrors approveCompanyExpense/approveDeclarerPayment's exact pattern: the
+// status flip happens inside the same LOCK.AVAILABLE_CASH advisory lock getAvailableCash's other
+// writers already use, with before/after Available Cash recorded in the audit trail.
 export async function approveCustomerPayment(id: string) {
   const user = await requirePermission("customers", "approve");
   const existing = await prisma.customerPayment.findUnique({ where: { id }, include: { customer: true } });
   if (!existing) return { ok: false, error: "Payment not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  const claim = await prisma.customerPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date() } });
-  if (claim.count === 0) return { ok: false, error: "This payment was already approved by someone else." };
-  await audit(user.id, "approve", "CustomerPayment", `${existing.customer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)}`);
+
+  const before = await getAvailableCash(await getOverallCashCollected());
+  try {
+    await withAdvisoryLock(LOCK.AVAILABLE_CASH, "global", async (tx) => {
+      const claim = await tx.customerPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date() } });
+      if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+  const after = await getAvailableCash(await getOverallCashCollected());
+  await audit(user.id, "approve", "CustomerPayment", `${existing.customer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)} · Available Cash USD ${money(before.usd, "USD")} → ${money(after.usd, "USD")}, CDF ${money(before.cdf, "CDF")} → ${money(after.cdf, "CDF")}`);
   revalidateCustomers();
   return { ok: true };
 }
@@ -4546,8 +4576,10 @@ export async function unapproveCustomerPayment(id: string) {
   if (!existing) return { ok: false, error: "Payment not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
+  const before = await getAvailableCash(await getOverallCashCollected());
   await prisma.customerPayment.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null } });
-  await audit(user.id, "unapprove", "CustomerPayment", `${existing.customer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)}`);
+  const after = await getAvailableCash(await getOverallCashCollected());
+  await audit(user.id, "unapprove", "CustomerPayment", `${existing.customer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)} · Available Cash USD ${money(before.usd, "USD")} → ${money(after.usd, "USD")}, CDF ${money(before.cdf, "CDF")} → ${money(after.cdf, "CDF")}`);
   revalidateCustomers();
   return { ok: true };
 }
@@ -6429,11 +6461,12 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       // updateBranchPayment/approveBranchPayment — see foldBranchGoodsBalance, which has no
       // floor either.
       const date = parseBusinessDate(input.date);
-      // flowDirection is a constant now (2026-09-14 final correction — a payment always subtracts,
-      // regardless of the balance's sign; see deriveBranchPaymentFlowDirection's own comment) —
-      // never client-supplied (the earlier "Branch paying us" / "We're paying branch back" radio,
-      // removed). Still computed via the shared function rather than the literal string, so this
-      // and updateBranchPayment can never drift from lib/currencySettlementMath.ts's own rule.
+      // flowDirection is a constant now (2026-09-17 correction — a payment always adds, reducing
+      // what the branch owes, regardless of the balance's sign; see
+      // deriveBranchPaymentFlowDirection's own comment) — never client-supplied (the earlier
+      // "Branch paying us" / "We're paying branch back" radio, removed 2026-09-14). Still computed
+      // via the shared function rather than the literal string, so this and updateBranchPayment can
+      // never drift from lib/currencySettlementMath.ts's own rule.
       const flowDirection = deriveBranchPaymentFlowDirection();
       // Same advisory lock (LOCK.CREATE_DEDUP, this branch) already serializes every concurrent
       // createBranchPayment for this branch, so the find-or-create below can never race against
@@ -6519,7 +6552,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
     linkNote = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
       let dailyReportId = existing.dailyReportId;
       let note: string | null = null;
-      // flowDirection is a constant now (2026-09-14 final correction) — never client-supplied and
+      // flowDirection is a constant now (2026-09-17 correction) — never client-supplied and
       // never dependent on the branch's balance. See createBranchPayment's matching comment.
       const flowDirection = deriveBranchPaymentFlowDirection();
 
