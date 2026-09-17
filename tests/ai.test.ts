@@ -521,9 +521,71 @@ describe("AI Data Quality — clean data", () => {
 
   test("dataQualityPromptSection renders a labeled section when issues exist", () => {
     const ctx = baseContext(); // "Today" period, still in progress relative to itself -> 1 info issue
-    const result = assessDataQuality(ctx);
+    // `now` pinned to a fixed instant inside the fixture's own from/to window (2026-09-17 "Fix
+    // pre-existing timezone-dependent test failure") — every sibling test of checkPeriodQuality in
+    // this file already does this (see "AI Data Quality — stale / in-progress periods" below); this
+    // was the one call site that didn't, so it silently fell back to assessDataQuality's own
+    // `now: Date = new Date()` default — the REAL wall clock. baseContext()'s from/to are
+    // themselves built via new Date(2026, 8, 16)/new Date(2026, 8, 17) (local-getter construction,
+    // so their actual UTC instant shifts with the machine's ambient timezone), while the real clock
+    // does not shift with ambient TZ at all — once real time passed those hardcoded instants, the
+    // test's "still in progress" issue stopped firing (an empty issues array), so
+    // dataQualityPromptSection returned null and `assert.match(section!, ...)` threw a
+    // "string required, got null" error instead of a real assertion failure — and, right at that
+    // boundary, WHETHER it still fired became a race against however many hours the ambient TZ
+    // happened to shift the fixture's own instant by. Pinning `now` here removes the real-clock
+    // dependency entirely; see the dedicated ambient-timezone-invariance suite below for the
+    // underlying function's own genuine (and already-correct) TZ independence.
+    const result = assessDataQuality(ctx, undefined, new Date(2026, 8, 16, 12));
     const section = dataQualityPromptSection(result);
     assert.match(section!, /^DATA QUALITY STATUS:/);
+  });
+});
+
+describe("AI Data Quality — checkPeriodQuality/dataQualityPromptSection are ambient-process-timezone-independent (2026-09-17 'Fix pre-existing timezone-dependent test failure')", () => {
+  // checkPeriodQuality/assessDataQuality were never actually buggy: every date comparison inside
+  // them is a plain `.getTime()` (epoch millisecond) comparison, which is inherently invariant to
+  // whatever timezone the executing Node process happens to be in — the same reasoning
+  // tests/dateTime.test.ts's own "D. Browser vs Server" section already established for
+  // lib/timezone.ts. This suite proves that invariance directly, using explicit fixed UTC instants
+  // (never local-getter Date construction, which is the part that actually varies with ambient TZ)
+  // for from/to/now, run under several different ambient process timezones — not just checking
+  // that two arbitrarily-chosen zones happen to agree.
+  const originalTz = process.env.TZ;
+  const ZONES = ["UTC", "America/New_York", "Africa/Lubumbashi", "Asia/Tokyo", "Pacific/Auckland"];
+  const FROM_ISO = "2026-09-16T00:00:00.000Z";
+  const TO_ISO = "2026-09-17T00:00:00.000Z";
+  const NOW = new Date("2026-09-16T12:00:00.000Z"); // fixed mid-period instant, unambiguously before TO_ISO
+
+  test("the 'still in progress' issue is byte-identical across every ambient process timezone", () => {
+    const results: DataQualityIssue[][] = [];
+    for (const tz of ZONES) {
+      process.env.TZ = tz;
+      results.push(checkPeriodQuality({ periodLabel: "Today", from: FROM_ISO, to: TO_ISO }, NOW));
+    }
+    process.env.TZ = originalTz;
+    for (const r of results) {
+      assert.equal(r.length, 1, "expected exactly one date_issue");
+      assert.equal(r[0].severity, "info");
+      assert.equal(r[0].category, "date_issue");
+      assert.equal(r[0].message, results[0][0].message);
+    }
+  });
+
+  test("dataQualityPromptSection renders the same labeled section across every ambient process timezone, for a fixed 'now'", () => {
+    const sections: (string | null)[] = [];
+    for (const tz of ZONES) {
+      process.env.TZ = tz;
+      const ctx = baseContext({ from: FROM_ISO, to: TO_ISO });
+      const result = assessDataQuality(ctx, undefined, NOW);
+      sections.push(dataQualityPromptSection(result));
+    }
+    process.env.TZ = originalTz;
+    for (const s of sections) {
+      assert.notEqual(s, null, "a period genuinely still in progress relative to a fixed 'now' must always render a section, regardless of ambient TZ");
+      assert.match(s!, /^DATA QUALITY STATUS:/);
+      assert.equal(s, sections[0]);
+    }
   });
 });
 
