@@ -137,6 +137,32 @@ export async function getDeclarerDispatchesMadeInRange(from: Date, to: Date): Pr
   return { count };
 }
 
+// Historical point-in-time declarer balance — "what was Declarer X's balance on August 15?"
+// (Faraj AI). Reuses the exact same canonical foldDeclarerBalance formula as
+// getDeclarersWithBalances above (never a second formula); the only difference is that
+// purchases/payments dated on-or-after `asOf` are excluded before folding, so the result is the
+// balance as it stood at the end of `asOf`, not today's live balance. Mirrors
+// getSupplierBalancesAsOf's own shape exactly (lib/metrics.ts) — "fetch once, filter by date,
+// fold locally," just declarer-side.
+export async function getDeclarerBalancesAsOf(asOf: Date, declarerIds?: string[]): Promise<{ id: string; name: string; balanceCdf: number; balanceUsd: number }[]> {
+  const declarers = await prisma.declarer.findMany({
+    where: declarerIds ? { id: { in: declarerIds } } : undefined,
+    orderBy: { name: "asc" },
+    include: {
+      purchases: { where: { voidedAt: null, date: { lt: asOf } }, select: { date: true, currency: true, exchangeRate: true, lines: { select: { quantity: true, declarationFee: true } } } },
+      payments: { where: { status: "approved", date: { lt: asOf } }, select: { date: true, amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true } },
+      openingBalance: true,
+    },
+  });
+  return declarers.map((d) => {
+    const purchases = relevantSince(d.purchases, d.openingBalance);
+    const payments = relevantSince(d.payments, d.openingBalance);
+    const fees = purchases.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
+    const { balanceCdf, balanceUsd } = foldDeclarerBalance(fees, payments, d.openingBalance);
+    return { id: d.id, name: d.name, balanceCdf, balanceUsd };
+  });
+}
+
 // Lean, single-declarer balance — used by the Declarer Payment form's live "current balance"
 // display and by approveDeclarerPayment's advisory-lock re-check (re-read via the `client` param,
 // same pattern as getSupplierBalanceOnly).

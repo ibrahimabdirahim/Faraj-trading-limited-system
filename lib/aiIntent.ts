@@ -227,6 +227,82 @@ export function detectModules(question: string): Set<SectionKey> {
   return hits;
 }
 
+// --- Transaction / reference number lookup detection (2026-09-16 "Transaction / Reference Number
+// Lookup") — "Find transaction 7348681", "What's the status of EXP-1004?". Deliberately NARROW:
+// every real user-facing number in Faraj OS is built from a model's own `seq` autoincrement column
+// via `#${1000 + seq}` (SupplierPayment/CustomerPayment/DeclarerPayment/CustomerSale — see
+// lib/format.ts's paymentNumber and the equivalent inline math in SaleDetailModal.tsx) or a
+// distinct letter-prefixed variant of the exact same math (EXP-/GS-/BD-/BP-/BGS-/DD- — see
+// lib/format.ts's companyExpenseNumber/goodsSettlementNumber/branchDispatchNumber/
+// branchPaymentNumber/branchGoodsSettlementNumber/declarerDispatchNumber). NEVER a raw database
+// `id` (a cuid string, never shown to users as "the transaction number" anywhere in this app) and
+// NEVER a fabricated numbering scheme this file invents on its own.
+export type TransactionPrefix = "EXP" | "GS" | "BD" | "BP" | "BGS" | "DD";
+export type TransactionReferenceCandidate = { raw: string; prefix: TransactionPrefix | null; seq: number };
+
+const PREFIX_RE = /\b(EXP|GS|BD|BP|BGS|DD)-(\d{3,10})\b/i;
+const HASH_SEQ_RE = /#\s*(\d{3,10})\b/;
+// Narrow, explicit lookup-intent words — always enough on their own (no bare-number ambiguity
+// risk) since they only ever refer to a specific record, never a generic amount/date/quantity.
+const NARROW_CONTEXT_RE = /\btransactions?\b|\breferences?\b|\btxn\b|\bref\b/i;
+// Broader words the ticket explicitly asks for ("payment"/"purchase"/"dispatch") — real, but also
+// common in ordinary sentences that mention an AMOUNT near one of these words (e.g. "payment of
+// 500000 CDF") — used only for a bare, un-prefixed number, and only after the amount/rate adjacency
+// guard below has ruled out the number being the sentence's actual dollar figure.
+const BROAD_CONTEXT_RE = /\b(payments?|purchases?|dispatch(es)?|invoices?|settlements?|expenses?|sales?)\b/i;
+// A number immediately touching a currency marker or thousands-comma is an AMOUNT, not a
+// reference — checked within a small window on both sides of the match, not the whole message
+// (a message can legitimately contain both an amount AND a reference number).
+const AMOUNT_ADJACENT_RE = /(cdf|usd|\$|%|,\d)/i;
+const BARE_NUMBER_RE = /\b(\d{3,10})\b/g;
+// A real seq-based number is always >= 1001 (the `1000 +` offset every formatter uses) — anything
+// below that can never correspond to a real reference, so it's never treated as a candidate at
+// all, regardless of context. This alone rules out most small counts/quantities.
+const MIN_REFERENCE_NUMBER = 1001;
+
+export function detectTransactionReference(question: string): TransactionReferenceCandidate | null {
+  const prefixed = question.match(PREFIX_RE);
+  if (prefixed) {
+    const number = +prefixed[2];
+    if (number < MIN_REFERENCE_NUMBER) return null;
+    return { raw: prefixed[0], prefix: prefixed[1].toUpperCase() as TransactionPrefix, seq: number - 1000 };
+  }
+  const hashed = question.match(HASH_SEQ_RE);
+  if (hashed) {
+    const number = +hashed[1];
+    if (number < MIN_REFERENCE_NUMBER) return null;
+    return { raw: hashed[0], prefix: null, seq: number - 1000 };
+  }
+  // A bare number with no "#"/prefix marker is only ever a candidate when a genuine reference-
+  // shaped keyword appears somewhere in the message — an ordinary question with a number but no
+  // such keyword ("We collected 500000 CDF today", "call 0999123456") is never flagged.
+  if (!NARROW_CONTEXT_RE.test(question) && !BROAD_CONTEXT_RE.test(question)) return null;
+  BARE_NUMBER_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = BARE_NUMBER_RE.exec(question))) {
+    const number = +m[1];
+    if (number < MIN_REFERENCE_NUMBER) continue;
+    // A real 1000+seq reference never starts with "0" (seq is always >= 1) — a leading-zero
+    // digit string is a phone number, account number, or similar, never a real reference.
+    if (m[1].startsWith("0")) continue;
+    // Immediately touching (no space) a "/" or "-" means this digit group is one segment of a
+    // larger date/compound token ("15/09/2026", "2026-09-15") — never a standalone reference.
+    const touchingBefore = question[m.index - 1];
+    const touchingAfter = question[m.index + m[0].length];
+    if (touchingBefore === "/" || touchingBefore === "-" || touchingAfter === "/" || touchingAfter === "-") continue;
+    const windowStart = Math.max(0, m.index - 6);
+    const before = question.slice(windowStart, m.index);
+    const after = question.slice(m.index + m[0].length, m.index + m[0].length + 6);
+    if (AMOUNT_ADJACENT_RE.test(before) || AMOUNT_ADJACENT_RE.test(after)) continue; // this number is an amount/rate, not a reference
+    return { raw: m[0], prefix: null, seq: number - 1000 };
+  }
+  return null;
+}
+
+export function isTransactionLookupQuestion(question: string): boolean {
+  return detectTransactionReference(question) !== null;
+}
+
 // --- Historical balance detection — "What was KWM's balance on August 15?", "What did Congo
 // Trading owe last month?". A BALANCE question (branch goods outstanding or supplier balance) is
 // fundamentally different from every other business question once it names a PAST period: revenue/
@@ -285,6 +361,7 @@ export function hasTrailingReferentialPronoun(question: string): boolean {
 // readable label; the actual data-fetch still uses the full `detectModules` set.
 export type AnalyticsIntent =
   | "GREETING" | "INCOMPLETE_QUESTION" | "GENERAL_CONVERSATION" | "SYSTEM_HELP" | "BUSINESS_SUMMARY" | "FOLLOW_UP"
+  | "TRANSACTION_LOOKUP"
   | "FINANCIAL_QUESTION" | "BRANCH_QUESTION" | "SUPPLIER_QUESTION" | "CUSTOMER_QUESTION" | "DECLARER_QUESTION" | "INVENTORY_QUESTION"
   | "TASK_QUESTION" | "GOAL_QUESTION" | "REPORT_QUESTION" | "BUSINESS_QUESTION" | "UNKNOWN";
 

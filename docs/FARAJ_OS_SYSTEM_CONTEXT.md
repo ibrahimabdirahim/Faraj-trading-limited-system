@@ -177,6 +177,11 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-09-16 — Faraj AI: bounded transaction/reference-number lookup added.**
+  `lib/aiTransactionLookup.ts` (new) — narrow, permission-gated `findFirst`-by-`seq` lookups
+  against exactly the reference formats the real UI already generates (10 transaction types), never
+  a general search. 32 new tests (`tests/aiTransactionLookup.test.ts`), 200/200 total passing. See
+  §16.
 - **2026-09-16 — Faraj AI: Declarers added.** `declarers` `BusinessContext` section with two
   independent permission axes (financial half on `suppliers:view`, stock/dispatch half on
   `inventory:view`). 24 new tests (`tests/aiDeclarers.test.ts`), 168/168 total passing. See §16.
@@ -255,22 +260,99 @@ candidates of the same type match the same fragment (e.g. "Ahmed" matching two d
 customers/declarers), BOTH are carried through and an explicit `AMBIGUOUS` instruction is injected
 into the prompt telling the model to ask for clarification rather than guess.
 
-**Static knowledge base** (`lib/aiKnowledge.ts`'s `MODULE_KNOWLEDGE`) — Customers and Declarers
-both have entries (route, purpose, actions, business rules including the canonical formula/sign
-convention), consistent with §3/§8 above.
+**Static knowledge base** (`lib/aiKnowledge.ts`'s `MODULE_KNOWLEDGE`) — Customers, Declarers, and
+Transaction Lookup all have entries (route, purpose, actions, business rules including the
+canonical formula/sign convention), consistent with §3/§8 above.
+
+**Transaction / reference number lookup** (added 2026-09-16, `lib/aiTransactionLookup.ts`) — a
+bounded, read-only resolver, never a general database search and never arbitrary
+SQL/Prisma access driven by user text:
+
+- **Detection** (`lib/aiIntent.ts`'s `detectTransactionReference`, pure, no DB): recognizes only
+  the exact reference formats this app's own UI already generates — a bare/hashed number built
+  from a model's own `seq` autoincrement column via `#${1000 + seq}` (SupplierPayment/
+  CustomerPayment/DeclarerPayment/CustomerSale all share this convention), or a letter-prefixed
+  variant of the identical formula (`EXP-`/`GS-`/`BD-`/`BP-`/`BGS-`/`DD-` for CompanyExpense/
+  SupplierGoodsSettlement/BranchGoodsDispatch/BranchPayment/BranchGoodsSettlement/
+  DeclarerDispatch). A bare number under 1001 is never a candidate (no real reference is ever that
+  low). Explicit guards prevent misreading an amount (adjacent `CDF`/`USD`/`$`/`%`), a date
+  (adjacent `/`/`-`), or a phone/account number (leading `0`) as a reference — a bare number is
+  only ever a candidate when a genuine reference/transaction/payment/purchase/dispatch/invoice/
+  settlement keyword appears in the message.
+- **Resolution** (`lib/aiTransactionLookup.ts`, server-only): a bare/hashed number is genuinely
+  ambiguous across the four types that share its numbering convention until actually queried — a
+  prefixed reference is never ambiguous (each prefix maps to exactly one type). Every permission
+  check (`suppliers`/`customers`/`branches`/`inventory`/`expense-management` :view, plus
+  branch-level `canAccessBranch` for branch-tied records) happens BEFORE any query runs — an
+  unauthorized type's table is never touched at all. Zero real matches → "not found" (same message
+  whether the reference never existed or existed but was unauthorized — never a distinct "exists
+  but restricted" signal, so authorization can never be probed via the lookup). Exactly one match
+  → the full record (reference, type, status, date, amount, related entity,
+  created/approved/rejected/cancelled/voided by-and-when where that type actually records it).
+  Two or more real matches → an explicit ambiguity result naming the matched types; the model is
+  instructed to ask which one, never to guess.
+- **Follow-ups** — the resolved reference is carried forward client-side
+  (`lastTransactionRef`/`usedTransactionRef` in `app/aiActions.ts`/`FarajAIPanel.tsx`, same pattern
+  as `lastEntityScope`) and RE-RESOLVED FRESH on every follow-up turn (never cached/trusted from
+  the prior turn) — a genuine business-module question ("What is our central stock?") is a topic
+  switch and clears it.
+- **Not supported in this phase** (disclosed limitation, not an oversight): `SupplierPurchase` and
+  `GoodsReceipt` have no `seq`-based generated number in this app (only a free-text
+  `invoiceNumber`/`note`) and are not included as lookup types — free-text invoice/reference string
+  matching was considered but deliberately not implemented, to keep the resolver's search space
+  exactly the fixed, narrow set of formats above. Full Audit Log Q&A (`AuditLog`) is a separate,
+  not-yet-implemented next phase — this phase only surfaces the approver/rejecter/canceller fields
+  already present on the transaction record itself, per the ticket's own explicit boundary.
+
+**Universal date & period understanding** (extended 2026-09-16 "Universal Date & Period
+Understanding") — `lib/aiPeriod.ts` resolves natural-language business periods (today/yesterday/
+tomorrow, specific dates in every supported format, this/last/next week/month/year, month-to-date/
+year-to-date, "from X to Y"/"between X and Y", "since X"/"before X"/"after X" (new), weekday names,
+bare month names) consistently across every Faraj AI capability — Customers, Suppliers, Branches,
+Declarers, and (where the record has one) Transaction Lookup's own business-date field, never a
+second date parser per module. Full architecture: [docs/DATE_TIME_ARCHITECTURE.md](DATE_TIME_ARCHITECTURE.md).
+Two real bugs found and fixed while building this ticket's timezone-determinism tests:
+
+- **A previously-shipped, active bug**: `lib/aiPeriod.ts` formatted its own local-midnight-anchored
+  `Date` objects through the UTC-getter-based `fmtDateInput` — silently resolving every custom-range
+  period (a specific date, "since X", "last N days", "next week", etc.) to the WRONG calendar day
+  whenever the ambient server process timezone was east of UTC, which includes `Africa/Lubumbashi`
+  itself. Fixed with a local-getter-based formatter used only within that one file — see
+  [docs/DATE_TIME_ARCHITECTURE.md](DATE_TIME_ARCHITECTURE.md)'s own "Fixed 2026-09-16" entry for
+  the full account.
+- **A period-carry bug**: a genuine topic switch ("What did Branch A receive yesterday?" then "What
+  is central stock?") correctly reset the SECTION being discussed but silently kept answering with
+  the PREVIOUS topic's period ("yesterday") — fixed in
+  `lib/aiConversationContext.ts`'s `resolveSectionsAndPeriod` so a genuine topic switch resets the
+  period to "today" too, unless the new message states its own period.
+- An impossible calendar date ("31 February") no longer silently degrades to "the whole month" —
+  `parseWrittenDate`/`resolvePeriodPhrase` now validate every candidate through the same canonical
+  `isValidBusinessDate` (`lib/businessDate.ts`) the rest of the app already uses, returning null
+  (never a guess) instead.
+- Customer/Declarer "as of" historical balances were previously unsupported (only Branch/Supplier
+  had an `AsOf` function) — added `getCustomerBalancesAsOf`/`getDeclarerBalancesAsOf`
+  (`lib/customers.ts`/`lib/declarers.ts`), mirroring `getSupplierBalancesAsOf`'s exact shape, never
+  a new formula.
+- Historical STOCK "as of" a past date remains unsupported (disclosed, not attempted) —
+  `isBalanceQuestion` deliberately does not fire for stock-only phrasing, so Faraj AI never shows
+  today's live stock and implies it's historical.
 
 **Automated test coverage** (added 2026-09-16, previously zero) — `tests/ai.test.ts` (general pure
 logic: intent detection, period parsing, conversation context, data quality, knowledge base),
-`tests/aiCustomers.test.ts`, `tests/aiDeclarers.test.ts` — 168 tests total, no database, no
-production data, deterministic fixtures only. `lib/aiPeriod.ts` carries an `import "server-only"`
-marker despite being pure logic; made testable via a `pretest` hook
-(`scripts/ensureServerOnlyStub.ts`) that recreates a benign, non-throwing local stub — verified to
-have zero effect on the real Next.js build (the real npm `server-only` package was tried first and
-reverted: its actual implementation throws unconditionally, relying on bundler dead-code-elimination
-that only happens for Next's own bundling, not for `tsx --test`).
+`tests/aiCustomers.test.ts`, `tests/aiDeclarers.test.ts`, `tests/aiTransactionLookup.test.ts`,
+`tests/aiDateUniversal.test.ts` (entity+date, follow-up+date, topic-switch period reset, ambiguity/
+invalid dates, and true multi-timezone determinism under `UTC`/`Africa/Nairobi`/
+`Africa/Lubumbashi`/`America/New_York`/`Asia/Dubai`) — 250 tests total, no database, no production
+data, deterministic fixtures only. `lib/aiPeriod.ts` and `lib/aiTransactionLookup.ts` carry an
+`import "server-only"` marker despite the tested parts being pure logic; made testable via a
+`pretest` hook (`scripts/ensureServerOnlyStub.ts`) that recreates a benign, non-throwing local
+stub — verified to have zero effect on the real Next.js build (the real npm `server-only` package
+was tried first and reverted: its actual implementation throws unconditionally, relying on bundler
+dead-code-elimination that only happens for Next's own bundling, not for `tsx --test`).
 
-**Not yet implemented** (explicitly deferred, next phases): transaction-number lookup, Audit Log
-Q&A, Central Stock/Branch Stock per-product detail, Cash Flow ledger integration, General Report
+**Not yet implemented** (explicitly deferred, next phases): full Audit Log Q&A, free-text
+invoice/reference-number search (SupplierPurchase/GoodsReceipt), historical stock reconstruction,
+Central Stock/Branch Stock per-product detail, Cash Flow ledger integration, General Report
 integration, conversation persistence across sessions. See §17 below.
 
 ## 17. Known open items / remaining risk
@@ -289,9 +371,12 @@ integration, conversation persistence across sessions. See §17 below.
   environment.
 - Faraj AI: no Customers/Declarers subheading in the full AI-generated Business Summary's fixed
   section list (`summarySchemaInstruction` in `lib/ai.ts`) yet — a separate, not-yet-requested
-  structural change. `buildCustomers`/`buildDeclarers`'s actual Prisma fetch isn't exercised by an
-  automated test (no live DB in this repo's CI) — only their pure aggregation cores
-  (`summarizeCustomerBalances`/`summarizeDeclarerBalances`) are, consistent with every other
-  section's own untested DB-touching wrapper. Transaction lookup, Audit Log Q&A, Central/Branch
-  Stock detail, Cash Flow ledger, General Report integration, and conversation persistence remain
-  unimplemented — see §16.
+  structural change. `buildCustomers`/`buildDeclarers`'s actual Prisma fetch, and every
+  `lib/aiTransactionLookup.ts` per-type finder (`findSupplierPayment` etc.), aren't exercised by an
+  automated test (no live DB in this repo's CI) — only their pure logic
+  (`summarizeCustomerBalances`/`summarizeDeclarerBalances`/`combineTransactionMatches`/
+  `authorizedTransactionTypes`) is, consistent with every other section's own untested
+  DB-touching wrapper. Transaction lookup doesn't cover `SupplierPurchase`/`GoodsReceipt` (no
+  `seq`-based number exists for either) or free-text invoice/reference search (deliberately out of
+  scope this phase). Audit Log Q&A, Central/Branch Stock detail, Cash Flow ledger, General Report
+  integration, and conversation persistence remain unimplemented — see §16.

@@ -237,6 +237,11 @@ export default function FarajAIPanel({ userName, open, onClose }: { userName: st
   // discussed even while the module scope (branches) stays the same. See
   // lib/aiConversationContext.ts's resolveEntityScope for how this is derived server-side.
   const [lastEntityScope, setLastEntityScope] = useState<EntityScope | null>(null);
+  // The transaction/reference number ("#1025", "EXP-1004") the last turn actually resolved, if
+  // any — lets a bare "When was it approved?" continue the SAME transaction lookup without the
+  // user repeating the reference. See lib/aiTransactionLookup.ts for how this is re-resolved
+  // fresh (never cached) on every follow-up turn.
+  const [lastTransactionRef, setLastTransactionRef] = useState<string | null>(null);
   const [feedbackGiven, setFeedbackGiven] = useState<Record<string, FeedbackType>>({});
   const [reasonPickerFor, setReasonPickerFor] = useState<string | null>(null);
   // Only asked when there's an actual conversation to lose — an empty chat resets silently.
@@ -280,6 +285,7 @@ export default function FarajAIPanel({ userName, open, onClose }: { userName: st
     setLastCustomFrom(null);
     setLastCustomTo(null);
     setLastEntityScope(null);
+    setLastTransactionRef(null);
     setFeedbackGiven({});
     setReasonPickerFor(null);
     setConversationId(newId());
@@ -319,7 +325,7 @@ export default function FarajAIPanel({ userName, open, onClose }: { userName: st
     setQuestion("");
     setLoading(true);
     try {
-      const res = await askFarajAI(q, history, lastModules, lastPreset, lastCustomFrom, lastCustomTo, lastEntityScope, opts.voice ? "voice" : "text");
+      const res = await askFarajAI(q, history, lastModules, lastPreset, lastCustomFrom, lastCustomTo, lastEntityScope, opts.voice ? "voice" : "text", lastTransactionRef);
       // Omitted entirely (not merely null) by branches that never touched business data
       // (greeting/general conversation/system help) — undefined means "leave the existing
       // topic/period alone," so a stray "thanks" mid-conversation doesn't reset the context.
@@ -330,6 +336,7 @@ export default function FarajAIPanel({ userName, open, onClose }: { userName: st
         setLastCustomTo(res.usedCustomTo ?? null);
       }
       if (res.usedEntityScope !== undefined) setLastEntityScope(res.usedEntityScope);
+      if (res.usedTransactionRef !== undefined) setLastTransactionRef(res.usedTransactionRef);
       if (res.ok) {
         setMessages((m) => [...m, { id: newId(), role: "ai", text: res.answer, linkType: res.linkType, linkId: res.linkId, suggestedTask: res.suggestedTask ?? null, question: q }]);
         // Voice questions get an automatic spoken answer; typed ones stay text-only until the

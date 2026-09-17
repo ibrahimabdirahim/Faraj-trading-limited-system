@@ -123,6 +123,30 @@ export async function getCustomerPaymentsMadeInRange(from: Date, to: Date): Prom
   return { cdf: agg._sum.amountCdf ?? 0, usd: agg._sum.amountUsd ?? 0, count };
 }
 
+// Historical point-in-time customer balance — "what was Ahmed's balance on August 15?" (Faraj
+// AI). Reuses the exact same canonical foldCustomerBalance formula as getCustomersWithBalances
+// above (never a second formula); the only difference is that sales/payments dated on-or-after
+// `asOf` are excluded before folding, so the result is the balance as it stood at the end of
+// `asOf`, not today's live balance. Mirrors getSupplierBalancesAsOf's own shape exactly
+// (lib/metrics.ts) — "fetch once, filter by date, fold locally," just customer-side.
+export async function getCustomerBalancesAsOf(asOf: Date, customerIds?: string[]): Promise<{ id: string; name: string; balanceCdf: number; balanceUsd: number }[]> {
+  const customers = await prisma.customer.findMany({
+    where: customerIds ? { id: { in: customerIds } } : undefined,
+    orderBy: { name: "asc" },
+    include: {
+      sales: { where: { voidedAt: null, date: { lt: asOf } }, select: SALE_FOLD_SELECT },
+      payments: { where: { status: "approved", date: { lt: asOf } }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
+      openingBalance: true,
+    },
+  });
+  return customers.map((c) => {
+    const sales = relevantSinceCustomer(c.sales, c.openingBalance);
+    const payments = relevantSinceCustomer(c.payments, c.openingBalance);
+    const { balanceCdf, balanceUsd } = foldCustomerBalance(sales, payments, c.openingBalance);
+    return { id: c.id, name: c.name, balanceCdf, balanceUsd };
+  });
+}
+
 // Lean, single-customer balance — used by the Receive Payment/New Sale forms' live "outstanding
 // balance" display and by approveCustomerPayment's advisory-lock re-check (re-read via the
 // `client` param, same pattern as getSupplierBalanceOnly/getDeclarerBalanceOnly).

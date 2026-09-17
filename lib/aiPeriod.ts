@@ -19,7 +19,26 @@ import "server-only";
 // the SAME convention as the data it queries is what "use the business timezone consistently"
 // actually requires here.
 import { startOfToday, addDays, startOfWeek, type DateRangePreset } from "./metrics";
-import { fmtDateInput } from "./format";
+import { isValidBusinessDate } from "./businessDate";
+
+// Every Date object this file works with is constructed via LOCAL-getter semantics (startOfToday/
+// addDays/startOfWeek/`new Date(y,m,d)` — see this file's own header comment on why "server-local"
+// is the deliberate, audited convention here, matching lib/metrics.ts's own "today" boundary).
+// lib/format.ts's fmtDateInput (= lib/businessDate.ts's formatBusinessDateInput) reads UTC
+// getters instead — CORRECT for a Date that's already UTC-anchored (e.g. via parseBusinessDate),
+// but WRONG for one of this file's own local-midnight Dates: whenever the server's ambient
+// process timezone is EAST of UTC (Africa/Lubumbashi itself is UTC+2 — exactly the company's own
+// configured timezone, and Africa/Nairobi/Asia/Dubai are further east still), local midnight of a
+// given day is still the PREVIOUS day in UTC, so fmtDateInput would silently return yesterday's
+// date instead of today's. Found live during this ticket's own timezone-determinism testing
+// (2026-09-16 "Universal Date & Period Understanding") — a real, previously-shipped bug, not a
+// hypothetical: `resolvePeriodPhrase("what happened on 2026-09-01")` returned customFrom
+// "2026-08-31" under TZ=Africa/Nairobi. Fixed by using LOCAL getters here instead, matching the
+// same anchoring convention as the Date objects being formatted — never fmtDateInput/
+// formatBusinessDateInput in this file specifically.
+function localIso(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
 
 export type ResolvedPeriod = { preset: DateRangePreset; customFrom?: string; customTo?: string; label: string };
 
@@ -45,32 +64,45 @@ function fmtMonthYear(year: number, month0: number): string {
 function monthRange(year: number, month0: number): ResolvedPeriod {
   const from = new Date(year, month0, 1);
   const to = new Date(year, month0 + 1, 1);
-  return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(addDays(to, -1)), label: fmtMonthYear(year, month0) };
+  return { preset: "custom", customFrom: localIso(from), customTo: localIso(addDays(to, -1)), label: fmtMonthYear(year, month0) };
+}
+
+// A genuinely impossible calendar date ("31 February", "32 September") must never silently
+// roll over into the following month the way a raw `new Date(y, m0, d)` would (e.g.
+// `new Date(2026, 1, 31)` quietly becomes 3 March 2026) — every candidate below is validated
+// through the SAME canonical calendar check the rest of the app already uses for business dates
+// (isValidBusinessDate, lib/businessDate.ts) before it's ever returned. An invalid candidate
+// returns null here, exactly like "no recognizable date at all" — callers already treat that as
+// "ask for clarification, never guess" (see resolvePeriodPhrase's own top-of-file comment).
+function toValidDate(y: number, m0: number, d: number): { y: number; m0: number; d: number } | null {
+  const iso = `${y}-${String(m0 + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  return isValidBusinessDate(iso) ? { y, m0, d } : null;
 }
 
 // ---- Single-date parsing — the shared primitive every "on/as of/specific date" branch below
 // reuses, so there's exactly one place that decides date-format ambiguity (this app displays and
 // inputs dates DD/MM/YYYY throughout — see lib/format.ts's fmtDate/fmtDateInput — so a bare
 // slash-date here follows the same convention, never MM/DD). Returns null (never a guess) when
-// the text doesn't contain a recognizable single date.
+// the text doesn't contain a recognizable single date, OR when it names an impossible calendar
+// date (see toValidDate above).
 export function parseWrittenDate(text: string, now: Date = startOfToday()): { y: number; m0: number; d: number } | null {
   const q = text.toLowerCase();
 
   // ISO: 2026-09-01
   let m = q.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
-  if (m) return { y: +m[1], m0: +m[2] - 1, d: +m[3] };
+  if (m) return toValidDate(+m[1], +m[2] - 1, +m[3]);
 
   // DD/MM/YYYY or DD-MM-YYYY (this app's own date convention — never MM/DD).
   m = q.match(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/);
-  if (m) return { y: +m[3], m0: +m[2] - 1, d: +m[1] };
+  if (m) return toValidDate(+m[3], +m[2] - 1, +m[1]);
 
   // "1 September 2026" / "1st September 2026"
   m = q.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH_RE}\\s+(\\d{4})\\b`));
-  if (m) { const mi = monthIndex(m[2]); if (mi >= 0) return { y: +m[3], m0: mi, d: +m[1] }; }
+  if (m) { const mi = monthIndex(m[2]); if (mi >= 0) return toValidDate(+m[3], mi, +m[1]); }
 
   // "September 1, 2026" / "September 1 2026"
   m = q.match(new RegExp(`\\b${MONTH_RE}\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})\\b`));
-  if (m) { const mi = monthIndex(m[1]); if (mi >= 0) return { y: +m[3], m0: mi, d: +m[2] }; }
+  if (m) { const mi = monthIndex(m[1]); if (mi >= 0) return toValidDate(+m[3], mi, +m[2]); }
 
   // "1 September" / "September 1" — no year given, so infer the most recent occurrence (this
   // year, unless that's still in the future, in which case last year) — never a future guess.
@@ -82,15 +114,20 @@ export function parseWrittenDate(text: string, now: Date = startOfToday()): { y:
   return null;
 }
 
-function inferYear(month0: number, day: number, now: Date): { y: number; m0: number; d: number } {
+function inferYear(month0: number, day: number, now: Date): { y: number; m0: number; d: number } | null {
+  // Year inference must itself only ever try YEARS that produce a real calendar date — a day
+  // that's impossible in EVERY year (e.g. "31 September", which has no 31st in any year) must
+  // still come back null, never silently rolled over in whichever year toValidDate is first
+  // tried against.
+  const thisYear = toValidDate(now.getFullYear(), month0, day);
+  if (!thisYear) return toValidDate(now.getFullYear() - 1, month0, day);
   const candidate = new Date(now.getFullYear(), month0, day);
-  const y = candidate.getTime() > now.getTime() ? now.getFullYear() - 1 : now.getFullYear();
-  return { y, m0: month0, d: day };
+  return candidate.getTime() > now.getTime() ? toValidDate(now.getFullYear() - 1, month0, day) : thisYear;
 }
 
 function singleDay(y: number, m0: number, d: number, label?: string): ResolvedPeriod {
   const date = new Date(y, m0, d);
-  const iso = fmtDateInput(date);
+  const iso = localIso(date);
   return { preset: "custom", customFrom: iso, customTo: iso, label: label ?? date.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) };
 }
 
@@ -116,7 +153,7 @@ function resolveWeekdayToWeekdayRange(q: string): ResolvedPeriod | null {
   const offsetFromMonday = (idx: number) => (idx === 0 ? 6 : idx - 1); // Sun=0..Sat=6 -> days after Monday
   const from = addDays(monday, offsetFromMonday(WEEKDAYS.indexOf(m[1])));
   const to = addDays(monday, offsetFromMonday(WEEKDAYS.indexOf(m[2])));
-  return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(to), label: `${m[1]} to ${m[2]}` };
+  return { preset: "custom", customFrom: localIso(from), customTo: localIso(to), label: `${m[1]} to ${m[2]}` };
 }
 
 // "between 2026-08-01 and 2026-08-10" / "from 2026-08-01 to 2026-08-10" (ISO), OR the same shape
@@ -125,15 +162,22 @@ function resolveWeekdayToWeekdayRange(q: string): ResolvedPeriod | null {
 // diverges between a single-date phrase and a range phrase.
 function resolveExplicitDateRange(q: string, now: Date): ResolvedPeriod | null {
   let m = q.match(/\b(?:between|from)\s+(\d{4}-\d{2}-\d{2})\s+(?:and|to)\s+(\d{4}-\d{2}-\d{2})\b/);
-  if (m) return { preset: "custom", customFrom: m[1], customTo: m[2], label: `${m[1]} → ${m[2]}` };
+  if (m) {
+    // Both sides validated as real calendar dates (never a silent rollover) — ORDERING (end
+    // before start) is deliberately NOT checked here: lib/aiDataQuality.ts's checkPeriodQuality
+    // already flags a resolved from>=to range as a critical, clearly-worded issue the model is
+    // instructed to surface rather than answer past — one place decides that, not two.
+    if (!isValidBusinessDate(m[1]) || !isValidBusinessDate(m[2])) return null;
+    return { preset: "custom", customFrom: m[1], customTo: m[2], label: `${m[1]} → ${m[2]}` };
+  }
 
   m = q.match(/\b(?:between|from)\s+(.+?)\s+(?:and|to)\s+(.+?)(?:\?|$)/);
   if (m) {
     const a = parseWrittenDate(m[1], now);
     const b = parseWrittenDate(m[2], now);
     if (a && b) {
-      const fromIso = fmtDateInput(new Date(a.y, a.m0, a.d));
-      const toIso = fmtDateInput(new Date(b.y, b.m0, b.d));
+      const fromIso = localIso(new Date(a.y, a.m0, a.d));
+      const toIso = localIso(new Date(b.y, b.m0, b.d));
       return { preset: "custom", customFrom: fromIso, customTo: toIso, label: `${fromIso} → ${toIso}` };
     }
   }
@@ -149,8 +193,8 @@ function resolveExplicitDateRange(q: string, now: Date): ResolvedPeriod | null {
     const a = parseWrittenDate(m[1], now);
     const b = parseWrittenDate(m[2], now);
     if (a && b) {
-      const fromIso = fmtDateInput(new Date(a.y, a.m0, a.d));
-      const toIso = fmtDateInput(new Date(b.y, b.m0, b.d));
+      const fromIso = localIso(new Date(a.y, a.m0, a.d));
+      const toIso = localIso(new Date(b.y, b.m0, b.d));
       return { preset: "custom", customFrom: fromIso, customTo: toIso, label: `${fromIso} → ${toIso}` };
     }
   }
@@ -165,12 +209,46 @@ export function resolvePeriodPhrase(text: string, now: Date = startOfToday()): R
   const explicit = resolveExplicitDateRange(q, now) ?? resolveWeekdayToWeekdayRange(q);
   if (explicit) return explicit;
 
+  // "since X" — open-ended toward today, INCLUSIVE of X itself (the natural reading of "since").
+  let openEnded = q.match(/\bsince\s+(.+?)(?:\?|$)/);
+  if (openEnded) {
+    const d = parseWrittenDate(openEnded[1], now);
+    if (d) {
+      const from = localIso(new Date(d.y, d.m0, d.d));
+      return { preset: "custom", customFrom: from, customTo: localIso(now), label: `Since ${from}` };
+    }
+  }
+  // "before X" — EXCLUSIVE of X, open-ended toward the past. Bounded by a generous 10-year anchor
+  // so the underlying range is always well-formed; this is never a claim that data exists that far
+  // back — real records naturally bound the actual result, nothing is fabricated by searching a
+  // wider window than necessary.
+  openEnded = q.match(/\bbefore\s+(.+?)(?:\?|$)/);
+  if (openEnded) {
+    const d = parseWrittenDate(openEnded[1], now);
+    if (d) {
+      const boundary = new Date(d.y, d.m0, d.d);
+      const to = localIso(addDays(boundary, -1));
+      const from = localIso(new Date(d.y - 10, d.m0, d.d));
+      return { preset: "custom", customFrom: from, customTo: to, label: `Before ${localIso(boundary)}` };
+    }
+  }
+  // "after X" — EXCLUSIVE of X, open-ended toward today.
+  openEnded = q.match(/\bafter\s+(.+?)(?:\?|$)/);
+  if (openEnded) {
+    const d = parseWrittenDate(openEnded[1], now);
+    if (d) {
+      const boundary = new Date(d.y, d.m0, d.d);
+      const from = localIso(addDays(boundary, 1));
+      return { preset: "custom", customFrom: from, customTo: localIso(now), label: `After ${localIso(boundary)}` };
+    }
+  }
+
   // "last 7 days" / "past 30 days" / "previous 3 days" — a rolling window ending TODAY
   // (inclusive), distinct from "this week"/"last week"'s calendar-aligned boundaries.
   let m = q.match(/\b(?:last|past|previous)\s+(\d{1,3})\s+days?\b/);
   if (m) {
     const n = +m[1];
-    return { preset: "custom", customFrom: fmtDateInput(addDays(now, -(n - 1))), customTo: fmtDateInput(now), label: `Last ${n} Days` };
+    return { preset: "custom", customFrom: localIso(addDays(now, -(n - 1))), customTo: localIso(now), label: `Last ${n} Days` };
   }
   // "previous 3 months" — N complete prior calendar months, excluding the current in-progress one.
   m = q.match(/\b(?:previous|last)\s+(\d{1,2})\s+months?\b/);
@@ -178,7 +256,7 @@ export function resolvePeriodPhrase(text: string, now: Date = startOfToday()): R
     const n = +m[1];
     const from = new Date(now.getFullYear(), now.getMonth() - n, 1);
     const to = new Date(now.getFullYear(), now.getMonth(), 1);
-    return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(addDays(to, -1)), label: `Previous ${n} Months` };
+    return { preset: "custom", customFrom: localIso(from), customTo: localIso(addDays(to, -1)), label: `Previous ${n} Months` };
   }
 
   // Month + explicit year, no day ("August 2025", "January 2026") — must run before the bare
@@ -194,10 +272,15 @@ export function resolvePeriodPhrase(text: string, now: Date = startOfToday()): R
 
   // Any explicit single date ("what happened on 1 September?", "show me September 1, 2026",
   // "2026-09-01", "01/09/2026") — checked before the bare-month-name branch so a full date is
-  // never mistaken for just its month.
+  // never mistaken for just its month. Returns null OUTRIGHT (never falls through to the
+  // bare-month-name branch below) when a day component was explicitly named but didn't resolve to
+  // a real calendar date ("31 February") — found live: without this early return, "31 February"
+  // silently fell through to the bare "February" match further down and returned the WHOLE
+  // MONTH, a substitution the user never asked for and a real violation of "do not silently
+  // convert an invalid date" (2026-09-16 "Universal Date & Period Understanding").
   if (hasDayComponent) {
     const single = parseWrittenDate(q, now);
-    if (single) return singleDay(single.y, single.m0, single.d);
+    return single ? singleDay(single.y, single.m0, single.d) : null;
   }
 
   // Bare month name, no year, no day ("show me August", "what about July?") — the most recent
@@ -223,22 +306,22 @@ export function resolvePeriodPhrase(text: string, now: Date = startOfToday()): R
   if (/\bday before yesterday\b/.test(q)) return singleDay(addDays(now, -2).getFullYear(), addDays(now, -2).getMonth(), addDays(now, -2).getDate(), "Day Before Yesterday");
   if (/\byesterday\b/.test(q)) return { preset: "yesterday", label: "Yesterday" };
   if (/\btomorrow\b/.test(q)) {
-    const d = fmtDateInput(addDays(now, 1));
+    const d = localIso(addDays(now, 1));
     return { preset: "custom", customFrom: d, customTo: d, label: "Tomorrow" };
   }
   if (/\bnext\s*week\b/.test(q)) {
     const nextMonday = addDays(startOfWeek(now), 7);
-    return { preset: "custom", customFrom: fmtDateInput(nextMonday), customTo: fmtDateInput(addDays(nextMonday, 6)), label: "Next Week" };
+    return { preset: "custom", customFrom: localIso(nextMonday), customTo: localIso(addDays(nextMonday, 6)), label: "Next Week" };
   }
   if (/\blast\s*week\b/.test(q)) {
     const thisMonday = startOfWeek(now);
-    return { preset: "custom", customFrom: fmtDateInput(addDays(thisMonday, -7)), customTo: fmtDateInput(addDays(thisMonday, -1)), label: "Last Week" };
+    return { preset: "custom", customFrom: localIso(addDays(thisMonday, -7)), customTo: localIso(addDays(thisMonday, -1)), label: "Last Week" };
   }
   if (/\bthis\s*week\b/.test(q)) return { preset: "week", label: "This Week" };
   if (/\bnext\s*month\b/.test(q)) {
     const from = new Date(now.getFullYear(), now.getMonth() + 1, 1);
     const to = new Date(now.getFullYear(), now.getMonth() + 2, 1);
-    return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(addDays(to, -1)), label: fmtMonthYear(now.getFullYear(), now.getMonth() + 1) };
+    return { preset: "custom", customFrom: localIso(from), customTo: localIso(addDays(to, -1)), label: fmtMonthYear(now.getFullYear(), now.getMonth() + 1) };
   }
   if (/\blast\s*month\b|\bprevious\s*month\b/.test(q)) return { preset: "lastMonth", label: "Last Month" };
   // "month to date" is exactly "this month" (1st -> today) — same underlying preset, just a
@@ -258,15 +341,15 @@ export function resolvePeriodPhrase(text: string, now: Date = startOfToday()): R
   if (/\b(beginning of (the |this )?month|early this month|earlier this month|start of (the |this )?month)\b/.test(q)) {
     const from = new Date(now.getFullYear(), now.getMonth(), 1);
     const to = new Date(now.getFullYear(), now.getMonth(), Math.min(10, now.getDate()));
-    return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(to.getTime() >= from.getTime() ? to : from), label: "Beginning of This Month" };
+    return { preset: "custom", customFrom: localIso(from), customTo: localIso(to.getTime() >= from.getTime() ? to : from), label: "Beginning of This Month" };
   }
   if (/\b(end of (the |this )?month|late this month)\b/.test(q)) {
     const from = new Date(now.getFullYear(), now.getMonth(), Math.max(21, now.getDate() - 9));
-    return { preset: "custom", customFrom: fmtDateInput(from), customTo: fmtDateInput(now), label: "End of This Month" };
+    return { preset: "custom", customFrom: localIso(from), customTo: localIso(now), label: "End of This Month" };
   }
   // "recently" — no precise meaning of its own; treated as a rolling last-7-days window, the same
   // convention "last 7 days" itself resolves to above.
-  if (/\brecently\b/.test(q)) return { preset: "custom", customFrom: fmtDateInput(addDays(now, -6)), customTo: fmtDateInput(now), label: "Recently (Last 7 Days)" };
+  if (/\brecently\b/.test(q)) return { preset: "custom", customFrom: localIso(addDays(now, -6)), customTo: localIso(now), label: "Recently (Last 7 Days)" };
 
   // Single weekday name, with or without a "this"/"last" qualifier ("Monday", "last Monday",
   // "this Monday") — checked LAST among relative phrases since a bare weekday name is the

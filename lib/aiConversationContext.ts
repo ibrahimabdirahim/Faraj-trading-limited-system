@@ -51,6 +51,14 @@ export function resolveSectionsAndPeriod(input: {
 
   let sections: SectionKey[] | undefined;
   let sectionAction: SectionAction;
+  // Tracks whether THIS message named its own topic, distinct from whatever was being discussed
+  // before — the signal resolveSectionsAndPeriod's own period logic below needs to decide whether
+  // an inherited period is still relevant or must reset alongside the section it belonged to (see
+  // that logic's own comment — 2026-09-16 "Universal Date & Period Understanding", the fix for a
+  // real found-live bug: "What did Branch A receive yesterday?" followed by "What is central
+  // stock?" was still answering the SECOND question using "yesterday", even though the section
+  // itself correctly reset to inventory — a period silently outliving the topic it was scoped to).
+  let genuineTopicSwitch = false;
   if (wasFollowUp) {
     const inherited = (input.lastModules ?? []).filter(isSectionKey);
     // A genuine topic switch phrased as a follow-up ("What about expenses?" matches
@@ -61,6 +69,7 @@ export function resolveSectionsAndPeriod(input: {
       // A genuine topic switch: this turn's own matches share nothing with what was inherited.
       sections = [...matchedModules];
       sectionAction = "RESET";
+      genuineTopicSwitch = true;
     } else {
       // Either this turn overlaps with (confirms) the existing topic, or introduces a genuinely
       // new section alongside it, or introduces nothing at all — union covers all three, and the
@@ -72,6 +81,7 @@ export function resolveSectionsAndPeriod(input: {
   } else if (matchedModules.size > 0) {
     sections = [...matchedModules];
     sectionAction = "RESET"; // a message that stands entirely on its own resets scope, even if it happens to match the same sections as before
+    genuineTopicSwitch = true;
   } else {
     sections = undefined; // no signal at all — fetch everything authorized, explicitly (never a silent undefined that also blanks usedModules downstream)
     sectionAction = "RESET";
@@ -84,12 +94,15 @@ export function resolveSectionsAndPeriod(input: {
   if (explicitPeriod) {
     preset = explicitPeriod.preset; customFrom = explicitPeriod.customFrom; customTo = explicitPeriod.customTo;
     periodAction = "CHANGE";
-  } else if (input.lastPreset) {
+  } else if (input.lastPreset && !genuineTopicSwitch) {
     preset = input.lastPreset; customFrom = input.lastCustomFrom ?? undefined; customTo = input.lastCustomTo ?? undefined;
     periodAction = "KEEP";
   } else {
+    // Either there's nothing to inherit, or (2026-09-16 fix) this message named its OWN topic —
+    // a period scoped to the PREVIOUS topic must never silently answer a genuinely new one; "today"
+    // is the same safe default every fresh conversation already starts from.
     preset = "today";
-    periodAction = "KEEP"; // nothing to keep from, but "today" is the same default as every fresh conversation
+    periodAction = "KEEP"; // still "KEEP" in the analytics sense (no explicit period was requested this turn) — only the SOURCE of the default changed, never surfaced differently to the caller
   }
 
   return { sections, sectionAction, preset, customFrom, customTo, periodAction };

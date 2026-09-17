@@ -220,6 +220,20 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     relatedModules: ["settings"],
   },
   {
+    key: "transaction-lookup", name: "Transaction / Reference Lookup", route: null, permissionModule: "dashboard",
+    aliases: ["transaction number", "reference number", "txn", "find transaction", "transaction status"],
+    purpose: "Faraj AI can look up a single transaction by its human-facing reference/transaction number (e.g. \"#1025\", \"EXP-1004\", \"BD-1004\") and report its type, status, date, amount, related entity, and who created/approved/rejected/cancelled it — a targeted lookup, never a database search.",
+    commonQuestions: ["Find transaction #1025.", "What's the status of EXP-1004?", "Why is BD-1004 still pending?", "Who approved GS-1004?", "When was DD-1004 approved?"],
+    actions: ["Ask Faraj AI for a specific reference number (mention the word \"transaction\"/\"reference\" or the exact prefixed code, e.g. \"EXP-1004\")"],
+    businessRules: [
+      "Only the exact reference number formats this app already generates are recognized — a bare number under 1001, or a database id, is never treated as a transaction reference",
+      "A bare number (no letter prefix) can genuinely match more than one transaction type at once (Supplier/Customer/Declarer Payment and Customer Sale all share the same numbering convention) — Faraj AI will never guess which one; it names the matching types and asks which one you mean",
+      "Faraj AI only ever searches transaction types you're personally authorized to view — an unauthorized reference is reported as \"not found,\" never as \"found but restricted\"",
+      "This is a read-only lookup — Faraj AI cannot approve, edit, void, or otherwise change a transaction",
+    ],
+    relatedModules: ["suppliers", "customers", "declarers", "branches", "expenses"],
+  },
+  {
     key: "faraj-ai", name: "Faraj AI", route: null, permissionModule: "dashboard",
     aliases: ["faraj ai", "assistant", "chatbot"],
     purpose: "The in-app AI business assistant — a chat panel opened from the top navigation, not a standalone page.",

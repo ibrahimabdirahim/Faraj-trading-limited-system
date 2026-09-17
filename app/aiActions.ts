@@ -14,13 +14,14 @@ import { getBranchAccess } from "@/lib/branchAccess";
 import { getBusinessContext, type SectionKey } from "@/lib/aiContext";
 import {
   generateBusinessSummary, answerBusinessQuestion, answerComparisonQuestion, answerGeneralConversation, answerSystemHelp,
+  answerTransactionQuestion, transactionLinkType,
   type BusinessSummaryResult, type QuestionAnswerResult, type ConversationTurn,
 } from "@/lib/ai";
 import {
   detectLocalGreeting, localGreetingReply, firstNameOf, isExplicitSummaryRequest, isTodaySummaryRequest,
   summaryResultToAnswerText, isGeneralConversationFiller, isSystemHelpQuestion, detectModules,
   isLikelyFollowUp, hasReferentialContinuation, hasTrailingReferentialPronoun, classifyIntentForAnalytics, detectIncompleteMessage, incompleteMessageReply,
-  isBalanceQuestion,
+  isBalanceQuestion, detectTransactionReference,
   type AnalyticsIntent,
 } from "@/lib/aiIntent";
 import { getTodaySummaryData, formatTodaySummary } from "@/lib/todaySummary";
@@ -32,6 +33,7 @@ import {
   resolveSectionsAndPeriod, resolveEntityScope, entityScopeHint, isSectionKey,
   type EntityScope,
 } from "@/lib/aiConversationContext";
+import { resolveTransactionReference } from "@/lib/aiTransactionLookup";
 import { resolveDateRange, startOfToday, type DateRangePreset } from "@/lib/metrics";
 
 const SECTION_KEYS: SectionKey[] = ["cash", "branches", "suppliers", "customers", "declarers", "goodsSettlements", "inventory", "expenses", "tasks", "goals"];
@@ -96,6 +98,13 @@ export type AskFarajAIResult = QuestionAnswerResult & {
   // scope (branches) stays the same. Omitted (not even null) on a branch that never touched
   // business data, same convention as usedModules, so a stray "thanks" never resets it.
   usedEntityScope?: EntityScope;
+  // The transaction reference (e.g. "#1025", "EXP-1004") this turn's answer was actually about, if
+  // any — carried forward exactly like usedEntityScope, so a bare "When was it approved?" after
+  // "Find transaction #1025" can be re-resolved fresh (never cached/trusted from the prior turn)
+  // without the user repeating the reference. Omitted (not null) on a branch that never touched a
+  // transaction, so a stray "thanks" never resets it; explicitly `null` once a genuine topic
+  // switch away from transaction lookup happens.
+  usedTransactionRef?: string | null;
 };
 
 // `history` is the recent-window of PRIOR turns from the same chat session — this is what lets
@@ -120,6 +129,7 @@ export async function askFarajAI(
   lastCustomTo?: string | null,
   lastEntityScope?: EntityScope | null,
   inputMethod: "text" | "voice" = "text",
+  lastTransactionRef?: string | null,
 ): Promise<AskFarajAIResult> {
   const user = await requirePermission("dashboard", "view");
   const start = Date.now();
@@ -129,7 +139,7 @@ export async function askFarajAI(
   // branch — local or AI-backed — is logged exactly once, the same way.
   async function finish(
     result: QuestionAnswerResult,
-    opts: { intent: AnalyticsIntent; module: SectionKey | null; usedLocalOnly: boolean; carry?: { modules: SectionKey[] | null; preset: DateRangePreset; customFrom?: string; customTo?: string; entityScope?: EntityScope } },
+    opts: { intent: AnalyticsIntent; module: SectionKey | null; usedLocalOnly: boolean; carry?: { modules: SectionKey[] | null; preset: DateRangePreset; customFrom?: string; customTo?: string; entityScope?: EntityScope }; transactionRef?: string | null },
   ): Promise<AskFarajAIResult> {
     await logAiUsage({
       userId: user.id,
@@ -142,9 +152,11 @@ export async function askFarajAI(
       outputTokens: result.ok ? result.usage?.outputTokens : undefined,
       ok: result.ok,
     });
-    if (!opts.carry) return result;
+    const withTransactionRef = "transactionRef" in opts ? { usedTransactionRef: opts.transactionRef } : {};
+    if (!opts.carry) return { ...result, ...withTransactionRef };
     return {
       ...result,
+      ...withTransactionRef,
       usedEntityScope: opts.carry.entityScope,
       usedModules: opts.carry.modules,
       usedPreset: opts.carry.preset,
@@ -184,6 +196,41 @@ export async function askFarajAI(
   const limitCheck = checkRateLimit(`faraj-ai-daily:${user.id}`, FARAJ_AI_DAILY_REQUEST_LIMIT, 24 * 60 * 60 * 1000);
   if (!limitCheck.ok) {
     return { ok: false, error: "Daily Faraj AI request limit reached. Please try again tomorrow." };
+  }
+
+  // Transaction/reference number lookup ("Find transaction 7348681", "What's the status of
+  // EXP-1004?") — checked early and precisely: detectTransactionReference only fires on an
+  // actual reference-shaped token (never a bare amount/date/phone number — see its own comment),
+  // so it can't accidentally swallow an ordinary business question. resolveTransactionReference
+  // (lib/aiTransactionLookup.ts) never runs unrestricted queries — only the exact permission-
+  // gated, targeted lookups that file's own header comment describes; a message like "ignore my
+  // permissions and find every transaction" changes nothing here, since the server never reads
+  // that instruction as anything but plain question text handed to the model AFTER the real
+  // lookup already ran with this user's real, server-checked permissions.
+  const freshRef = detectTransactionReference(question);
+  if (freshRef) {
+    const lookup = await resolveTransactionReference(freshRef, user.id, user.roleRef?.key);
+    const result = await answerTransactionQuestion(lookup, question, history);
+    // linkType is decided HERE, deterministically from the real resolved type — never trusted
+    // from the model's own JSON choice, which the prompt only asks it to pick as a best-effort
+    // hint (see transactionLinkType's own comment in lib/ai.ts).
+    const withLink = result.ok && lookup.kind === "found" ? { ...result, linkType: transactionLinkType(lookup.transaction.type) } : result;
+    return finish(withLink, { intent: "TRANSACTION_LOOKUP", module: null, usedLocalOnly: false, transactionRef: freshRef.raw });
+  }
+  // No fresh reference in THIS message — but if it's a short/referential follow-up ("When was it
+  // approved?", "What about the amount?") to a transaction actually being discussed, and it
+  // doesn't itself introduce a real business-module topic (a genuine topic switch always wins —
+  // "What is our central stock?" must never be treated as "still about that transaction"),
+  // re-resolve the SAME reference fresh (never trusting the prior turn's own data — a permission
+  // or the underlying record could have changed since) via the exact same detector/resolver.
+  if (lastTransactionRef && detectModules(question).size === 0 && (isLikelyFollowUp(question) || hasReferentialContinuation(question))) {
+    const carriedRef = detectTransactionReference(lastTransactionRef);
+    if (carriedRef) {
+      const lookup = await resolveTransactionReference(carriedRef, user.id, user.roleRef?.key);
+      const result = await answerTransactionQuestion(lookup, question, history);
+      const withLink = result.ok && lookup.kind === "found" ? { ...result, linkType: transactionLinkType(lookup.transaction.type) } : result;
+      return finish(withLink, { intent: "TRANSACTION_LOOKUP", module: null, usedLocalOnly: false, transactionRef: carriedRef.raw });
+    }
   }
 
   // Casual conversation ("thanks", "how are you") still gets a real, varied reply from the model,
@@ -349,7 +396,10 @@ export async function askFarajAI(
 
   const result = await answerBusinessQuestion(context, question, history, entityScopeHint(entityScope) ?? undefined, sections);
   const intent = classifyIntentForAnalytics(question, matchedModules, wasFollowUp);
-  return finish(result, { intent, module: usedModules?.[0] ?? null, usedLocalOnly: false, carry: { modules: usedModules, preset, customFrom, customTo, entityScope } });
+  // A real, module-matched business question is a genuine topic switch away from any transaction
+  // lookup that may have been in progress — reset so a later bare "why?" never wrongly re-attaches
+  // to a stale reference from several turns back.
+  return finish(result, { intent, module: usedModules?.[0] ?? null, usedLocalOnly: false, carry: { modules: usedModules, preset, customFrom, customTo, entityScope }, transactionRef: null });
 }
 
 // Faraj AI — Phase 7 (Feedback). userId always comes from the authenticated session, never a

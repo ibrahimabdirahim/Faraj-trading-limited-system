@@ -23,8 +23,8 @@ import {
 } from "./metrics";
 import { getCompanyExpenseBreakdown } from "./expenses";
 import { getWarehouseStockTotal } from "./distribution";
-import { getCustomersWithBalances, getCustomerPaymentsMadeInRange } from "./customers";
-import { getDeclarersWithBalances, getDeclarerPaymentsMadeInRange, getDeclarerDispatchesMadeInRange, getDeclarerStockByDeclarer } from "./declarers";
+import { getCustomersWithBalances, getCustomerPaymentsMadeInRange, getCustomerBalancesAsOf } from "./customers";
+import { getDeclarersWithBalances, getDeclarerPaymentsMadeInRange, getDeclarerDispatchesMadeInRange, getDeclarerStockByDeclarer, getDeclarerBalancesAsOf } from "./declarers";
 import { getMyTaskSummary, getTaskList } from "./tasks";
 import { getGoalList } from "./goals";
 import { isGoalOverdue } from "./goalTypes";
@@ -183,6 +183,12 @@ export type BusinessContext = {
     asOfLabel: string;
     branches: { name: string; branchId: string; balanceCdf: number; balanceUsd: number }[];
     suppliers: { name: string; balanceCdf: number; balanceUsd: number }[];
+    // Customer/Declarer historical balances (2026-09-16 "Universal Date & Period Understanding")
+    // — same "as of" snapshot shape as branches/suppliers above, gated on the SAME permission each
+    // entity's live balance already uses (customers:view / suppliers:view respectively — see
+    // buildHistoricalBalance's own comment).
+    customers: { name: string; customerId: string; balanceCdf: number; balanceUsd: number }[];
+    declarers: { name: string; declarerId: string; balanceCdf: number; balanceUsd: number }[];
   };
 };
 
@@ -251,7 +257,7 @@ export async function getBusinessContext(userId: string, roleKey: string | null 
   // has no business reason to also carry cross-module attention signals.
   const managementSuggestions = canViewTasks && !sections ? await getManagementSuggestions(access) : [];
 
-  const historicalBalance = asOfDate ? await buildHistoricalBalance(asOfDate, canViewFinance, canViewSuppliers, access) : null;
+  const historicalBalance = asOfDate ? await buildHistoricalBalance(asOfDate, canViewFinance, canViewSuppliers, canViewCustomers, access) : null;
 
   return {
     periodLabel: label, from: from.toISOString(), to: to.toISOString(),
@@ -261,16 +267,22 @@ export async function getBusinessContext(userId: string, roleKey: string | null 
   };
 }
 
-async function buildHistoricalBalance(asOfDate: { exclusiveTo: Date; label: string }, canViewFinance: boolean, canViewSuppliers: boolean, access: BranchAccess): Promise<NonNullable<BusinessContext["historicalBalance"]>> {
+async function buildHistoricalBalance(asOfDate: { exclusiveTo: Date; label: string }, canViewFinance: boolean, canViewSuppliers: boolean, canViewCustomers: boolean, access: BranchAccess): Promise<NonNullable<BusinessContext["historicalBalance"]>> {
   const branchIds = access.allBranches ? undefined : access.branchIds;
-  const [branchRows, supplierRows] = await Promise.all([
+  const [branchRows, supplierRows, customerRows, declarerRows] = await Promise.all([
     canViewFinance ? getBranchesWithGoodsBalances(branchIds, { from: asOfDate.exclusiveTo, to: asOfDate.exclusiveTo }) : Promise.resolve([]),
     canViewSuppliers ? getSupplierBalancesAsOf(asOfDate.exclusiveTo) : Promise.resolve([]),
+    canViewCustomers ? getCustomerBalancesAsOf(asOfDate.exclusiveTo) : Promise.resolve([]),
+    // Declarer financial history is gated on "suppliers:view", same as its live balance (see
+    // BusinessContext.declarers's own comment) — never a separate permission concept.
+    canViewSuppliers ? getDeclarerBalancesAsOf(asOfDate.exclusiveTo) : Promise.resolve([]),
   ]);
   return {
     asOfLabel: asOfDate.label,
     branches: branchRows.map((b) => ({ name: b.name, branchId: b.id, balanceCdf: b.balanceCdf, balanceUsd: b.balanceUsd })),
     suppliers: supplierRows.map((s) => ({ name: s.name, balanceCdf: s.balanceCdf, balanceUsd: s.balanceUsd })),
+    customers: customerRows.map((c) => ({ name: c.name, customerId: c.id, balanceCdf: c.balanceCdf, balanceUsd: c.balanceUsd })),
+    declarers: declarerRows.map((d) => ({ name: d.name, declarerId: d.id, balanceCdf: d.balanceCdf, balanceUsd: d.balanceUsd })),
   };
 }
 

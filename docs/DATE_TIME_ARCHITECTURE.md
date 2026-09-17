@@ -311,6 +311,23 @@ authoritatively through the now-fixed server action regardless. Threading the co
 into this component's own preview math is a documented, lower-priority follow-up — see this file
 listed in `scripts/dateTimeAudit.ts`'s own `KNOWN_EXCEPTIONS`.
 
+**Fixed 2026-09-16 ("Universal Date & Period Understanding"):** `lib/aiPeriod.ts` (Faraj AI's
+natural-language period resolver) constructs every working `Date` via LOCAL getters
+(`startOfToday()`, `new Date(y,m,d)`, `addDays()`, `startOfWeek()` — all `lib/metrics.ts`, the
+deliberate "server-local, matches every other branch/report query's own 'today'" convention this
+file's own header comment documents), but was then formatting those same Dates through
+`fmtDateInput`/`formatBusinessDateInput` — which reads UTC getters, correct only for a Date that's
+already UTC-anchored. Feeding a local-midnight Date into a UTC-getter formatter silently returns
+the WRONG calendar day whenever the ambient process timezone is east of UTC — which includes
+`Africa/Lubumbashi` itself (UTC+2, the company's own configured timezone) and `Africa/Nairobi`/
+`Asia/Dubai` further east. Confirmed live: `resolvePeriodPhrase("what happened on 2026-09-01")`
+returned `customFrom: "2026-08-31"` under `TZ=Africa/Nairobi`. Fixed by adding a local-getter-based
+`localIso()` helper used exclusively within `lib/aiPeriod.ts`, replacing every `fmtDateInput(...)`
+call in that one file — never touching `fmtDateInput`/`formatBusinessDateInput` themselves (both
+remain correct for their actual, UTC-anchored callers elsewhere in the app). Verified deterministic
+under `UTC`/`Africa/Nairobi`/`Africa/Lubumbashi`/`America/New_York`/`Asia/Dubai` —
+`tests/aiDateUniversal.test.ts`.
+
 **Legitimate exceptions** (never flagged, never "fixed"): `.toISOString()` for API/JSON transport
 or logging (e.g. `lib/aiContext.ts` serializing a date for the AI's own context), and an
 explicitly `timeZone: "UTC"`-pinned internal aggregation key that intentionally groups by UTC
