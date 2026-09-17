@@ -52,14 +52,18 @@ async function FilteredDashboardSection({
     hasPermission(userId, "tasks", "view"),
     getBranchAccess(userId, roleKey),
   ]);
-  const availableCashRaw = await getAvailableCash(overallCash);
-  const availableCash = canViewFinance ? availableCashRaw : { cdf: null, usd: null };
-  const [taskPanel, smartAlerts] = await Promise.all([
+  // getAvailableCash only needs `overallCash` (wave 1, above); taskPanel/smartAlerts only need
+  // `branchAccess`/`canViewTasks` (also wave 1) — none of the three depends on either of the
+  // others, so all three run together instead of getAvailableCash blocking the next wave for no
+  // reason (2026-09-17 "why the seconds of delay on login/dashboard" investigation).
+  const [availableCashRaw, taskPanel, smartAlerts] = await Promise.all([
+    getAvailableCash(overallCash),
     canViewTasks
       ? getDashboardTaskPanel(userId, isAdminTier, branchAccess)
       : Promise.resolve({ overdueCount: 0, dueTodayCount: 0, upcomingCount: 0, rows: [] }),
     getSmartAlerts(userId, branchAccess, submitted, totalBranches),
   ]);
+  const availableCash = canViewFinance ? availableCashRaw : { cdf: null, usd: null };
 
   return (
     <DashboardFilteredSection
