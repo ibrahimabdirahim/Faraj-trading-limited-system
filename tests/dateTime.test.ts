@@ -1,14 +1,20 @@
 // Permanent date/time regression tests (2026-09-16 "Permanent Date/Time Protection").
 // See docs/DATE_TIME_ARCHITECTURE.md for the policy these tests exist to enforce:
 // BUSINESS DATE (calendar day, never timezone-converted) vs EVENT TIMESTAMP (a real instant,
-// always converted through the configured business timezone). Every test here is a pure unit
-// test of lib/format.ts / lib/timezone.ts — no database, no server-only import, so this file
-// runs anywhere `tsx --test` runs (locally, in CI, regardless of the machine's own timezone).
-import { test, describe } from "node:test";
+// always converted through the configured business timezone). Sections A-E are pure unit tests
+// of lib/format.ts / lib/timezone.ts — no database, no server-only import, so those run anywhere
+// `tsx --test` runs (locally, in CI, regardless of the machine's own timezone). Section F
+// (2026-09-17 "Verify Saved Database Dates") additionally exercises the real persistence path
+// against the project's own designated test database — see that section's own comment for why it
+// skips itself cleanly (never fails) wherever that database isn't reachable, e.g. this repo's own
+// CI job, which never provisions a real Postgres (see .github/workflows/ci.yml's own comment on
+// its placeholder DATABASE_URL).
+import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { fmtDate, fmtDateInput, parseBusinessDate, endOfBusinessDate, todayInZone } from "../lib/format";
 import { isValidBusinessDate, compareBusinessDates } from "../lib/businessDate";
 import { formatLocalDate, formatLocalTime, formatLocalDateTime, parseZonedDateTime } from "../lib/timezone";
+import { prisma } from "../lib/db";
 
 const LUBUMBASHI = "Africa/Lubumbashi"; // CAT, UTC+2 — this app's default business timezone.
 
@@ -307,6 +313,140 @@ describe("E. todayInZone — client-safe 'today' for a date-input default (2026-
       for (const r of results) assert.equal(r, "2026-09-16", "todayInZone must resolve the same CAT day regardless of the process's own ambient TZ");
     } finally {
       process.env.TZ = originalTz;
+    }
+  });
+});
+
+// One real query against whatever DATABASE_URL resolves to, done once at module load — the
+// business-date PERSISTENCE tests below (section F) need a real database; wherever the project's
+// own designated test database isn't reachable (this repo's own CI job never provisions a real
+// Postgres — see .github/workflows/ci.yml's own comment on its placeholder DATABASE_URL), those
+// tests skip themselves cleanly via t.skip() instead of failing. Sections A-E above already give
+// full, database-free coverage of parseBusinessDate/formatBusinessDateInput/todayInZone's own
+// determinism — this section additionally proves the REAL Prisma write -> Postgres -> Prisma read
+// round-trip behaves identically, which no pure unit test of the conversion functions alone can
+// prove by itself.
+let dbAvailable = false;
+let dbSkipReason = "database not reachable";
+// `tsx --test` transforms this file as CJS (no package.json "type": "module"), which doesn't
+// support top-level await — the check runs in a `before()` hook instead, one time, before
+// section F's tests register their actual bodies.
+before(async () => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    dbAvailable = true;
+  } catch (err) {
+    dbSkipReason = `database not reachable: ${err instanceof Error ? err.message : String(err)}`;
+    return;
+  }
+  // Extra, deliberately redundant safety guard (2026-09-17 "Verify Saved Database Dates") —
+  // refuses to run any write/delete query unless DATABASE_URL unmistakably looks like a
+  // local/test database, regardless of whether a connection would otherwise succeed.
+  // Belt-and-braces against this file ever running its writes against a real deployment by
+  // accident; see this repo's own "Never use production" instruction for this ticket.
+  const databaseUrl = process.env.DATABASE_URL ?? "";
+  const looksLikeTestDb = /localhost|127\.0\.0\.1/.test(databaseUrl) && /test/i.test(databaseUrl);
+  if (!looksLikeTestDb) {
+    dbAvailable = false;
+    dbSkipReason = `refusing to run write tests — DATABASE_URL doesn't look like a local test database (${databaseUrl.replace(/:[^:@]*@/, ":***@")})`;
+  }
+});
+after(async () => {
+  await prisma.$disconnect();
+});
+
+describe("F. Business-date persistence — the full form -> server -> database -> read round-trip (2026-09-17 'Verify Saved Database Dates')", () => {
+  // This is the actual question this ticket's own investigation set out to answer: fixing
+  // todayInZone (section E above) made the client's DEFAULT VALUE correct, but does the exact
+  // same string, once submitted, still land in the database as the right calendar day? The
+  // canonical write-side conversion every server action already uses (parseBusinessDate,
+  // lib/businessDate.ts — see e.g. createGoal/createCompanyExpense/createSupplierPurchase in
+  // app/actions.ts) never calls `new Date()` (no-arg) or reads any wall-clock "now" at all — it
+  // only ever inspects the literal "YYYY-MM-DD" string it's given via Date.UTC(), so once the
+  // CORRECT string reaches the server (guaranteed by todayInZone, section E), persistence is
+  // correct by construction, at any time of day, under any server ambient timezone. This section
+  // proves that end-to-end, against a real database, rather than asserting it from reading the
+  // source alone.
+  const LUBUMBASHI_TZ = "Africa/Lubumbashi";
+  const originalTz = process.env.TZ;
+
+  // The exact 5 CAT wall-clock instants this ticket's own midnight reproduction methodology asks
+  // for, expressed as their UTC equivalents (CAT = UTC+2) — the same boundary section E already
+  // covers for the CLIENT default; here each one additionally goes all the way to a real database
+  // write and a fresh read back.
+  const BOUNDARY_CASES: { label: string; utcIso: string }[] = [
+    { label: "2026-09-16 00:00 CAT", utcIso: "2026-09-15T22:00:00.000Z" },
+    { label: "2026-09-16 00:30 CAT", utcIso: "2026-09-15T22:30:00.000Z" },
+    { label: "2026-09-16 01:00 CAT", utcIso: "2026-09-15T23:00:00.000Z" },
+    { label: "2026-09-16 01:59 CAT", utcIso: "2026-09-15T23:59:00.000Z" },
+    { label: "2026-09-16 02:00 CAT", utcIso: "2026-09-16T00:00:00.000Z" },
+  ];
+  const SERVER_ZONES = ["UTC", "Africa/Nairobi", "Africa/Lubumbashi", "America/New_York", "Asia/Tokyo"];
+  const EXPECTED_BUSINESS_DATE = "2026-09-16";
+
+  test("a business date submitted at every CAT midnight-boundary instant persists as the correct calendar day, under every ambient server timezone", async (t) => {
+    if (!dbAvailable) { t.skip(dbSkipReason); return; }
+    const createdIds: string[] = [];
+    try {
+      for (const { label, utcIso } of BOUNDARY_CASES) {
+        // Step 1 — FORM: the client's own default-date computation, at this exact real-world
+        // instant (the bug fixed in commit 6e52a9a).
+        const submittedDateString = withFixedNow(new Date(utcIso), () => todayInZone(LUBUMBASHI_TZ));
+        assert.equal(submittedDateString, EXPECTED_BUSINESS_DATE, `client default at ${label} should be ${EXPECTED_BUSINESS_DATE}`);
+
+        for (const serverTz of SERVER_ZONES) {
+          process.env.TZ = serverTz;
+          // Step 2 — PAYLOAD/SERVER: the exact string a form submission carries, parsed exactly
+          // the way every real server action already does before a Prisma write.
+          const storedDate = parseBusinessDate(submittedDateString);
+          // Step 3 — DATABASE WRITE: a real row in the project's own designated test database
+          // (never production — see the module-level guard above), using Goal, the schema's
+          // leanest business-date-bearing model with no required foreign keys, so this test needs
+          // no other fixture data to exist first.
+          const row = await prisma.goal.create({
+            data: {
+              name: `[persistence-test] ${label} / server TZ=${serverTz}`, category: "custom", scope: "company",
+              startDate: storedDate, targetDate: storedDate, targetValue: 1,
+            },
+          });
+          createdIds.push(row.id);
+          // Step 4 — DATABASE READ: a FRESH read, not the in-memory create() response, so this
+          // genuinely exercises what Postgres itself stored and returned.
+          const reread = await prisma.goal.findUniqueOrThrow({ where: { id: row.id } });
+          // Step 5 — REPORT/UI: the exact same formatter every business-date table cell in this
+          // app uses to turn a stored Date back into a "YYYY-MM-DD" string.
+          const displayed = fmtDateInput(reread.startDate);
+          assert.equal(displayed, EXPECTED_BUSINESS_DATE, `${label}, server ambient TZ=${serverTz}: expected ${EXPECTED_BUSINESS_DATE}, got ${displayed} (stored value: ${reread.startDate.toISOString()})`);
+        }
+      }
+    } finally {
+      process.env.TZ = originalTz;
+      if (createdIds.length > 0) await prisma.goal.deleteMany({ where: { id: { in: createdIds } } });
+    }
+  });
+
+  test("the stored Date is anchored at exact UTC midnight of the business date, regardless of ambient server timezone at write time", async (t) => {
+    if (!dbAvailable) { t.skip(dbSkipReason); return; }
+    const createdIds: string[] = [];
+    try {
+      for (const serverTz of SERVER_ZONES) {
+        process.env.TZ = serverTz;
+        const row = await prisma.goal.create({
+          data: {
+            name: `[persistence-test] UTC-anchor check / server TZ=${serverTz}`, category: "custom", scope: "company",
+            startDate: parseBusinessDate(EXPECTED_BUSINESS_DATE), targetDate: parseBusinessDate(EXPECTED_BUSINESS_DATE), targetValue: 1,
+          },
+        });
+        createdIds.push(row.id);
+        const reread = await prisma.goal.findUniqueOrThrow({ where: { id: row.id } });
+        // Every stored business date, whatever server timezone wrote it, must be the SAME exact
+        // instant (UTC midnight of the calendar day) — never a value that merely displays
+        // correctly by coincidence while actually being off by hours underneath.
+        assert.equal(reread.startDate.toISOString(), "2026-09-16T00:00:00.000Z", `server TZ=${serverTz} stored a different instant than UTC midnight`);
+      }
+    } finally {
+      process.env.TZ = originalTz;
+      if (createdIds.length > 0) await prisma.goal.deleteMany({ where: { id: { in: createdIds } } });
     }
   });
 });
