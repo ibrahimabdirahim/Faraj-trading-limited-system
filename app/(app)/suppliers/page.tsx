@@ -1,5 +1,6 @@
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getSuppliersWithBalances } from "@/lib/metrics";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import { withPerf } from "@/lib/perfMonitor";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import SuppliersTable from "@/components/suppliers/SuppliersTable";
@@ -12,11 +13,12 @@ export const dynamic = "force-dynamic";
 export default async function SuppliersPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Suppliers" />;
-  const [canCreate, canEdit, canDelete, canExport] = await Promise.all([
+  const [canCreate, canEdit, canDelete, canExport, tz] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "export"),
+    getConfiguredTimezone(),
   ]);
 
   const suppliers = await withPerf("navigation:suppliers", () => getSuppliersWithBalances());
@@ -29,7 +31,7 @@ export default async function SuppliersPage() {
         actions={canCreate && <AddSupplierForm />}
       />
       <SupplierTabs />
-      <SuppliersTable suppliers={suppliers} canCreate={canCreate} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
+      <SuppliersTable suppliers={suppliers} canCreate={canCreate} canEdit={canEdit} canDelete={canDelete} canExport={canExport} tz={tz} />
     </>
   );
 }

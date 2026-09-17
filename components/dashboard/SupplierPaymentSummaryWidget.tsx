@@ -41,7 +41,7 @@ function RowTooltip({ row }: { row: SupplierPaymentSummaryRow }) {
   );
 }
 
-export default function SupplierPaymentSummaryWidget({ data, masked }: { data: SupplierPaymentSummary | null; masked: boolean }) {
+export default function SupplierPaymentSummaryWidget({ data, masked, tz }: { data: SupplierPaymentSummary | null; masked: boolean; tz: string }) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [viewingId, setViewingId] = useState<string | null>(null);
 
@@ -105,7 +105,7 @@ export default function SupplierPaymentSummaryWidget({ data, masked }: { data: S
         </table>
       </div>
 
-      {viewingId && <SupplierDetailModal supplierId={viewingId} onClose={() => setViewingId(null)} />}
+      {viewingId && <SupplierDetailModal supplierId={viewingId} onClose={() => setViewingId(null)} tz={tz} />}
     </div>
   );
 }

@@ -510,9 +510,14 @@ async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
   // ManagementDashboard.tsx's own identical comment) — the FC rows are additional display, never
   // summed into a USD-denominated total, so this is byte-identical to before the row-split.
   const varianceUsd = rowDefs.reduce((a, r) => a + (r.usd ?? 0), 0);
+  // fmtDate reads UTC getters — safe only on an already business-date-anchored Date (like
+  // startOfToday(tz)), never on a raw `new Date()` instant, which it would silently reinterpret
+  // through the server's own ambient timezone instead of the configured business one (2026-09-17
+  // "Master Date Architecture" audit).
+  const todayLabel = fmtDate(startOfToday(await getConfiguredTimezone()));
   const subtitle = range
-    ? `Suppliers/Branches/Customers/Declarers — ${rangeLabel(range.from, range.to)}; Central Stock/Declarer Stock/Cash as of today (${fmtDate(new Date())})`
-    : `Current financial and inventory position — as of ${fmtDate(new Date())}`;
+    ? `Suppliers/Branches/Customers/Declarers — ${rangeLabel(range.from, range.to)}; Central Stock/Declarer Stock/Cash as of today (${todayLabel})`
+    : `Current financial and inventory position — as of ${todayLabel}`;
   return {
     slug: "general", title: "Faraj General Report", subtitle,
     generatedAt: new Date(), columns, rows, totals: ["Variance", fmtUsdCell(varianceUsd)], numericCols: [1],
@@ -663,7 +668,7 @@ async function inventoryTable(filters: ReportFilters): Promise<ReportTableBase> 
     const l = latest[b.id] ?? {};
     return [b.name, l.weeklyUsd ?? 0, l.weeklyCdf ?? 0, l.monthlyUsd ?? 0, l.monthlyCdf ?? 0];
   });
-  return { slug: "inventory", title: "Inventory Report", subtitle: `Latest valuations — ${fmtDate(new Date())}`, generatedAt: new Date(), columns, rows, numericCols: [1, 2, 3, 4] };
+  return { slug: "inventory", title: "Inventory Report", subtitle: `Latest valuations — ${fmtDate(startOfToday(await getConfiguredTimezone()))}`, generatedAt: new Date(), columns, rows, numericCols: [1, 2, 3, 4] };
 }
 
 // Central Stock Report — the Faraj General Report's "Central Stock" drill-down (2026-09-14). ONE
@@ -697,7 +702,7 @@ async function centralStockTable(filters: ReportFilters): Promise<ReportTableBas
   const totals: (string | number)[] = ["Total", totalUsd, totalCdf];
   return {
     slug: "central-stock", title: "Central Stock Report",
-    subtitle: `As of ${fmtDate(new Date())} — Valuation, at inventory cost`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, at inventory cost`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
@@ -742,7 +747,7 @@ async function declarerStockTable(filters: ReportFilters): Promise<ReportTableBa
   const totals: (string | number)[] = ["Total", totalUsd, totalCdf];
   return {
     slug: "declarer-stock", title: "Declarer Stock Report",
-    subtitle: `As of ${fmtDate(new Date())} — Valuation, per declarer (${declarerIds.size} declarer${declarerIds.size === 1 ? "" : "s"}, ${productIds.size} product${productIds.size === 1 ? "" : "s"})`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, per declarer (${declarerIds.size} declarer${declarerIds.size === 1 ? "" : "s"}, ${productIds.size} product${productIds.size === 1 ? "" : "s"})`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
@@ -1607,7 +1612,7 @@ async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTa
   const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   return {
     slug: "outstanding-balance", title: "Outstanding Balance Report",
-    subtitle: `As of ${fmtDate(new Date())} — Negative = Faraj owes the supplier`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = Faraj owes the supplier`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
@@ -1633,7 +1638,7 @@ async function customerBalanceTable(filters: ReportFilters): Promise<ReportTable
   const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   return {
     slug: "customer-balance", title: "Customer Balance Report",
-    subtitle: `As of ${fmtDate(new Date())} — Negative = customer owes Faraj`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = customer owes Faraj`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
@@ -1654,7 +1659,7 @@ async function declarerBalanceTable(filters: ReportFilters): Promise<ReportTable
   const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   return {
     slug: "declarer-balance", title: "Declarer Balance Report",
-    subtitle: `As of ${fmtDate(new Date())} — Negative = Declarer owes us, Positive = We owe Declarer`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = Declarer owes us, Positive = We owe Declarer`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
@@ -1686,7 +1691,7 @@ async function branchSettlementTable(filters: ReportFilters): Promise<ReportTabl
   const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   const baseSubtitle = ranged
     ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period`
-    : `As of ${fmtDate(new Date())} — Negative = branch owes the company`;
+    : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = branch owes the company`;
   return {
     slug: "branch-settlement", title: "Branch Settlement Report",
     subtitle: filters.includeInactive ? `${baseSubtitle} (includes inactive branches)` : baseSubtitle,

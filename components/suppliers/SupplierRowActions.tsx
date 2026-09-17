@@ -21,13 +21,14 @@ function parseNum(s: string): number {
   return negative ? -n : n;
 }
 
-export default function SupplierRowActions({ supplier, canEdit, canDelete, onDeleted }: {
+export default function SupplierRowActions({ supplier, canEdit, canDelete, onDeleted, tz }: {
   supplier: SupplierBalance; canEdit: boolean; canDelete: boolean;
   // Removes this one row from SuppliersTable's own client-side state directly instead of
   // router.refresh() — see that component's own comment on why: a full route refresh re-suspends
   // this page under the shared app/(app)/suppliers/loading.tsx skeleton, which was the actual
   // cause of "No suppliers match these filters" flashing up on delete.
   onDeleted: (id: string) => void;
+  tz: string;
 }) {
   const router = useRouter();
   const [view, setView] = useState(false);
@@ -69,7 +70,7 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete, onDel
         {canDelete && <button type="button" className="icon-btn" title="Delete supplier" aria-label="Delete supplier" onClick={() => { setError(null); setConfirmDelete(true); }}><Icon name="trash" size={15} /></button>}
       </div>
 
-      {view && <SupplierDetailModal supplierId={supplier.id} onClose={() => setView(false)} />}
+      {view && <SupplierDetailModal supplierId={supplier.id} onClose={() => setView(false)} tz={tz} />}
 
       {edit && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setEdit(false); }}>

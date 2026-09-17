@@ -23,7 +23,7 @@ const SORTERS = { name: (s: SupplierBalance) => s.name, balance: (s: SupplierBal
 const PAYMENT_TONE: Record<SupplierPaymentStatus, "approved" | "pending" | "blocked"> = { paid: "approved", partial: "pending", unpaid: "blocked" };
 const PAYMENT_LABEL: Record<SupplierPaymentStatus, string> = { paid: "Paid", partial: "Partially Paid", unpaid: "Unpaid" };
 
-export default function SuppliersTable({ suppliers: initialSuppliers, canCreate, canEdit, canDelete, canExport }: { suppliers: SupplierBalance[]; canCreate: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean }) {
+export default function SuppliersTable({ suppliers: initialSuppliers, canCreate, canEdit, canDelete, canExport, tz }: { suppliers: SupplierBalance[]; canCreate: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean; tz: string }) {
   const [{ q, status, paymentStatus }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   // Own copy of the row list instead of reading `initialSuppliers` directly, so a delete can
@@ -108,7 +108,7 @@ export default function SuppliersTable({ suppliers: initialSuppliers, canCreate,
                     {s.balanceUsd ? <> · <span style={{ color: negColor(s.balanceUsd) }}>{money(s.balanceUsd, "USD")}</span></> : null}
                   </td>
                   <td className="num">{s.lastPurchaseAt ? fmtDate(s.lastPurchaseAt) : "—"}</td>
-                  <td><SupplierRowActions supplier={s} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} /></td>
+                  <td><SupplierRowActions supplier={s} canEdit={canEdit} canDelete={canDelete} onDeleted={handleDeleted} tz={tz} /></td>
                 </tr>
                 );
               })}

@@ -315,9 +315,13 @@ async function buildBranches(from: Date, to: Date, access: BranchAccess): Promis
   // EXCLUSIVE upper bound (e.g. "today" returns `to: addDays(today, 1)`); using `to` directly
   // would silently roll into the wrong month whenever that exclusive boundary crosses a month
   // line (e.g. "yesterday" on the 1st of a month).
+  // `lastDay` is UTC-midnight-anchored (addDays on a resolveDateRange business date) — UTC
+  // getters, never local ones, which would re-interpret it through the server's own ambient
+  // timezone and can shift the resolved month/year by one (2026-09-17 "Master Date Architecture"
+  // audit).
   const lastDay = addDays(to, -1);
-  const month = lastDay.getMonth() + 1;
-  const year = lastDay.getFullYear();
+  const month = lastDay.getUTCMonth() + 1;
+  const year = lastDay.getUTCFullYear();
   const cashPositions = await Promise.all(
     rows.map((r) => Promise.all([
       getBranchOpeningPositionForMonthlyProfit(r.id, month, year),

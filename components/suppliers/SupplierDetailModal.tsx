@@ -2,17 +2,22 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { getSupplierDetailAction } from "@/app/actions";
-import { fmt, fmtDate, paymentNumber, goodsSettlementNumber } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, todayInZone, paymentNumber, goodsSettlementNumber } from "@/lib/format";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import type { SupplierDetail } from "@/lib/metrics";
 
 // A due date has passed and the supplier still carries any balance — payments aren't allocated
-// to a specific invoice, so this is an approximation, not "this exact invoice is unpaid".
-function isOverdue(dueDate: Date | null, hasBalance: boolean): boolean {
-  return !!dueDate && hasBalance && dueDate.getTime() < Date.now();
+// to a specific invoice, so this is an approximation, not "this exact invoice is unpaid". Compares
+// business-date strings ("YYYY-MM-DD") via todayInZone(tz) — the same pattern PurchasesTable.tsx
+// already uses — never Date.now(), which compared a UTC-midnight-anchored due date against the
+// viewer's own raw local instant and could mislabel a purchase as (not yet) overdue for up to ~2
+// hours around the Africa/Lubumbashi midnight boundary (2026-09-17 "Master Date Architecture"
+// audit — the one known exception that audit deliberately left open, now closed).
+function isOverdue(dueDate: Date | null, hasBalance: boolean, tz: string): boolean {
+  return !!dueDate && hasBalance && fmtDateInput(dueDate) < todayInZone(tz);
 }
 
-export default function SupplierDetailModal({ supplierId, onClose }: { supplierId: string; onClose: () => void }) {
+export default function SupplierDetailModal({ supplierId, onClose, tz }: { supplierId: string; onClose: () => void; tz: string }) {
   const [detail, setDetail] = useState<SupplierDetail | null>(null);
 
   useEffect(() => {
@@ -51,7 +56,7 @@ export default function SupplierDetailModal({ supplierId, onClose }: { supplierI
               ) : (
                 <div className="review-block">
                   {detail.purchases.map((p) => {
-                    const overdue = isOverdue(p.dueDate, detail.balanceCdf < 0 || detail.balanceUsd < 0);
+                    const overdue = isOverdue(p.dueDate, detail.balanceCdf < 0 || detail.balanceUsd < 0, tz);
                     return (
                       <div key={p.id} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
                         <div className="review-line" style={{ padding: 0, border: "none" }}>

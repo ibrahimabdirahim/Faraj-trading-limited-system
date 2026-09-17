@@ -1,7 +1,7 @@
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { getManagementSummary } from "@/lib/managementSummary";
-import { getCashLedger, addDays } from "@/lib/metrics";
+import { getCashLedger, addDays, startOfToday } from "@/lib/metrics";
 import { parseReportFilters } from "@/lib/reports";
 import ReportsTabs from "@/components/reports/ReportsTabs";
 import ManagementDashboard from "@/components/reports/ManagementDashboard";
@@ -48,16 +48,26 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const filters = parseReportFilters(new URLSearchParams({ from: fromParam, to: toParam }));
   const range = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
 
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const [access, tz] = await Promise.all([getBranchAccess(user.id, user.roleRef?.key), getConfiguredTimezone()]);
+  // `generatedAt` (a genuine instant) is kept ONLY for the header's own "as of" timestamp display
+  // (formatLocalDate below already converts it through `tz` explicitly, so that one use is safe
+  // regardless). The Cash Flow default WINDOW must never be built from this raw instant — that
+  // used to feed `fmtDateInput` (a UTC-getter formatter meant for an already business-date-
+  // anchored Date, never a live instant — see fmtDateInput's own "the wrong pattern" comment in
+  // lib/format.ts) and a Prisma query boundary, silently resolving "today" against the server
+  // process's own ambient timezone instead of Africa/Lubumbashi (2026-09-17 "Live Report Stops At
+  // September 15" investigation). `businessToday` (startOfToday(tz)) is the correct anchor for
+  // both: it's what every other "today"-based report/dashboard default already uses.
   const generatedAt = new Date();
-  const cashFlowFrom = addDays(generatedAt, -13);
-  const [summary, cashFlowRows, tz] = await withPerf("navigation:reports", () => Promise.all([
+  const businessToday = startOfToday(tz);
+  const cashFlowFrom = addDays(businessToday, -13);
+  const [summary, cashFlowRows] = await withPerf("navigation:reports", () => Promise.all([
     getManagementSummary(access.allBranches ? undefined : access.branchIds, range),
-    // Default Cash Flow chart window (last 14 days) — same getCashLedger the "cash" report itself
-    // reads (cashTable, lib/reports.ts); CashFlowPanel's own "Generate Report" re-fetches this same
-    // action for whatever range the user picks, never a second calculation.
-    getCashLedger({ from: cashFlowFrom, to: addDays(generatedAt, 1) }),
-    getConfiguredTimezone(),
+    // Default Cash Flow chart window (last 14 days, through today) — same getCashLedger the
+    // "cash" report itself reads (cashTable, lib/reports.ts); CashFlowPanel's own "Generate
+    // Report" re-fetches this same action for whatever range the user picks, never a second
+    // calculation.
+    getCashLedger({ from: cashFlowFrom, to: addDays(businessToday, 1) }),
   ]));
   const cashFlowInitialRows = cashFlowRows.map((r) => ({
     date: fmtDateInput(r.date), type: r.type, description: r.description,
@@ -81,7 +91,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       <ManagementDashboard
         summary={summary} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} canExpense={canExpense}
         generatedAt={generatedAt} tz={tz} periodFrom={fromParam} periodTo={toParam}
-        cashFlowInitialFrom={fmtDateInput(cashFlowFrom)} cashFlowInitialTo={fmtDateInput(generatedAt)} cashFlowInitialRows={cashFlowInitialRows}
+        cashFlowInitialFrom={fmtDateInput(cashFlowFrom)} cashFlowInitialTo={fmtDateInput(businessToday)} cashFlowInitialRows={cashFlowInitialRows}
       />
     </>
   );

@@ -1955,7 +1955,12 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
   // fallback path below) — every approved Daily Report ever, no date floor — so
   // reportsNetFloor stays null and getBranchPaymentsTotal excludes a linked-and-approved
   // payment regardless of its date, matching that unbounded sum exactly.
-  const reportsNetFloor = opening && opening.effectiveDate <= new Date() ? opening.effectiveDate : null;
+  // "has arrived" compares two UTC-midnight-anchored business dates — startOfToday(tz), never a
+  // raw `new Date()` instant, which would re-derive "today" from the server's own ambient
+  // timezone and could treat an opening balance as not-yet-effective for up to ~2 hours after its
+  // business day has already started in Africa/Lubumbashi (2026-09-17 "Master Date Architecture"
+  // audit).
+  const reportsNetFloor = opening && opening.effectiveDate <= startOfToday(await getConfiguredTimezone()) ? opening.effectiveDate : null;
 
   const [allTimeExpenses, allTimePayments, allTimeBranchPayments, conversions, otherCompanyExpenses, declarerPayments, customerPayments] = await Promise.all([
     getAllTimeApprovedExpenses(),
@@ -2057,7 +2062,10 @@ export async function getBranchTotalPosition(branchId: string, month: number, ye
     prisma.monthlyBranchProfit.findMany({ where: { branchId, deletedAt: null }, select: { month: true, year: true, amount: true, currency: true } }),
   ]);
   const selectedPeriod = year * 12 + month;
-  const startPeriod = opening ? opening.effectiveDate.getFullYear() * 12 + (opening.effectiveDate.getMonth() + 1) : -Infinity;
+  // effectiveDate is UTC-midnight-anchored (parseBusinessDate's own convention) — UTC getters,
+  // never local ones, which would re-interpret it through the server's own ambient timezone and
+  // can shift the resolved month/year by one (2026-09-17 "Master Date Architecture" audit).
+  const startPeriod = opening ? opening.effectiveDate.getUTCFullYear() * 12 + (opening.effectiveDate.getUTCMonth() + 1) : -Infinity;
   let cdf = opening?.amountCdf ?? 0;
   let usd = opening?.amountUsd ?? 0;
   for (const p of allProfits) {
@@ -2130,7 +2138,9 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
   // the Branch Payment exclusion window (reportsNetFloor) a few lines down. `cache()`-wrapped, so
   // this is free even though getAvailableCash also calls it in the same request.
   const opening = await getOpeningCashBalance();
-  const reportsNetFloor = opening && opening.effectiveDate <= new Date() ? opening.effectiveDate : null;
+  // Same startOfToday(tz) comparison as getAvailableCash's own identical reportsNetFloor — see
+  // that function's comment for why a raw `new Date()` instant here is wrong.
+  const reportsNetFloor = opening && opening.effectiveDate <= startOfToday(await getConfiguredTimezone()) ? opening.effectiveDate : null;
 
   const reports = await prisma.dailyReport.findMany({
     where: { status: "approved", deletedAt: null, ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },

@@ -3,6 +3,7 @@ import type { BusinessContext, SectionKey } from "./aiContext";
 import { assessDataQuality, dataQualityPromptSection } from "./aiDataQuality";
 import { getActiveProvider, type AiProvider, type ProviderMessage } from "./aiProvider";
 import type { TransactionLookupResult, TransactionType } from "./aiTransactionLookup";
+import { getConfiguredTimezone, businessTodayInZone } from "./timezone";
 
 // Faraj AI — Layer 4 (AI summarization / question answering). This file is the ONLY place that
 // talks to the model provider. It receives an already permission-filtered BusinessContext (see
@@ -283,8 +284,13 @@ export async function generateBusinessSummary(context: BusinessContext): Promise
 
   // Phase 2 (Data Quality) — a summary is always company-wide/unscoped, so every check whose
   // section is present in `context` runs (no `sections` allow-list to narrow it, matching this
-  // function's own always-full-context nature).
-  const qualitySection = dataQualityPromptSection(assessDataQuality(context));
+  // function's own always-full-context nature). `now` is explicitly businessTodayInZone(tz) —
+  // context.from/to are UTC-midnight-anchored business dates, never real zoned instants, so
+  // comparing them against assessDataQuality's own default `new Date()` (a real instant) could
+  // spuriously claim "today's period is entirely in the future" during the ~00:00-01:59 CAT
+  // window (2026-09-17 "Master Date Architecture" audit) — passing the same anchoring convention
+  // on both sides fixes it.
+  const qualitySection = dataQualityPromptSection(assessDataQuality(context, undefined, businessTodayInZone(await getConfiguredTimezone())));
 
   try {
     const res = await provider.chat({
@@ -317,8 +323,9 @@ export async function answerBusinessQuestion(context: BusinessContext, question:
   // Phase 2 (Data Quality) — pure, deterministic, reads only the context already assembled
   // above; `sections` (the same allow-list already used to decide what to FETCH) scopes what to
   // CHECK too, so a pure supplier question never carries branch-report warnings it has no reason
-  // to mention. Renders to `null` (nothing appended) when there's nothing worth flagging.
-  const qualitySection = dataQualityPromptSection(assessDataQuality(context, sections));
+  // to mention. Renders to `null` (nothing appended) when there's nothing worth flagging. `now`
+  // explicitly anchored via businessTodayInZone(tz) — see generateBusinessSummary's own comment.
+  const qualitySection = dataQualityPromptSection(assessDataQuality(context, sections, businessTodayInZone(await getConfiguredTimezone())));
 
   try {
     const res = await provider.chat({
@@ -377,8 +384,11 @@ export async function answerComparisonQuestion(contextA: BusinessContext, contex
   if (!provider) return { ok: false, error: "Faraj AI isn't configured yet — no API key is set. Ask an administrator to add one." };
   if (!question.trim()) return { ok: false, error: "Ask a question first." };
 
-  const qualityA = dataQualityPromptSection(assessDataQuality(contextA, sections));
-  const qualityB = dataQualityPromptSection(assessDataQuality(contextB, sections));
+  // `now` explicitly anchored via businessTodayInZone(tz) — see generateBusinessSummary's own
+  // comment for why assessDataQuality's default `new Date()` is wrong here.
+  const now = businessTodayInZone(await getConfiguredTimezone());
+  const qualityA = dataQualityPromptSection(assessDataQuality(contextA, sections, now));
+  const qualityB = dataQualityPromptSection(assessDataQuality(contextB, sections, now));
 
   try {
     const res = await provider.chat({
