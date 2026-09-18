@@ -5978,8 +5978,8 @@ export async function deleteBranchGoodsDispatch(id: string, password: string) {
 // A branch settling what it owes with physical goods instead of cash (2026-09-14 — mirrors
 // SupplierGoodsSettlement's own dual nature exactly): a REAL financial effect on Branch
 // Outstanding (amountCdf/amountUsd/exchangeRate — see BranchGoodsSettlement.amountCdf's own
-// schema comment for the exact fold, which reuses Branch Payment's just-finalized "always
-// subtracts, regardless of sign" rule rather than inventing a second formula), with OPTIONAL
+// schema comment for the exact fold, which reuses Branch Payment's corrected "always adds,
+// reduces debt, regardless of sign" rule rather than inventing a second formula), with OPTIONAL
 // itemized goods (`lines`) that move real inventory (Branch Stock -> Central Stock, the exact
 // mirror-image transfer of Branch Goods Dispatch) only when present — same optional-goods
 // pattern SupplierGoodsSettlement's own line items already use. Reuses Branch Goods Dispatch's
@@ -6377,8 +6377,8 @@ export async function getBranchGoodsBalanceForSettlementForm(branchId: string) {
 // day-only "before = every other approved transaction on-or-before this date" definition
 // getBranchPaymentBalanceContext already uses) — folded via the exact same foldBranchGoodsBalance,
 // then applies THIS settlement's own amountCdf/amountUsd the exact same way
-// foldBranchGoodsBalance's own settledCdf/settledUsd term does (always subtracts — see that
-// function's own comment), never a second formula.
+// foldBranchGoodsBalance's own settledCdf/settledUsd term does (always adds, reduces debt — see
+// that function's own comment), never a second formula.
 export async function getBranchGoodsSettlementBalanceContext(settlementId: string): Promise<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null> {
   await requirePermission("branches", "view");
   const settlement = await prisma.branchGoodsSettlement.findUnique({ where: { id: settlementId } });

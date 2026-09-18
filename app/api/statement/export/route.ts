@@ -475,6 +475,11 @@ export async function POST(req: Request) {
   // header comment in lib/statementExportRows.ts. selectStatements (lib/statementReport.ts)
   // already guarantees `currency`'s own statement exists on every entity and includes the other
   // currency whenever it has real history, so this never has to special-case an empty result.
+  // Branch/Customer Statements (2026-09-18 "Final Rule — Branch & Customer Statement Balance")
+  // need no special export-layer handling here: buildBranchStatement/buildCustomerStatement
+  // (lib/statementReport.ts) already produce a balance under their own POSITIVE = Faraj owes them
+  // convention, which uses the SAME negative-is-concerning red-highlight trigger every other
+  // Statement already uses — see buildSummaryRow's own comment in lib/statementExportRows.ts.
   let rows = entities.length === 0 ? [] : buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency);
   if (body.kind === "customer") rows = applyCustomerPositiveDisplay(rows);
 

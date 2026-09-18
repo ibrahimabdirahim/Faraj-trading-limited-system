@@ -1424,20 +1424,26 @@ export function foldBranchGoodsBalance(
     paidCdf += sign * applied.cdf;
     paidUsd += sign * applied.usd;
   }
-  // Branch Goods Settlement's own financial effect (2026-09-14) — a branch settling what it owes
-  // with physical goods instead of cash. Deliberately reuses BranchPayment's own, just-finalized
-  // rule rather than inventing a second formula (see BranchGoodsSettlement.amountCdf's own schema
-  // comment): SUBTRACTS from Outstanding unconditionally, regardless of the balance's sign — same
-  // as every current Branch Payment (deriveBranchPaymentFlowDirection in
-  // lib/currencySettlementMath.ts always returns "us_to_branch" now). No per-row direction field
-  // exists on BranchGoodsSettlement at all (unlike BranchPayment's historical flowDirection) —
-  // there has only ever been one direction for this feature, so there was nothing to make a fixed
+  // Branch Goods Settlement's own financial effect (2026-09-14, direction corrected 2026-09-18 —
+  // see "FIX BRANCH & CUSTOMER SETTLEMENT REPORT DIRECTIONS") — a branch settling what it owes
+  // with physical goods instead of cash. Deliberately reuses Branch Payment's own rule rather
+  // than inventing a second formula (see BranchGoodsSettlement.amountCdf's own schema comment):
+  // ADDS to the balance unconditionally, regardless of the balance's sign — the SAME direction
+  // deriveBranchPaymentFlowDirection's corrected "branch_to_us" default now applies to every
+  // Branch Payment (reduces debt), and the SAME direction getBranchGoodsSettlementBalanceContext
+  // (app/actions.ts) already used via computeBranchPaymentEffect for its own "Before/After"
+  // display — this term previously SUBTRACTED (deepened debt), a leftover of the superseded
+  // 2026-09-14 "FINAL CORRECTION" that was never updated when Branch Payment's own direction was
+  // fixed on 2026-09-17, so a Goods Settlement silently disagreed with its own Settlement Detail
+  // screen's before/after figures until now. No per-row direction field exists on
+  // BranchGoodsSettlement at all (unlike BranchPayment's historical flowDirection) — there has
+  // only ever been one correct direction for this feature, so there was nothing to make a fixed
   // per-row fact out of.
   let settledCdf = 0, settledUsd = 0;
   for (const s of relevantSettlements) {
     const applied = applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate ?? null);
-    settledCdf -= applied.cdf;
-    settledUsd -= applied.usd;
+    settledCdf += applied.cdf;
+    settledUsd += applied.usd;
   }
   return {
     balanceCdf: (opening?.amountCdf ?? 0) - dispatchedCdf + paidCdf + settledCdf,

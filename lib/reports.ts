@@ -1648,15 +1648,37 @@ async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTa
 // No date filter — an all-time live snapshot, same "As of {today}" convention
 // outstandingBalanceTable already uses (the General Report itself has no date picker either — see
 // ManagementDashboard.tsx's own comment on why a live snapshot needs none).
+// 2026-09-18 "Final Rule — Branch & Customer Statement Balance" — Customer Balance Report ONLY
+// (explicit, narrow user decision, mirrored in branchSettlementTable below; Supplier's own
+// outstandingBalanceTable and Declarer's own declarerBalanceTable keep the app's original,
+// unchanged negative = owed convention). getCustomersWithBalances itself, and everything else
+// that reads it (General Report, Dashboard, the Customer detail page), is UNTOUCHED.
+//
+// THE rule: POSITIVE = Faraj owes the customer, NEGATIVE = the customer owes Faraj — the SAME
+// sign meaning foldCustomerBalance's own opening balance already uses, so c.openingCdf/openingUsd
+// need no transform at all. What differs is the arithmetic: Sale ADDS, Payment SUBTRACTS (the
+// rule's own explicit formula), the OPPOSITE of foldCustomerBalance's own established formula
+// (sale subtracts, payment adds). Since c.balanceCdf = openingCdf - soldCdf + paidCdf (the
+// canonical fold), the value this report must show is openingCdf + soldCdf - paidCdf, which is
+// algebraically 2*openingCdf - c.balanceCdf — computed directly from the already-returned
+// component fields, never re-deriving a second fold. Rendered as pre-formatted fmtUsdCell/
+// fmtCdfCell strings rather than raw numbers (same technique generalTable already uses for every
+// signed balance row), consistent with the rest of this report's own display conventions.
+function customerOutstandingForReport(c: { balanceCdf: number; balanceUsd: number; openingCdf: number; openingUsd: number }): { cdf: number; usd: number } {
+  return { cdf: 2 * c.openingCdf - c.balanceCdf, usd: 2 * c.openingUsd - c.balanceUsd };
+}
 async function customerBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
   const balances = (await getCustomersWithBalances()).filter((c) => !filters.customerId || c.id === filters.customerId);
   const columns = ["Customer", "Outstanding USD", "Outstanding CDF"];
-  const rows = balances.map((c) => [c.name, c.balanceUsd, c.balanceCdf]);
+  const outstanding = balances.map((c) => customerOutstandingForReport(c));
+  const rows = balances.map((c, i) => [c.name, fmtUsdCell(outstanding[i].usd), fmtCdfCell(outstanding[i].cdf)]);
   const rowIds = balances.map((c) => c.id);
-  const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
+  const totalUsd = outstanding.reduce((a, o) => a + o.usd, 0);
+  const totalCdf = outstanding.reduce((a, o) => a + o.cdf, 0);
+  const totals: (string | number)[] = ["Total", fmtUsdCell(totalUsd), fmtCdfCell(totalCdf)];
   return {
     slug: "customer-balance", title: "Customer Balance Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = customer owes Faraj`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = Faraj owes the customer, Negative = customer owes Faraj`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
@@ -1699,17 +1721,31 @@ async function declarerBalanceTable(filters: ReportFilters): Promise<ReportTable
 // ranged mode still computes the exact same Opening(before range)/Period Dispatched/Period
 // Payments/Closing derivation buildBranchStatement (lib/statementReport.ts) uses — only the
 // intermediate columns are no longer displayed here, the closing balance itself is identical.
+// 2026-09-18 "Final Rule — Branch & Customer Statement Balance" — Branch Settlement Report ONLY
+// (see customerOutstandingForReport's own identical comment for the full reasoning: POSITIVE =
+// Faraj owes the branch, NEGATIVE = the branch owes Faraj — the SAME sign meaning
+// getBranchesWithGoodsBalances' own openingCdf/openingUsd already uses, so only the reported
+// figure — 2*openingCdf - balanceCdf, i.e. "opening + dispatched - paid", the rule's own explicit
+// arithmetic — needs computing; the canonical getBranchesWithGoodsBalances source is never
+// touched). Applies to both the unranged (live) and ranged (period closing) modes — either way
+// this is computed from that call's own openingCdf/balanceCdf for whatever window it covers.
+function branchOutstandingForReport(b: { balanceCdf: number; balanceUsd: number; openingCdf: number; openingUsd: number }): { cdf: number; usd: number } {
+  return { cdf: 2 * b.openingCdf - b.balanceCdf, usd: 2 * b.openingUsd - b.balanceUsd };
+}
 async function branchSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
   const ranged = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
   let balances = await getBranchesWithGoodsBalances(filters.branchIds, ranged, filters.includeInactive);
   if (filters.branchId) balances = balances.filter((b) => b.id === filters.branchId);
   const columns = ["Branch", ranged ? "Closing Balance USD" : "Outstanding USD", ranged ? "Closing Balance CDF" : "Outstanding CDF"];
-  const rows = balances.map((b) => [b.name, b.balanceUsd, b.balanceCdf]);
+  const outstanding = balances.map((b) => branchOutstandingForReport(b));
+  const rows = balances.map((b, i) => [b.name, fmtUsdCell(outstanding[i].usd), fmtCdfCell(outstanding[i].cdf)]);
   const rowIds = balances.map((b) => b.id);
-  const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
+  const totalUsd = outstanding.reduce((a, o) => a + o.usd, 0);
+  const totalCdf = outstanding.reduce((a, o) => a + o.cdf, 0);
+  const totals: (string | number)[] = ["Total", fmtUsdCell(totalUsd), fmtCdfCell(totalCdf)];
   const baseSubtitle = ranged
-    ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period`
-    : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = branch owes the company`;
+    ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period — Positive = Faraj owes the branch, Negative = branch owes Faraj`
+    : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = Faraj owes the branch, Negative = branch owes Faraj`;
   return {
     slug: "branch-settlement", title: "Branch Settlement Report",
     subtitle: filters.includeInactive ? `${baseSubtitle} (includes inactive branches)` : baseSubtitle,

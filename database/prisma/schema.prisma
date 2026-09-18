@@ -1133,13 +1133,14 @@ model BranchGoodsSettlement {
   currency       String   @default("CDF") // CDF | USD
   totalValue     Float
   notes          String   @default("")
-  // The ACTUAL settlement effect applied to Branch Outstanding (2026-09-14) — mirrors
-  // SupplierGoodsSettlement.amountUsd/amountCdf exactly: a single settlement can genuinely reduce
-  // BOTH currencies at once, either can be zero but not both. Folded into foldBranchGoodsBalance
-  // (lib/metrics.ts) the SAME way a BranchPayment is — always SUBTRACTED from Outstanding
-  // regardless of its sign (2026-09-14 Branch Payment final correction; this feature deliberately
-  // reuses that identical rule rather than inventing a second one — see foldBranchGoodsBalance's
-  // own comment on the settledCdf/settledUsd term). `exchangeRate` cross-converts each into the
+  // The ACTUAL settlement effect applied to Branch Outstanding (2026-09-14, direction corrected
+  // 2026-09-18) — mirrors SupplierGoodsSettlement.amountUsd/amountCdf exactly: a single
+  // settlement can genuinely reduce BOTH currencies at once, either can be zero but not both.
+  // Folded into foldBranchGoodsBalance (lib/metrics.ts) the SAME way a BranchPayment is — always
+  // ADDED to Outstanding regardless of its sign (reduces debt — the corrected 2026-09-17 Branch
+  // Payment direction; this feature deliberately reuses that identical rule rather than inventing
+  // a second one — see foldBranchGoodsBalance's own comment on the settledCdf/settledUsd term).
+  // `exchangeRate` cross-converts each into the
   // OTHER currency too (applyCurrencySettlementDirection's "both" formula) — required whenever
   // either amount is set, snapshotted at entry time and never recomputed from a later rate (same
   // convention as BranchPayment.exchangeRate/BranchGoodsDispatch.exchangeRate).

@@ -12,18 +12,24 @@ export type LedgerEntity = { id: string; name: string; statements: CurrencyState
 // Outstanding-balance meaning caption (2026-09-15 redesign, §9) — PURE presentation over the
 // closing balance's own already-computed sign; never re-derives or re-signs the number itself.
 // Wording mirrors each entity's own established convention elsewhere in the app (e.g.
-// DeclarerDetailModal's own outstandingCaption for Declarer; foldBranchGoodsBalance's schema
-// comment for Branch's negative="owes company" rule).
+// DeclarerDetailModal's own outstandingCaption for Declarer; foldOpeningBalance's own comment for
+// Supplier's negative="we owe" rule).
+//
+// Branch/Customer (2026-09-18 "Final Rule — Branch & Customer Statement Balance"): POSITIVE =
+// Faraj owes the branch/customer, NEGATIVE = the branch/customer owes Faraj — the SAME
+// negative/positive trigger Supplier/Declarer below already use for their own balance; only the
+// wording differs ("Faraj" instead of "We"/"Company", matching the rule's own exact phrasing).
+// See lib/statementReport.ts's invertForDisplay comment for why the OPENING balance's own sign is
+// never touched — only each transaction's arithmetic direction changes — so this caption's own
+// negative/positive trigger for Branch/Customer needs no special-casing at all.
 function outstandingCaption(kind: "supplier" | "branch" | "declarer" | "customer", closingValue: number): string {
   if (closingValue === 0) return "Settled";
   const negative = closingValue < 0;
+  if (kind === "branch") return negative ? "Branch Owes Faraj" : "Faraj Owes Branch";
+  if (kind === "customer") return negative ? "Customer Owes Faraj" : "Faraj Owes Customer";
   if (kind === "supplier") return negative ? "We Owe Supplier" : "Supplier Credit / Supplier Owes Us";
-  if (kind === "branch") return negative ? "Branch Owes Company" : "Company Owes Branch";
-  if (kind === "declarer") return negative ? "Declarer Owes Us" : "We Owe Declarer";
-  // Customer: foldCustomerBalance's own convention is negative = customer owes us (see
-  // LedgerTable's own comment above on why the customer-facing NUMBER is always shown as a
-  // positive magnitude even though the internal sign — driving this caption — is unchanged).
-  return negative ? "Customer Owes Us" : "Credit Balance — We Owe Customer";
+  // declarer
+  return negative ? "Declarer Owes Us" : "We Owe Declarer";
 }
 
 // Statement summary cards (2026-09-15 redesign, §8) — shown only for a single selected entity
