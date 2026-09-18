@@ -4,13 +4,22 @@ import Icon from "@/components/shared/Icon";
 import SearchInput from "@/components/shared/SearchInput";
 import EmptyState from "@/components/shared/EmptyState";
 import StatusBadge from "@/components/shared/StatusBadge";
+import SortableHeader from "@/components/shared/SortableHeader";
 import EditProductForm from "@/components/products/EditProductForm";
 import ProductDetailModal from "@/components/products/ProductDetailModal";
 import type { ProductRow } from "@/components/products/ProductsTable";
 import { fmt, unitMoney } from "@/lib/format";
+import { useSortableRows } from "@/lib/useSortableRows";
 
 type Option = { id: string; name: string };
 type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
+
+// Module-level, not inline — useSortableRows depends on this staying stable across renders (same
+// convention SuppliersTable.tsx's own SORTERS constant uses for Outstanding Balance). `available`
+// is the real, signed, underlying quantity (never the formatted "739 Piece" string, and never
+// Math.abs()'d) — a numeric comparator, never a string/locale one, so negative stock sorts
+// correctly among positive stock instead of alphabetically.
+const SORTERS = { quantity: (r: StockRow) => r.available };
 
 // Central Stock view — Product/Category/Available/Unit Cost/Stock Value/Status/Actions. No
 // selling price anywhere on this component, deliberately (see the module comment on
@@ -42,6 +51,12 @@ export default function WarehouseStockTable({
     return q ? all.filter((r) => r.productName.toLowerCase().includes(q.toLowerCase())) : all;
   }, [stockByWarehouse, warehouseId, q]);
 
+  // Same header-click sort toggle every other table in this app uses (SuppliersTable's own
+  // Outstanding Balance column, StockAdjustmentsTable's own Quantity column) — no default sort
+  // (sortKey null), first click on Quantity sorts descending (highest first), a second click
+  // reverses to ascending (lowest first) — see useSortableRows' own toggleSort.
+  const { sorted: rows_, sortKey, sortDir, toggleSort } = useSortableRows<StockRow, "quantity">(rows, SORTERS);
+
   const totalValueByCurrency = useMemo(() => {
     const totals = new Map<string, number>();
     for (const r of rows) totals.set(r.costCurrency, (totals.get(r.costCurrency) ?? 0) + r.stockValue);
@@ -65,14 +80,18 @@ export default function WarehouseStockTable({
           </b>
         </div>
       </div>
-      {rows.length === 0 ? (
+      {rows_.length === 0 ? (
         <EmptyState icon="search" title="No matching products" />
       ) : (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Product</th><th>Category</th><th className="num">Quantity</th><th className="num">Unit Cost</th><th className="num">Stock Value</th><th>Status</th><th></th></tr></thead>
+            <thead><tr>
+              <th>Product</th><th>Category</th>
+              <SortableHeader label="Quantity" sortKey="quantity" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <th className="num">Unit Cost</th><th className="num">Stock Value</th><th>Status</th><th></th>
+            </tr></thead>
             <tbody>
-              {rows.map((r) => {
+              {rows_.map((r) => {
                 const product = productById.get(r.productId);
                 return (
                   <tr key={r.productId}>

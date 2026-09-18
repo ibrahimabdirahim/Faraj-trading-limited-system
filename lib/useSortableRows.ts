@@ -3,6 +3,22 @@ import { useMemo, useState } from "react";
 
 export type SortDir = "asc" | "desc";
 
+// The actual comparator every table's header-click sort runs — pulled out as a plain, exported
+// function (rather than left inline inside the hook's useMemo below) so it can be unit-tested
+// directly against real numeric edge cases (negative values, zero, duplicates) without rendering
+// a component or reimplementing the algorithm a second time in a test file. The hook below is a
+// thin wrapper: click state + calling this. Numeric fields compare as plain numbers (so negative
+// quantities sort correctly relative to positive ones, never as strings); string fields compare
+// via localeCompare. Never mutates `rows` — always returns a new array.
+export function sortRows<T>(rows: T[], valueOf: (row: T) => number | string, dir: SortDir): T[] {
+  const sign = dir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const av = valueOf(a), bv = valueOf(b);
+    if (typeof av === "string" || typeof bv === "string") return sign * String(av).localeCompare(String(bv));
+    return sign * (av - bv);
+  });
+}
+
 // Generalizes the ad hoc sort-toggle state already hand-written in TopBranchesTable.tsx
 // (`sortBy`/button toggle) and PerformanceComparisonTable.tsx (`SORTERS` map/button row) into a
 // header-click sort usable by any table — click a column's SortableHeader to sort by it
@@ -29,13 +45,7 @@ export function useSortableRows<T, K extends string>(
 
   const sorted = useMemo(() => {
     if (!sortKey) return rows;
-    const valueOf = sorters[sortKey];
-    const dir = sortDir === "asc" ? 1 : -1;
-    return [...rows].sort((a, b) => {
-      const av = valueOf(a), bv = valueOf(b);
-      if (typeof av === "string" || typeof bv === "string") return dir * String(av).localeCompare(String(bv));
-      return dir * ((av as number) - (bv as number));
-    });
+    return sortRows(rows, sorters[sortKey], sortDir);
   }, [rows, sortKey, sortDir, sorters]);
 
   return { sorted, sortKey, sortDir, toggleSort };

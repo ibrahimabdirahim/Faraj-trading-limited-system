@@ -357,8 +357,17 @@ describe("Duplicate prevention (5 tests, §21)", () => {
     for (const r of rows) {
       // unitCost * available must reconstruct stockValue (native) within rounding — an indirect
       // proof no bucket's quantity silently exceeded `available` (which would inflate stockValue
-      // beyond what unitCost * available could produce).
-      assert.ok(Math.abs(r.unitCost * r.available - r.stockValue) < Math.max(1, Math.abs(r.stockValue) * 0.001), `${r.productName}: unitCost * available must reconstruct stockValue — proves no bucket over-counted beyond available`);
+      // beyond what unitCost * available could produce). Only checked for available > 0:
+      // getWarehouseStockRowsForWarehouses' own unitCost field is deliberately NOT
+      // stockValue/available when available <= 0 (over-dispatched/negative stock — a real,
+      // legitimate state this app allows, see lib/distribution.ts's own `unitCost = available > 0
+      // ? stockValue / available : p.baseCost`) — dividing a real negative stockValue by a
+      // negative/zero available would produce a meaningless "per unit cost" figure, so it falls
+      // back to the product's own baseCost instead, intentionally decoupled from this row's own
+      // stockValue for that case.
+      if (r.available > 0) {
+        assert.ok(Math.abs(r.unitCost * r.available - r.stockValue) < Math.max(1, Math.abs(r.stockValue) * 0.001), `${r.productName}: unitCost * available must reconstruct stockValue — proves no bucket over-counted beyond available`);
+      }
     }
   });
 });
