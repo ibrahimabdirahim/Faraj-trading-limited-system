@@ -492,6 +492,11 @@ async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
   const range = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
   const summary = await getManagementSummary(filters.branchIds, range);
   const columns = ["Description", "Value"];
+  // 2026-09-18 "Final Stock Currency Report Structure + Historical FX Valuation" — exactly two
+  // rows per stock section (FC/USD), no third "Combined" row. Central Stock — USD/Declarer Stock
+  // — USD are now REAL historically-correct totals (lib/managementSummary.ts sums each product's
+  // stockValueUsd, converted using the rate that applied AT PURCHASE TIME, never today's rate) —
+  // see ManagementSummary.centralStock/.declarerStock's own field comments.
   const rowDefs: { label: string; usd?: number; cdf?: number }[] = [
     { label: "Suppliers", usd: summary.suppliers.usd },
     { label: "Branches", usd: summary.branches.usd },
@@ -508,7 +513,7 @@ async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
   const rows: (string | number)[][] = rowDefs.map((r) => [r.label, r.cdf !== undefined ? fmtCdfCell(r.cdf) : fmtUsdCell(r.usd!)]);
   // Variance — a plain sum-check across every USD row above, never a new accounting rule (see
   // ManagementDashboard.tsx's own identical comment) — the FC rows are additional display, never
-  // summed into a USD-denominated total, so this is byte-identical to before the row-split.
+  // summed into a USD-denominated total.
   const varianceUsd = rowDefs.reduce((a, r) => a + (r.usd ?? 0), 0);
   // fmtDate reads UTC getters — safe only on an already business-date-anchored Date (like
   // startOfToday(tz)), never on a raw `new Date()` instant, which it would silently reinterpret
@@ -681,28 +686,35 @@ async function inventoryTable(filters: ReportFilters): Promise<ReportTableBase> 
 // Inventory page's own Central Stock table (unchanged) and stays reachable per-row via `rowIds`
 // (this row's productId) — ReportPreview's StockValueTable renders a "View" link to that exact
 // product's own detail modal from this simplified row, never re-deriving the dropped figures.
-// Stock Value stays split into its own USD/CDF column (only the row's own costCurrency is ever
-// populated, the other stays 0 — same "never blend USD+CDF into one number" convention every
-// other report in this file uses) rather than shown as one currency-tagged figure.
-// Signature kept uniform with every other table builder getReportTable's switch calls
-// positionally; Central Stock is a live, company-wide snapshot with no branch/date/currency
-// dimension of its own to filter by (currency narrowing is still applied afterward by
-// getReportTable's own shared applyCurrencyFilter pass).
+//
+// 2026-09-18 "Final Stock Currency Report Structure + Historical FX Valuation" — each product's
+// USD/CDF cells are now its own real stockValueUsd/stockValueCdf (getWarehouseStockRowsForWarehouses,
+// lib/distribution.ts), converted using the rate that applied AT PURCHASE TIME for the
+// purchase-sourced portion (never today's rate) — no more "≈" today's-rate estimate, and no
+// separate Combined row; this table already shows both currencies as two real columns.
+// filters is unused here — signature must match every other table function in the
+// getReportTable dispatch table (see its own switch below), even though this particular report
+// has no filterable dimension of its own (never scoped to a period — see this file's own
+// generalTable comment on why Central Stock has no historical "as of" mode).
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 async function centralStockTable(filters: ReportFilters): Promise<ReportTableBase> {
   const central = await getCentralBranch();
   const rows_ = central ? (await getWarehouseStockRowsForWarehouses([central.id])).get(central.id) ?? [] : [];
   const columns = ["Product", "Stock Value USD", "Stock Value CDF"];
-  const rows = rows_.map((r) => [
-    r.productName, r.costCurrency === "USD" ? r.stockValue : 0, r.costCurrency === "CDF" ? r.stockValue : 0,
-  ]);
+
+  const rows = rows_.map((r) => [r.productName, r.stockValueUsd, r.stockValueCdf]);
   const rowIds = rows_.map((r) => r.productId);
-  const totalUsd = rows.reduce((a, r) => a + (Number(r[1]) || 0), 0);
-  const totalCdf = rows.reduce((a, r) => a + (Number(r[2]) || 0), 0);
+
+  // Grand totals — summed from each row's own stockValueUsd/stockValueCdf directly, never by
+  // re-deriving from a blanket current-rate conversion (avoids double-converting the
+  // purchase-sourced bucket, which already carries its own per-purchase historical rate).
+  const totalUsd = rows_.reduce((a, r) => a + r.stockValueUsd, 0);
+  const totalCdf = rows_.reduce((a, r) => a + r.stockValueCdf, 0);
   const totals: (string | number)[] = ["Total", totalUsd, totalCdf];
+
   return {
     slug: "central-stock", title: "Central Stock Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, at inventory cost`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, at inventory cost (FC stock converted at its own purchase's historical exchange rate where applicable)`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
@@ -722,6 +734,11 @@ async function centralStockTable(filters: ReportFilters): Promise<ReportTableBas
 // carries this row's productId so ReportPreview's StockValueTable can still link "View" to that
 // product's own detail. Stock Value split into its own USD/CDF column exactly like
 // centralStockTable above.
+// 2026-09-18 "Final Stock Currency Report Structure + Historical FX Valuation" — same treatment as
+// centralStockTable above: each row's USD/CDF cells are its own real stockValueUsd/stockValueCdf
+// (getDeclarerStockRows, lib/declarers.ts — converted using each purchase's own historical
+// exchange rate where applicable, opening stock at the current rate where no historical rate
+// exists), no more "≈" today's-rate estimate.
 async function declarerStockTable(filters: ReportFilters): Promise<ReportTableBase> {
   const declarers = await prisma.declarer.findMany({
     where: filters.declarerId ? { id: filters.declarerId } : {},
@@ -731,23 +748,24 @@ async function declarerStockTable(filters: ReportFilters): Promise<ReportTableBa
   const rowIds: string[] = [];
   const declarerIds = new Set<string>();
   const productIds = new Set<string>();
+  let totalUsd = 0, totalCdf = 0;
   for (const d of declarers) {
     const stockRows = await getDeclarerStockRows(d.id);
     for (const r of stockRows) {
       if (!r.quantity) continue;
       declarerIds.add(d.id);
       productIds.add(r.productId);
-      rows.push([`${d.name} — ${r.productName}`, r.currency === "USD" ? r.stockValue : 0, r.currency === "CDF" ? r.stockValue : 0]);
+      totalUsd += r.stockValueUsd;
+      totalCdf += r.stockValueCdf;
+      rows.push([`${d.name} — ${r.productName}`, r.stockValueUsd, r.stockValueCdf]);
       rowIds.push(r.productId);
     }
   }
-  const totalUsd = rows.reduce((a, r) => a + (Number(r[1]) || 0), 0);
-  const totalCdf = rows.reduce((a, r) => a + (Number(r[2]) || 0), 0);
   const columns = ["Declarer — Product", "Stock Value USD", "Stock Value CDF"];
   const totals: (string | number)[] = ["Total", totalUsd, totalCdf];
   return {
     slug: "declarer-stock", title: "Declarer Stock Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, per declarer (${declarerIds.size} declarer${declarerIds.size === 1 ? "" : "s"}, ${productIds.size} product${productIds.size === 1 ? "" : "s"})`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, per declarer (${declarerIds.size} declarer${declarerIds.size === 1 ? "" : "s"}, ${productIds.size} product${productIds.size === 1 ? "" : "s"}) — FC stock converted at its own purchase's historical exchange rate where applicable`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }

@@ -44,13 +44,17 @@ function splitCurrencyRows(key: string, label: string, amount: CurrencyAmount, h
 // (lib/managementSummary.ts, pure composition over the app's existing canonical balance/value
 // functions) and getCashFlowChartDataAction (getCashLedger) — nothing here is a new calculation.
 //
-// 2026-09-14 "General Report USD-only" fix, narrowed 2026-09-17 — every balance row (Suppliers/
-// Branches/Customers/Declarers/Expenses) still shows exactly one USD value, never a rate-converted
-// CDF estimate. Central Stock/Declarer Stock/Cash are the one exception: each is split into its own
-// FC row and USD row (splitCurrencyRows above) because those ARE genuine, already-computed native
-// totals per currency (never blended, never converted at today's rate) — the thing the 2026-09-14
-// fix banned was a FABRICATED figure, not a real stored one. Faraj Cash Flow below (CashFlowPanel)
-// is unaffected and keeps its own USD+CDF columns exactly as before.
+// 2026-09-14 "General Report USD-only" fix, narrowed 2026-09-17, revised 2026-09-18 "Final Stock
+// Currency Report Structure + Historical FX Valuation" — every balance row (Suppliers/Branches/
+// Customers/Declarers/Expenses) still shows exactly one USD value, never a rate-converted
+// estimate. Central Stock/Declarer Stock/Cash are the one exception: each is split into its own
+// FC row and USD row (splitCurrencyRows above) — exactly two rows per section, no third "Combined"
+// row. Central Stock/Declarer Stock's own USD figure is now a REAL historically-correct total
+// (lib/managementSummary.ts sums each product's stockValueUsd, itself converted using the
+// exchange rate that applied AT PURCHASE TIME — never today's rate), not a today's-rate estimate,
+// so a separate "Combined (≈USD)" row is no longer needed: the USD row above already IS the full,
+// correct USD value. Faraj Cash Flow below (CashFlowPanel) is unaffected and keeps its own USD+CDF
+// columns exactly as before.
 export default function ManagementDashboard({
   summary, canSuppliers, canBranches, canCustomers, canDeclarers, canExpense, generatedAt, tz,
   periodFrom, periodTo, cashFlowInitialFrom, cashFlowInitialTo, cashFlowInitialRows,

@@ -306,6 +306,23 @@ export type DeclarerStockRow = {
   productId: string; productName: string; unit: string;
   quantity: number; supplierPrice: number; declarationFee: number; landedCost: number; currency: string;
   stockValue: number;
+  // 2026-09-18 "Final Stock Currency Report Structure + Historical FX Valuation" — the SAME
+  // quantity's value expressed in BOTH currencies, additive to stockValue/currency above (never
+  // replacing them — the "chosen dominant currency, minority discarded" native figure is
+  // untouched). Unlike the native figure, these sum EVERY currency pool (nothing discarded),
+  // since there's no "which currency wins" question once both are being reported: each pool's own
+  // native landed cost contributes directly to its own currency's total, and converts into the
+  // OTHER currency using EACH PURCHASE LINE'S OWN historical exchangeRate (SupplierPurchase.
+  // exchangeRate, snapshotted at purchase entry, never today's rate) — the exact "reuse the stored
+  // historical rate" requirement this ticket calls for, mirroring getPurchaseCostByProductBothCurrencies
+  // (lib/distribution.ts)'s identical per-line treatment for Central Stock. DeclarerOpeningStock
+  // lines have no purchase/exchangeRate of their own (a one-time manual balance, not a purchase
+  // transaction) — those convert at the CURRENT company rate, the same documented convention
+  // Central Stock's baseCost-fallback bucket already uses for figures with no historical rate
+  // concept. A line whose currency needs converting but no rate exists (neither historical nor
+  // current) contributes 0 to the other currency's total — never fabricated, matching this
+  // codebase's established convertOneWay-returns-null-becomes-0 convention.
+  stockValueCdf: number; stockValueUsd: number;
 };
 
 // Per-product Declarer Stock, for the Declarer Stock page/tab. supplierPrice/declarationFee are a
@@ -324,30 +341,48 @@ export type DeclarerStockRow = {
 // genuinely mixed-currency single-product declarer stock is rare enough that this is flagged via
 // the function's own reasoning rather than invented cross-currency math.
 export async function getDeclarerStockRows(declarerId: string): Promise<DeclarerStockRow[]> {
-  const [stockMaps, lines, opening] = await Promise.all([
+  const [stockMaps, lines, opening, currentRate] = await Promise.all([
     getDeclarerStockMap([declarerId]),
     prisma.supplierPurchaseLine.findMany({
       where: { productId: { not: null }, purchase: { voidedAt: null, declarerId } },
-      select: { productId: true, quantity: true, unitCost: true, declarationFee: true, purchase: { select: { currency: true } }, product: { select: { name: true, unit: true } } },
+      select: { productId: true, quantity: true, unitCost: true, declarationFee: true, purchase: { select: { currency: true, exchangeRate: true } }, product: { select: { name: true, unit: true } } },
     }),
     prisma.declarerOpeningStock.findMany({
       where: { declarerId },
       select: { productId: true, quantity: true, unitCost: true, currency: true, product: { select: { name: true, unit: true } } },
     }),
+    getCurrentExchangeRate(),
   ]);
   const stockMap = stockMaps.get(declarerId) ?? new Map<string, number>();
+  const rate = currentRate?.rate ?? null;
 
-  type CurrencyPool = { qty: number; costValue: number; feeValue: number };
+  // landedValueCdf/landedValueUsd (2026-09-18 ticket, see DeclarerStockRow's own comment) —
+  // accumulated alongside the pre-existing costValue/feeValue, never replacing them. Each line's
+  // own unitCost+declarationFee (declarationFee shares unitCost's currency — see
+  // SupplierPurchaseLine.declarationFee's schema comment, "purely informational, never blended
+  // into unitCost... stays the supplier's own price" — combined here only for the purpose of this
+  // dual-currency total, landedCost itself still computed the pre-existing way below) contributes
+  // directly to its own currency's total, and converts into the other currency via THIS LINE'S
+  // OWN purchase.exchangeRate.
+  type CurrencyPool = { qty: number; costValue: number; feeValue: number; landedValueCdf: number; landedValueUsd: number };
   const poolsByProduct = new Map<string, Map<string, CurrencyPool>>();
   const metaByProduct = new Map<string, { productName: string; unit: string }>();
   for (const l of lines) {
     if (!l.productId || l.quantity <= 0) continue;
     if (!metaByProduct.has(l.productId)) metaByProduct.set(l.productId, { productName: l.product!.name, unit: l.product!.unit });
     const byCurrency = poolsByProduct.get(l.productId) ?? new Map<string, CurrencyPool>();
-    const pool = byCurrency.get(l.purchase.currency) ?? { qty: 0, costValue: 0, feeValue: 0 };
+    const pool = byCurrency.get(l.purchase.currency) ?? { qty: 0, costValue: 0, feeValue: 0, landedValueCdf: 0, landedValueUsd: 0 };
     pool.qty += l.quantity;
     pool.costValue += l.quantity * l.unitCost;
     pool.feeValue += l.quantity * l.declarationFee;
+    const lineLandedNative = l.quantity * (l.unitCost + l.declarationFee);
+    if (l.purchase.currency === "CDF") {
+      pool.landedValueCdf += lineLandedNative;
+      pool.landedValueUsd += convertOneWay(lineLandedNative, "CDF", l.purchase.exchangeRate ?? null) ?? 0;
+    } else {
+      pool.landedValueUsd += lineLandedNative;
+      pool.landedValueCdf += convertOneWay(lineLandedNative, "USD", l.purchase.exchangeRate ?? null) ?? 0;
+    }
     byCurrency.set(l.purchase.currency, pool);
     poolsByProduct.set(l.productId, byCurrency);
   }
@@ -355,14 +390,26 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
   // already a full landed cost (no separate declaration fee of its own, since it never passed
   // through a real customs declaration), so it contributes to the "supplier price" side only,
   // feeValue 0 — landedCost (supplierPrice+declarationFee, below) still comes out correct once
-  // blended with any real purchases of the same product.
+  // blended with any real purchases of the same product. It has no purchase/exchangeRate of its
+  // own (a one-time manual balance, not a purchase transaction), so its cross-currency
+  // contribution to landedValueCdf/landedValueUsd uses the CURRENT company rate — the same
+  // documented convention Central Stock's baseCost-fallback bucket uses for figures with no
+  // historical rate concept (never a second, invented "historical" rate for opening stock).
   for (const o of opening) {
     if (o.quantity <= 0) continue;
     if (!metaByProduct.has(o.productId)) metaByProduct.set(o.productId, { productName: o.product.name, unit: o.product.unit });
     const byCurrency = poolsByProduct.get(o.productId) ?? new Map<string, CurrencyPool>();
-    const pool = byCurrency.get(o.currency) ?? { qty: 0, costValue: 0, feeValue: 0 };
+    const pool = byCurrency.get(o.currency) ?? { qty: 0, costValue: 0, feeValue: 0, landedValueCdf: 0, landedValueUsd: 0 };
     pool.qty += o.quantity;
     pool.costValue += o.quantity * o.unitCost;
+    const lineLandedNative = o.quantity * o.unitCost;
+    if (o.currency === "CDF") {
+      pool.landedValueCdf += lineLandedNative;
+      pool.landedValueUsd += convertOneWay(lineLandedNative, "CDF", rate) ?? 0;
+    } else {
+      pool.landedValueUsd += lineLandedNative;
+      pool.landedValueCdf += convertOneWay(lineLandedNative, "USD", rate) ?? 0;
+    }
     byCurrency.set(o.currency, pool);
     poolsByProduct.set(o.productId, byCurrency);
   }
@@ -375,18 +422,28 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     // The currency whose purchase lines carried the most quantity wins the row — see this
     // function's own header comment on the multi-currency edge case.
     let chosen: (CurrencyPool & { currency: string }) | null = null;
+    let totalPoolQty = 0, totalLandedValueCdf = 0, totalLandedValueUsd = 0;
     if (byCurrency) {
       for (const [currency, pool] of byCurrency) {
         if (!chosen || pool.qty > chosen.qty) chosen = { ...pool, currency };
+        totalPoolQty += pool.qty;
+        totalLandedValueCdf += pool.landedValueCdf;
+        totalLandedValueUsd += pool.landedValueUsd;
       }
     }
     const supplierPrice = chosen && chosen.qty > 0 ? chosen.costValue / chosen.qty : 0;
     const declarationFee = chosen && chosen.qty > 0 ? chosen.feeValue / chosen.qty : 0;
     const landedCost = supplierPrice + declarationFee;
+    // Dual-currency total (2026-09-18 ticket) — unlike supplierPrice/declarationFee/landedCost
+    // above, this sums EVERY currency pool (nothing discarded), so the avg unit cost here is
+    // taken over totalPoolQty (all pools), not chosen.qty (winning pool only).
+    const avgLandedUnitCostCdf = totalPoolQty > 0 ? totalLandedValueCdf / totalPoolQty : 0;
+    const avgLandedUnitCostUsd = totalPoolQty > 0 ? totalLandedValueUsd / totalPoolQty : 0;
     rows.push({
       productId, productName: meta?.productName ?? "—", unit: meta?.unit ?? "Unit",
       quantity, supplierPrice, declarationFee, landedCost, currency: chosen?.currency ?? "USD",
       stockValue: quantity * landedCost,
+      stockValueCdf: quantity * avgLandedUnitCostCdf, stockValueUsd: quantity * avgLandedUnitCostUsd,
     });
   }
   return rows.sort((a, b) => a.productName.localeCompare(b.productName));
@@ -458,7 +515,7 @@ export type DeclarerStockTotalRow = {
   deficit: boolean;
 };
 
-export async function getAllDeclarerStockRows(): Promise<{ rows: DeclarerStockTotalRow[]; totalQuantity: number; totalValueByCurrency: Map<string, number> }> {
+export async function getAllDeclarerStockRows(): Promise<{ rows: DeclarerStockTotalRow[]; totalQuantity: number; totalValueByCurrency: Map<string, number>; totalValueCdf: number; totalValueUsd: number }> {
   const declarers = await prisma.declarer.findMany({ select: { id: true } });
   const [perDeclarerRows, currentRate] = await Promise.all([
     Promise.all(declarers.map((d) => getDeclarerStockRows(d.id))),
@@ -502,7 +559,16 @@ export async function getAllDeclarerStockRows(): Promise<{ rows: DeclarerStockTo
   // WarehouseStockTable's own totalValueByCurrency.
   const totalValueByCurrency = new Map<string, number>();
   for (const r of rows) totalValueByCurrency.set(r.currency, (totalValueByCurrency.get(r.currency) ?? 0) + r.stockValue);
-  return { rows, totalQuantity: rows.reduce((a, r) => a + r.quantity, 0), totalValueByCurrency };
+  // totalValueCdf/totalValueUsd (2026-09-18 ticket) — the company-wide Declarer Stock total,
+  // expressed in BOTH currencies, summed directly from every per-declarer row's own
+  // stockValueCdf/stockValueUsd (each already historically-correct per DeclarerStockRow's own
+  // comment) — never re-derived from totalValueByCurrency above, which is native-currency-only
+  // and would silently drop cross-currency value.
+  let totalValueCdf = 0, totalValueUsd = 0;
+  for (const declarerRows of perDeclarerRows) {
+    for (const r of declarerRows) { totalValueCdf += r.stockValueCdf; totalValueUsd += r.stockValueUsd; }
+  }
+  return { rows, totalQuantity: rows.reduce((a, r) => a + r.quantity, 0), totalValueByCurrency, totalValueCdf, totalValueUsd };
 }
 
 export type DeclarerStockGroup = {

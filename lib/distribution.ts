@@ -27,7 +27,7 @@ import { fmt } from "./format";
 import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
-import { getDeclarerDispatchedValueByProduct } from "./declarers";
+import { getDeclarerDispatchedValueByProduct, type DeclarerDispatchedValue } from "./declarers";
 
 // Accepts either the module-level PrismaClient (the default, for ordinary reads) or an
 // in-progress transaction client. Exported so app/actions.ts's purchase edit/void safety checks
@@ -293,23 +293,42 @@ export async function checkPurchaseStockReduction(
 // Product.baseCost for valuation via the "other" bucket in getWarehouseStockRowsForWarehouses
 // below, exactly like every other un-priceable stock source (opening quantity, Goods Receipts,
 // manual adjustments) already does — never an invented rate.
-export async function getPurchaseCostByProduct(productCurrencyById: Map<string, string>, client: PrismaOrTx = prisma): Promise<Map<string, { quantity: number; costValue: number }>> {
+export type PurchaseCostBothCurrencies = { quantity: number; costValueCdf: number; costValueUsd: number };
+
+// 2026-09-18 "Stock valuation — historical FX, no Combined row" fix — generalizes the original
+// getPurchaseCostByProduct (which computed cost in ONE target currency, the product's own) into
+// BOTH currencies at once, in the same single query pass, so the General Report/Central Stock
+// Report/Declarer Stock Report can show a genuine historical-cost USD figure alongside the native
+// FC figure without a second query or a second costing engine. `quantity` is currency-agnostic —
+// a line's full quantity counts once, regardless of which currency (or both) its cost could be
+// expressed in — so a caller blending this against the declarer/baseCost buckets (see
+// getWarehouseStockRowsForWarehouses below) gets the exact same purchase-sourced quantity cap for
+// both currency computations; only the per-unit COST differs. A line already in a target currency
+// needs no rate at all (direct sum); a line in the OTHER currency converts via THAT SPECIFIC
+// purchase's own stored historical exchangeRate (SupplierPurchase.exchangeRate) — never today's
+// rate, never a fabricated one. If a cross-currency line's purchase has no stored rate, that one
+// target currency's costValue simply doesn't include it (quantity still counts, so the resulting
+// weighted-average unit cost for that currency is a genuine average over however much COULD be
+// priced — never silently zeroed, never fabricated).
+export async function getPurchaseCostByProductBothCurrencies(client: PrismaOrTx = prisma): Promise<Map<string, PurchaseCostBothCurrencies>> {
   const lines = await client.supplierPurchaseLine.findMany({
     where: { productId: { not: null }, purchase: { voidedAt: null, goodsReceiptId: null, declarerId: null } },
     select: { productId: true, quantity: true, unitCost: true, purchase: { select: { currency: true, exchangeRate: true } } },
   });
-  const byProduct = new Map<string, { quantity: number; costValue: number }>();
+  const byProduct = new Map<string, PurchaseCostBothCurrencies>();
   for (const l of lines) {
     if (!l.productId || l.quantity <= 0) continue;
-    const targetCurrency = productCurrencyById.get(l.productId);
-    if (!targetCurrency) continue;
-    const unitCostInTarget = l.purchase.currency === targetCurrency
-      ? l.unitCost
-      : convertOneWay(l.unitCost, l.purchase.currency as "CDF" | "USD", l.purchase.exchangeRate ?? null);
-    if (unitCostInTarget === null) continue;
-    const entry = byProduct.get(l.productId) ?? { quantity: 0, costValue: 0 };
+    const entry = byProduct.get(l.productId) ?? { quantity: 0, costValueCdf: 0, costValueUsd: 0 };
     entry.quantity += l.quantity;
-    entry.costValue += l.quantity * unitCostInTarget;
+    if (l.purchase.currency === "CDF") {
+      entry.costValueCdf += l.quantity * l.unitCost;
+      const usdUnit = convertOneWay(l.unitCost, "CDF", l.purchase.exchangeRate ?? null);
+      if (usdUnit !== null) entry.costValueUsd += l.quantity * usdUnit;
+    } else {
+      entry.costValueUsd += l.quantity * l.unitCost;
+      const cdfUnit = convertOneWay(l.unitCost, "USD", l.purchase.exchangeRate ?? null);
+      if (cdfUnit !== null) entry.costValueCdf += l.quantity * cdfUnit;
+    }
     byProduct.set(l.productId, entry);
   }
   return byProduct;
@@ -324,7 +343,28 @@ export async function getPurchaseCostByProduct(productCurrencyById: Map<string, 
 // revalued at the catalog figure the moment it crosses into Central Stock. Deliberately no
 // selling-price field on this type at all — this is the Warehouse Manager's view, and the
 // Warehouse Manager must never see branch selling prices (see getBranchStockRows for that).
-export type WarehouseStockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
+// stockValueCdf/stockValueUsd (2026-09-18 "Stock valuation — historical FX, no Combined row" fix)
+// are ADDITIVE — unitCost/costCurrency/stockValue (the product's own native-currency figure) stay
+// byte-identical to before, for every existing consumer (Inventory page's own Central/Declarer
+// Stock tables, etc.). The new pair values the SAME blended quantity (declarer-sourced +
+// purchase-sourced + baseCost-fallback, same capping logic, computed once and shared) in BOTH
+// currencies: the purchase-sourced portion via getPurchaseCostByProductBothCurrencies (each
+// purchase's OWN historical exchangeRate, never today's); the declarer-sourced portion's
+// cross-currency conversion and the baseCost-fallback portion both via the CURRENT company rate
+// (getCurrentExchangeRate) — the same already-established convention this function already used
+// for the declarer bucket's cross-currency case (never a NEW rule), and consistent with
+// baseCost's own nature (a live, current-state catalog figure with no historical cost basis to
+// preserve in the first place — never a violation of "never revalue historical stock at today's
+// rate", since that portion never had a historical rate to begin with). A portion that can't be
+// converted (no company rate configured at all) contributes 0 to it, same "no rate yet -> 0,
+// never fabricated" convention this function's own declarer-bucket handling already uses — never
+// null here; callers that need to distinguish "genuinely zero" from "no rate configured company-
+// wide" check getCurrentExchangeRate()/ManagementSummary.stockExchangeRate directly (a single,
+// simple, whole-company condition) rather than this per-row pair trying to encode it.
+export type WarehouseStockRow = {
+  productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number;
+  stockValueCdf: number; stockValueUsd: number;
+};
 
 // Joined with Product — powers the Inventory page's per-warehouse breakdown, one product fetch
 // and one getWarehouseStockMaps call shared across every warehouse.
@@ -355,16 +395,17 @@ export type WarehouseStockRow = { productId: string; productName: string; unit: 
 // stored historical rate (getPurchaseCostByProduct), never today's — see that function's own
 // comment for why the two buckets deliberately convert differently.
 export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: string[]): Promise<Map<string, WarehouseStockRow[]>> {
-  const [stockMaps, products, centralBranch] = await Promise.all([
+  const [stockMaps, products, centralBranch, currentRate] = await Promise.all([
     getWarehouseStockMaps(warehouseBranchIds),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true, openingQuantity: true } }),
     getCentralBranch(),
+    getCurrentExchangeRate(),
   ]);
+  const rate = currentRate?.rate ?? null;
   const centralRequested = warehouseBranchIds.some((id) => id === centralBranch?.id);
-  const productCurrencyById = new Map(products.map((p) => [p.id, p.currency]));
-  const [declarerValueByProduct, currentRate, purchaseCostByProduct] = centralRequested
-    ? await Promise.all([getDeclarerDispatchedValueByProduct(), getCurrentExchangeRate(), getPurchaseCostByProduct(productCurrencyById)])
-    : [new Map<string, { quantity: number; valueByCurrency: Map<string, number> }>(), null, new Map<string, { quantity: number; costValue: number }>()];
+  const [declarerValueByProduct, purchaseCostByProduct] = centralRequested
+    ? await Promise.all([getDeclarerDispatchedValueByProduct(), getPurchaseCostByProductBothCurrencies()])
+    : [new Map<string, DeclarerDispatchedValue>(), new Map<string, PurchaseCostBothCurrencies>()];
   const result = new Map<string, WarehouseStockRow[]>();
   for (const id of warehouseBranchIds) {
     const stockMap = stockMaps.get(id) ?? new Map();
@@ -374,40 +415,69 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
       const declarerInfo = isCentral ? declarerValueByProduct.get(p.id) : undefined;
       const purchaseInfo = isCentral ? purchaseCostByProduct.get(p.id) : undefined;
       if ((!declarerInfo || declarerInfo.quantity <= 0) && (!purchaseInfo || purchaseInfo.quantity <= 0)) {
-        return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost: p.baseCost, costCurrency: p.currency, stockValue: available * p.baseCost };
+        const nativeValue = available * p.baseCost;
+        // No historical cost basis at all for this row (pure catalog cost) — the "other" currency
+        // can only ever come from today's company rate (never a historical one, since none applies
+        // here — baseCost is itself a live, current-state figure, not a snapshot of a real past
+        // transaction). 0 when no rate is configured, matching this function's own established
+        // "no rate yet -> 0, never fabricated" convention for the declarer cross-currency case below.
+        const stockValueCdf = p.currency === "CDF" ? nativeValue : (convertOneWay(nativeValue, "USD", rate) ?? 0);
+        const stockValueUsd = p.currency === "USD" ? nativeValue : (convertOneWay(nativeValue, "CDF", rate) ?? 0);
+        return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost: p.baseCost, costCurrency: p.currency, stockValue: nativeValue, stockValueCdf, stockValueUsd };
       }
-      let declarerValue = 0;
+      let declarerValue = 0, declarerValueCdf = 0, declarerValueUsd = 0;
       if (declarerInfo && declarerInfo.quantity > 0) {
         for (const [cur, val] of declarerInfo.valueByCurrency) {
-          if (cur === p.currency) { declarerValue += val; continue; }
-          const converted = convertOneWay(val, cur as "CDF" | "USD", currentRate?.rate ?? null);
-          declarerValue += converted ?? 0; // no company exchange rate recorded yet — that portion's value is 0 until one is, never fabricated.
+          if (cur === p.currency) declarerValue += val; else declarerValue += convertOneWay(val, cur as "CDF" | "USD", rate) ?? 0; // no company exchange rate recorded yet — that portion's value is 0 until one is, never fabricated.
+          // Both-currency accumulation: native-direct for the matching currency, converted (via
+          // the same current rate — this bucket has no per-line historical rate) for the other.
+          if (cur === "CDF") { declarerValueCdf += val; declarerValueUsd += convertOneWay(val, "CDF", rate) ?? 0; }
+          else { declarerValueUsd += val; declarerValueCdf += convertOneWay(val, "USD", rate) ?? 0; }
         }
       }
-      // declarerInfo.quantity/declarerValue and purchaseInfo.quantity/costValue are each
-      // CUMULATIVE all-time figures (getDeclarerDispatchedValueByProduct/getPurchaseCostByProduct
-      // never decrease them when that stock later leaves Central Stock via a Branch Goods
-      // Dispatch) — `available` is the CURRENT quantity, which can be less than either cumulative
-      // figure once some has shipped onward. Bug fixed 2026-09-12 (declarer bucket only, extended
-      // here to the same two-bucket shape): the naive `available - cumulative` formula for the
-      // "remaining" share implicitly assumed available >= that cumulative figure always; once it
-      // wasn't, the remaining share clamped to 0 but the FULL cumulative value still got divided
-      // across only the reduced `available`, overvaluing what's actually left. Since this app has
-      // no FIFO/batch cost tracking (Product.baseCost is already a single "current figure", not a
-      // weighted average per batch — see this function's own header comment), the correct blend
-      // caps EACH bucket at min(available so far, that bucket's own cumulative quantity), declarer
-      // first (matches the pre-existing, already-audited priority), then purchase, then whatever
-      // remains falls back to the catalog cost.
+      // declarerInfo.quantity/declarerValue and purchaseInfo.quantity/costValueCdf/costValueUsd
+      // are each CUMULATIVE all-time figures (getDeclarerDispatchedValueByProduct/
+      // getPurchaseCostByProductBothCurrencies never decrease them when that stock later leaves
+      // Central Stock via a Branch Goods Dispatch) — `available` is the CURRENT quantity, which
+      // can be less than either cumulative figure once some has shipped onward. Bug fixed
+      // 2026-09-12 (declarer bucket only, extended here to the same two-bucket shape): the naive
+      // `available - cumulative` formula for the "remaining" share implicitly assumed available
+      // >= that cumulative figure always; once it wasn't, the remaining share clamped to 0 but the
+      // FULL cumulative value still got divided across only the reduced `available`, overvaluing
+      // what's actually left. Since this app has no FIFO/batch cost tracking (Product.baseCost is
+      // already a single "current figure", not a weighted average per batch — see this function's
+      // own header comment), the correct blend caps EACH bucket at min(available so far, that
+      // bucket's own cumulative quantity), declarer first (matches the pre-existing, already-
+      // audited priority), then purchase, then whatever remains falls back to the catalog cost.
+      // This exact same capping (declarerQtyRemaining/purchaseQtyRemaining/otherQty) is reused
+      // unchanged for the CDF/USD computation below (2026-09-18 fix) — the physical quantity
+      // split can never depend on which currency it's being valued in, only the per-unit cost does.
       const declarerQty = declarerInfo?.quantity ?? 0;
       const declarerQtyRemaining = Math.min(available, declarerQty);
       const purchaseQty = purchaseInfo?.quantity ?? 0;
       const purchaseQtyRemaining = Math.min(Math.max(0, available - declarerQtyRemaining), purchaseQty);
       const otherQty = Math.max(0, available - declarerQtyRemaining - purchaseQtyRemaining);
       const avgDeclarerUnitCost = declarerQty > 0 ? declarerValue / declarerQty : 0;
-      const avgPurchaseUnitCost = purchaseQty > 0 ? (purchaseInfo?.costValue ?? 0) / purchaseQty : 0;
-      const stockValue = otherQty * p.baseCost + declarerQtyRemaining * avgDeclarerUnitCost + purchaseQtyRemaining * avgPurchaseUnitCost;
+      const avgPurchaseUnitCostNative = purchaseQty > 0 ? (p.currency === "CDF" ? (purchaseInfo?.costValueCdf ?? 0) : (purchaseInfo?.costValueUsd ?? 0)) / purchaseQty : 0;
+      const stockValue = otherQty * p.baseCost + declarerQtyRemaining * avgDeclarerUnitCost + purchaseQtyRemaining * avgPurchaseUnitCostNative;
       const unitCost = available > 0 ? stockValue / available : p.baseCost;
-      return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost, costCurrency: p.currency, stockValue };
+
+      // 2026-09-18 "Stock valuation — historical FX, no Combined row" fix — the CDF/USD dual
+      // computation, reusing the exact same quantity split above. Purchase-sourced portion uses
+      // EACH PURCHASE'S OWN historical rate (getPurchaseCostByProductBothCurrencies) — never
+      // today's. Declarer-sourced and baseCost-fallback portions use the current company rate for
+      // whichever side isn't already native — the same already-established convention this
+      // function uses elsewhere, not a new rule.
+      const avgDeclarerUnitCostCdf = declarerQty > 0 ? declarerValueCdf / declarerQty : 0;
+      const avgDeclarerUnitCostUsd = declarerQty > 0 ? declarerValueUsd / declarerQty : 0;
+      const avgPurchaseUnitCostCdf = purchaseQty > 0 ? (purchaseInfo?.costValueCdf ?? 0) / purchaseQty : 0;
+      const avgPurchaseUnitCostUsd = purchaseQty > 0 ? (purchaseInfo?.costValueUsd ?? 0) / purchaseQty : 0;
+      const otherValueNative = otherQty * p.baseCost;
+      const otherValueCdf = p.currency === "CDF" ? otherValueNative : (convertOneWay(otherValueNative, "USD", rate) ?? 0);
+      const otherValueUsd = p.currency === "USD" ? otherValueNative : (convertOneWay(otherValueNative, "CDF", rate) ?? 0);
+      const stockValueCdf = otherValueCdf + declarerQtyRemaining * avgDeclarerUnitCostCdf + purchaseQtyRemaining * avgPurchaseUnitCostCdf;
+      const stockValueUsd = otherValueUsd + declarerQtyRemaining * avgDeclarerUnitCostUsd + purchaseQtyRemaining * avgPurchaseUnitCostUsd;
+      return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost, costCurrency: p.currency, stockValue, stockValueCdf, stockValueUsd };
     }));
   }
   return result;

@@ -29,11 +29,17 @@ export type ManagementSummary = {
   // report, and Declarer Statements of Account all already read). Completely separate from
   // declarerStock below — a financial balance, never the value of goods on hand.
   declarers: CurrencyAmount;
-  // Live Central Stock value, grouped by the currency each product's cost is actually recorded
-  // in (never blended into one number — see getWarehouseStockRowsForWarehouses's own
-  // costCurrency field). Empty/zero when no Central Branch is configured yet.
+  // 2026-09-18 "Final Stock Currency Report Structure + Historical FX Valuation" — the FULL
+  // Central Stock value, expressed in BOTH currencies: cdf/usd are each a real, historically-
+  // correct total (native amount in that currency, plus the other currency's portion converted
+  // using the RATE THAT APPLIED AT PURCHASE TIME — SupplierPurchase.exchangeRate — never today's
+  // rate), summed directly from getWarehouseStockRowsForWarehouses' own per-product
+  // stockValueCdf/stockValueUsd (lib/distribution.ts). No separate "Combined (≈USD)" figure
+  // exists any more — these two fields ARE the two rows the General Report shows. Empty/zero when
+  // no Central Branch is configured yet.
   centralStock: CurrencyAmount;
-  // Live Declarer Stock value, grouped by currency (getAllDeclarerStockRows, lib/declarers.ts).
+  // Live Declarer Stock value, both currencies, same historical-rate treatment as centralStock
+  // above — summed from getAllDeclarerStockRows' own totalValueCdf/totalValueUsd (lib/declarers.ts).
   declarerStock: CurrencyAmount;
   // All-time approved Head Office/company expenses (getApprovedCompanyExpensesTotal,
   // lib/metrics.ts) — deliberately NOT branch Daily Report expenses, which are a different figure
@@ -44,10 +50,6 @@ export type ManagementSummary = {
   // lib/metrics.ts) — the SAME figure the Finance page and Dashboard show, never re-derived.
   cash: CurrencyAmount;
 };
-
-function currencyMapToAmount(map: Map<string, number>): CurrencyAmount {
-  return { cdf: map.get("CDF") ?? 0, usd: map.get("USD") ?? 0 };
-}
 
 // `branchIds` (optional) narrows the Branches card to a branch-restricted viewer's own assigned
 // branches, same "undefined = all, array = only these" convention getBranchesWithGoodsBalances
@@ -84,15 +86,23 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
   const customers = customerBalances.reduce((a, c) => ({ cdf: a.cdf + c.balanceCdf, usd: a.usd + c.balanceUsd }), { cdf: 0, usd: 0 });
   const declarers = declarerBalances.reduce((a, d) => ({ cdf: a.cdf + d.balanceCdf, usd: a.usd + d.balanceUsd }), { cdf: 0, usd: 0 });
 
-  const centralStockByCurrency = new Map<string, number>();
+  // 2026-09-18 "Final Stock Currency Report Structure + Historical FX Valuation" — cdf/usd are
+  // each a real, historically-correct total, summed directly from every product row's own
+  // stockValueCdf/stockValueUsd (getWarehouseStockRowsForWarehouses, lib/distribution.ts — each
+  // already computed using the applicable HISTORICAL purchase exchange rate, never today's rate;
+  // see that function's own comments). No separate "Combined (≈USD)"/today's-rate figure exists
+  // any more — these two sums ARE the two rows ("— FC"/"— USD") the General Report shows.
+  let centralStockCdf = 0, centralStockUsd = 0;
   for (const rows of centralStockRows.values()) {
-    for (const r of rows) centralStockByCurrency.set(r.costCurrency, (centralStockByCurrency.get(r.costCurrency) ?? 0) + r.stockValue);
+    for (const r of rows) { centralStockCdf += r.stockValueCdf; centralStockUsd += r.stockValueUsd; }
   }
 
   return {
     suppliers, branches, customers, declarers,
-    centralStock: currencyMapToAmount(centralStockByCurrency),
-    declarerStock: currencyMapToAmount(declarerStock.totalValueByCurrency),
+    centralStock: { cdf: centralStockCdf, usd: centralStockUsd },
+    // declarerStock.cdf/usd — same treatment, already summed by getAllDeclarerStockRows itself
+    // (lib/declarers.ts) from each row's own historically-correct stockValueCdf/stockValueUsd.
+    declarerStock: { cdf: declarerStock.totalValueCdf, usd: declarerStock.totalValueUsd },
     expenses: { cdf: expenses.cdf, usd: expenses.usd },
     cash: { cdf: cash.cdf, usd: cash.usd },
   };
