@@ -8,17 +8,18 @@ import { applyCurrencySettlementDirection, type SettlementDirection } from "@/li
 
 // date is a "YYYY-MM-DD" string throughout — see BranchGoodsDetail's own comment in
 // lib/metrics.ts for why (never a Date object crossing into this client component).
-type Txn = { date: string; type: string; reference: string; description: string; amount: number; status: string };
+export type Txn = { date: string; type: string; reference: string; description: string; amount: number; status: string };
 
 // Merges approved dispatches (always −), approved payments (sign depends on flowDirection — see
-// that loop's own comment), and approved goods settlements (always −) into one running-balance
-// ledger, CDF and USD kept as separate running totals — exactly the "Transaction History" shape
+// that loop's own comment), and approved goods settlements (always +, same as a "branch_to_us"
+// payment — see that loop's own comment) into one running-balance ledger, CDF and USD kept as
+// separate running totals — exactly the "Transaction History" shape
 // the spec describes (Date/Type/Reference/Change/Balance After), built from the same canonical
 // figures getBranchGoodsDetail already returns, never re-derived independently. Negative = owed
 // (see foldBranchGoodsBalance in lib/metrics.ts) — this running balance must always land on the
 // exact same final number as detail.balanceCdf/balanceUsd (the "Outstanding balance" shown above
 // it in this same modal), since both trace back to the identical canonical fold.
-function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") {
+export function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") {
   const txns: Txn[] = [];
   if (currency === "CDF" ? detail.openingCdf !== 0 : detail.openingUsd !== 0) {
     // "1970-01-01" sentinel (matches the previous new Date(0) behavior) only when no effective
@@ -52,13 +53,18 @@ function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") {
   }
   for (const s of detail.settlements) {
     if (s.status !== "approved") continue;
-    // Goods Settlement (2026-09-14) — a branch settling what it owes with physical goods instead
-    // of cash. Always SUBTRACTS (same rule as a reverse Payment/a Goods Dispatch — see
-    // foldBranchGoodsBalance's own comment), never a second formula.
+    // Goods Settlement (2026-09-14, direction corrected 2026-09-19) — a branch settling what it
+    // owes with physical goods instead of cash. Always ADDS, the SAME direction as a
+    // "branch_to_us" Payment — see foldBranchGoodsBalance's own settledCdf/settledUsd comment
+    // (lib/metrics.ts), never a second formula. This loop previously SUBTRACTED, a stale leftover
+    // of the superseded pre-2026-09-18 rule that was fixed everywhere else (foldBranchGoodsBalance,
+    // buildBranchStatement, getBranchGoodsSettlementBalanceContext) but missed here, which made
+    // this modal's own "Transaction history" running balance silently disagree with the
+    // "Outstanding balance" figure shown right above it in the SAME modal.
     const applied = applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate);
     const amt = currency === "CDF" ? applied.cdf : applied.usd;
     if (!amt) continue;
-    txns.push({ date: s.date, type: "Goods Settlement", reference: branchGoodsSettlementNumber(s.seq), description: "Goods returned", amount: -amt, status: s.status });
+    txns.push({ date: s.date, type: "Goods Settlement", reference: branchGoodsSettlementNumber(s.seq), description: "Goods returned", amount: amt, status: s.status });
   }
   // Plain string comparison — never round-tripped through Date (see the Txn type's own comment).
   txns.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));

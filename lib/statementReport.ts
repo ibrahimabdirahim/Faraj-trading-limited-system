@@ -29,7 +29,7 @@ import { foldOpeningBalance, foldBranchGoodsBalance, resolveDateRange, type Date
 import { foldDeclarerBalance, purchaseDeclarationFeeTotal } from "./declarers";
 import { foldCustomerBalance } from "./customers";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
-import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, fmtQty, fmt } from "./format";
+import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, declarerDispatchNumber, fmtQty, fmt } from "./format";
 
 export { resolveDateRange, type DateRangePreset };
 
@@ -445,9 +445,20 @@ export async function getAllSuppliersStatement(input: { from: Date; to: Date; cu
 // foldDeclarerBalance every other Declarer balance surface uses), Declaration charges (quantity ×
 // declarationFee per purchase line — never the Supplier's own unitCost/totalAmount), and approved
 // Declarer Payments. No Goods Settlement equivalent exists for Declarer.
+//
+// Approved Declarer Dispatches (2026-09-19 — "Declarer Dispatch price missing" fix) ARE now
+// included too, but purely as zero-delta, zero-debit/credit INFORMATIONAL rows (real qty/unit
+// price/currency, no balance impact) — same "real data, no re-derived balance effect" pattern as
+// buildSupplierStatement's own multi-product Goods Settlement rows above. A Dispatch moves goods
+// the Declarer already owns/was already charged for out of Declarer Stock into Central Stock; it
+// creates no new charge and settles nothing, so it must never move the running balance — but the
+// price WAS always sitting on DeclarerDispatchLine.unitCost (a landed-cost snapshot taken at
+// dispatch time, never recalculated — see that column's own schema comment) and simply wasn't
+// being surfaced on this statement at all before this fix.
 const DECLARER_INCLUDE = {
   purchases: { where: { voidedAt: null }, orderBy: { date: "asc" as const }, include: { supplier: { select: { name: true } }, lines: true } },
   payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
+  dispatches: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { include: { product: { select: { name: true } } } } } },
   openingBalance: true,
 } as const;
 type DeclarerWithLedger = Prisma.DeclarerGetPayload<{ include: typeof DECLARER_INCLUDE }>;
@@ -523,6 +534,37 @@ function buildDeclarerStatement(declarer: DeclarerWithLedger, from: Date, to: Da
     } else {
       if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null });
       if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: pay.amountUsd, kind: "payment", exchangeRate: null });
+    }
+  }
+
+  // Approved Dispatches (2026-09-19 fix — "Declarer Dispatch price missing") — one zero-delta
+  // informational row per line: the real quantity/unit price/goods-value/currency show up in the
+  // Qty/Unit Value/Debit columns (this file's own header comment establishes debit/credit as
+  // purely a DISPLAY choice, decoupled from delta — a Dispatch is shown under Debit for the same
+  // "goods movement" readability a Purchase/Branch Dispatch gets, per that comment), but `delta`
+  // stays 0 so it never touches the opening/closing balance: a Dispatch moves goods the Declarer
+  // already owns/was already charged for out of Declarer Stock into Central Stock, creating no
+  // new charge and settling nothing. Pushed into the LINE's own currency array (currency lives on
+  // DeclarerDispatchLine itself, not the dispatch header — unlike BranchGoodsSettlement — since a
+  // single dispatch can carry lines priced in different currencies). exchangeRate is always null
+  // — DeclarerDispatchLine has no rate column of its own, so the Rate/Equivalent columns correctly
+  // show "—" rather than a fabricated one. Deliberately typed `kind: "settlement"`, NOT `"goods"`
+  // — buildCurrencyStatement's own totalGoods/totalGoodsQuantity sum debit/quantity across every
+  // `"goods"`-kind row, which for Declarer means "declaration charges" (the purchase loop above);
+  // folding a Dispatch's debit/quantity into that same total would inflate "Declaration Charges"
+  // with goods that create no charge — same reasoning the multi-product Goods Settlement rows
+  // above already apply by using `"settlement"` instead of `"goods"` (totalSettlements only sums
+  // `credit`, so a `"settlement"`-kind row's `debit` is never summed anywhere).
+  for (const d of declarer.dispatches) {
+    if (d.date < from || d.date >= to) continue;
+    const ref = declarerDispatchNumber(d.seq);
+    for (const l of d.lines) {
+      const entries = l.currency === "USD" ? usdEntries : cdfEntries;
+      entries.push({
+        date: d.date, reference: ref, description: `Goods Dispatched — ${l.product.name}`,
+        debit: l.quantity * l.unitCost, credit: 0, delta: 0, kind: "settlement", exchangeRate: null,
+        productName: l.product.name, quantity: l.quantity, unitValue: l.unitCost,
+      });
     }
   }
 
