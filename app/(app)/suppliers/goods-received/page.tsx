@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
-import { fmtDateInput } from "@/lib/format";
+import { fmtDateInput, warehouseDisplayName } from "@/lib/format";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import RecordGoodsReceivedForm from "@/components/suppliers/RecordGoodsReceivedForm";
 import GoodsReceivedTable, { type GoodsReceiptRow } from "@/components/suppliers/GoodsReceivedTable";
@@ -36,10 +36,10 @@ export default async function GoodsReceivedPage() {
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
     // Same unfiltered/Active split as suppliers above.
     prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
-    // Includes warehouse-type branches too — goods can be received directly into the Main
-    // Warehouse here. Warehouses stay unrestricted (shared central resource); regular branches
-    // are scoped to this user's own.
-    prisma.branch.findMany({ where: { active: true, OR: [{ type: "warehouse" }, branchIdWhere(access)] }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    // Includes warehouse-type branches too — goods can be received directly into Central Stock
+    // here. Warehouses stay unrestricted (shared central resource); regular branches are scoped
+    // to this user's own.
+    prisma.branch.findMany({ where: { active: true, OR: [{ type: "warehouse" }, branchIdWhere(access)] }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, type: true } }),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
     // Candidates for "Link to Purchase" (2026-09-12 UI-consistency ticket, §5) — a declarer-routed
     // purchase is never eligible (see applyGoodsReceiptPurchaseLink's own comment in
@@ -54,9 +54,13 @@ export default async function GoodsReceivedPage() {
   ]);
   const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");
   const activeDeclarers = allDeclarers.filter((d) => d.status === "Active");
+  // Display-only transform (2026-09-20 "Standardize Head Office Warehouse Display Name") — the
+  // underlying Branch row/id/type are completely unchanged; only the `name` this dropdown/table
+  // shows for the warehouse-type entry becomes "Central Stock".
+  const branchOptions = branches.map((b) => ({ id: b.id, name: warehouseDisplayName(b.name, b.type) }));
 
   const rows: GoodsReceiptRow[] = receipts.map((r) => ({
-    id: r.id, date: fmtDateInput(r.date), supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: r.branch.name,
+    id: r.id, date: fmtDateInput(r.date), supplierId: r.supplierId, supplierName: r.supplier.name, branchId: r.branchId, branchName: warehouseDisplayName(r.branch.name, r.branch.type),
     note: r.note, attachment: r.attachment, createdByName: r.createdBy?.name ?? "—", status: r.status, locked: r.locked,
     hasLinkedPurchase: r.purchases.length > 0, linkedPurchaseId: r.purchases[0]?.id ?? null, declarerId: r.declarerId, declarerName: r.declarer?.name ?? null,
     lines: r.receipts.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity })),
@@ -70,13 +74,13 @@ export default async function GoodsReceivedPage() {
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Goods Received</div><div className="page-sub">Stock delivered from suppliers into branches and the Main Warehouse</div></div>
-        <div className="head-actions">{canCreate && <RecordGoodsReceivedForm suppliers={activeSuppliers} declarers={activeDeclarers} branches={branches} products={products} purchases={purchaseOptions} canCreateProduct={canCreateProduct} tz={tz} />}</div>
+        <div><div className="page-title">Goods Received</div><div className="page-sub">Stock delivered from suppliers into branches and Central Stock</div></div>
+        <div className="head-actions">{canCreate && <RecordGoodsReceivedForm suppliers={activeSuppliers} declarers={activeDeclarers} branches={branchOptions} products={products} purchases={purchaseOptions} canCreateProduct={canCreateProduct} tz={tz} />}</div>
       </div>
       <SupplierTabs />
       {/* Unfiltered (allSuppliers/allDeclarers) — a receipt already tied to a since-deactivated
           supplier/declarer still needs it in its own edit dropdown. */}
-      <GoodsReceivedTable rows={rows} suppliers={allSuppliers} declarers={allDeclarers} branches={branches} products={products} purchases={purchaseOptions} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} canCreateProduct={canCreateProduct} tz={tz} />
+      <GoodsReceivedTable rows={rows} suppliers={allSuppliers} declarers={allDeclarers} branches={branchOptions} products={products} purchases={purchaseOptions} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} canCreateProduct={canCreateProduct} tz={tz} />
     </>
   );
 }

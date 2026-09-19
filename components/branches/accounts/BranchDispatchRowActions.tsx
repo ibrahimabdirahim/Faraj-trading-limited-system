@@ -18,6 +18,10 @@ export type BranchDispatchRow = {
   warehouseId: string | null; warehouseName: string | null;
   currency: string; totalValue: number; exchangeRate: number | null; notes: string; status: string;
   lines: { productId: string | null; productName: string; quantity: number; unitPrice: number; lineTotal: number }[];
+  // The destination branch's own receipt acknowledgement (2026-09-19 "Daily Report Stock Receipt
+  // + Branch Payment Flow") — separate from `status` above (the admin's own approval lifecycle);
+  // see BranchGoodsDispatch.receivedAt's schema comment. Null until the branch manager confirms.
+  receivedAt: string | null; receivedByName: string | null;
 };
 
 // Same local ReasonModal shape as GoodsSettlementRowActions/ExpenseRowActions — reason always

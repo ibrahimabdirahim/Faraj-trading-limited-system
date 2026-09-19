@@ -36,15 +36,14 @@ export function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") 
   for (const p of detail.payments) {
     if (p.status !== "approved") continue;
     // Same fold the server uses (applyCurrencySettlementDirection) for the cross-currency amount,
-    // THEN the same flowDirection sign flip foldBranchGoodsBalance itself applies (2026-09-14
-    // root-cause fix — this loop used to always ADD, a stale copy of the pre-"2026-09-14 FINAL
-    // CORRECTION" rule that predates BranchPayment.flowDirection existing at all, which made this
-    // modal's own "Transaction history" running balance silently disagree with the "Outstanding
-    // balance" figure shown right above it in the SAME modal — exactly the kind of second-formula
-    // drift this app's canonical-calculation rule exists to prevent). "us_to_branch" (every new/
-    // edited payment — see deriveBranchPaymentFlowDirection's own comment) SUBTRACTS, deepening a
-    // negative balance; "branch_to_us" (every historical payment before that field existed) ADDS,
-    // unchanged from before.
+    // THEN the same flowDirection sign flip foldBranchGoodsBalance itself applies — never a second
+    // formula, so this modal's own "Transaction history" running balance can never disagree with
+    // the "Outstanding balance" figure shown right above it in the SAME modal. flowDirection
+    // (2026-09-20 rule — see deriveBranchPaymentFlowDirection's own comment,
+    // lib/currencySettlementMath.ts) is a constant for every new payment — "us_to_branch"
+    // SUBTRACTS, unconditionally; "branch_to_us" (ADDS) only ever appears on a historical row
+    // created under an earlier, superseded rule. This loop just applies whichever each row was
+    // actually given, exactly like the fold — never a second formula.
     const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, p.settlementDirection as SettlementDirection, p.exchangeRate);
     const sign = p.flowDirection === "us_to_branch" ? -1 : 1;
     const amt = sign * (currency === "CDF" ? applied.cdf : applied.usd);

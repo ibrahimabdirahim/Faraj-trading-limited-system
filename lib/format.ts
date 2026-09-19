@@ -265,6 +265,38 @@ export function dualAmountParts(cdf: number, usd: number): { text: string; negat
   return parts;
 }
 
+// ---- Warehouse display name (2026-09-20 "Standardize 'Head Office Warehouse' Display Name") ----
+// The internal database name of Faraj OS's ONE central warehouse-type Branch — exactly what's
+// seeded/stored (database/prisma/seed.ts) and NEVER renamed at the database level: real historical
+// StockMovement.fromName/toName rows already have this exact string baked in as a snapshot (see
+// branchDispatchStockMovementData/branchSettlementStockMovementData in app/actions.ts), and
+// rewriting it would touch that history for a pure presentation change. "Central Stock" is the
+// business-facing display name ONLY — the Branch row's own id/name/type are all untouched.
+const INTERNAL_CENTRAL_WAREHOUSE_NAME = "Head Office Warehouse";
+export const CENTRAL_STOCK_DISPLAY_NAME = "Central Stock";
+
+// THE one centralized display-name transform for a warehouse-type location (2026-09-20) — every
+// user-facing surface that renders a warehouse's name must go through this, never `warehouse.name`
+// directly and never its own ad hoc `=== "Head Office Warehouse"` check (avoids scattering the
+// same presentation rule across dozens of components — see this ticket's own "one centralized
+// helper, avoid brittle string matching" requirement).
+//
+// Two call shapes, in preference order:
+//   1. Pass `type` when available — the STABLE identifier this codebase already uses everywhere
+//      to mean "the one central warehouse" (see getCentralBranch in lib/distribution.ts:
+//      `where: { type: "warehouse" }`). `type === "warehouse"` always displays as "Central Stock",
+//      regardless of whatever its real stored `name` happens to be — never a string comparison.
+//   2. Omit `type` only when no stable identifier survived to this call site — e.g. a
+//      StockMovement.fromName/toName snapshot, which is free text captured at transaction time,
+//      not a live relation. Falls back to matching the known internal literal name. This is the
+//      ONE sanctioned exception to "no brittle string matching," used only where nothing better
+//      is available.
+export function warehouseDisplayName(name: string | null | undefined, type?: string): string {
+  if (!name) return name ?? "";
+  if (type !== undefined) return type === "warehouse" ? CENTRAL_STOCK_DISPLAY_NAME : name;
+  return name === INTERNAL_CENTRAL_WAREHOUSE_NAME ? CENTRAL_STOCK_DISPLAY_NAME : name;
+}
+
 export function timeAgo(d: Date | string): string {
   const date = typeof d === "string" ? new Date(d) : d;
   const s = Math.floor((Date.now() - date.getTime()) / 1000);

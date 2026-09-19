@@ -6,7 +6,7 @@ import RecordBranchGoodsSettlementForm from "@/components/branches/accounts/Reco
 import BranchGoodsSettlementsTable from "@/components/branches/accounts/BranchGoodsSettlementsTable";
 import type { BranchGoodsSettlementRow } from "@/components/branches/accounts/BranchGoodsSettlementRowActions";
 import AccessDenied from "@/components/shared/AccessDenied";
-import { fmtDateInput } from "@/lib/format";
+import { fmtDateInput, warehouseDisplayName } from "@/lib/format";
 import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
@@ -32,7 +32,7 @@ export default async function BranchGoodsSettlementPage() {
 
   const rows: BranchGoodsSettlementRow[] = settlements.map((s) => ({
     id: s.id, version: s.version, seq: s.seq, branchId: s.branchId, branchName: s.branch.name,
-    centralBranchId: s.centralBranchId, centralBranchName: s.centralBranch?.name ?? null,
+    centralBranchId: s.centralBranchId, centralBranchName: s.centralBranch ? warehouseDisplayName(s.centralBranch.name, s.centralBranch.type) : null,
     date: fmtDateInput(s.date), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
     amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
