@@ -1,31 +1,31 @@
-// Regression tests for the 2026-09-17 Branch Payment direction fix — a Branch Payment must
-// REDUCE a branch's debt (the branch remitting cash it collected TO Head Office), reversing the
-// 2026-09-14 "FINAL CORRECTION" that had every payment deepen debt unconditionally. See
+// Regression tests for the Branch Payment outstanding-balance direction rule. Current rule
+// (2026-09-20): a Branch Payment ALWAYS SUBTRACTS its effect from the current balance, regardless
+// of the balance's sign — no toward-zero or sign-based branching. This supersedes the 2026-09-17
+// rule (added unconditionally) and restores the 2026-09-14 "FINAL CORRECTION" rule (subtracted
+// unconditionally) as the deliberate, confirmed-correct final behavior. See
 // lib/currencySettlementMath.ts's deriveBranchPaymentFlowDirection and lib/metrics.ts's
 // foldBranchGoodsBalance for the functions under test, and scripts/fix-branch-payment-flow-direction.ts
-// for the historical-data correction this fix requires.
+// for the historical-data correction an earlier rule change required.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { deriveBranchPaymentFlowDirection, computeBranchPaymentEffect } from "../lib/currencySettlementMath";
 import { foldBranchGoodsBalance } from "../lib/metrics";
 import { classifyEra, ERA_B_START, ERA_C_START } from "../scripts/fix-branch-payment-flow-direction";
 
-describe("deriveBranchPaymentFlowDirection / computeBranchPaymentEffect — corrected 2026-09-17 rule", () => {
-  test("new payments always resolve to 'branch_to_us' (reduces debt)", () => {
-    assert.equal(deriveBranchPaymentFlowDirection(), "branch_to_us");
+describe("deriveBranchPaymentFlowDirection / computeBranchPaymentEffect — unconditional subtraction, no sign branching (2026-09-20)", () => {
+  test("new payments always resolve to 'us_to_branch' (subtracts)", () => {
+    assert.equal(deriveBranchPaymentFlowDirection(), "us_to_branch");
   });
 
-  test("a payment against an existing debt (negative balance) REDUCES the debt, never deepens it", () => {
-    // REGRESSION: this is the exact bug reported — before the fix, this payment would have
-    // resolved to "us_to_branch" (sign -1) and made the balance MORE negative (-15,000), not less.
+  test("a payment against an existing debt (negative balance) DEEPENS the debt — never moves it toward zero", () => {
     const effect = computeBranchPaymentEffect(-10_000, 0, 5_000, 0, null);
-    assert.equal(effect.flowDirection, "branch_to_us");
-    assert.equal(effect.afterCdf, -5_000, "a 5,000 payment against a 10,000 debt should leave 5,000 owed, not 15,000");
+    assert.equal(effect.flowDirection, "us_to_branch");
+    assert.equal(effect.afterCdf, -15_000, "a 5,000 payment against a 10,000 debt must deepen it to 15,000 owed, not reduce it to 5,000");
   });
 
-  test("a payment against a positive balance (branch credit) increases the credit, same direction as before", () => {
+  test("a payment against a positive balance (branch credit) reduces the credit", () => {
     const effect = computeBranchPaymentEffect(10_000, 0, 5_000, 0, null);
-    assert.equal(effect.afterCdf, 15_000);
+    assert.equal(effect.afterCdf, 5_000);
   });
 });
 

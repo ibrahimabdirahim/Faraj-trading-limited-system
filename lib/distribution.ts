@@ -23,7 +23,7 @@ import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { calculateLineTotal } from "./calc";
-import { fmt } from "./format";
+import { fmt, warehouseDisplayName } from "./format";
 import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
@@ -719,11 +719,11 @@ export async function getProductTransactionHistoryPage(productId: string, offset
     prisma.product.findUnique({ where: { id: productId }, select: { name: true, openingQuantity: true, createdAt: true } }),
     prisma.stockReceipt.findMany({
       where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
-      include: { branch: { select: { name: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, report: { select: { createdBy: { select: { name: true } } } } },
+      include: { branch: { select: { name: true, type: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, report: { select: { createdBy: { select: { name: true } } } } },
     }),
     prisma.stockMovement.findMany({
       where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
-      include: { branch: { select: { name: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, dispatch: { select: { createdBy: { select: { name: true } } } } },
+      include: { branch: { select: { name: true, type: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, dispatch: { select: { createdBy: { select: { name: true } } } } },
     }),
   ]);
   if (!product) return { items: [], hasMore: false };
@@ -738,7 +738,7 @@ export async function getProductTransactionHistoryPage(productId: string, offset
   for (const r of receipts) {
     rows.push({
       id: r.id, date: r.date, label: "Goods Received / Stock Receipt",
-      branchName: r.branch.name, quantity: r.quantity, value: null, currency: null, exchangeRate: null,
+      branchName: warehouseDisplayName(r.branch.name, r.branch.type), quantity: r.quantity, value: null, currency: null, exchangeRate: null,
       reference: r.supplier || "—", notes: r.note,
       recordedByName: r.goodsReceipt?.createdBy?.name ?? r.report?.createdBy?.name ?? null,
     });
@@ -746,8 +746,12 @@ export async function getProductTransactionHistoryPage(productId: string, offset
   for (const m of movements) {
     rows.push({
       id: m.id, date: m.date, label: m.type === "adjustment" ? "Stock Adjustment" : m.type === "receipt" ? "Goods Received (movement)" : m.type === "dispatch" ? "Goods Dispatched" : m.type,
-      branchName: m.branch.name, quantity: m.quantity, value: m.value, currency: m.currency, exchangeRate: m.exchangeRate,
-      reference: [m.fromName, m.toName].filter(Boolean).join(" → ") || "—", notes: m.note,
+      branchName: warehouseDisplayName(m.branch.name, m.branch.type), quantity: m.quantity, value: m.value, currency: m.currency, exchangeRate: m.exchangeRate,
+      // fromName/toName are free-text snapshots taken at transaction-creation time (see
+      // branchDispatchStockMovementData/branchSettlementStockMovementData in app/actions.ts) — no
+      // live `type` survives to this point, so this is the one place that falls back to matching
+      // the known internal literal name (see warehouseDisplayName's own comment).
+      reference: [warehouseDisplayName(m.fromName), warehouseDisplayName(m.toName)].filter(Boolean).join(" → ") || "—", notes: m.note,
       recordedByName: m.goodsReceipt?.createdBy?.name ?? m.dispatch?.createdBy?.name ?? null,
     });
   }
@@ -767,7 +771,10 @@ export async function getProductTransactionHistoryPage(productId: string, offset
 export async function getProductStockStats(productId: string, shared?: { warehouses: { id: string; name: string }[]; warehouseMaps: Map<string, Map<string, number>>; branches: { id: string; name: string }[] }): Promise<ProductStockStats> {
   const warehouses = shared?.warehouses ?? await getWarehouseBranches();
   const warehouseMaps = shared?.warehouseMaps ?? await getWarehouseStockMaps(warehouses.map((w) => w.id));
-  const warehouseBreakdown = warehouses.map((w) => ({ branchId: w.id, branchName: w.name, available: warehouseMaps.get(w.id)?.get(productId) ?? 0 }));
+  // `warehouses` here is always getWarehouseBranches()' result — every row is a
+  // Branch.type==="warehouse" record by construction (that's its own WHERE clause), so the
+  // display name is unconditionally "Central Stock" — no type re-check needed.
+  const warehouseBreakdown = warehouses.map((w) => ({ branchId: w.id, branchName: warehouseDisplayName(w.name, "warehouse"), available: warehouseMaps.get(w.id)?.get(productId) ?? 0 }));
 
   const [product, approvedBranchReceipts, directBranchReceipts, adjustments, dispatchesIn, settlementsOut, movementCount, branches] = await Promise.all([
     prisma.product.findUnique({ where: { id: productId }, select: { openingQuantity: true, minimumStock: true } }),
@@ -798,7 +805,11 @@ export async function getProductStockStats(productId: string, shared?: { warehou
   // comment on openingQuantity above.
   const totalWarehouseQty = warehouseBreakdown.reduce((a, w) => a + w.available, 0) + openingQuantity;
 
-  const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
+  // `branches` here is every Branch (warehouse-type included) with no `type` selected — reusing
+  // the warehouse id set already fetched above (rather than adding `type` to this query) to decide
+  // display name, same stable-identifier approach as everywhere else in this file.
+  const warehouseIds = new Set(warehouses.map((w) => w.id));
+  const branchNameById = new Map(branches.map((b) => [b.id, warehouseDisplayName(b.name, warehouseIds.has(b.id) ? "warehouse" : "branch")]));
   const branchStockQty = new Map<string, number>();
   for (const r of approvedBranchReceipts) branchStockQty.set(r.branchId, (branchStockQty.get(r.branchId) ?? 0) + (r._sum.quantity ?? 0));
   for (const r of directBranchReceipts) branchStockQty.set(r.branchId, (branchStockQty.get(r.branchId) ?? 0) + (r._sum.quantity ?? 0));

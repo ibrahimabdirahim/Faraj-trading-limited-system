@@ -33,7 +33,7 @@ import {
   notifyUsers, resolveAdminTierUserIds, getUnreadCount, getNotificationHistoryPage, markRead, markAllRead,
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
-import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate, warehouseDisplayName } from "@/lib/format";
 import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp } from "@/lib/timezone";
 import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type OperationStat } from "@/lib/perfMonitor";
 export type { PerfEntry, OperationStat };
@@ -3014,7 +3014,7 @@ export async function getBranchGoodsDispatchesPage(offset: number) {
   const hasMore = dispatches.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = dispatches.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((d) => ({
     id: d.id, version: d.version, seq: d.seq, branchId: d.branchId, branchName: d.branch.name,
-    warehouseId: d.warehouseId, warehouseName: d.warehouse?.name ?? null,
+    warehouseId: d.warehouseId, warehouseName: d.warehouse ? warehouseDisplayName(d.warehouse.name, d.warehouse.type) : null,
     date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status,
     lines: d.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
   }));
@@ -3049,7 +3049,7 @@ export async function getBranchGoodsDispatchesExportData(filters: BranchGoodsDis
     const applied = applyCurrencySettlementDirection(d.currency === "CDF" ? d.totalValue : 0, d.currency === "USD" ? d.totalValue : 0, "both", d.exchangeRate);
     totalCdf += applied.cdf; totalUsd += applied.usd;
     const goodsSummary = d.lines.length > 0 ? d.lines.map((l) => `${l.productName} ×${l.quantity}`).join(", ") : "—";
-    return { seq: d.seq, date: d.date, branchName: d.branch.name, warehouseName: d.warehouse?.name ?? null, totalValue: d.totalValue, currency: d.currency, exchangeRate: d.exchangeRate, usdAmount: applied.usd, cdfAmount: applied.cdf, lineCount: d.lines.length, goodsSummary, status: d.status, notes: d.notes };
+    return { seq: d.seq, date: d.date, branchName: d.branch.name, warehouseName: d.warehouse ? warehouseDisplayName(d.warehouse.name, d.warehouse.type) : null, totalValue: d.totalValue, currency: d.currency, exchangeRate: d.exchangeRate, usdAmount: applied.usd, cdfAmount: applied.cdf, lineCount: d.lines.length, goodsSummary, status: d.status, notes: d.notes };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -6316,7 +6316,7 @@ export async function getBranchGoodsSettlementsPage(offset: number) {
   const hasMore = settlements.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = settlements.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((s) => ({
     id: s.id, version: s.version, seq: s.seq, branchId: s.branchId, branchName: s.branch.name,
-    centralBranchId: s.centralBranchId, centralBranchName: s.centralBranch?.name ?? null,
+    centralBranchId: s.centralBranchId, centralBranchName: s.centralBranch ? warehouseDisplayName(s.centralBranch.name, s.centralBranch.type) : null,
     date: fmtDateInput(s.date), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
     amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
@@ -6436,9 +6436,9 @@ export async function createBranchPayment(input: BranchPaymentInput) {
   if (!branch) return { ok: false, error: "Branch not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (branchError) return branchError;
-  let p, linkNote: string | null, flowDirection: string;
+  let p, linkNote: string | null;
   try {
-    ({ p, linkNote, flowDirection } = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
+    ({ p, linkNote } = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
       const dup = await tx.branchPayment.findFirst({
         where: { branchId: input.branchId, date: parseBusinessDate(input.date), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
       });
@@ -6451,12 +6451,12 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       // updateBranchPayment/approveBranchPayment — see foldBranchGoodsBalance, which has no
       // floor either.
       const date = parseBusinessDate(input.date);
-      // flowDirection is a constant now (2026-09-17 correction — a payment always adds, reducing
-      // what the branch owes, regardless of the balance's sign; see
-      // deriveBranchPaymentFlowDirection's own comment) — never client-supplied (the earlier
-      // "Branch paying us" / "We're paying branch back" radio, removed 2026-09-14). Still computed
-      // via the shared function rather than the literal string, so this and updateBranchPayment can
-      // never drift from lib/currencySettlementMath.ts's own rule.
+      // flowDirection is a constant now (2026-09-20 correction — a payment always subtracts from
+      // Outstanding, regardless of the balance's sign; see deriveBranchPaymentFlowDirection's own
+      // comment) — never client-supplied (the earlier "Branch paying us" / "We're paying branch
+      // back" radio, removed 2026-09-14). Still computed via the shared function rather than the
+      // literal string, so this and updateBranchPayment can never drift from
+      // lib/currencySettlementMath.ts's own rule.
       const flowDirection = deriveBranchPaymentFlowDirection();
       // Same advisory lock (LOCK.CREATE_DEDUP, this branch) already serializes every concurrent
       // createBranchPayment for this branch, so the find-or-create below can never race against
@@ -6483,13 +6483,16 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       // same-day payment) — a brand-new report was already created above with this payment's own
       // amount as its starting total, nothing to recompute yet.
       if (rollingIntoExisting && dailyReportId) await recomputeLinkedDailyReportTotals(tx, dailyReportId);
-      return { p: payment, linkNote: link.note, flowDirection };
+      return { p: payment, linkNote: link.note };
     }));
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}${flowDirection === "us_to_branch" ? " (paid TO branch)" : ""}`);
+  // flowDirection is now a constant for every new payment ("us_to_branch" — see
+  // deriveBranchPaymentFlowDirection's own comment) so it no longer carries per-payment
+  // information worth annotating in the audit message.
+  await audit(user.id, "create", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}`);
   revalidateBranchAccounts();
   revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
@@ -6542,7 +6545,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
     linkNote = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
       let dailyReportId = existing.dailyReportId;
       let note: string | null = null;
-      // flowDirection is a constant now (2026-09-17 correction) — never client-supplied and
+      // flowDirection is a constant now (2026-09-20 correction) — never client-supplied and
       // never dependent on the branch's balance. See createBranchPayment's matching comment.
       const flowDirection = deriveBranchPaymentFlowDirection();
 

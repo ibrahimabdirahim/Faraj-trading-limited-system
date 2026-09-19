@@ -6,7 +6,7 @@ import RecordBranchDispatchForm from "@/components/branches/accounts/RecordBranc
 import BranchDispatchesTable from "@/components/branches/accounts/BranchDispatchesTable";
 import type { BranchDispatchRow } from "@/components/branches/accounts/BranchDispatchRowActions";
 import AccessDenied from "@/components/shared/AccessDenied";
-import { fmtDateInput } from "@/lib/format";
+import { fmtDateInput, warehouseDisplayName } from "@/lib/format";
 import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
@@ -58,7 +58,7 @@ export default async function BranchGoodsDispatchPage() {
 
   const rows: BranchDispatchRow[] = dispatches.map((d) => ({
     id: d.id, version: d.version, seq: d.seq, branchId: d.branchId, branchName: d.branch.name,
-    warehouseId: d.warehouseId, warehouseName: d.warehouse?.name ?? null,
+    warehouseId: d.warehouseId, warehouseName: d.warehouse ? warehouseDisplayName(d.warehouse.name, d.warehouse.type) : null,
     date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status,
     lines: d.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
   }));

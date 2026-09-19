@@ -200,6 +200,14 @@ function selectStatements(
 // existing business meaning" instruction without a second, hand-rolled case. debit/credit column
 // placement is left exactly as before (still Dispatch/Sale under Debit, Payment/Settlement under
 // Credit) — only the running Balance number itself changes.
+//
+// 2026-09-20 confirmation — a live report of the Branch Statement showing a different number than
+// the "current balance - payment" examples a Branch Payment rule ticket used turned out to be THIS
+// function working exactly as designed, not a bug: displayed closing = 2*opening - canonical
+// closing (see deriveBranchPaymentFlowDirection's own comment, lib/currencySettlementMath.ts, for
+// the reconciliation and the explicit user decision to keep this behavior). Do not change this
+// function to make Statement numbers match the Payment Form's raw outstanding-balance figures
+// without a fresh, explicit decision to do so — they are deliberately different, both correct.
 function invertForDisplay(openingCdf: number, openingUsd: number, cdfEntries: Entry[], usdEntries: Entry[]): { openingCdf: number; openingUsd: number; cdfEntries: Entry[]; usdEntries: Entry[] } {
   return {
     openingCdf, openingUsd,
@@ -851,15 +859,15 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     // payment's description names the portion that got converted, instead of looking like a
     // plain same-currency payment.
     const isBoth = p.settlementDirection === "both";
-    // flowDirection (2026-09-14 fix, see BranchPayment.flowDirection's own schema comment) — a
-    // FIXED fact recorded on this payment, never inferred from the running balance at fold time.
-    // "branch_to_us" (the only case that ever existed before this field): the branch paying the
-    // company, shown under Credit, ADDS to the balance — unchanged from before.
-    // "us_to_branch": the company paying the branch back (e.g. paying down a credit the branch
-    // had built up), shown under Debit — the same column/sign treatment as a Goods Dispatch —
-    // and SUBTRACTS, matching foldBranchGoodsBalance's own identical sign flip.
+    // flowDirection (2026-09-20 rule — see deriveBranchPaymentFlowDirection's own comment,
+    // lib/currencySettlementMath.ts) is a constant for every NEW payment: "us_to_branch"
+    // (SUBTRACTS, shown under Debit like a Goods Dispatch) — "branch_to_us" (ADDS) only ever
+    // appears on a historical row created under an earlier, superseded rule. Matches
+    // foldBranchGoodsBalance's own identical sign flip exactly, never a second formula. Neither
+    // value is a claim about which way cash physically moved — every real payment here is still
+    // the branch remitting cash, described the same way regardless.
     const isReverse = p.flowDirection === "us_to_branch";
-    const verb = isReverse ? "Payment Made to Branch" : "Payment Received";
+    const verb = isReverse ? "Payment Received — reduced balance" : "Payment Received";
     // Rate is never repeated in the description text — the ledger's own dedicated Rate column
     // (fed by exchangeRate on each entry below) is the ONE authoritative place it's shown.
     const cdfDesc = (isBoth && p.amountUsd > 0) || (p.settlementDirection === "usd_to_cdf" && p.amountUsd > 0) ? `${verb} (${p.method}, incl. $${p.amountUsd})` : `${verb} (${p.method})`;

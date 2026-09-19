@@ -3,7 +3,7 @@ import { prisma } from "./db";
 import { getEffectivePermissions } from "./permissions";
 import type { PermissionMap } from "./permissionTypes";
 import { REPORTS } from "./reports";
-import { companyExpenseNumber, fmtDate, fmtDateInput } from "./format";
+import { companyExpenseNumber, fmtDate, fmtDateInput, warehouseDisplayName } from "./format";
 import { getBranchAccess, branchWhere, branchIdWhere } from "./branchAccess";
 import { ADMIN_TIER_ROLE_KEYS, type RoleKey } from "./permissionTypes";
 
@@ -87,20 +87,34 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
   }
 
   if (can("branches")) {
+    // The warehouse-type Branch's real stored name/manager (see database/prisma/seed.ts) may not
+    // contain the words "central"/"stock" at all — a plain `contains` match against those raw
+    // fields alone would make it undiscoverable by its own business-facing display name (see
+    // warehouseDisplayName in lib/format.ts). Supplementing with a direct `type: "warehouse"`
+    // match whenever the query itself looks like it's asking about Central Stock keeps it
+    // discoverable without touching the real stored value (2026-09-20 "Standardize Head Office
+    // Warehouse Display Name").
+    const looksLikeCentralStockQuery = /central|warehouse/i.test(rawQuery);
     tasks.push(
       prisma.branch.findMany({
         // Branch's own primary key is `id`, not `branchId` — branchIdWhere (not branchWhere) is
         // the correct helper here, same as every other direct Branch query in the app. Missing
         // this let a branch-restricted user find another branch's name/manager/active-status
         // through search even though the Branches list page itself would never show it to them.
-        where: { ...keywordWhere(keywords, (k) => [{ name: ci(k) }, { manager: ci(k) }]), ...branchIdWhere(access) },
+        where: {
+          ...branchIdWhere(access),
+          OR: [
+            keywordWhere(keywords, (k) => [{ name: ci(k) }, { manager: ci(k) }]),
+            ...(looksLikeCentralStockQuery ? [{ type: "warehouse" }] : []),
+          ],
+        },
         orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((b) => ({
-        module: "Branches", id: b.id, title: b.name,
+        module: "Branches", id: b.id, title: warehouseDisplayName(b.name, b.type),
         subtitle: b.manager ? `Manager: ${b.manager}` : b.type,
         createdAt: b.createdAt, status: b.active ? "Active" : "Inactive", href: "/branches",
-        rank: rankOf(b.name, keywords, b.createdAt),
+        rank: rankOf(warehouseDisplayName(b.name, b.type), keywords, b.createdAt),
       })))
     );
 

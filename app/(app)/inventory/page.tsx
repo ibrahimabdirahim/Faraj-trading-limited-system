@@ -5,7 +5,7 @@ import { getDeclarerStockByDeclarer } from "@/lib/declarers";
 import { getActiveDrivers } from "@/lib/drivers";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
-import { compact, fmt, timeAgo } from "@/lib/format";
+import { compact, fmt, timeAgo, warehouseDisplayName } from "@/lib/format";
 import { getConfiguredTimezone } from "@/lib/timezone";
 import { withPerf } from "@/lib/perfMonitor";
 import Icon from "@/components/shared/Icon";
@@ -105,6 +105,13 @@ export default async function InventoryPage() {
   // any branch's prices; everyone else, only branches they're individually assigned to.
   const editableBranchIds = !canEditBranchPricing ? [] : access.allBranches ? regularBranches.map((b) => b.id) : access.branchIds;
 
+  // StockAdjustmentForm's own branch dropdown legitimately includes the warehouse (a stock
+  // adjustment can correct Central Stock itself, not just a branch's) — displayed via
+  // warehouseDisplayName rather than the raw stored name (2026-09-20 "Standardize Head Office
+  // Warehouse Display Name"), keyed off centralBranch.id (the same stable identifier
+  // getCentralBranch's own comment establishes), never a name string comparison.
+  const adjustmentBranches = allBranches.map((b) => ({ id: b.id, name: warehouseDisplayName(b.name, b.id === centralBranch?.id ? "warehouse" : "branch") }));
+
   // A plain unit count summed across every declarer's own group — dimensionally safe to add
   // (quantity, never a currency value), so this can never disagree with what the per-declarer
   // sections below add up to; never a second "all declarers" calculation.
@@ -122,7 +129,7 @@ export default async function InventoryPage() {
       <PageHeader
         title="Inventory"
         subtitle="Declarer, central & branch stock · valuations · movement history"
-        actions={<>{canAdjustStock && <StockAdjustmentForm branches={allBranches} products={allProducts} canCreateProduct={canCreateProduct} />}{canAdjustStock && <DeclarerDispatchForm declarers={activeDeclarers} drivers={activeDrivers} tz={tz} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}</>}
+        actions={<>{canAdjustStock && <StockAdjustmentForm branches={adjustmentBranches} products={allProducts} canCreateProduct={canCreateProduct} />}{canAdjustStock && <DeclarerDispatchForm declarers={activeDeclarers} drivers={activeDrivers} tz={tz} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}</>}
       />
 
       <div className="grid mini-stats">
@@ -180,8 +187,12 @@ export default async function InventoryPage() {
             {movements.length ? movements.map((m) => (
               // "+" when this row's own branch is the recipient (toName matches), "−" when it's
               // the sending side of a transfer — direction-aware, since "transfer" movements
-              // exist in both directions, not just "receipt" (always inbound).
-              <div className="feed-item stock" key={m.id}><div className="feed-dot" /><div><div className="feed-txt"><b>{m.toName === m.branch.name ? "+" : "−"}{fmt(m.quantity)}</b> {m.product?.name ?? "stock"} · {m.branch.name}</div><div className="feed-time">{timeAgo(m.date)}</div></div></div>
+              // exist in both directions, not just "receipt" (always inbound). Compares against
+              // the RAW m.branch.name (never warehouseDisplayName's transformed value) — toName is
+              // a plain-text snapshot of that same raw name taken at creation time, so the
+              // equality check must stay on the same untransformed values; only the rendered text
+              // below uses the display name.
+              <div className="feed-item stock" key={m.id}><div className="feed-dot" /><div><div className="feed-txt"><b>{m.toName === m.branch.name ? "+" : "−"}{fmt(m.quantity)}</b> {m.product?.name ?? "stock"} · {warehouseDisplayName(m.branch.name, m.branch.type)}</div><div className="feed-time">{timeAgo(m.date)}</div></div></div>
             )) : <div className="empty" style={{ padding: "40px 20px" }}><Icon name="inventory" className="ico" size={38} stroke={1.5} /><div>Stock movements appear here as you record receipts and transfers.</div></div>}
           </div>
         </div>
