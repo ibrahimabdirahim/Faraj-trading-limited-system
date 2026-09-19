@@ -21,16 +21,17 @@ export default async function BranchPaymentsPage() {
   // approver to see the Approve action, which is what makes a correctly-signed, correctly-saved
   // payment look like it "isn't affecting the balance" — it never got past pending in the first
   // place. Mirrors the Branch Dispatch/Goods Settlement pages' own canApprove wiring exactly.
-  const [canCreate, canEdit, canApprove, canDelete, canExport, tz] = await Promise.all([
+  // access is independent of the permission checks (neither needs the other) — batched into the
+  // same round-trip instead of a trailing sequential single-await.
+  const [canCreate, canEdit, canApprove, canDelete, canExport, tz, access] = await Promise.all([
     hasPermission(user.id, "branches", "create"),
     hasPermission(user.id, "branches", "edit"),
     hasPermission(user.id, "branches", "approve"),
     hasPermission(user.id, "branches", "delete"),
     hasPermission(user.id, "branches", "export"),
     getConfiguredTimezone(),
+    getBranchAccess(user.id, user.roleRef?.key),
   ]);
-
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const [payments, branches, referenceReports] = await Promise.all([
     prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, createdBy: true, dailyReport: { select: { status: true } } }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),

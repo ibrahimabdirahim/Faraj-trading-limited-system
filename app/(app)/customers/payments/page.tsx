@@ -18,16 +18,17 @@ export const dynamic = "force-dynamic";
 export default async function CustomerPaymentsPage() {
   const { user, allowed } = await checkPageAccess("customers", "view");
   if (!allowed) return <AccessDenied module="Customer Payments" />;
-  const [canCreate, canEdit, canDelete, canApprove, canExport, tz] = await Promise.all([
+  // access is independent of the permission checks — batched into the same round-trip instead
+  // of a trailing sequential single-await.
+  const [canCreate, canEdit, canDelete, canApprove, canExport, tz, access] = await Promise.all([
     hasPermission(user.id, "customers", "create"),
     hasPermission(user.id, "customers", "edit"),
     hasPermission(user.id, "customers", "delete"),
     hasPermission(user.id, "customers", "approve"),
     hasPermission(user.id, "customers", "export"),
     getConfiguredTimezone(),
+    getBranchAccess(user.id, user.roleRef?.key),
   ]);
-
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const [payments, customers, branches] = await Promise.all([
     prisma.customerPayment.findMany({
       orderBy: { date: "desc" },

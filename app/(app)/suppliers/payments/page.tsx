@@ -18,16 +18,17 @@ export const dynamic = "force-dynamic";
 export default async function PaymentsPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Supplier Payments" />;
-  const [canCreate, canEdit, canDelete, canApprove, canExport, tz] = await Promise.all([
+  // access is independent of the permission checks — batched into the same round-trip instead
+  // of a trailing sequential single-await.
+  const [canCreate, canEdit, canDelete, canApprove, canExport, tz, access] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "approve"),
     hasPermission(user.id, "suppliers", "export"),
     getConfiguredTimezone(),
+    getBranchAccess(user.id, user.roleRef?.key),
   ]);
-
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
   // A null branchId payment is "company-wide" — {in: branchIds} on a nullable column already
   // excludes those for a branch-restricted viewer, same rule as CompanyExpense.
   const [payments, suppliers, declarerPayments, declarers, branches] = await Promise.all([

@@ -12,13 +12,14 @@ export const dynamic = "force-dynamic";
 export default async function ExpenseCategoriesPage() {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
   if (!allowed) return <AccessDenied module="Expenses" />;
-  const [canCreate, canEdit, canDelete] = await Promise.all([
+  // Two independent batches merged into one — neither depended on the other's result.
+  const [canCreate, canEdit, canDelete, categories, tz] = await Promise.all([
     hasPermission(user.id, "expense-management", "create"),
     hasPermission(user.id, "expense-management", "edit"),
     hasPermission(user.id, "expense-management", "delete"),
+    getExpenseCategories(true),
+    getConfiguredTimezone(),
   ]);
-
-  const [categories, tz] = await Promise.all([getExpenseCategories(true), getConfiguredTimezone()]);
 
   return (
     <>

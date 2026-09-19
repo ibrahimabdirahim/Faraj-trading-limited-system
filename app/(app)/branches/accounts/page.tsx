@@ -14,9 +14,12 @@ export const dynamic = "force-dynamic";
 export default async function BranchAccountsListPage() {
   const { user, allowed } = await checkPageAccess("branches", "view");
   if (!allowed) return <AccessDenied module="Branch Accounts" />;
-  const canEdit = await hasPermission(user.id, "branches", "edit");
-
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  // canEdit/access are independent of each other (neither needs the other's result) — batched
+  // instead of two sequential single-awaits.
+  const [canEdit, access] = await Promise.all([
+    hasPermission(user.id, "branches", "edit"),
+    getBranchAccess(user.id, user.roleRef?.key),
+  ]);
   const [balances, branches, tz] = await Promise.all([
     getBranchesWithGoodsBalances(access.allBranches ? undefined : access.branchIds),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),

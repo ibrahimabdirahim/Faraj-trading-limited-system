@@ -15,8 +15,8 @@ export const dynamic = "force-dynamic";
 export default async function DriversPage() {
   const { user, allowed } = await checkPageAccess("inventory", "view");
   if (!allowed) return <AccessDenied module="Inventory" />;
-  const canEdit = await hasPermission(user.id, "inventory", "edit");
-  const [drivers, tz] = await Promise.all([getDrivers(), getConfiguredTimezone()]);
+  // canEdit is independent of drivers/tz — batched into the same round-trip.
+  const [canEdit, drivers, tz] = await Promise.all([hasPermission(user.id, "inventory", "edit"), getDrivers(), getConfiguredTimezone()]);
 
   return (
     <>

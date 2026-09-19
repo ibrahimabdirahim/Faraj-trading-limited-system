@@ -21,16 +21,17 @@ export const dynamic = "force-dynamic";
 export default async function ExpensesPage() {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
   if (!allowed) return <AccessDenied module="Expenses" />;
-  const [canCreate, canEdit, canApprove, canDelete, canExport, tz] = await Promise.all([
+  // access is independent of the permission checks — batched into the same round-trip instead
+  // of a trailing sequential single-await.
+  const [canCreate, canEdit, canApprove, canDelete, canExport, tz, access] = await Promise.all([
     hasPermission(user.id, "expense-management", "create"),
     hasPermission(user.id, "expense-management", "edit"),
     hasPermission(user.id, "expense-management", "approve"),
     hasPermission(user.id, "expense-management", "delete"),
     hasPermission(user.id, "expense-management", "export"),
     getConfiguredTimezone(),
+    getBranchAccess(user.id, user.roleRef?.key),
   ]);
-
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
   // resolveDateRange's own "month" preset (start of this calendar month, in the configured
   // business timezone, through today) — never new Date().getMonth()/getFullYear(), which read
   // the server process's own local calendar instead of the business one (2026-09-17 "LIVE

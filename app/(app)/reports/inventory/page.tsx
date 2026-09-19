@@ -19,9 +19,14 @@ export default async function ReportsInventoryPage({ searchParams }: { searchPar
   const { user, allowed } = await checkPageAccess("reports", "view");
   if (!allowed) return <AccessDenied module="Reports" />;
 
-  const [canSuppliers, canBranches] = await Promise.all([
+  // access is independent of the permission checks — batched into the same round-trip instead of
+  // a trailing sequential single-await (fetched even on the rare early-return-below path, since
+  // it doesn't depend on that check's result; a small trade for saving a round-trip on every
+  // other visit).
+  const [canSuppliers, canBranches, access] = await Promise.all([
     hasPermission(user.id, "suppliers", "view"),
     hasPermission(user.id, "branches", "view"),
+    getBranchAccess(user.id, user.roleRef?.key),
   ]);
   // Each curated slug still needs its own module permission to actually be usable (reportRequiredModule
   // is the same function every export route already gates on) — a viewer with only "reports:view"
@@ -43,7 +48,6 @@ export default async function ReportsInventoryPage({ searchParams }: { searchPar
     );
   }
 
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const { slug, auto } = await searchParams;
   const [suppliers, declarers, branches, recentReportRows, tz] = await Promise.all([
     canSuppliers ? prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }) : Promise.resolve([]),

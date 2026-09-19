@@ -14,7 +14,9 @@ export const dynamic = "force-dynamic";
 export default async function GoodsSettlementPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Goods Settlement" />;
-  const [canCreate, canEdit, canDelete, canApprove, canExport, canCreateProduct, tz] = await Promise.all([
+  // access is independent of the permission checks — batched into the same round-trip instead
+  // of a trailing sequential single-await.
+  const [canCreate, canEdit, canDelete, canApprove, canExport, canCreateProduct, tz, access] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
@@ -22,9 +24,8 @@ export default async function GoodsSettlementPage() {
     hasPermission(user.id, "suppliers", "export"),
     hasPermission(user.id, "products", "create"),
     getConfiguredTimezone(),
+    getBranchAccess(user.id, user.roleRef?.key),
   ]);
-
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
   // Goods Settlements are scoped to regular branches only (never warehouses) — the supplier
   // physically comes to the store, not the central warehouse.
   const [settlements, allSuppliers, branches, products] = await Promise.all([

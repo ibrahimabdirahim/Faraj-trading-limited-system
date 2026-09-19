@@ -15,17 +15,23 @@ const STATUS_CLASS: Record<string, string> = { draft: "missing", submitted: "pen
 export default async function ExpenseDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
   if (!allowed) return <AccessDenied module="Expenses" />;
-  const canExport = await hasPermission(user.id, "expense-management", "export");
-
-  const { id } = await params;
-  const [e, tz] = await Promise.all([getCompanyExpenseDetail(id), getConfiguredTimezone()]);
+  // canExport/params/tz/access are all mutually independent (none needs another's result) —
+  // batched into one round-trip. getCompanyExpenseDetail below genuinely needs `id` from
+  // `params`, so it can't join this same batch.
+  const [canExport, { id }, tz, access] = await Promise.all([
+    hasPermission(user.id, "expense-management", "export"),
+    params,
+    getConfiguredTimezone(),
+    // Company expenses are branch-scoped (see getCompanyExpenses' own comment: a
+    // branch-restricted caller never sees a branchId=null "company-wide" expense either, on the
+    // list OR here) — "expense-management:view" alone is a generic module check, not a
+    // per-branch one, so a direct URL visit must re-check the SAME branch access the list page
+    // already filters by.
+    getBranchAccess(user.id, user.roleRef?.key),
+  ]);
+  const e = await getCompanyExpenseDetail(id);
   if (!e) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="This expense no longer exists." hint={false} /></div>;
 
-  // Company expenses are branch-scoped (see getCompanyExpenses' own comment: a branch-restricted
-  // caller never sees a branchId=null "company-wide" expense either, on the list OR here) —
-  // "expense-management:view" alone is a generic module check, not a per-branch one, so a direct
-  // URL visit must re-check the SAME branch access the list page already filters by.
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const canView = access.allBranches || (e.branchId ? canAccessBranch(access, e.branchId) : false);
   if (!canView) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="You are not assigned to the branch this expense belongs to." /></div>;
 

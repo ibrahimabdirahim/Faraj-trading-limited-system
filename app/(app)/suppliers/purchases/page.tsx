@@ -13,16 +13,14 @@ export const dynamic = "force-dynamic";
 export default async function PurchasesPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Purchases" />;
-  const [canCreate, canEdit, canDelete, canExport, canCreateProduct, tz] = await Promise.all([
+  // Two independent batches merged into one — neither depended on the other's result.
+  const [canCreate, canEdit, canDelete, canExport, canCreateProduct, tz, purchases, allSuppliers, allDeclarers, goodsReceipts, balanceSupplierIds, products] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "export"),
     hasPermission(user.id, "products", "create"),
     getConfiguredTimezone(),
-  ]);
-
-  const [purchases, allSuppliers, allDeclarers, goodsReceipts, balanceSupplierIds, products] = await Promise.all([
     prisma.supplierPurchase.findMany({ orderBy: { date: "desc" }, include: { supplier: true, declarer: true, createdBy: true, lines: true }, take: 300 }),
     // Fetched unfiltered — a purchase already tied to a since-deactivated supplier still needs
     // that supplier to appear in its edit dropdown. Only the "record new" form below is narrowed

@@ -13,15 +13,16 @@ export const dynamic = "force-dynamic";
 export default async function SuppliersPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Suppliers" />;
-  const [canCreate, canEdit, canDelete, canExport, tz] = await Promise.all([
+  // getSuppliersWithBalances() is independent of the permission checks — batched into the same
+  // round-trip instead of running after them.
+  const [canCreate, canEdit, canDelete, canExport, tz, suppliers] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "export"),
     getConfiguredTimezone(),
+    withPerf("navigation:suppliers", () => getSuppliersWithBalances()),
   ]);
-
-  const suppliers = await withPerf("navigation:suppliers", () => getSuppliersWithBalances());
 
   return (
     <>

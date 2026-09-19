@@ -14,16 +14,17 @@ export const dynamic = "force-dynamic";
 export default async function BranchGoodsSettlementPage() {
   const { user, allowed } = await checkPageAccess("branches", "view");
   if (!allowed) return <AccessDenied module="Goods Settlement" />;
-  const [canCreate, canEdit, canDelete, canApprove, canExport, tz] = await Promise.all([
+  // access is independent of the permission checks — batched into the same round-trip instead
+  // of a trailing sequential single-await.
+  const [canCreate, canEdit, canDelete, canApprove, canExport, tz, access] = await Promise.all([
     hasPermission(user.id, "branches", "create"),
     hasPermission(user.id, "branches", "edit"),
     hasPermission(user.id, "branches", "delete"),
     hasPermission(user.id, "branches", "approve"),
     hasPermission(user.id, "branches", "export"),
     getConfiguredTimezone(),
+    getBranchAccess(user.id, user.roleRef?.key),
   ]);
-
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const [settlements, branches] = await Promise.all([
     prisma.branchGoodsSettlement.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, centralBranch: true, lines: true }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),

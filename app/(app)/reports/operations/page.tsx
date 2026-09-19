@@ -19,11 +19,16 @@ export default async function ReportsOperationsPage({ searchParams }: { searchPa
   const { user, allowed } = await checkPageAccess("reports", "view");
   if (!allowed) return <AccessDenied module="Reports" />;
 
-  const [canSuppliers, canBranches, canCustomers, canExpense] = await Promise.all([
+  // access is independent of the permission checks — batched into the same round-trip instead of
+  // a trailing sequential single-await (fetched even on the rare early-return-below path, since
+  // it doesn't depend on that check's result; a small trade for saving a round-trip on every
+  // other visit).
+  const [canSuppliers, canBranches, canCustomers, canExpense, access] = await Promise.all([
     hasPermission(user.id, "suppliers", "view"),
     hasPermission(user.id, "branches", "view"),
     hasPermission(user.id, "customers", "view"),
     hasPermission(user.id, "expense-management", "view"),
+    getBranchAccess(user.id, user.roleRef?.key),
   ]);
   const reports = REPORTS.filter((r) => OPERATIONAL_REPORT_SLUGS.includes(r.slug)).filter((r) => {
     const mod = reportRequiredModule(r.slug);
@@ -43,7 +48,6 @@ export default async function ReportsOperationsPage({ searchParams }: { searchPa
     );
   }
 
-  const access = await getBranchAccess(user.id, user.roleRef?.key);
   const { slug, auto } = await searchParams;
   const [suppliers, declarers, branches, customers, recentReportRows, tz] = await Promise.all([
     canSuppliers ? prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }) : Promise.resolve([]),

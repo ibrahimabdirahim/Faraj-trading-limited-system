@@ -15,19 +15,17 @@ export const dynamic = "force-dynamic";
 export default async function DeclarersPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Declarers" />;
-  const [canCreate, canEdit, canDelete, canCreateProduct, tz] = await Promise.all([
+  // Two independent batches merged into one — neither depended on the other's result. `products`
+  // powers the Opening Goods Balance section's product picker (2026-09-14) — every registered
+  // product, same unfiltered full-catalog list RecordPurchaseForm's own page uses, since a
+  // declarer's opening stock could be any product, not just ones it already has purchase history
+  // for.
+  const [canCreate, canEdit, canDelete, canCreateProduct, tz, declarers, products] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "products", "create"),
     getConfiguredTimezone(),
-  ]);
-
-  // `products` powers the Opening Goods Balance section's product picker (2026-09-14) — every
-  // registered product, same unfiltered full-catalog list RecordPurchaseForm's own page uses,
-  // since a declarer's opening stock could be any product, not just ones it already has purchase
-  // history for.
-  const [declarers, products] = await Promise.all([
     getDeclarersWithBalances(),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
   ]);
