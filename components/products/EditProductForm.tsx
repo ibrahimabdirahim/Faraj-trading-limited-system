@@ -40,7 +40,7 @@ export default function EditProductForm({ product, categories, tz }: { product: 
     try {
       const res = await updateProduct({
         id: product.id, name: f.name.trim(), categoryId: f.categoryId, baseCost: parseNum(f.baseCost), currency: f.currency, unit, barcode: f.barcode, status: f.status,
-        openingQuantity: product.hasInventoryActivity ? product.openingQuantity : parseNum(f.openingQuantity),
+        openingQuantity: parseNum(f.openingQuantity),
         minimumStock: parseNum(f.minimumStock),
       });
       if (res.ok) { setOpen(false); toast("Product updated", f.name); router.refresh(); }
@@ -84,7 +84,7 @@ export default function EditProductForm({ product, categories, tz }: { product: 
               <div className="field-row">
                 <div className="fg" style={{ maxWidth: 180 }}><label className="field-label">Opening quantity</label>
                   <input
-                    className="field num" inputMode="decimal" value={f.openingQuantity} disabled={product.hasInventoryActivity}
+                    className="field num" inputMode="decimal" value={f.openingQuantity}
                     onChange={(e) => set("openingQuantity", e.target.value)} placeholder="0"
                   />
                 </div>
@@ -94,12 +94,6 @@ export default function EditProductForm({ product, categories, tz }: { product: 
               <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "-6px 0 14px" }}>
                 Determines when this product appears on the Low Stock card — left at 0, it&apos;s never flagged for reorder.
               </div>
-              {product.hasInventoryActivity && (
-                <div className="notice" style={{ background: "var(--surface-2)", borderColor: "var(--border)" }}>
-                  <Icon name="info" className="ico" size={18} />
-                  <div>Opening quantity cannot be changed after inventory transactions exist. Use Stock Adjustment to correct current stock.</div>
-                </div>
-              )}
               {f.unit === OTHER_UNIT && (
                 <div className="field-row">
                   <div className="fg"><label className="field-label">Custom unit</label><input className="field" value={f.customUnit} onChange={(e) => set("customUnit", e.target.value)} placeholder="e.g. Barrel" /></div>

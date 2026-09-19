@@ -47,7 +47,7 @@ export default async function InventoryPage() {
   // branch-scoped module (see lib/branchAccess.ts).
   const access = await getBranchAccess(user.id, user.roleRef?.key);
 
-  const [metrics, valuations, movements, allBranches, allProducts, centralBranch, regularBranches, categories, receiptProductIds, movementProductIds, declarerStockGroups, activeDeclarers, activeDrivers] = await withPerf("navigation:inventory", () => Promise.all([
+  const [metrics, valuations, movements, allBranches, allProducts, centralBranch, regularBranches, categories, declarerStockGroups, activeDeclarers, activeDrivers] = await withPerf("navigation:inventory", () => Promise.all([
     getBranchMetrics(access.allBranches ? undefined : access.branchIds),
     // A null branchId is the warehouse's own valuation (see inventoryTable's `v.branchId ?? "wh"`
     // convention in lib/reports.ts) — always visible, same as every other warehouse figure.
@@ -71,11 +71,6 @@ export default async function InventoryPage() {
     // For the Central Stock table's own Edit action (EditProductForm) and the header's Add
     // Product form — the exact same category list Products already uses.
     prisma.category.findMany({ orderBy: { name: "asc" } }),
-    // Same "does this product already have real inventory history" gate Products uses to lock
-    // Opening Quantity once it's no longer just a starting baseline — see
-    // Product.openingQuantity's own schema comment.
-    prisma.stockReceipt.groupBy({ by: ["productId"] }),
-    prisma.stockMovement.groupBy({ by: ["productId"], where: { productId: { not: null } } }),
     // Declarer Stock — goods purchased through a declarer, not yet dispatched into Central Stock
     // (2026-09-11 inventory-flow redesign; regrouped per-declarer 2026-09-14 — see
     // getDeclarerStockByDeclarer's own comment for why each declarer's stock must stay separate,
@@ -85,7 +80,6 @@ export default async function InventoryPage() {
     prisma.declarer.findMany({ where: { status: "Active" }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
     getActiveDrivers(),
   ]));
-  const productsWithActivity = new Set([...receiptProductIds.map((r) => r.productId), ...movementProductIds.map((m) => m.productId)]);
   const warehouses = centralBranch ? [centralBranch] : [];
 
   const [warehouseStockMap, branchStockMap] = await withPerf("navigation:inventory", () => Promise.all([
@@ -102,7 +96,7 @@ export default async function InventoryPage() {
     id: p.id, name: p.name, categoryId: p.categoryId, categoryName: p.category?.name ?? null,
     baseCost: p.baseCost, currency: p.currency as "CDF" | "USD", unit: p.unit, barcode: p.barcode, status: p.status,
     updatedAt: p.updatedAt, updatedByName: p.updatedBy?.name ?? null,
-    openingQuantity: p.openingQuantity, minimumStock: p.minimumStock, hasInventoryActivity: productsWithActivity.has(p.id),
+    openingQuantity: p.openingQuantity, minimumStock: p.minimumStock,
   }));
 
   // Same branch-access rule as everywhere else — an admin-tier role or allBranches can edit

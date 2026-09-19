@@ -498,22 +498,8 @@ export async function updateProduct(input: ProductUpdateInput) {
   if (input.minimumStock !== undefined && (!Number.isFinite(input.minimumStock) || input.minimumStock < 0)) {
     return { ok: false, error: "Minimum stock can't be negative." };
   }
-  const existing = await prisma.product.findUnique({ where: { id: input.id }, select: { openingQuantity: true } });
+  const existing = await prisma.product.findUnique({ where: { id: input.id }, select: { id: true } });
   if (!existing) return { ok: false, error: "Product not found." };
-  // Opening Quantity may only be changed while the product still has zero real inventory
-  // history — once a real StockReceipt/StockMovement exists, silently changing it would
-  // misstate what actually happened. The client-side form already disables this field once
-  // activity exists (see EditProductForm.tsx); this is the authoritative, never-trust-the-client
-  // re-check, matching this app's convention everywhere else.
-  if (input.openingQuantity !== undefined && input.openingQuantity !== existing.openingQuantity) {
-    const [receiptCount, movementCount] = await Promise.all([
-      prisma.stockReceipt.count({ where: { productId: input.id } }),
-      prisma.stockMovement.count({ where: { productId: input.id } }),
-    ]);
-    if (receiptCount > 0 || movementCount > 0) {
-      return { ok: false, error: "Opening quantity cannot be changed after inventory transactions exist. Use Stock Adjustment to correct current stock." };
-    }
-  }
   let categoryId = input.categoryId || null;
   if (!categoryId && input.categoryName) {
     const cat = await prisma.category.upsert({ where: { name: input.categoryName }, update: {}, create: { name: input.categoryName } });

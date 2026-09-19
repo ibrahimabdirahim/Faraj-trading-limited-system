@@ -242,13 +242,13 @@ model Product {
   baseCost        Float     @default(0)
   currency        String    @default("CDF") // currency of the base cost
   // The product's starting quantity before any real inventory transaction exists for it
-  // (2026-09-04) — set once, at creation. Deliberately NOT attributed to any specific
-  // branch/warehouse (this app's stock is otherwise always location-scoped, computed live from
-  // StockReceipt/StockMovement — see lib/distribution.ts's own header comment): folded once into
-  // getProductStockStats' totalWarehouseQty as a product-level addition, never into any specific
-  // warehouse's own breakdown row or into branch-level stock. Read-only once the product has any
-  // real StockReceipt/StockMovement row (see updateProduct in app/actions.ts) — editing it after
-  // that would silently misstate history; use Stock Adjustment instead.
+  // (2026-09-04). Deliberately NOT attributed to any specific branch/warehouse (this app's
+  // stock is otherwise always location-scoped, computed live from StockReceipt/StockMovement —
+  // see lib/distribution.ts's own header comment): folded once into getProductStockStats'
+  // totalWarehouseQty as a product-level addition, never into any specific warehouse's own
+  // breakdown row or into branch-level stock. Editable at any time via updateProduct in
+  // app/actions.ts, regardless of existing StockReceipt/StockMovement history (2026-09-19 —
+  // the earlier "read-only once transactions exist" restriction was removed by request).
   openingQuantity Float     @default(0)
   // Reorder level (2026-09-07) — a product is Low Stock when its live Central Stock (see
   // lib/distribution.ts's getProductStockLevels/computeStockStatus) is at or below this value.
