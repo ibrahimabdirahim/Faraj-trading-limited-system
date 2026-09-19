@@ -16,7 +16,7 @@ const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submi
 
 export default async function PrintExpensePage({ params }: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/os");
   if (!(await hasPermission(user.id, "expense-management", "view"))) {
     return <div style={{ padding: 40 }}><AccessDenied module="this expense" /></div>;
   }

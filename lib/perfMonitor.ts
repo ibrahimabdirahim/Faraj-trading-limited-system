@@ -19,7 +19,7 @@ import "server-only";
 // own body — eslint-plugin-react-hooks's `purity` rule (part of this project's Next.js lint
 // config) correctly flags an impure call written directly inside a component's render function,
 // since React Compiler-style analysis assumes a component body is otherwise pure. Instrumented
-// call sites (app/(app)/layout.tsx, app/login/actions.ts) only ever call the opaque helpers
+// call sites (app/(app)/layout.tsx, app/os/actions.ts) only ever call the opaque helpers
 // below — createPerfRecorder()'s own internals are invisible to that rule.
 const MAX_ENTRIES = 30;
 

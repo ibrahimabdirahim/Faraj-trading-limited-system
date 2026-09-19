@@ -12,7 +12,7 @@ const PAGE_SIZE = 50;
 // No module permission gate: notifications belong to the signed-in user, same as the dropdown.
 export default async function NotificationsPage() {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/os");
 
   const { items } = await getNotificationHistoryPage(user.id, 0, PAGE_SIZE);
 

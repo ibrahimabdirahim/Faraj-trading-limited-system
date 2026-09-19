@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
@@ -24,12 +25,18 @@ import IdleTimeoutMonitor from "@/components/shared/IdleTimeoutMonitor";
 // those must never be server-cached and shared across users.
 export const dynamic = "force-dynamic";
 
+// 2026-09-19 "Public Software Landing Page + Private Internal System" — noindex the entire
+// authenticated application (every route under this layout, none of which defines its own
+// `robots` to override this). The public marketing page (app/page.tsx) is the only route meant
+// to appear in search results.
+export const metadata: Metadata = { robots: { index: false, follow: false } };
+
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   // This layout wraps every authenticated page, so it's the first thing to run on every
   // request — if the database is unreachable, this is where that surfaces, before any
   // individual page's own checkPageAccess ever gets a chance to. Recovering here (rather than
   // letting a raw Prisma error propagate into Next's default error page) sends users to
-  // /login instead of a crash.
+  // /os instead of a crash.
   // Perf instrumentation (2026-09-16 "Performance Root-Cause Investigation — Login + Button
   // Clicks") — timing markers only, zero behavior change. This layout runs on EVERY authenticated
   // navigation (not just the first one after login), so this is the single most representative
@@ -42,7 +49,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   try {
     // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts).
     user = await perf.stage("getCurrentUser (session lookup)", () => getCurrentUser());
-    if (!user) redirect("/login");
+    if (!user) redirect("/os");
 
     // This layout wraps every authenticated page, so everything here runs on every single
     // navigation — reduced to 2 sequential waves instead of 4 (2026-09-16 "Live Interaction &
@@ -96,7 +103,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   } catch (err) {
     if (!isDatabaseConnectionError(err)) throw err;
     await destroySession();
-    redirect("/login");
+    redirect("/os");
   }
 
   return (

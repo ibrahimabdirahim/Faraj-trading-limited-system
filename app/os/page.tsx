@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import { redirect } from "next/navigation";
 import { getCurrentUser, isDatabaseConnectionError } from "@/lib/session";
@@ -6,6 +7,11 @@ import LoginForm from "./LoginForm";
 import pkg from "../../package.json";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
+
+// 2026-09-19 "Public Software Landing Page + Private Internal System" — reachable without a
+// session (see proxy.ts's PUBLIC_PATHS), but never a search-result page, same convention as any
+// other login page.
+export const metadata: Metadata = { title: "Sign In — Faraj OS", robots: { index: false, follow: false } };
 
 const FEATURES = [
   { icon: "inventory", label: "Inventory Management" },
@@ -21,7 +27,7 @@ const REASON_NOTICES: Record<string, string> = {
 export default async function LoginPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   try {
     const user = await getCurrentUser();
-    if (user) redirect("/");
+    if (user) redirect("/dashboard");
   } catch (err) {
     // If the database is unreachable, there's no way to know if there's a valid session —
     // fall through and show the login form anyway. It's the one page that must always be

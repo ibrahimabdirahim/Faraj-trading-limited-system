@@ -67,7 +67,7 @@ export default function ReportWorkspaceClient({
         return;
       }
       const jr = await fetch(`/api/reports/${slug}/json?historyId=${res.id}`);
-      if (jr.status === 401) { window.location.href = "/login"; return; }
+      if (jr.status === 401) { window.location.href = "/os"; return; }
       const body = await jr.json().catch(() => null) as (ReportPreviewData & { error?: string }) | null;
       if (!jr.ok || !body) {
         toast("Could not load report", body?.error ?? "Please try again.", "err");

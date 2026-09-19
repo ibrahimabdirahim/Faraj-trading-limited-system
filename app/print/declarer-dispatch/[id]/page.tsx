@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 // from getDeclarerDispatchDetail (lib/declarers.ts) — no second valuation computed for print.
 export default async function PrintDeclarerDispatchPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/os");
   if (!(await hasPermission(user.id, "inventory", "view"))) {
     return <div style={{ padding: 40 }}><AccessDenied module="this dispatch" /></div>;
   }

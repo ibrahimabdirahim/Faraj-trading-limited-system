@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 // piecemeal. Read-only — nothing on this page or the action it calls writes to AiUsageLog.
 export default async function FarajAIAnalyticsPage() {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/os");
   if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) {
     return <AccessDenied module="Faraj AI Analytics" reason="Faraj AI Analytics is restricted to Administrators." />;
   }

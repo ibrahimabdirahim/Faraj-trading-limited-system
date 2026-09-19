@@ -23,7 +23,7 @@ export default async function ViewSavedStatementPage({ params, searchParams }: {
   params: Promise<{ id: string }>; searchParams: Promise<{ autoprint?: string }>;
 }) {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/os");
 
   const { id } = await params;
   const { autoprint } = await searchParams;

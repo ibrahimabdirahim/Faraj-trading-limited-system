@@ -22,7 +22,7 @@ export default function ErrorBoundary({ error, reset }: { error: Error & { diges
           <button className="btn" onClick={() => reset()}>Try Again</button>
           {/* Hard navigation (not the client router) — reloads fresh from the server, so any
               stale client-side state that caused this error isn't carried over. */}
-          <button className="btn btn-primary" onClick={() => { window.location.href = "/login"; }}>Go to Login</button>
+          <button className="btn btn-primary" onClick={() => { window.location.href = "/os"; }}>Go to Login</button>
         </div>
       </div>
     </div>

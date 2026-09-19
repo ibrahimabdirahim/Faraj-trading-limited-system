@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
 // reachable by either permission rather than gated on just one module.
 export default async function ReportHistoryPage() {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/os");
 
   const [canReports, canSuppliers] = await Promise.all([
     hasPermission(user.id, "reports", "view"),

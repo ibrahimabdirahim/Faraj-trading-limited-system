@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 // action it calls ever writes to a financial table; it only reads and compares.
 export default async function HealthCheckPage() {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/os");
   if (!ADMIN_TIER_ROLE_KEYS.includes(user.roleRef?.key as RoleKey)) {
     return <AccessDenied module="the System Health Check" reason="The System Health Check is restricted to Administrators." />;
   }

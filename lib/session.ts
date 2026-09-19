@@ -43,7 +43,7 @@ export async function createSession(userId: string, remember = true) {
   // Render's TLS-terminating proxy. Marking the cookie Secure in that case makes the browser
   // silently refuse to store it at all: the database-side login still succeeds (password check,
   // session row, LoginAttempt record all correct), but the browser is never actually signed in,
-  // so every next request looks unauthenticated and bounces back to /login — indistinguishable
+  // so every next request looks unauthenticated and bounces back to /os — indistinguishable
   // from login being completely broken. x-forwarded-proto reflects the scheme the *browser*
   // actually used (set by Render's proxy; see app/api/logout/route.ts for the same header used
   // the same way), so this follows the real request instead of guessing from the environment.
@@ -73,7 +73,7 @@ export const getCurrentUser = cache(async () => {
   // is dead. Clearing the cookie here (not just in the idle-timeout/lock branches below)
   // matters a lot once proxy.ts is in the picture: it fast-paths on cookie *presence* alone,
   // so a stale cookie left behind here would otherwise make every request look
-  // "authenticated" to the proxy while every page keeps redirecting to /login — a loop.
+  // "authenticated" to the proxy while every page keeps redirecting to /os — a loop.
   if (!session) {
     await clearSessionCookie(jar);
     return null;

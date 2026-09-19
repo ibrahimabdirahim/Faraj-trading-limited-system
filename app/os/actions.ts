@@ -144,10 +144,11 @@ export async function login(identifier: string, password: string, remember: bool
   // rendered (app)/layout.tsx (and its Sidebar/nav) for an earlier session on this same device
   // (a different user, or this same user before their old session expired) can replay that
   // stale nav/permissions after this brand-new login, instead of fetching this user's real
-  // role/permissions fresh. Busting the whole authenticated subtree here — not just "/" — is
-  // what actually fixes the "same account, different laptop/tab" nav inconsistency, since the
-  // stale entry could be any page under (app), not only the one the user lands on first.
-  revalidatePath("/", "layout");
+  // role/permissions fresh. Busting the whole authenticated subtree here (via /dashboard, which
+  // shares (app)/layout.tsx with every other authenticated route) — not just the page the user
+  // lands on — is what actually fixes the "same account, different laptop/tab" nav
+  // inconsistency, since the stale entry could be any page under (app).
+  revalidatePath("/dashboard", "layout");
   perf.finish();
-  redirect("/");
+  redirect("/dashboard");
 }

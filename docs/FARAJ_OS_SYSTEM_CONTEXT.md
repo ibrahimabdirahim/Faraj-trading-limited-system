@@ -88,7 +88,9 @@ module (`lib/metrics.ts`, `lib/customers.ts`, `lib/declarers.ts`, `lib/distribut
 KPI row → Cash Flow → Financial Position → Inventory Position → Top Performing Branches → Recent
 Activity → compact footer. KPI row order (as of 2026-09-16): Cash Collected, Available Cash,
 Total Expenses, Supplier Outstanding, Branch Outstanding, Total Stock Value. Independent fetches
-stay parallelized (`Promise.all`); see `app/(app)/page.tsx`.
+stay parallelized (`Promise.all`); see `app/(app)/dashboard/page.tsx` (2026-09-19 — moved from
+`app/(app)/page.tsx` so `/` could become the public marketing landing page; the login page moved
+from `/login` to `/os` at the same time — see `proxy.ts`'s own `PUBLIC_PATHS`).
 
 ## 8. Declarer system
 

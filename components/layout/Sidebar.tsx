@@ -49,7 +49,7 @@ function closeMobileNav() {
 // means "blocked/danger" everywhere else in the app, and none of these modules is that.
 const NAV: { group: string; items: { href: string; label: string; icon?: LucideIcon; color?: string; module: Module; badgeKey?: string }[] }[] = [
   { group: "Overview", items: [
-    { href: "/", label: "Dashboard", icon: LayoutDashboard, color: "var(--brand)", module: "dashboard" },
+    { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, color: "var(--brand)", module: "dashboard" },
     { href: "/reports-daily", label: "Daily Reports", icon: ClipboardList, color: "var(--info)", module: "daily-reports", badgeKey: "pending" },
   ] },
   { group: "Operations", items: [
@@ -92,7 +92,7 @@ export default function Sidebar({ userName, role, pending, companyName, companyL
   const active = activeHref(path, NAV.flatMap((g) => g.items.map((it) => it.href)));
   return (
     <aside className="sidebar">
-      <Link href="/" className="brand" title="Go to Dashboard">
+      <Link href="/dashboard" className="brand" title="Go to Dashboard">
         <div className="brand-mark" style={companyLogo ? { padding: 0, overflow: "hidden", background: "var(--surface-2)" } : undefined}>
           {companyLogo ? <img src={companyLogo} alt={companyName} style={{ width: "100%", height: "100%", objectFit: "contain" }} /> : "F"}
         </div>

@@ -11,16 +11,20 @@ import { NextResponse, type NextRequest } from "next/server";
 // single request.
 //
 // Deliberately one-directional: only protected routes with no cookie at all get redirected to
-// /login here. A stale/invalid *but present* cookie on a protected route is intentionally left
+// /os here. A stale/invalid *but present* cookie on a protected route is intentionally left
 // for the page to reject (via getCurrentUser()), not caught here — this proxy has no cheap way
-// to tell a valid cookie from a stale one, and if it optimistically redirected "/login away to
-// / whenever any cookie is present", a stale cookie would loop forever: proxy bounces /login →
-// /, the page finds the cookie invalid and redirects back to /login, proxy bounces it away
-// again. The "authenticated users visiting /login land on the dashboard" behavior is instead
-// handled by the login page itself (app/login/page.tsx), which already does the full,
+// to tell a valid cookie from a stale one, and if it optimistically redirected "/os away to
+// / whenever any cookie is present", a stale cookie would loop forever: proxy bounces /os →
+// /, the page finds the cookie invalid and redirects back to /os, proxy bounces it away
+// again. The "authenticated users visiting /os land on the dashboard" behavior is instead
+// handled by the login page itself (app/os/page.tsx), which already does the full,
 // accurate getCurrentUser() check and only redirects when the session is actually valid.
+//
+// "/" (2026-09-19 "Public Software Landing Page") is the public marketing page — it carries no
+// private Faraj Trading data (see app/page.tsx's own header comment) and is deliberately public
+// so it's reachable and indexable without a session, same as /os itself.
 const SESSION_COOKIE = "faraj_session";
-const PUBLIC_PATHS = new Set(["/login"]);
+const PUBLIC_PATHS = new Set(["/", "/os"]);
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -32,12 +36,12 @@ export function proxy(request: NextRequest) {
     // Built from x-forwarded-host/x-forwarded-proto explicitly, not request.url/request.nextUrl
     // — verified those do NOT pick up forwarded headers on their own here, so behind a reverse
     // proxy (e.g. Render) they resolve to the proxy's internal host/port instead of the public
-    // one, sending the browser to an unreachable "localhost:<internal-port>/login" (this was a
+    // one, sending the browser to an unreachable "localhost:<internal-port>/os" (this was a
     // real, confirmed bug — see app/api/logout/route.ts's comment for the same issue found via
     // the logout flow).
     const proto = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", "");
     const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? request.nextUrl.host;
-    response = NextResponse.redirect(`${proto}://${host}/login`);
+    response = NextResponse.redirect(`${proto}://${host}/os`);
   } else {
     response = NextResponse.next();
   }

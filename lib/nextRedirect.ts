@@ -1,7 +1,7 @@
 // Next.js's redirect() (called by several Server Actions — most directly login()/logout() in
-// app/login/actions.ts and app/actions.ts, and indirectly by every action gated through
+// app/os/actions.ts and app/actions.ts, and indirectly by every action gated through
 // requirePermission()/requireUser()/checkPageAccess() in lib/permissions.ts and app/actions.ts,
-// which redirect("/login") if the caller's session has expired) works by THROWING a special
+// which redirect("/os") if the caller's session has expired) works by THROWING a special
 // error whose `digest` starts with "NEXT_REDIRECT" — Next's router intercepts that throw
 // elsewhere to perform the actual navigation. That throw crosses the Server Action boundary
 // back into whichever client component awaited the call, so a plain try/catch there would

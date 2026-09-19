@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic";
 // here — listSavedStatements re-checks branch access at list time, not just on open.
 export default async function StatementHistoryPage() {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/os");
 
   const [canSuppliers, canBranches] = await Promise.all([
     hasPermission(user.id, "suppliers", "view"),

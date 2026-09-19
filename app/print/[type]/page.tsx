@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 
 export default async function PrintReportPage({ params, searchParams }: { params: Promise<{ type: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/os");
 
   const { type } = await params;
   if (!(await hasPermission(user.id, reportRequiredModule(type), "view"))) {

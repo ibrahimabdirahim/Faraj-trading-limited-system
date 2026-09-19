@@ -46,7 +46,7 @@ export async function downloadReport(opts: { slug: string; kind: "excel" | "pdf"
     const res = await fetch(`/api/reports/${slug}/${kind}${qs}`);
     if (res.status === 401) {
       toast("Session expired", "Please sign in again to download this report.", "err");
-      window.location.href = "/login";
+      window.location.href = "/os";
       return;
     }
     if (!res.ok) {

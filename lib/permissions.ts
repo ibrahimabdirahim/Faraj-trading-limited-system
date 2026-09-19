@@ -46,12 +46,12 @@ export async function hasPermission(userId: string, module: Module, action: Acti
 async function recoverOrRethrow(err: unknown): Promise<never> {
   if (isDatabaseConnectionError(err)) {
     await destroySession();
-    redirect("/login");
+    redirect("/os");
   }
   throw err;
 }
 
-// Drop-in replacement for the old requireUser(): redirects to /login if not authenticated
+// Drop-in replacement for the old requireUser(): redirects to /os if not authenticated
 // (getCurrentUser() already returns null for a locked/inactive account — see lib/session.ts —
 // so that's covered without re-checking here), or throws if the effective permission is
 // missing (a normal, expected rejection — not a reason to sign the user out). Returns the User
@@ -59,7 +59,7 @@ async function recoverOrRethrow(err: unknown): Promise<never> {
 export async function requirePermission(module: Module, action: Action) {
   try {
     const user = await getCurrentUser();
-    if (!user) redirect("/login");
+    if (!user) redirect("/os");
     const allowed = await hasPermission(user.id, module, action);
     if (!allowed) throw new Error("You do not have permission to do this.");
     return user;
@@ -68,14 +68,14 @@ export async function requirePermission(module: Module, action: Action) {
   }
 }
 
-// For server component pages (not server actions) — redirects to /login if not authenticated
+// For server component pages (not server actions) — redirects to /os if not authenticated
 // (including a locked/deactivated account, per getCurrentUser()), otherwise returns the
 // effective permission for the given module/action so the page can render its own Access
 // Denied state instead of throwing into Next's generic error boundary.
 export async function checkPageAccess(module: Module, action: Action = "view") {
   try {
     const user = await getCurrentUser();
-    if (!user) redirect("/login");
+    if (!user) redirect("/os");
     const allowed = await hasPermission(user.id, module, action);
     return { user, allowed };
   } catch (err) {

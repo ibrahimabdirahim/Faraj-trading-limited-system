@@ -3,9 +3,9 @@ import { headers } from "next/headers";
 import { prisma } from "./db";
 
 // The single shared audit-writing layer — was three separate copies (app/actions.ts's own
-// requestMeta/actorRole/audit/auditChange, plus app/login/actions.ts's own hand-rolled
+// requestMeta/actorRole/audit/auditChange, plus app/os/actions.ts's own hand-rolled
 // IP/UA-reading in recordAttempt). Moved here so Server Actions (app/actions.ts,
-// app/login/actions.ts) and plain Route Handlers (the report export routes under
+// app/os/actions.ts) and plain Route Handlers (the report export routes under
 // app/api/reports/[type]/* and app/api/export) can all write to the same AuditLog table through
 // the same code, instead of each recording IP/UA/role slightly differently or not at all.
 

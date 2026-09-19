@@ -50,7 +50,7 @@ import { getCurrentExchangeRate } from "@/lib/currencySettlement";
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
 // so a lock takes effect immediately here too, without needing a separate check. Redirects
 // (rather than throws) when not authenticated, and also recovers gracefully if the database
-// itself is unreachable — both cases sign the user out and send them to /login instead of
+// itself is unreachable — both cases sign the user out and send them to /os instead of
 // leaving a server action's rejected promise unhandled on the client.
 async function requireUser() {
   let user;
@@ -59,9 +59,9 @@ async function requireUser() {
   } catch (err) {
     if (!isDatabaseConnectionError(err)) throw err;
     await destroySession();
-    redirect("/login");
+    redirect("/os");
   }
-  if (!user) redirect("/login");
+  if (!user) redirect("/os");
   return user;
 }
 
@@ -130,18 +130,18 @@ export async function logout() {
   const user = await getCurrentUser();
   await destroySession();
   if (user) await audit(user.id, "logout", "User", `${user.name} signed out`, user.id);
-  revalidatePath("/", "layout");
-  redirect("/login");
+  revalidatePath("/dashboard", "layout");
+  redirect("/os");
 }
 
 // Same as logout(), but for the idle-timeout flow, which needs to tell the login page why the
-// user landed there (see app/login/page.tsx's reason= handling).
+// user landed there (see app/os/page.tsx's reason= handling).
 export async function logoutWithReason(reason: string) {
   const user = await getCurrentUser();
   await destroySession();
   if (user) await audit(user.id, "logout", "User", `${user.name} signed out (${reason})`, user.id);
-  revalidatePath("/", "layout");
-  redirect(`/login?reason=${encodeURIComponent(reason)}`);
+  revalidatePath("/dashboard", "layout");
+  redirect(`/os?reason=${encodeURIComponent(reason)}`);
 }
 
 export type ReportInput = {
@@ -226,7 +226,7 @@ export async function createDailyReport(input: ReportInput) {
   }
 
   await audit(user.id, "create", "DailyReport", `${report.branch.name} · ${input.date}`, undefined, report.branch.name);
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/branches");
   revalidatePath("/finance");
@@ -255,7 +255,7 @@ export async function approveReport(id: string) {
   // Approval is the exact moment this report's cash starts counting toward Available Cash
   // (getAvailableCash/getOverallCashCollected filter on status: "approved") and toward branch
   // performance comparisons — /finance, /branches, and /monthly-branch-profit all read that.
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/finance");
   revalidatePath("/branches");
@@ -281,7 +281,7 @@ export async function unlockReport(id: string) {
   await audit(admin.id, "unlock", "DailyReport", r.branch.name, undefined, r.branch.name);
   // Mirrors approveReport — unlocking pulls the report's cash back OUT of Available Cash and
   // branch performance comparisons just as surely as approving put it in.
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/finance");
   revalidatePath("/branches");
@@ -322,7 +322,7 @@ export async function updateDailyReport(input: UpdateReportInput) {
   }
   await audit(admin.id, "update", "DailyReport", existing.branch.name, undefined, existing.branch.name);
   // getBranchMetrics (lib/metrics.ts) reads today's report cash/expense/status live for /branches.
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/finance");
   revalidatePath("/branches");
@@ -348,7 +348,7 @@ export async function softDeleteReport(id: string) {
     await tx.branchPayment.updateMany({ where: { dailyReportId: id }, data: { dailyReportId: null } });
   });
   await audit(admin.id, "delete", "DailyReport", existing.branch.name, undefined, existing.branch.name);
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/reports-daily/trash");
   revalidatePath("/branches");
@@ -363,7 +363,7 @@ export async function restoreReport(id: string) {
   if (branchError) return branchError;
   await prisma.dailyReport.update({ where: { id }, data: { deletedAt: null, deletedById: null } });
   await audit(admin.id, "restore", "DailyReport", existing.branch.name, undefined, existing.branch.name);
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/reports-daily/trash");
   revalidatePath("/branches");
@@ -386,7 +386,7 @@ export async function permanentlyDeleteReport(id: string, password: string) {
     await tx.dailyReport.delete({ where: { id } });
   });
   await audit(admin.id, "permanent-delete", "DailyReport", existing.branch.name, undefined, existing.branch.name);
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily/trash");
   return { ok: true };
 }
@@ -525,7 +525,7 @@ export async function updateSettings(input: Record<string, string>) {
   const user = await requirePermission("settings", "edit");
   for (const [k, v] of Object.entries(input)) await setSetting(k, v);
   await audit(user.id, "update", "Settings", Object.keys(input).join(", "));
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/settings");
   return { ok: true };
 }
@@ -537,7 +537,7 @@ export type BranchInput = { name: string; manager: string; color: string; type: 
 // (branch filter), and User Management (branch-assignment picker) all run their own
 // prisma.branch.findMany() rather than reading through this layout's own list.
 function revalidateBranches() {
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/branches");
   revalidatePath("/settings");
   revalidatePath("/reports-daily");
@@ -734,7 +734,7 @@ export async function updateCompanyLogo(logo: string) {
   if (logo.length > MAX_LOGO_DATA_URL_LENGTH) return { ok: false, error: "Logo image is too large." };
   await setSetting("companyLogo", logo);
   await audit(user.id, "update", "Settings", "Company logo");
-  revalidatePath("/", "layout");
+  revalidatePath("/dashboard", "layout");
   return { ok: true };
 }
 
@@ -981,7 +981,7 @@ export async function updateBranchNotes(branchId: string, notes: string) {
   if (branchError) return branchError;
   const branch = await prisma.branch.update({ where: { id: branchId }, data: { notes: notes.slice(0, 2000) } });
   await audit(user.id, "update", "Branch", "Notes updated", undefined, branch.name);
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/branches");
   return { ok: true };
 }
@@ -1006,7 +1006,7 @@ export async function saveValuation(input: ValuationInput) {
 // ---- Suppliers ----
 
 function revalidateSuppliers() {
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/suppliers");
   revalidatePath("/suppliers/goods-received");
   revalidatePath("/suppliers/purchases");
@@ -1639,7 +1639,7 @@ export async function voidSupplierPurchase(id: string, reason: string, password:
 // ============================================================================
 
 function revalidateDeclarers() {
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/suppliers/declarers");
   revalidatePath("/inventory");
 }
@@ -3369,7 +3369,7 @@ export async function createOpeningCashBalance(input: OpeningCashBalanceInput) {
   }
   await auditChange(user.id, "create", "OpeningCashBalance", `$${amountUsd} · ${amountCdf} CDF · effective ${input.effectiveDate}`, null, openingBalanceSnapshot({ amountUsd, amountCdf, effectiveDate, notes }));
   revalidatePath("/finance");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true, id: row.id };
 }
 
@@ -3396,7 +3396,7 @@ export async function updateOpeningCashBalance(input: OpeningCashBalanceInput & 
     openingBalanceSnapshot({ amountUsd, amountCdf, effectiveDate, notes }),
   );
   revalidatePath("/finance");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -3463,7 +3463,7 @@ export async function createCurrencyConversion(input: CurrencyConversionInput) {
     null, conversionSnapshot({ date, type, amount, exchangeRate, convertedAmount, notes }),
   );
   revalidatePath("/finance");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true, id: row.id };
 }
 
@@ -3511,7 +3511,7 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
     conversionSnapshot({ date, type, amount, exchangeRate, convertedAmount, notes }),
   );
   revalidatePath("/finance");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -3549,7 +3549,7 @@ export async function deleteCurrencyConversion(id: string, reason?: string) {
     null,
   );
   revalidatePath("/finance");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -3588,7 +3588,7 @@ export async function approveCurrencyConversion(id: string) {
   const sourceLabel = type === "USD_TO_CDF" ? `${fmt(existing.amount, 2)} USD deducted, ${fmt(existing.convertedAmount, 2)} CDF added` : `${fmt(existing.amount, 2)} CDF deducted, ${fmt(existing.convertedAmount, 2)} USD added`;
   await audit(user.id, "approve", "CurrencyConversion", `${conversionDirectionLabel(type)}: ${sourceLabel} to Available Cash${negativeBalanceNote(after.cdf, after.usd)}`);
   revalidatePath("/finance");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -3610,7 +3610,7 @@ export async function unapproveCurrencyConversion(id: string) {
   const restoreLabel = unapproveType === "USD_TO_CDF" ? `${fmt(existing.amount, 2)} USD restored, ${fmt(existing.convertedAmount, 2)} CDF removed` : `${fmt(existing.amount, 2)} CDF restored, ${fmt(existing.convertedAmount, 2)} USD removed`;
   await audit(user.id, "unapprove", "CurrencyConversion", `${conversionDirectionLabel(unapproveType)}: ${restoreLabel} pending re-approval`);
   revalidatePath("/finance");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -3742,7 +3742,7 @@ export async function resetFinancialData(input: {
     );
   }
 
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/reports-daily/trash");
   revalidatePath("/finance");
@@ -4083,7 +4083,7 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
   await audit(user.id, "create", "StockMovement", `Adjustment: ${input.quantity > 0 ? "+" : ""}${input.quantity} ${product.name} at ${branch.name}${input.note ? ` — ${input.note}` : ""}`, undefined, branch.name);
   // getWarehouseStockMaps folds "adjustment" movements into warehouse stock, which feeds the
   // Dashboard's Warehouse Stock KPI.
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/inventory");
   return { ok: true };
 }
@@ -4097,7 +4097,7 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
 // ============================================================================
 
 function revalidateCustomers() {
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/customers");
   revalidatePath("/customers/sales");
   revalidatePath("/customers/payments");
@@ -4797,14 +4797,14 @@ export async function getNotificationsAction() {
 export async function markNotificationRead(id: string) {
   const user = await requireUser();
   await markRead(id, user.id);
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
 export async function markAllNotificationsRead() {
   const user = await requireUser();
   await markAllRead(user.id);
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -4818,7 +4818,7 @@ export async function getNotificationHistoryPageAction(offset: number) {
 // ---- Expense Management (Head Office / company expenses, outside the Daily Report) ----
 
 function revalidateExpenseManagement() {
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/finance");
   revalidatePath("/finance/expenses");
 }
@@ -5280,7 +5280,7 @@ export async function deleteExpenseOpeningBalance(id: string, password: string) 
 // canAccessReportExport layers canExportReports on top of the regular permission check. ----
 
 function revalidateMonthlyProfit() {
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/monthly-branch-profit");
   revalidatePath("/monthly-branch-profit/trash");
 }
@@ -5504,7 +5504,7 @@ export async function setBranchOpeningBalance(input: BranchOpeningBalanceInput) 
 // ============================================================================
 
 function revalidateBranchAccounts() {
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/branches/accounts");
   revalidatePath("/branches/accounts/dispatch");
   revalidatePath("/branches/accounts/payments");
@@ -6491,7 +6491,7 @@ export async function createBranchPayment(input: BranchPaymentInput) {
   }
   await audit(user.id, "create", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}${flowDirection === "us_to_branch" ? " (paid TO branch)" : ""}`);
   revalidateBranchAccounts();
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/finance");
   return { ok: true, id: p.id, note: linkNote };
@@ -6588,7 +6588,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
     branchPaymentSnapshot(existing), branchPaymentSnapshot(p),
   );
   revalidateBranchAccounts();
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/finance");
   return { ok: true, id: p.id, note: linkNote };
@@ -6611,7 +6611,7 @@ export async function deleteBranchPayment(id: string, password: string) {
   });
   await audit(user.id, "delete", "BranchPayment", `${p.branch.name} · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`);
   revalidateBranchAccounts();
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/finance");
   return { ok: true };
@@ -6655,7 +6655,7 @@ export async function approveBranchPayment(id: string) {
     `${branchPaymentNumber(existing.seq)}: ${existing.branch.name} · ${describeBranchPaymentAmounts(existing.amountCdf, existing.amountUsd)} · Outstanding CDF: ${money(balanceBefore.balanceCdf, "CDF")} → ${money(balanceAfter.balanceCdf, "CDF")}`,
   );
   revalidateBranchAccounts();
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/finance");
   revalidatePath("/monthly-branch-profit");
@@ -6682,7 +6682,7 @@ export async function unapproveBranchPayment(id: string) {
   });
   await audit(user.id, "unapprove", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${p.branch.name} · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`);
   revalidateBranchAccounts();
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
   revalidatePath("/finance");
   revalidatePath("/monthly-branch-profit");
@@ -7155,7 +7155,7 @@ export async function createTask(input: TaskInput) {
     });
   }
   revalidatePath("/tasks-goals");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true, id: t.id };
 }
 
@@ -7200,7 +7200,7 @@ export async function updateTask(input: TaskUpdateInput) {
     await notifyUsers([newAssignedToId], { type: "task-assigned", title: "Task Assigned", body: `You have been assigned: ${input.title.trim()}`, href: "/tasks-goals/tasks" });
   }
   revalidatePath("/tasks-goals");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -7220,7 +7220,7 @@ export async function reassignTask(id: string, assignedToId: string | null, vers
     await notifyUsers([assignedToId], { type: "task-assigned", title: "Task Assigned", body: `You have been assigned: ${existing.title}`, href: "/tasks-goals/tasks" });
   }
   revalidatePath("/tasks-goals");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -7240,7 +7240,7 @@ export async function completeTask(id: string, version: number, note?: string) {
   await audit(user.id, "complete", "Task", existing.title);
   await logTaskActivity({ taskId: id, userId: user.id, kind: "completed", note: note?.trim() || "" });
   revalidatePath("/tasks-goals");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -7258,7 +7258,7 @@ export async function reopenTask(id: string, version: number) {
   await audit(user.id, "reopen", "Task", existing.title);
   await logTaskActivity({ taskId: id, userId: user.id, kind: "reopened" });
   revalidatePath("/tasks-goals");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -7277,7 +7277,7 @@ export async function cancelTask(id: string, version: number, reason: string) {
   await audit(user.id, "cancel", "Task", `${existing.title}${reason ? ` — ${reason}` : ""}`);
   await logTaskActivity({ taskId: id, userId: user.id, kind: "cancelled", note: reason || "" });
   revalidatePath("/tasks-goals");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -7307,7 +7307,7 @@ export async function snoozeReminder(id: string, version: number, hours: number)
   await audit(user.id, "update", "Task", `${existing.title} — reminder snoozed ${hours}h`);
   await logTaskActivity({ taskId: id, userId: user.id, kind: "updated", note: `Reminder snoozed ${hours} hour${hours === 1 ? "" : "s"}.` });
   revalidatePath("/tasks-goals");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -7348,7 +7348,7 @@ export async function deleteTask(id: string, password: string) {
   await prisma.task.delete({ where: { id } });
   await audit(user.id, "delete", "Task", existing.title);
   revalidatePath("/tasks-goals");
-  revalidatePath("/");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 

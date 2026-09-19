@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 // against live (possibly since-changed) data. See lib/reportHistory.ts.
 export default async function ViewGeneratedReportPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/os");
 
   const { id } = await params;
   const access = await getBranchAccess(user.id, user.roleRef?.key);

@@ -12,7 +12,7 @@ import { matchesRoute } from "./Sidebar";
 // EXACT SAME mobile drawer as Topbar's hamburger (see the shared #mobile-nav checkbox in
 // app/(app)/layout.tsx) — not a second nav list to keep in sync.
 const ITEMS: { href: string; label: string; icon: typeof LayoutDashboard; module: Module; badgeKey?: "pending" }[] = [
-  { href: "/", label: "Home", icon: LayoutDashboard, module: "dashboard" },
+  { href: "/dashboard", label: "Home", icon: LayoutDashboard, module: "dashboard" },
   { href: "/reports-daily", label: "Reports", icon: ClipboardList, module: "daily-reports", badgeKey: "pending" },
   { href: "/tasks-goals/tasks", label: "Tasks", icon: CheckSquare, module: "tasks" },
   { href: "/tasks-goals/goals", label: "Goals", icon: Target, module: "goals" },

@@ -124,7 +124,7 @@ describe("Module regression — Recent Activity", () => {
 
 describe("Module regression — Dashboard", () => {
   test("the Dashboard page and Workspace fallback carry no unsafe pattern", () => {
-    assertNoUnsafePatterns("app/(app)/page.tsx");
+    assertNoUnsafePatterns("app/(app)/dashboard/page.tsx");
     assertNoUnsafePatterns("components/workspace/Workspace.tsx");
     assertUsesTimezoneUtility("components/workspace/Workspace.tsx");
   });

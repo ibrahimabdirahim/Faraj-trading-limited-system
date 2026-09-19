@@ -5,7 +5,7 @@
 // exist in tests/dateTime.test.ts's sections A-G) — the point is proving the whole system reads
 // the same business day, not just that any single helper is internally correct.
 //
-// The Dashboard (app/(app)/page.tsx) resolves "today" through two canonical paths that must
+// The Dashboard (app/(app)/dashboard/page.tsx) resolves "today" through two canonical paths that must
 // always agree:
 //   1. resolveDateRange("today", tz) (lib/metrics.ts) -> startOfToday(tz) -> businessTodayInZone(tz)
 //      (lib/timezone.ts) — the UTC-midnight-anchored BUSINESS DATE used for every date-filtered
