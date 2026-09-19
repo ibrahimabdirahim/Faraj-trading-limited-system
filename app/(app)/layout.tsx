@@ -122,7 +122,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             above the mobile breakpoint so there's no layout shift crossing it. */}
         <MobileBottomNav permissions={permissions} pending={pending} />
         <ToastHost />
-        <ReportWizard branches={branches} tz={tz} />
+        <ReportWizard branches={branches} canCreateProduct={permissions["products"].create} tz={tz} />
         <IdleTimeoutMonitor />
       </div>
     </>

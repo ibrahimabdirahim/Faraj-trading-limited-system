@@ -133,7 +133,7 @@ export default function BranchDispatchesTable({
               <SortableHeader label="USD Amount" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="CDF Amount" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Rate</th>
-              <th>Status</th><th>Receipt</th><th></th>
+              <th>Status</th><th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {
@@ -148,11 +148,6 @@ export default function BranchDispatchesTable({
                     <td className="num" style={{ fontWeight: 600 }}>{eff.cdf > 0 ? `${fmt(eff.cdf)} FC` : "—"}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                     <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                    {/* Branch manager's own receipt acknowledgement — separate from Status above
-                        (the admin's own approval lifecycle), see BranchDispatchRow.receivedAt's
-                        own comment. Only ever meaningful once approved; a draft/submitted/
-                        rejected/cancelled dispatch was never offered to the branch to confirm. */}
-                    <td>{r.receivedAt ? <StatusBadge status="approved" tone="approved" label={`✓ Received${r.receivedByName ? ` by ${r.receivedByName}` : ""}`} /> : r.status === "approved" ? <StatusBadge status="pending" tone="pending" label="Awaiting branch" /> : "—"}</td>
                     <td><BranchDispatchRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} tz={tz} /></td>
                   </tr>
                 );
@@ -162,7 +157,7 @@ export default function BranchDispatchesTable({
               <td colSpan={4}>TOTAL DISPATCH VALUE</td>
               <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, totalUsd % 1 === 0 ? 0 : 2)}` : "—"}</td>
               <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} FC` : "—"}</td>
-              <td colSpan={4}></td>
+              <td colSpan={3}></td>
             </tr></tfoot>
           </table>
         </div>

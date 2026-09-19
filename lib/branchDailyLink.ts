@@ -1,7 +1,5 @@
 import type { Prisma } from "@prisma/client";
 import { parseBusinessDate } from "./format";
-import { validateBothCurrencyPaymentAmounts, deriveBranchPaymentFlowDirection } from "./currencySettlementMath";
-import { recentSubmitWindow, DUPLICATE_SUBMIT_ERROR } from "./dedup";
 
 // Unifies Branch Payment and Daily Report into ONE branch/day reporting & approval pipeline,
 // without touching either model's own pre-existing meaning:
@@ -148,55 +146,4 @@ export async function syncApprovalToLinkedReport(tx: Tx, dailyReportId: string, 
   const stillPending = await tx.branchPayment.count({ where: { dailyReportId, status: "pending" } });
   if (stillPending > 0) return; // other linked payments still awaiting individual review
   await tx.dailyReport.update({ where: { id: dailyReportId }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: userId, version: { increment: 1 } } });
-}
-
-// Daily Report's own Branch Payment step (2026-09-19 "Daily Report Stock Receipt + Branch Payment
-// Flow") — called from createDailyReport (app/actions.ts) for a report it is ALREADY creating in
-// the same transaction, so unlike createBranchPayment this never needs resolveBranchPaymentLink's
-// own find-or-create search: the caller already knows dailyReportId. Reuses the exact same
-// validation/currency math createBranchPayment (the standalone Branch Payment form's action) uses
-// — never a second, parallel calculation — so a payment made through either surface behaves
-// identically and shows up identically under Branch Payments/foldBranchGoodsBalance. Deliberately
-// does NOT reuse createBranchPayment's own "branches:create" permission gate: a Branch Manager
-// legitimately submits their OWN branch's Daily Report via "daily-reports:create" but has no
-// "branches" grant at all (see ROLE_DEFAULTS.branch_manager in lib/permissionTypes.ts) —
-// requiring "branches:create" here would lock branch managers out of their own report, so the
-// caller (createDailyReport) applies its own, already-correct permission check instead.
-// Daily Report admin edit — the "don't overwrite a linked payment's own numbers" guard
-// (2026-09-19 "Final Consistency Fix — Daily Report Linked Branch Payment"). A report with one or
-// more linked Branch Payments has its cashCdf/cashUsd kept in sync with those payments' own
-// amounts by recomputeLinkedDailyReportTotals above — the ONE canonical source. A plain pure
-// function (no DB access) so updateDailyReport's actual decision is directly unit-testable, not
-// just re-implemented in a test. Returns an empty object (omit cashCdf/cashUsd from the update
-// entirely) when linked — never writes a stale/attempted value, and never touches the
-// BranchPayment row itself; this is purely "what does the DailyReport.update `data` object
-// contain," nothing about the payment.
-export function dailyReportCashUpdateData(hasLinkedPayment: boolean, cashCdf: number, cashUsd: number): { cashCdf?: number; cashUsd?: number } {
-  return hasLinkedPayment ? {} : { cashCdf, cashUsd };
-}
-
-export async function createLinkedBranchPaymentForReport(
-  tx: Tx, userId: string, branchId: string, date: Date,
-  payment: { amountCdf: number; amountUsd: number; exchangeRate: number; method: string; referenceNumber: string; notes: string },
-  dailyReportId: string,
-): Promise<{ error: string } | { amountCdf: number; amountUsd: number }> {
-  const amountCdf = Number(payment.amountCdf) || 0;
-  const amountUsd = Number(payment.amountUsd) || 0;
-  const exchangeRate = Number(payment.exchangeRate) || 0;
-  const amountError = validateBothCurrencyPaymentAmounts(amountCdf, amountUsd, exchangeRate);
-  if (amountError) return { error: amountError };
-  const dup = await tx.branchPayment.findFirst({ where: { branchId, date, amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } } });
-  if (dup) return { error: DUPLICATE_SUBMIT_ERROR };
-  // Same constant rule the standalone Branch Payment form uses (see
-  // deriveBranchPaymentFlowDirection's own comment, lib/currencySettlementMath.ts) — the Daily
-  // Report wizard's Branch Payment step must never compute this differently.
-  const flowDirection = deriveBranchPaymentFlowDirection();
-  await tx.branchPayment.create({
-    data: {
-      branchId, date, amountCdf, amountUsd, settlementDirection: "both", flowDirection, exchangeRate,
-      method: payment.method || "Cash", referenceNumber: payment.referenceNumber || "", notes: payment.notes || "",
-      createdById: userId, dailyReportId,
-    },
-  });
-  return { amountCdf, amountUsd };
 }

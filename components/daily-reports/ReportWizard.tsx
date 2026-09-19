@@ -2,21 +2,24 @@
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
-import StatusBadge from "@/components/shared/StatusBadge";
 import { toast } from "@/lib/toast";
-import { createDailyReport, getPendingDispatchesForBranchDate, confirmBranchGoodsDispatchReceipt, getBranchGoodsBalanceForForm, type StockReceiptDispatchRow } from "@/app/actions";
-import { fmt, todayInZone, branchDispatchNumber } from "@/lib/format";
-import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
+import { createDailyReport, getProductOptionsForDailyReport } from "@/app/actions";
+import { fmt, todayInZone } from "@/lib/format";
+import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string; manager: string };
+// productName is always the source of truth, typed or picked — never required to match the
+// Products table (see DailyReportReceiptLine's schema comment). productId is an optional link
+// to a registered product, set only via ProductQuickEntry (search/select/quick-create); it never
+// causes a StockReceipt or a StockMovement — this is a Daily Report record only.
+type Receipt = { productId: string | null; productName: string; quantity: string; supplier: string };
 type Expense = { description: string; amount: string; currency: string };
 
-const STEP_LABELS = ["Setup", "Stock Receipts", "Branch Payment", "Expenses", "Review"];
-const METHODS = ["Cash", "Bank", "Mobile Money"];
+const STEP_LABELS = ["Setup", "Stock In", "Cash", "Expenses", "Review"];
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
-export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz: string }) {
+export default function ReportWizard({ branches, canCreateProduct = false, tz }: { branches: Branch[]; canCreateProduct?: boolean; tz: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(0);
@@ -25,41 +28,25 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
   const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
   const [date, setDate] = useState(todayInZone(tz));
   const [note, setNote] = useState("");
+  const [cashCdf, setCashCdf] = useState("");
+  const [cashUsd, setCashUsd] = useState("");
   const [expenses, setExpenses] = useState<Expense[]>([{ description: "", amount: "", currency: "CDF" }]);
 
-  // Step 2 — Stock Receipts: the admin-dispatched products actually awaiting this branch's
-  // confirmation, replacing the old free-text "did this branch receive products today?" entry
-  // (see getPendingDispatchesForBranchDate's own comment). Confirmation is applied immediately on
-  // click (not batched into the final submit), so it survives even if the manager abandons the
-  // rest of the wizard and Admin sees it in real time on the original dispatch.
-  const [pendingDispatches, setPendingDispatches] = useState<StockReceiptDispatchRow[]>([]);
-  // Tracks which branch/date the CURRENT pendingDispatches actually corresponds to — "loading" is
-  // simply "the key I'm showing doesn't match the key I want" (avoids a synchronous setState at
-  // the top of the fetch effect below, which React's own lint rule flags as a cascading-render
-  // risk; see react-hooks/set-state-in-effect).
-  const [pendingKey, setPendingKey] = useState<string | null>(null);
-  const [confirmingId, setConfirmingId] = useState<string | null>(null);
-
-  // Step 3 — Branch Payment: the exact same fields/canonical math as the standalone Branch
-  // Payment form (RecordBranchPaymentForm) — see createLinkedBranchPaymentForReport's own comment
-  // (app/actions.ts) for why the submission still goes through that identical validation without
-  // reusing createBranchPayment's own permission gate. Blank/zero amounts are a valid "no payment
-  // today" — never forced.
-  const [amountCdf, setAmountCdf] = useState("");
-  const [amountUsd, setAmountUsd] = useState("");
-  const [exchangeRate, setExchangeRate] = useState("");
-  const [method, setMethod] = useState("Cash");
-  const [referenceNumber, setReferenceNumber] = useState("");
-  const [paymentNotes, setPaymentNotes] = useState("");
-  const [paymentError, setPaymentError] = useState<string | null>(null);
-  const [balanceData, setBalanceData] = useState<{ branchId: string; balanceCdf: number; balanceUsd: number; currentRate: number | null } | null>(null);
+  // Free-text rows only — no product picker, no lookup, no product creation; see Receipt's own
+  // comment above and DailyReportReceiptLine's schema comment.
+  const [hasStock, setHasStock] = useState(false);
+  const [receipts, setReceipts] = useState<Receipt[]>([{ productId: null, productName: "", quantity: "", supplier: "" }]);
+  const [stockError, setStockError] = useState<string | null>(null);
+  // Fetched lazily only while the wizard is open (see getProductOptionsForDailyReport) — this
+  // component mounts once in the root layout, so it has no page-loaded products prop to start
+  // from like the other three ProductQuickEntry locations do.
+  const [productList, setProductList] = useState<ProductOption[]>([]);
 
   const reset = useCallback(() => {
     setStep(0); setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz));
-    setNote(""); setExpenses([{ description: "", amount: "", currency: "CDF" }]);
-    setPendingDispatches([]); setPendingKey(null); setConfirmingId(null);
-    setAmountCdf(""); setAmountUsd(""); setExchangeRate(""); setMethod("Cash"); setReferenceNumber(""); setPaymentNotes("");
-    setBalanceData(null); setPaymentError(null);
+    setNote(""); setCashCdf(""); setCashUsd(""); setExpenses([{ description: "", amount: "", currency: "CDF" }]);
+    setHasStock(false); setReceipts([{ productId: null, productName: "", quantity: "", supplier: "" }]);
+    setStockError(null);
   }, [branches, tz]);
 
   useEffect(() => {
@@ -73,38 +60,16 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
     return () => window.removeEventListener("faraj:new-report", handler);
   }, [reset]);
 
-  // Refetched whenever the branch or date changes (not just on open) — both are the context this
-  // query is scoped to (see getPendingDispatchesForBranchDate).
   useEffect(() => {
-    if (!open || !branchId) return;
+    if (!open) return;
     let cancelled = false;
-    const key = `${branchId}|${date}`;
-    getPendingDispatchesForBranchDate(branchId, date)
-      .then((rows) => { if (!cancelled) { setPendingDispatches(rows); setPendingKey(key); } })
-      .catch((err) => {
-        if (cancelled || isNextRedirectError(err)) return;
-        if (isStaleActionError(err)) { reloadForStaleAction(); return; }
-        setPendingDispatches([]); setPendingKey(key);
-      });
+    getProductOptionsForDailyReport().then((rows) => { if (!cancelled) setProductList(rows); }).catch((err) => {
+      if (cancelled || isNextRedirectError(err)) return;
+      if (isStaleActionError(err)) { reloadForStaleAction(); return; }
+      setProductList([]);
+    });
     return () => { cancelled = true; };
-  }, [open, branchId, date]);
-
-  // Same convention as RecordBranchPaymentForm's own balance fetch — the live signed Outstanding
-  // Balance from the exact same canonical function, prefilling the exchange rate once as a
-  // convenience default only.
-  useEffect(() => {
-    if (!open || !branchId) return;
-    let cancelled = false;
-    getBranchGoodsBalanceForForm(branchId)
-      .then((b) => {
-        if (cancelled) return;
-        setBalanceData({ branchId, ...b });
-        if (!exchangeRate && b.currentRate) setExchangeRate(String(b.currentRate));
-      })
-      .catch((err) => { if (isNextRedirectError(err)) throw err; });
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, branchId]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -112,46 +77,34 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
   const expTotalCdf = expenses.filter((e) => e.currency === "CDF").reduce((a, e) => a + parseNum(e.amount), 0);
   const expTotalUsd = expenses.filter((e) => e.currency === "USD").reduce((a, e) => a + parseNum(e.amount), 0);
 
-  const balance = balanceData?.branchId === branchId ? balanceData : null;
-  const cdfVal = parseNum(amountCdf), usdVal = parseNum(amountUsd), rateVal = parseNum(exchangeRate);
-  const hasPayment = cdfVal > 0 || usdVal > 0;
-  const effect = balance && hasPayment ? computeBranchPaymentEffect(balance.balanceCdf, balance.balanceUsd, cdfVal, usdVal, rateVal || null) : null;
+  // Preserves a leading "-" (unlike the shared parseNum above, which strips signs — fine for
+  // cash/expense amounts, wrong here since a negative quantity must fail validation rather than
+  // silently become positive).
+  const parseQty = (s: string) => { const n = Number(s.replace(/[^0-9.-]/g, "")); return Number.isFinite(n) ? n : 0; };
+  const validReceiptRows = receipts.filter((r) => r.productName.trim() && parseQty(r.quantity) > 0);
 
-  const unconfirmedDispatches = pendingDispatches.filter((d) => !d.receivedAt);
-  const confirmedDispatches = pendingDispatches.filter((d) => d.receivedAt);
-  const dispatchesLoading = pendingKey !== `${branchId}|${date}`;
-
-  function validatePayment(): string | null {
-    if (!hasPayment) return null; // no payment today — a valid, unblocked path
-    if (rateVal <= 0) return "Enter the exchange rate.";
-    return null;
-  }
-
-  async function confirmDispatch(id: string) {
-    setConfirmingId(id);
-    try {
-      const res = await confirmBranchGoodsDispatchReceipt([id]);
-      if (res.ok) {
-        const rows = await getPendingDispatchesForBranchDate(branchId, date);
-        setPendingDispatches(rows);
-      } else {
-        toast("Could not confirm", res.error || "Please try again", "err");
-      }
-    } catch (err) {
-      if (isNextRedirectError(err)) throw err;
-      if (isStaleActionError(err)) { reloadForStaleAction(); return; }
-      toast("Could not confirm", "Something went wrong. Please try again.", "err");
-    } finally {
-      setConfirmingId(null);
+  // A row counts as "started" the moment either field has content — a fully blank trailing row
+  // (the ever-present "type here to add another") is never an error, matching every other
+  // line-item form in this app. No product lookup here at all — see Receipt's own comment.
+  function validateStockRows(): string | null {
+    if (!hasStock) return null;
+    for (const r of receipts) {
+      const hasName = r.productName.trim().length > 0;
+      const hasQtyText = r.quantity.trim().length > 0;
+      if (!hasName && !hasQtyText) continue;
+      if (!hasName) return "Enter a product or description for every row.";
+      const qty = parseQty(r.quantity);
+      if (!hasQtyText || qty <= 0) return "Quantity must be greater than 0 for every product row.";
     }
+    return null;
   }
 
   async function submit() {
     setSaving(true);
     try {
       const res = await createDailyReport({
-        branchId, date, note,
-        payment: hasPayment ? { amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes: paymentNotes } : undefined,
+        branchId, date, cashCdf: parseNum(cashCdf), cashUsd: parseNum(cashUsd), note,
+        receipts: hasStock ? validReceiptRows.map((r) => ({ productId: r.productId || undefined, productName: r.productName.trim(), quantity: parseQty(r.quantity), supplier: r.supplier })) : [],
         expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: parseNum(e.amount), currency: e.currency })),
       });
       if (res.ok) {
@@ -171,10 +124,10 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
   }
 
   function next() {
-    if (step === 2) {
-      const err = validatePayment();
-      if (err) { setPaymentError(err); return; }
-      setPaymentError(null);
+    if (step === 1) {
+      const err = validateStockRows();
+      if (err) { setStockError(err); return; }
+      setStockError(null);
     }
     if (step === 4) { submit(); return; }
     setStep((s) => Math.min(4, s + 1));
@@ -188,8 +141,8 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
           <h3>New Daily Report</h3>
           <button className="close" onClick={() => setOpen(false)} aria-label="Close"><Icon name="x" size={18} /></button>
         </div>
-        {/* Pinned across every step (Setup → Stock Receipts → Branch Payment → Expenses → Review)
-            so it's never ambiguous which branch this report belongs to. */}
+        {/* Pinned across every step (Setup → Stock In → Cash → Expenses → Review) so it's
+            never ambiguous which branch this report belongs to. */}
         <div className="branch-badge">📍 Branch: <b>{branch?.name ?? "—"}</b></div>
         <div className="steps">
           {STEP_LABELS.map((l, i) => (
@@ -216,43 +169,43 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
 
           {step === 1 && (
             <>
-              <label className="field-label">Stock Receipts</label>
-              <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 12 }}>Products dispatched to this branch — confirm what actually arrived.</div>
-              {dispatchesLoading ? (
-                <div className="notice"><Icon name="info" className="ico" size={18} /><div>Loading dispatches…</div></div>
-              ) : pendingDispatches.length === 0 ? (
-                <div className="notice"><Icon name="info" className="ico" size={18} />
-                  <div>No products were dispatched to this branch for this date. There is nothing to confirm.</div></div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                  {[...unconfirmedDispatches, ...confirmedDispatches].map((d) => (
-                    <div key={d.id} className="card" style={{ padding: 14 }}>
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8, flexWrap: "wrap", gap: 8 }}>
-                        <div>
-                          <div style={{ fontWeight: 650, fontFamily: "var(--mono)" }}>{branchDispatchNumber(d.seq)}</div>
-                          <div style={{ fontSize: 12, color: "var(--muted)" }}>{d.date}{d.warehouseName ? ` · From ${d.warehouseName}` : ""}</div>
-                        </div>
-                        {d.receivedAt ? (
-                          <StatusBadge status="approved" tone="approved" label={`✓ Received${d.receivedByName ? ` by ${d.receivedByName}` : ""}`} />
-                        ) : (
-                          <StatusBadge status="pending" tone="pending" label="Pending" />
-                        )}
+              <label className="field-label">Did this branch receive products today?</label>
+              <div className="choice-row">
+                <div className={`choice ${hasStock ? "sel" : ""}`} onClick={() => { setHasStock(true); setStockError(null); }}><div className="big">Yes, stock came in</div><div className="sm">Record what arrived</div></div>
+                <div className={`choice ${!hasStock ? "sel" : ""}`} onClick={() => { setHasStock(false); setStockError(null); }}><div className="big">No products</div><div className="sm">Skip to cash</div></div>
+              </div>
+              {hasStock && (
+                <div style={{ marginTop: 8 }}>
+                  <div className="rcpt-row rcpt-head">
+                    <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>SUPPLIER</div><div />
+                  </div>
+                  {/* Bounded height + its own scroll, independent of the modal body, so 10+ rows
+                      never push the Continue/Back footer out of view (see globals.css). */}
+                  <div className="rcpt-rows-scroll">
+                    {receipts.map((r, i) => (
+                      <div className="rcpt-row" key={i}>
+                        <ProductQuickEntry
+                          products={productList}
+                          value={{ productId: r.productId, productName: r.productName }}
+                          onChange={(v) => { setReceipts((p) => p.map((x, j) => j === i ? { ...x, productId: v.productId, productName: v.productName } : x)); setStockError(null); }}
+                          onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+                          canCreateProduct={canCreateProduct}
+                          placeholder="e.g. Bunga, Cement, Diesel…"
+                        />
+                        <input
+                          className="field num" placeholder="0" inputMode="numeric" value={r.quantity}
+                          onChange={(e) => { setReceipts((p) => p.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setStockError(null); }}
+                        />
+                        <input
+                          className="field" placeholder="Optional" value={r.supplier}
+                          onChange={(e) => setReceipts((p) => p.map((x, j) => j === i ? { ...x, supplier: e.target.value } : x))}
+                        />
+                        <button className="rm-line" onClick={() => { setReceipts((p) => p.filter((_, j) => j !== i)); setStockError(null); }}><Icon name="x" size={15} /></button>
                       </div>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: d.receivedAt ? 0 : 10 }}>
-                        {d.lines.map((l) => (
-                          <div key={l.id} className="review-line">
-                            <span className="rl">{l.productName}</span>
-                            <span className="rv num">{fmt(l.quantity)}{d.receivedAt ? " · ✓ Received" : ""}</span>
-                          </div>
-                        ))}
-                      </div>
-                      {!d.receivedAt && (
-                        <button className="btn btn-primary" style={{ width: "100%" }} disabled={confirmingId === d.id} onClick={() => confirmDispatch(d.id)}>
-                          {confirmingId === d.id ? "Confirming…" : "Confirm Received"}
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+                  <button className="add-line" onClick={() => setReceipts((p) => [...p, { productId: null, productName: "", quantity: "", supplier: "" }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
+                  {stockError && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 8 }}>{stockError}</p>}
                 </div>
               )}
             </>
@@ -260,41 +213,15 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
 
           {step === 2 && (
             <>
-              <label className="field-label">Branch Payment</label>
-              {balance && (
-                <div className="notice" style={{ margin: "0 0 16px" }}>
-                  <Icon name="info" className="ico" size={18} />
-                  <div>Outstanding balance: <b>{fmt(balance.balanceCdf)} CDF</b> · <b>${fmt(balance.balanceUsd, 2)}</b></div>
-                </div>
-              )}
-              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
-                AMOUNT RECEIVED — enter CDF, USD, or both; leave blank if there was no payment today
-              </div>
-              <div className="field-row" style={{ marginBottom: 10 }}>
-                <div className="fg"><label className="field-label">Amount Received (CDF)</label>
-                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => { setAmountCdf(e.target.value); setPaymentError(null); }} placeholder="0" /></div></div>
-                <div className="fg"><label className="field-label">Amount Received (USD)</label>
-                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => { setAmountUsd(e.target.value); setPaymentError(null); }} placeholder="0" /></div></div>
-              </div>
-              <div className="field-row" style={{ marginBottom: 16 }}>
-                <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
-                  <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => { setExchangeRate(e.target.value); setPaymentError(null); }} placeholder="e.g. 2290" /></div></div>
-                <div />
-              </div>
-              {balance && hasPayment && rateVal > 0 && effect && (
-                <div className="review-block" style={{ margin: "0 0 16px" }}>
-                  <div className="review-line"><span className="rl">Balance After Payment (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(effect.afterCdf)}</span></div>
-                  <div className="review-line"><span className="rl">Balance After Payment (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(effect.afterUsd, 2)}</span></div>
-                </div>
-              )}
-              <div className="field-row" style={{ marginBottom: 16 }}>
-                <div className="fg"><label className="field-label">Payment method</label>
-                  <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
-                <div className="fg"><label className="field-label">Reference number</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} /></div>
+              <label className="field-label">Cash collected today — both currencies</label>
+              <div className="field-row">
+                <div className="fg"><div style={{ fontSize: 11, fontWeight: 700, color: "var(--cdf)", marginBottom: 6, letterSpacing: ".04em" }}>CDF</div>
+                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={cashCdf} onChange={(e) => setCashCdf(e.target.value)} placeholder="0" /></div></div>
+                <div className="fg"><div style={{ fontSize: 11, fontWeight: 700, color: "var(--usd)", marginBottom: 6, letterSpacing: ".04em" }}>USD</div>
+                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={cashUsd} onChange={(e) => setCashUsd(e.target.value)} placeholder="0" /></div></div>
               </div>
               <label className="field-label">Notes</label>
-              <textarea className="field" rows={2} value={paymentNotes} onChange={(e) => setPaymentNotes(e.target.value)} placeholder="Optional payment note…" />
-              {paymentError && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{paymentError}</p>}
+              <textarea className="field" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Any cash discrepancy or comment…" />
             </>
           )}
 
@@ -310,47 +237,30 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
                 </div>
               ))}
               <button className="add-line" onClick={() => setExpenses((p) => [...p, { description: "", amount: "", currency: "CDF" }])}><Icon name="plus" size={15} stroke={2.2} />Add another expense</button>
-              <label className="field-label" style={{ marginTop: 16 }}>Notes</label>
-              <textarea className="field" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Any comment about today's report…" />
             </>
           )}
 
           {step === 4 && (
             <>
               <div style={{ fontWeight: 640, fontSize: 15, marginBottom: 14 }}>Review — {date}</div>
-
-              <label className="field-label">Stock Receipts</label>
-              <div className="review-block" style={{ marginBottom: 14 }}>
-                {pendingDispatches.length === 0 ? (
-                  <div className="review-line"><span className="rl">No dispatches for this date</span></div>
-                ) : pendingDispatches.map((d) => (
-                  <div key={d.id} className="review-line">
-                    <span className="rl">{branchDispatchNumber(d.seq)}</span>
-                    <span className="rv">{d.receivedAt ? "✓ Received" : "Not yet confirmed"}</span>
-                  </div>
-                ))}
-              </div>
-
-              <label className="field-label">Branch Payment</label>
-              <div className="review-block" style={{ marginBottom: 14 }}>
-                {hasPayment ? (
-                  <>
-                    <div className="review-line"><span className="rl">CDF</span><span className="rv num">{fmt(cdfVal)}</span></div>
-                    <div className="review-line"><span className="rl">USD</span><span className="rv num">${fmt(usdVal, 2)}</span></div>
-                    <div className="review-line"><span className="rl">Rate</span><span className="rv num">{fmt(rateVal)}</span></div>
-                    <div className="review-line"><span className="rl">Method</span><span className="rv">{method}</span></div>
-                  </>
-                ) : (
-                  <div className="review-line"><span className="rl">No payment recorded today</span></div>
-                )}
-              </div>
-
-              <label className="field-label">Expenses</label>
               <div className="review-block">
-                <div className="review-line"><span className="rl">Total</span><span className="rv num">{fmt(expTotalCdf)} FC{expTotalUsd ? ` + $${fmt(expTotalUsd)}` : ""} · {expenses.filter((e) => e.description && e.amount).length} item(s)</span></div>
+                <div className="review-line"><span className="rl">Cash — CDF</span><span className="rv num">{fmt(parseNum(cashCdf))} FC</span></div>
+                <div className="review-line"><span className="rl">Cash — USD</span><span className="rv num">${fmt(parseNum(cashUsd))}</span></div>
+                <div className="review-line"><span className="rl">Expenses</span><span className="rv num">{fmt(expTotalCdf)} FC{expTotalUsd ? ` + $${fmt(expTotalUsd)}` : ""} · {expenses.filter((e) => e.description && e.amount).length} item(s)</span></div>
               </div>
-
-              <div className="notice" style={{ background: "var(--good-soft)", borderColor: "color-mix(in srgb,var(--good) 30%,transparent)", margin: "14px 0 0" }}>
+              {hasStock && validReceiptRows.length > 0 && (
+                <div style={{ marginTop: 14 }}>
+                  <label className="field-label">Products received (manual)</label>
+                  {validReceiptRows.map((r, i) => (
+                    <div key={i} className="review-line">
+                      <span className="rl">{r.productName.trim()}{r.supplier ? ` — ${r.supplier}` : ""}</span>
+                      <span className="rv num">{parseQty(r.quantity)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="review-total"><span>Net cash</span><span className="num">{fmt(parseNum(cashCdf) - expTotalCdf)} FC + ${fmt(parseNum(cashUsd) - expTotalUsd)}</span></div>
+              <div className="notice" style={{ background: "var(--good-soft)", borderColor: "color-mix(in srgb,var(--good) 30%,transparent)", margin: 0 }}>
                 <Icon name="checkCircle" className="ico" size={18} /><div>On submit this report is saved as <b>pending</b>. Approve it from Daily Reports to lock it.</div></div>
             </>
           )}

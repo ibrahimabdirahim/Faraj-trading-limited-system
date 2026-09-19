@@ -120,15 +120,11 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     relatedModules: ["products", "branch-pricing"],
   },
   {
-    // Renamed 2026-09-20 "Standardize Head Office Warehouse Display Name" — the display-facing
-    // name is "Central Stock" everywhere in Faraj OS now (see warehouseDisplayName in
-    // lib/format.ts); "warehouse"/"Head Office" aliases are kept so an older phrasing still
-    // resolves to this same entry, never a second/duplicate one.
-    key: "warehouse-stock", name: "Central Stock", route: "/inventory", permissionModule: "inventory",
-    aliases: ["warehouse", "warehouse stock", "central stock"],
-    purpose: "The company's central stock total — a section of the Inventory page, not a separate page.",
-    commonQuestions: ["How much stock do we have in Central Stock?", "What is the value of Central Stock?"],
-    actions: ["View Central Stock table", "Adjust Stock"],
+    key: "warehouse-stock", name: "Warehouse Stock", route: "/inventory", permissionModule: "inventory",
+    aliases: ["warehouse", "warehouse stock"],
+    purpose: "The central warehouse's stock total — a section of the Inventory page, not a separate page.",
+    commonQuestions: ["How much stock do we have in the warehouse?"],
+    actions: ["View Warehouse Stock table", "Adjust Stock"],
     businessRules: ["Same canonical stock figures as Inventory — never a separately computed total"],
     relatedModules: ["inventory"],
   },

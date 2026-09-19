@@ -37,9 +37,6 @@ export default function BranchDispatchDetailModal({ row, onClose }: { row: Branc
               <div className="review-line"><span className="rl">Converted Total ({otherCurrency})</span><span className="rv num">{otherCurrency === "USD" ? "$" : ""}{fmt(converted, otherCurrency === "USD" ? 2 : 0)}{otherCurrency === "CDF" ? " FC" : ""}</span></div>
             )}
             <div className="review-line"><span className="rl">Status</span><span className="rv">{STATUS_LABEL[row.status] ?? row.status}</span></div>
-            {/* Branch manager's own receipt acknowledgement — separate from Status above, see
-                BranchDispatchRow.receivedAt's own comment. */}
-            <div className="review-line"><span className="rl">Branch Receipt</span><span className="rv">{row.receivedAt ? `✓ Received${row.receivedByName ? ` by ${row.receivedByName}` : ""} on ${fmtDate(row.receivedAt)}` : row.status === "approved" ? "Awaiting branch confirmation" : "—"}</span></div>
           </div>
 
           <label className="field-label" style={{ marginTop: 14 }}>Products</label>

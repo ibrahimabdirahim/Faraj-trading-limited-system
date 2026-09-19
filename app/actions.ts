@@ -11,7 +11,7 @@ import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, addDays, foldBranchGoodsBalance, foldOpeningBalance, getCashLedger, validateConversionAmounts, conversionDirectionLabel, DEFAULT_CONVERSION_TYPE, type ConversionType } from "@/lib/metrics";
-import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchPaymentEffect, convertOneWay, validateBothCurrencyPaymentAmounts, type SettlementDirection } from "@/lib/currencySettlementMath";
+import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchPaymentEffect, convertOneWay, type SettlementDirection } from "@/lib/currencySettlementMath";
 import {
   findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
   TASK_CATEGORY_LABELS,
@@ -22,7 +22,7 @@ import {
   GOAL_CATEGORY_LABELS, GOAL_STATUS_LABELS, isGoalOverdue,
 } from "@/lib/goals";
 import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
-import { getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, getBranchStockOptions, checkBranchGoodsSettlementStock, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, type StockReceiptDispatchRow } from "@/lib/distribution";
+import { getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, getBranchStockOptions, checkBranchGoodsSettlementStock } from "@/lib/distribution";
 import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
@@ -33,7 +33,7 @@ import {
   notifyUsers, resolveAdminTierUserIds, getUnreadCount, getNotificationHistoryPage, markRead, markAllRead,
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
-import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate, warehouseDisplayName } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, money, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate } from "@/lib/format";
 import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp } from "@/lib/timezone";
 import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type OperationStat } from "@/lib/perfMonitor";
 export type { PerfEntry, OperationStat };
@@ -44,8 +44,7 @@ import { revalidatePath } from "next/cache";
 import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, getDeclarerStatement, getAllDeclarersStatement, getCustomerStatement, getAllCustomersStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset, type AllBranchesStatement } from "@/lib/statementReport";
 import { saveStatementSnapshot, type StatementFilters } from "@/lib/statementHistory";
 import { runSystemHealthCheck } from "@/lib/healthCheck";
-import { BRANCH_PAYMENT_SOURCE, resolveBranchPaymentLink, recomputeLinkedDailyReportTotals, syncApprovalToLinkedPayments, syncApprovalToLinkedReport, createLinkedBranchPaymentForReport, dailyReportCashUpdateData } from "@/lib/branchDailyLink";
-import { recentSubmitWindow, DUPLICATE_SUBMIT_ERROR } from "@/lib/dedup";
+import { BRANCH_PAYMENT_SOURCE, resolveBranchPaymentLink, recomputeLinkedDailyReportTotals, syncApprovalToLinkedPayments, syncApprovalToLinkedReport } from "@/lib/branchDailyLink";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
@@ -76,8 +75,19 @@ async function verifyOwnPassword(user: { passwordHash: string }, password: strin
 }
 const WRONG_PASSWORD_ERROR = "Password is incorrect.";
 
-// Moved to lib/dedup.ts (2026-09-19) so a plain lib file (lib/branchDailyLink.ts) can share the
-// exact same guard — see that file's own header comment.
+// Blocks an accidental double-submit (double-click, slow-network retry, browser back/forward
+// resubmit) from creating two rows for what was really one user action — a short window that
+// only matches an EXACT repeat of the same entity+date+amounts, never a legitimate second
+// transaction made later. Mirrors CurrencyConversion's own duplicate guard (see
+// createCurrencyConversion), generalized with a time window since payments/purchases/
+// settlements/dispatches/expenses (unlike a currency conversion) can legitimately repeat the
+// same amounts on the same day as two genuinely separate transactions — just not within
+// seconds of each other.
+const DUPLICATE_SUBMIT_WINDOW_MS = 15_000;
+function recentSubmitWindow(): Date {
+  return new Date(Date.now() - DUPLICATE_SUBMIT_WINDOW_MS);
+}
+const DUPLICATE_SUBMIT_ERROR = "An identical entry was just submitted seconds ago — this looks like a duplicate double-submission, not a new transaction. Refresh the page to confirm before trying again.";
 
 // Optimistic-concurrency rejection — every editable financial model carries a `version` column
 // (see SupplierPayment.version's schema comment) that a save must match in its WHERE clause,
@@ -137,22 +147,21 @@ export async function logoutWithReason(reason: string) {
 export type ReportInput = {
   branchId: string;
   date: string; // yyyy-mm-dd
+  cashCdf: number;
+  cashUsd: number;
   note: string;
-  // Branch Payment step (2026-09-19 "Daily Report Stock Receipt + Branch Payment Flow") —
-  // replaces the old raw cashCdf/cashUsd numbers the wizard used to collect directly. Omitted (or
-  // both amounts 0/blank) means "no payment today" — preserves the pre-existing "0/0, still a
-  // valid report" case exactly, since a branch that collected nothing must still be able to file
-  // a report. Whenever an amount IS given, this creates ONE real BranchPayment row using the
-  // exact same validation/currency math createBranchPayment itself uses (see
-  // createLinkedBranchPaymentForReport in lib/branchDailyLink.ts) — never a second, parallel
-  // calculation — linked to this report via BranchPayment.dailyReportId. The report's own cashCdf/cashUsd are simply that
-  // payment's amounts, so they can never disagree with what Branch Payments shows.
-  payment?: { amountCdf: number; amountUsd: number; exchangeRate: number; method: string; referenceNumber: string; notes: string };
+  // Free-text manual entry — productName is always the source of truth (see
+  // DailyReportReceiptLine's schema comment); productId is an optional link to a registered
+  // Product, set only when the user searches/selects/quick-creates one via ProductQuickEntry —
+  // never required, never auto-created. Either way this never creates a StockReceipt or a
+  // StockMovement — this is a Daily Report record only, not an inventory operation.
+  receipts: { productId?: string; productName: string; quantity: number; supplier: string }[];
   expenses: { description: string; amount: number; currency: string }[];
 };
 
 export async function createDailyReport(input: ReportInput) {
   const user = await requirePermission("daily-reports", "create");
+  if ((input.cashCdf || 0) < 0 || (input.cashUsd || 0) < 0) return { ok: false, error: "Cash amounts can't be negative." };
   const badExpenseCurrency = input.expenses.some((e) => e.description && e.amount && e.currency !== "CDF" && e.currency !== "USD");
   if (badExpenseCurrency) return { ok: false, error: "Expense currency must be CDF or USD." };
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
@@ -160,31 +169,19 @@ export async function createDailyReport(input: ReportInput) {
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (branchError) return branchError;
   const date = parseBusinessDate(input.date);
-  const hasPayment = !!input.payment && ((Number(input.payment.amountCdf) || 0) > 0 || (Number(input.payment.amountUsd) || 0) > 0);
 
-  const existing = await prisma.dailyReport.findUnique({ where: { branchId_date: { branchId: input.branchId, date } }, include: { branchPayments: { select: { id: true } } } });
+  const existing = await prisma.dailyReport.findUnique({ where: { branchId_date: { branchId: input.branchId, date } } });
   if (existing?.locked) return { ok: false, error: "This report is already approved and locked." };
   if (existing?.deletedAt) return { ok: false, error: "A report for this branch and date is in the Trash. Restore or permanently delete it first." };
-  // A report that already carries a REAL linked Branch Payment (only possible via this same
-  // wizard, once submitted) must never be silently replaced — the resubmit-delete-recreate below
-  // would unlink (never delete) that payment while this call creates a brand new one, double-
-  // counting cash exactly like §19 forbids. A payment-sourced SHELL report (source ===
-  // BRANCH_PAYMENT_SOURCE, created automatically by a STANDALONE Branch Payment with no wizard
-  // involved — see resolveBranchPaymentLink) is a different, pre-existing case: that one is
-  // SUPPOSED to be supersedable, see supersedesPaymentReport below.
-  if (existing && !existing.locked && !existing.deletedAt && existing.source !== BRANCH_PAYMENT_SOURCE && existing.branchPayments.length > 0) {
-    return { ok: false, error: "This report already has a Branch Payment linked to it. Resubmitting would orphan that payment. Edit or delete the linked payment under Branch Payments first, or ask an admin to unlock/adjust this report instead." };
-  }
 
-  // Resubmitting the same branch/date (existing is still pending, no linked payment per the guard
-  // above) replaces the prior attempt outright — but StockReceipt.reportId is onDelete: SetNull,
-  // not Cascade (see schema), so a bare dailyReport.delete() would leave an OLDER submission's
-  // product receipts orphaned with reportId=null instead of gone, permanently double-counting
-  // toward branch/warehouse stock (getBranchStockRowsForBranches sums every StockReceipt with no
-  // reportId/existence filter). Explicitly deleting them first, in the same transaction as the
-  // delete+recreate, closes that gap — mirroring the cleanup updateGoodsReceipt already does for
-  // its own StockReceipt rows. (DailyReportReceiptLine needs no equivalent cleanup — it's
-  // onDelete: Cascade.)
+  // Resubmitting the same branch/date (existing is still pending) replaces the prior attempt
+  // outright — but StockReceipt.reportId is onDelete: SetNull, not Cascade (see schema), so a
+  // bare dailyReport.delete() would leave an OLDER submission's product receipts orphaned with
+  // reportId=null instead of gone, permanently double-counting toward branch/warehouse stock
+  // (getBranchStockRowsForBranches sums every StockReceipt with no reportId/existence filter).
+  // Explicitly deleting them first, in the same transaction as the delete+recreate, closes that
+  // gap — mirroring the cleanup updateGoodsReceipt already does for its own StockReceipt rows.
+  // (DailyReportReceiptLine needs no equivalent cleanup — it's onDelete: Cascade.)
   // Reverse of Branch Payment's own linking: this branch/date's existing report (if any) was
   // auto-created FROM one or more Branch Payments (see lib/branchDailyLink.ts) — surfaced back to
   // the caller as an informational note, not a block, since a real manually-typed report is
@@ -196,32 +193,27 @@ export async function createDailyReport(input: ReportInput) {
 
   let report;
   try {
-    report = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
+    report = await prisma.$transaction(async (tx) => {
       if (existing) {
         await tx.stockReceipt.deleteMany({ where: { reportId: existing.id } });
         await tx.dailyReport.delete({ where: { id: existing.id } });
       }
-      const created = await tx.dailyReport.create({
+      return tx.dailyReport.create({
         data: {
           branchId: input.branchId,
           date,
-          cashCdf: 0, cashUsd: 0, // set below once the linked payment (if any) is known
+          cashCdf: input.cashCdf || 0,
+          cashUsd: input.cashUsd || 0,
           note: input.note || "",
           status: "pending",
           createdById: user.id,
           expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
+          receiptLines: { create: input.receipts.filter((r) => r.productName.trim() && r.quantity > 0).map((r) => ({ productId: r.productId || null, productName: r.productName.trim(), quantity: r.quantity, supplier: r.supplier || "" })) },
         },
         include: { branch: true },
       });
-      if (hasPayment) {
-        const paymentResult = await createLinkedBranchPaymentForReport(tx, user.id, input.branchId, date, input.payment!, created.id);
-        if ("error" in paymentResult) throw new RejectedError(paymentResult.error);
-        await tx.dailyReport.update({ where: { id: created.id }, data: { cashCdf: paymentResult.amountCdf, cashUsd: paymentResult.amountUsd } });
-      }
-      return created;
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
     // Two concurrent submissions for the same branch/date both pass the findUnique check above
     // before either commits — the DB's own @@unique([branchId, date]) constraint is what
     // actually prevents the duplicate, surfacing here as a P2002 on whichever request loses the
@@ -242,46 +234,6 @@ export async function createDailyReport(input: ReportInput) {
     ok: true, id: report.id,
     note: supersedesPaymentReport ? "This replaces daily reporting that was previously derived from a Branch Payment for this branch and date — the payment itself is untouched and still recorded under Branch Payment." : undefined,
   };
-}
-
-export type { StockReceiptDispatchLine, StockReceiptDispatchRow } from "@/lib/distribution";
-
-// Daily Report Step 2 ("Stock Receipts") — thin permission/branch-access wrapper around
-// getStockReceiptDispatchesForBranchDate (lib/distribution.ts), which owns the actual query/
-// bounding logic (see that function's own comment) so it stays plainly testable outside a
-// "use server" request context.
-export async function getPendingDispatchesForBranchDate(branchId: string, date: string): Promise<StockReceiptDispatchRow[]> {
-  const user = await requirePermission("daily-reports", "view");
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, branchId);
-  if (branchError) return [];
-  return getStockReceiptDispatchesForBranchDate(branchId, date);
-}
-
-// The Branch Manager's own receipt acknowledgement (2026-09-19) — DELIBERATELY separate from
-// approveBranchGoodsDispatch/rejectBranchGoodsDispatch above: those gate the ADMIN's financial
-// approval lifecycle (branches:approve/edit) and are untouched by this. Gated by
-// "daily-reports:create" (the same permission a Branch Manager already holds to submit their own
-// report) plus the existing own-branch checkBranchAccess — never "branches:*", which a Branch
-// Manager doesn't have (see ROLE_DEFAULTS.branch_manager). Applied immediately on click (not
-// deferred to the wizard's final submit) so the confirmation survives even if the manager
-// abandons the rest of the wizard, and so Admin sees it in real time on the original dispatch
-// (§11). The actual read-filter-update lives in confirmDispatchesReceived (lib/distribution.ts —
-// see its own comment for why it never creates a StockReceipt/StockMovement, §22).
-export async function confirmBranchGoodsDispatchReceipt(ids: string[]): Promise<{ ok: boolean; error?: string }> {
-  const user = await requirePermission("daily-reports", "create");
-  if (ids.length === 0) return { ok: true };
-  const branchIds = await prisma.branchGoodsDispatch.findMany({ where: { id: { in: ids } }, select: { branchId: true }, distinct: ["branchId"] });
-  for (const { branchId } of branchIds) {
-    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, branchId);
-    if (branchError) return branchError;
-  }
-  const confirmed = await confirmDispatchesReceived(ids, user.id);
-  for (const d of confirmed) {
-    await audit(user.id, "confirm-receipt", "BranchGoodsDispatch", `${branchDispatchNumber(d.seq)}: ${d.branchName} confirmed received by branch manager`);
-  }
-  revalidateBranchAccounts();
-  revalidatePath("/reports-daily");
-  return { ok: true };
 }
 
 export async function approveReport(id: string) {
@@ -347,34 +299,18 @@ export async function updateDailyReport(input: UpdateReportInput) {
   if ((input.cashCdf || 0) < 0 || (input.cashUsd || 0) < 0) return { ok: false, error: "Cash amounts can't be negative." };
   const badExpenseCurrency = input.expenses.some((e) => e.description && e.amount && e.currency !== "CDF" && e.currency !== "USD");
   if (badExpenseCurrency) return { ok: false, error: "Expense currency must be CDF or USD." };
-  const existing = await prisma.dailyReport.findUnique({ where: { id: input.id }, include: { branch: true, branchPayments: { select: { id: true } } } });
+  const existing = await prisma.dailyReport.findUnique({ where: { id: input.id }, include: { branch: true } });
   if (!existing) return { ok: false, error: "Report not found." };
   if (existing.deletedAt) return { ok: false, error: "This report is in the Trash — restore it first." };
   if (existing.locked) return { ok: false, error: "This report is approved and locked. Unlock it first to make changes." };
   const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
 
-  // A report with one or more linked Branch Payments (2026-09-19 "Final Consistency Fix — Daily
-  // Report Linked Branch Payment") has its cashCdf/cashUsd kept in sync with those payments' own
-  // amounts by recomputeLinkedDailyReportTotals (lib/branchDailyLink.ts) — the ONE canonical
-  // source (see BranchPayment.dailyReportId's own schema comment). Letting an admin overwrite
-  // them independently here would desync this report's displayed cash from the real, unaffected
-  // BranchPayment row(s) without touching the actual financial transaction — exactly the
-  // inconsistency this fix closes. Editing cash for a linked report means editing the linked
-  // Branch Payment itself (Branch Payments screen), never a second, competing number here. Note
-  // and Expenses are unrelated to the payment and stay freely editable either way. Never deletes,
-  // recreates, or otherwise touches the linked BranchPayment row(s) as a side effect — this is a
-  // pure "don't overwrite" guard, not a cascading update.
-  const hasLinkedPayment = existing.branchPayments.length > 0;
-
   try {
     await prisma.$transaction(async (tx) => {
       const claim = await tx.dailyReport.updateMany({
         where: { id: input.id, version: input.version },
-        data: {
-          ...dailyReportCashUpdateData(hasLinkedPayment, input.cashCdf || 0, input.cashUsd || 0),
-          note: input.note || "", version: { increment: 1 },
-        },
+        data: { cashCdf: input.cashCdf || 0, cashUsd: input.cashUsd || 0, note: input.note || "", version: { increment: 1 } },
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
       await tx.expense.deleteMany({ where: { reportId: input.id } });
@@ -3072,16 +3008,15 @@ export async function getBranchGoodsDispatchesPage(offset: number) {
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const dispatches = await prisma.branchGoodsDispatch.findMany({
     where: branchWhere(access),
-    orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true, receivedBy: { select: { name: true } } },
+    orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = dispatches.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = dispatches.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((d) => ({
     id: d.id, version: d.version, seq: d.seq, branchId: d.branchId, branchName: d.branch.name,
-    warehouseId: d.warehouseId, warehouseName: d.warehouse ? warehouseDisplayName(d.warehouse.name, d.warehouse.type) : null,
+    warehouseId: d.warehouseId, warehouseName: d.warehouse?.name ?? null,
     date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status,
     lines: d.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
-    receivedAt: d.receivedAt ? fmtDateInput(d.receivedAt) : null, receivedByName: d.receivedBy?.name ?? null,
   }));
   return { items, hasMore };
 }
@@ -3114,7 +3049,7 @@ export async function getBranchGoodsDispatchesExportData(filters: BranchGoodsDis
     const applied = applyCurrencySettlementDirection(d.currency === "CDF" ? d.totalValue : 0, d.currency === "USD" ? d.totalValue : 0, "both", d.exchangeRate);
     totalCdf += applied.cdf; totalUsd += applied.usd;
     const goodsSummary = d.lines.length > 0 ? d.lines.map((l) => `${l.productName} ×${l.quantity}`).join(", ") : "—";
-    return { seq: d.seq, date: d.date, branchName: d.branch.name, warehouseName: d.warehouse ? warehouseDisplayName(d.warehouse.name, d.warehouse.type) : null, totalValue: d.totalValue, currency: d.currency, exchangeRate: d.exchangeRate, usdAmount: applied.usd, cdfAmount: applied.cdf, lineCount: d.lines.length, goodsSummary, status: d.status, notes: d.notes };
+    return { seq: d.seq, date: d.date, branchName: d.branch.name, warehouseName: d.warehouse?.name ?? null, totalValue: d.totalValue, currency: d.currency, exchangeRate: d.exchangeRate, usdAmount: applied.usd, cdfAmount: applied.cdf, lineCount: d.lines.length, goodsSummary, status: d.status, notes: d.notes };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -3136,17 +3071,8 @@ type BranchPaymentMergedRow = {
 async function fetchMergedBranchPayments(access: BranchAccess, take: number): Promise<BranchPaymentMergedRow[]> {
   const [payments, referenceReports] = await Promise.all([
     prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, createdBy: true, dailyReport: { select: { status: true } } }, take }),
-    // "reference" rows exist purely so a genuinely manually-typed report (no real BranchPayment
-    // behind it at all — the branch's ONLY record of that day's cash) stays visible here for
-    // context. A report the Daily Report wizard's own Branch Payment step created (2026-09-19
-    // "Daily Report Stock Receipt + Branch Payment Flow") already has a REAL, linked BranchPayment
-    // row — which the `payments` query above already returns — so it must be excluded here
-    // (`branchPayments: { none: {} }`), or the exact same transaction would appear twice on this
-    // screen: once as the real payment, once again as a reference row with the same amount. See
-    // the CRITICAL NO-DUPLICATION RULE ticket (2026-09-19) — "Never duplicate the payment in
-    // Branch Payments," no carve-out for totals already excluding it.
     prisma.dailyReport.findMany({
-      where: { deletedAt: null, source: { not: BRANCH_PAYMENT_SOURCE }, branchPayments: { none: {} }, ...branchWhere(access) },
+      where: { deletedAt: null, source: { not: BRANCH_PAYMENT_SOURCE }, ...branchWhere(access) },
       orderBy: { date: "desc" }, include: { branch: true, createdBy: true }, take,
     }),
   ]);
@@ -6390,7 +6316,7 @@ export async function getBranchGoodsSettlementsPage(offset: number) {
   const hasMore = settlements.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = settlements.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((s) => ({
     id: s.id, version: s.version, seq: s.seq, branchId: s.branchId, branchName: s.branch.name,
-    centralBranchId: s.centralBranchId, centralBranchName: s.centralBranch ? warehouseDisplayName(s.centralBranch.name, s.centralBranch.type) : null,
+    centralBranchId: s.centralBranchId, centralBranchName: s.centralBranch?.name ?? null,
     date: fmtDateInput(s.date), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
     amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
@@ -6482,6 +6408,19 @@ function describeBranchPaymentAmounts(amountCdf: number, amountUsd: number): str
   return parts.join(" + ") || "0";
 }
 
+// Shared by Branch Payment and Supplier Payment (2026-09-06 "both" redesign — see
+// applyCurrencySettlementDirection's own comment): every new/edited payment on either surface
+// uses the same "both" direction, so a rate is always required and the rule is identical
+// regardless of which amount is CDF vs USD — see §16 "no different logic between Branch and
+// Supplier Payment".
+function validateBothCurrencyPaymentAmounts(amount1: number, amount2: number, exchangeRate: number): string | null {
+  if (!Number.isFinite(amount1) || !Number.isFinite(amount2)) return "Enter valid amounts.";
+  if (amount1 < 0 || amount2 < 0) return "Amounts cannot be negative.";
+  if (amount1 <= 0 && amount2 <= 0) return "Enter a USD amount, a CDF amount, or both — at least one must be greater than zero.";
+  if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) return "Enter the exchange rate.";
+  return null;
+}
+
 export async function createBranchPayment(input: BranchPaymentInput) {
   const user = await requirePermission("branches", "create");
   const amountCdf = Number(input.amountCdf) || 0;
@@ -6497,9 +6436,9 @@ export async function createBranchPayment(input: BranchPaymentInput) {
   if (!branch) return { ok: false, error: "Branch not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (branchError) return branchError;
-  let p, linkNote: string | null;
+  let p, linkNote: string | null, flowDirection: string;
   try {
-    ({ p, linkNote } = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
+    ({ p, linkNote, flowDirection } = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
       const dup = await tx.branchPayment.findFirst({
         where: { branchId: input.branchId, date: parseBusinessDate(input.date), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
       });
@@ -6512,12 +6451,12 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       // updateBranchPayment/approveBranchPayment — see foldBranchGoodsBalance, which has no
       // floor either.
       const date = parseBusinessDate(input.date);
-      // flowDirection is a constant now (2026-09-20 correction — a payment always subtracts from
-      // Outstanding, regardless of the balance's sign; see deriveBranchPaymentFlowDirection's own
-      // comment) — never client-supplied (the earlier "Branch paying us" / "We're paying branch
-      // back" radio, removed 2026-09-14). Still computed via the shared function rather than the
-      // literal string, so this and updateBranchPayment can never drift from
-      // lib/currencySettlementMath.ts's own rule.
+      // flowDirection is a constant now (2026-09-17 correction — a payment always adds, reducing
+      // what the branch owes, regardless of the balance's sign; see
+      // deriveBranchPaymentFlowDirection's own comment) — never client-supplied (the earlier
+      // "Branch paying us" / "We're paying branch back" radio, removed 2026-09-14). Still computed
+      // via the shared function rather than the literal string, so this and updateBranchPayment can
+      // never drift from lib/currencySettlementMath.ts's own rule.
       const flowDirection = deriveBranchPaymentFlowDirection();
       // Same advisory lock (LOCK.CREATE_DEDUP, this branch) already serializes every concurrent
       // createBranchPayment for this branch, so the find-or-create below can never race against
@@ -6544,16 +6483,13 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       // same-day payment) — a brand-new report was already created above with this payment's own
       // amount as its starting total, nothing to recompute yet.
       if (rollingIntoExisting && dailyReportId) await recomputeLinkedDailyReportTotals(tx, dailyReportId);
-      return { p: payment, linkNote: link.note };
+      return { p: payment, linkNote: link.note, flowDirection };
     }));
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  // flowDirection is now a constant for every new payment ("us_to_branch" — see
-  // deriveBranchPaymentFlowDirection's own comment) so it no longer carries per-payment
-  // information worth annotating in the audit message.
-  await audit(user.id, "create", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}`);
+  await audit(user.id, "create", "BranchPayment", `${branchPaymentNumber(p.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)}${flowDirection === "us_to_branch" ? " (paid TO branch)" : ""}`);
   revalidateBranchAccounts();
   revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
@@ -6606,8 +6542,8 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
     linkNote = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
       let dailyReportId = existing.dailyReportId;
       let note: string | null = null;
-      // flowDirection is a constant now (2026-09-20 correction) — never client-supplied and never
-      // dependent on the branch's balance. See createBranchPayment's matching comment.
+      // flowDirection is a constant now (2026-09-17 correction) — never client-supplied and
+      // never dependent on the branch's balance. See createBranchPayment's matching comment.
       const flowDirection = deriveBranchPaymentFlowDirection();
 
       if (branchOrDateChanged) {

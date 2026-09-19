@@ -23,7 +23,7 @@ import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { calculateLineTotal } from "./calc";
-import { fmt, fmtDateInput, parseBusinessDate, endOfBusinessDate, warehouseDisplayName } from "./format";
+import { fmt } from "./format";
 import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
@@ -719,11 +719,11 @@ export async function getProductTransactionHistoryPage(productId: string, offset
     prisma.product.findUnique({ where: { id: productId }, select: { name: true, openingQuantity: true, createdAt: true } }),
     prisma.stockReceipt.findMany({
       where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
-      include: { branch: { select: { name: true, type: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, report: { select: { createdBy: { select: { name: true } } } } },
+      include: { branch: { select: { name: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, report: { select: { createdBy: { select: { name: true } } } } },
     }),
     prisma.stockMovement.findMany({
       where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
-      include: { branch: { select: { name: true, type: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, dispatch: { select: { createdBy: { select: { name: true } } } } },
+      include: { branch: { select: { name: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, dispatch: { select: { createdBy: { select: { name: true } } } } },
     }),
   ]);
   if (!product) return { items: [], hasMore: false };
@@ -738,7 +738,7 @@ export async function getProductTransactionHistoryPage(productId: string, offset
   for (const r of receipts) {
     rows.push({
       id: r.id, date: r.date, label: "Goods Received / Stock Receipt",
-      branchName: warehouseDisplayName(r.branch.name, r.branch.type), quantity: r.quantity, value: null, currency: null, exchangeRate: null,
+      branchName: r.branch.name, quantity: r.quantity, value: null, currency: null, exchangeRate: null,
       reference: r.supplier || "—", notes: r.note,
       recordedByName: r.goodsReceipt?.createdBy?.name ?? r.report?.createdBy?.name ?? null,
     });
@@ -746,12 +746,8 @@ export async function getProductTransactionHistoryPage(productId: string, offset
   for (const m of movements) {
     rows.push({
       id: m.id, date: m.date, label: m.type === "adjustment" ? "Stock Adjustment" : m.type === "receipt" ? "Goods Received (movement)" : m.type === "dispatch" ? "Goods Dispatched" : m.type,
-      branchName: warehouseDisplayName(m.branch.name, m.branch.type), quantity: m.quantity, value: m.value, currency: m.currency, exchangeRate: m.exchangeRate,
-      // fromName/toName are free-text snapshots taken at transaction-creation time (see
-      // branchDispatchStockMovementData/branchSettlementStockMovementData in app/actions.ts) — no
-      // live `type` survives to this point, so this is the one place that falls back to matching
-      // the known internal literal name (see warehouseDisplayName's own comment).
-      reference: [warehouseDisplayName(m.fromName), warehouseDisplayName(m.toName)].filter(Boolean).join(" → ") || "—", notes: m.note,
+      branchName: m.branch.name, quantity: m.quantity, value: m.value, currency: m.currency, exchangeRate: m.exchangeRate,
+      reference: [m.fromName, m.toName].filter(Boolean).join(" → ") || "—", notes: m.note,
       recordedByName: m.goodsReceipt?.createdBy?.name ?? m.dispatch?.createdBy?.name ?? null,
     });
   }
@@ -771,10 +767,7 @@ export async function getProductTransactionHistoryPage(productId: string, offset
 export async function getProductStockStats(productId: string, shared?: { warehouses: { id: string; name: string }[]; warehouseMaps: Map<string, Map<string, number>>; branches: { id: string; name: string }[] }): Promise<ProductStockStats> {
   const warehouses = shared?.warehouses ?? await getWarehouseBranches();
   const warehouseMaps = shared?.warehouseMaps ?? await getWarehouseStockMaps(warehouses.map((w) => w.id));
-  // `warehouses` here is always getWarehouseBranches()' result — every row is a
-  // Branch.type==="warehouse" record by construction (that's its own WHERE clause), so the
-  // display name is unconditionally "Central Stock" — no type re-check needed.
-  const warehouseBreakdown = warehouses.map((w) => ({ branchId: w.id, branchName: warehouseDisplayName(w.name, "warehouse"), available: warehouseMaps.get(w.id)?.get(productId) ?? 0 }));
+  const warehouseBreakdown = warehouses.map((w) => ({ branchId: w.id, branchName: w.name, available: warehouseMaps.get(w.id)?.get(productId) ?? 0 }));
 
   const [product, approvedBranchReceipts, directBranchReceipts, adjustments, dispatchesIn, settlementsOut, movementCount, branches] = await Promise.all([
     prisma.product.findUnique({ where: { id: productId }, select: { openingQuantity: true, minimumStock: true } }),
@@ -805,11 +798,7 @@ export async function getProductStockStats(productId: string, shared?: { warehou
   // comment on openingQuantity above.
   const totalWarehouseQty = warehouseBreakdown.reduce((a, w) => a + w.available, 0) + openingQuantity;
 
-  // `branches` here is every Branch (warehouse-type included) with no `type` selected — reusing
-  // the warehouse id set already fetched above (rather than adding `type` to this query) to decide
-  // display name, same stable-identifier approach as everywhere else in this file.
-  const warehouseIds = new Set(warehouses.map((w) => w.id));
-  const branchNameById = new Map(branches.map((b) => [b.id, warehouseDisplayName(b.name, warehouseIds.has(b.id) ? "warehouse" : "branch")]));
+  const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
   const branchStockQty = new Map<string, number>();
   for (const r of approvedBranchReceipts) branchStockQty.set(r.branchId, (branchStockQty.get(r.branchId) ?? 0) + (r._sum.quantity ?? 0));
   for (const r of directBranchReceipts) branchStockQty.set(r.branchId, (branchStockQty.get(r.branchId) ?? 0) + (r._sum.quantity ?? 0));
@@ -898,78 +887,4 @@ export async function getDistributionVsReceivedByBranch(from: Date, to: Date): P
       return { branchId: b.id, branchName: b.name, distributedQty: r?._sum.quantitySent ?? 0, receivedQty: r?._sum.quantityConfirmed ?? 0 };
     })
     .filter((r) => r.distributedQty > 0 || r.receivedQty > 0);
-}
-
-// ---- Branch Goods Dispatch — branch-manager receipt confirmation (2026-09-19 "Daily Report
-// Stock Receipt + Branch Payment Flow") ----
-// Deliberately NOT built on Distribution/DistributionLine above, despite that model's
-// quantitySent/quantityConfirmed shape looking like a natural fit — that whole feature was
-// removed (see this file's own header comment) and has no live create/confirm path or UI
-// anywhere; BranchGoodsDispatch is the actual, actively-used "Branch Goods Dispatch" feature
-// (app/(app)/branches/accounts/dispatch) this ticket is about. `receivedAt`/`receivedById` on
-// BranchGoodsDispatch mirror DistributionLine.confirmedAt/confirmedById's naming on purpose
-// (continuity with the one place this concept was already modeled), but are a NEW, separate
-// concept from BranchGoodsDispatch.status — that field is the ADMIN's own financial approval
-// lifecycle (draft/submitted/approved/rejected/cancelled), never the branch's physical receipt
-// acknowledgement.
-
-export type StockReceiptDispatchLine = { id: string; productName: string; quantity: number; unitPrice: number; lineTotal: number };
-export type StockReceiptDispatchRow = {
-  id: string; seq: number; date: string; warehouseName: string | null; currency: string; totalValue: number;
-  notes: string; lines: StockReceiptDispatchLine[];
-  receivedAt: string | null; receivedByName: string | null;
-};
-
-// Daily Report Step 2 ("Stock Receipts") — the ADMIN-dispatched products actually awaiting this
-// branch's confirmation. Only "approved" dispatches are shown (see approveBranchGoodsDispatch's
-// own comment in app/actions.ts — only an approved dispatch is a real financial commitment; a
-// draft/submitted one could still be edited or rejected by an admin, so surfacing it here as
-// "incoming stock" would be premature). Bounded, not "every dispatch this branch has ever
-// received": every NOT-YET-confirmed approved dispatch up to and including the report's own date
-// (so nothing dispatched earlier is ever silently lost), PLUS any dispatch — confirmed or not —
-// dated exactly on the report's own date (so an already-confirmed same-day dispatch still shows
-// its ✓ Received state for context), rather than every historical dispatch this branch has ever
-// confirmed piling up on every future report forever. No permission check here — the caller
-// (app/actions.ts's getPendingDispatchesForBranchDate) already applies requirePermission +
-// checkBranchAccess before calling this; kept as a plain function so it's directly testable and
-// reusable outside a "use server" request context.
-export async function getStockReceiptDispatchesForBranchDate(branchId: string, date: string): Promise<StockReceiptDispatchRow[]> {
-  const day = parseBusinessDate(date);
-  const rows = await prisma.branchGoodsDispatch.findMany({
-    where: {
-      branchId, status: "approved",
-      OR: [{ receivedAt: null, date: { lte: endOfBusinessDate(date) } }, { date: day }],
-    },
-    orderBy: { date: "asc" },
-    include: { lines: true, warehouse: { select: { name: true, type: true } }, receivedBy: { select: { name: true } } },
-  });
-  return rows.map((r) => ({
-    id: r.id, seq: r.seq, date: fmtDateInput(r.date), warehouseName: r.warehouse ? warehouseDisplayName(r.warehouse.name, r.warehouse.type) : null,
-    currency: r.currency, totalValue: r.totalValue, notes: r.notes,
-    lines: r.lines.map((l) => ({ id: l.id, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
-    receivedAt: r.receivedAt ? fmtDateInput(r.receivedAt) : null,
-    receivedByName: r.receivedBy?.name ?? null,
-  }));
-}
-
-export type ConfirmedDispatchInfo = { id: string; seq: number; branchId: string; branchName: string };
-
-// The Branch Manager's own receipt acknowledgement — DELIBERATELY separate from
-// approveBranchGoodsDispatch/rejectBranchGoodsDispatch (app/actions.ts), which gate the ADMIN's
-// financial approval lifecycle and are untouched by this. Only ever flips receivedAt/receivedById
-// on an already-"approved" dispatch that hasn't been confirmed yet — silently ignores any id that
-// isn't (already confirmed, not yet approved, or nonexistent) rather than erroring, since the
-// caller may pass a batch where some were already confirmed by someone else a moment earlier.
-// Never creates a StockReceipt or StockMovement: this is a pure acknowledgement flag, zero
-// inventory effect, since BranchGoodsDispatch's own stock effect is warehouse-side only and
-// already fully handled by approveBranchGoodsDispatch. No permission check here — the caller
-// (app/actions.ts's confirmBranchGoodsDispatchReceipt) already applies requirePermission +
-// checkBranchAccess (per dispatch's own branchId) before calling this.
-export async function confirmDispatchesReceived(ids: string[], userId: string): Promise<ConfirmedDispatchInfo[]> {
-  if (ids.length === 0) return [];
-  const dispatches = await prisma.branchGoodsDispatch.findMany({ where: { id: { in: ids } }, include: { branch: true } });
-  const toConfirm = dispatches.filter((d) => d.status === "approved" && !d.receivedAt);
-  if (toConfirm.length === 0) return [];
-  await prisma.branchGoodsDispatch.updateMany({ where: { id: { in: toConfirm.map((d) => d.id) } }, data: { receivedAt: new Date(), receivedById: userId } });
-  return toConfirm.map((d) => ({ id: d.id, seq: d.seq, branchId: d.branchId, branchName: d.branch.name }));
 }

@@ -159,30 +159,10 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
               <button className="close" onClick={() => setEdit(false)}><Icon name="x" size={18} /></button></div>
             <div className="branch-badge">📍 Branch: <b>{row.branchName}</b></div>
             <div className="modal-body">
-              {/* A report with a linked Branch Payment (row.linkedPaymentCount > 0) has its cash
-                  figures kept in sync with that payment by recomputeLinkedDailyReportTotals
-                  (lib/branchDailyLink.ts) — the canonical source. Read-only here, never a second,
-                  independently-editable number that could drift from the real payment; edit the
-                  amount from Branch Payments instead (2026-09-19 "Final Consistency Fix"). */}
-              {row.linkedPaymentCount > 0 ? (
-                <>
-                  <div className="field-row">
-                    <div className="fg"><label className="field-label">Cash CDF</label>
-                      <div className="field" style={{ color: "var(--muted)", background: "var(--surface-2)", cursor: "not-allowed" }}>{fmt(row.cashCdf)} FC</div></div>
-                    <div className="fg"><label className="field-label">Cash USD</label>
-                      <div className="field" style={{ color: "var(--muted)", background: "var(--surface-2)", cursor: "not-allowed" }}>${fmt(row.cashUsd)}</div></div>
-                  </div>
-                  <div className="notice" style={{ margin: "0 0 14px" }}>
-                    <Icon name="info" className="ico" size={18} />
-                    <div>This report&apos;s cash comes from its linked Branch Payment — edit the amount from <b>Branch Payments</b> instead.</div>
-                  </div>
-                </>
-              ) : (
-                <div className="field-row">
-                  <div className="fg"><label className="field-label">Cash CDF</label><input className="field num" value={cashCdf} onChange={(e) => setCashCdf(e.target.value)} /></div>
-                  <div className="fg"><label className="field-label">Cash USD</label><input className="field num" value={cashUsd} onChange={(e) => setCashUsd(e.target.value)} /></div>
-                </div>
-              )}
+              <div className="field-row">
+                <div className="fg"><label className="field-label">Cash CDF</label><input className="field num" value={cashCdf} onChange={(e) => setCashCdf(e.target.value)} /></div>
+                <div className="fg"><label className="field-label">Cash USD</label><input className="field num" value={cashUsd} onChange={(e) => setCashUsd(e.target.value)} /></div>
+              </div>
               <label className="field-label">Expenses</label>
               {expenses.map((ex, i) => (
                 <div className="exp-line" key={i}>

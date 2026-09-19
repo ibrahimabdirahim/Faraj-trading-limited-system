@@ -97,7 +97,6 @@ model User {
   branchDispatchesApproved          BranchGoodsDispatch[]       @relation("BranchDispatchApprovedBy")
   branchDispatchesRejected          BranchGoodsDispatch[]       @relation("BranchDispatchRejectedBy")
   branchDispatchesCancelled         BranchGoodsDispatch[]       @relation("BranchDispatchCancelledBy")
-  branchDispatchesReceived          BranchGoodsDispatch[]       @relation("BranchDispatchReceivedBy")
   branchSettlementsCreated          BranchGoodsSettlement[]     @relation("BranchSettlementCreatedBy")
   branchSettlementsApproved         BranchGoodsSettlement[]     @relation("BranchSettlementApprovedBy")
   branchSettlementsRejected         BranchGoodsSettlement[]     @relation("BranchSettlementRejectedBy")
@@ -1070,24 +1069,6 @@ model BranchGoodsDispatch {
   cancelledBy        User?     @relation("BranchDispatchCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
   cancelledAt        DateTime?
   cancellationReason String    @default("")
-
-  // Branch-manager receipt confirmation (2026-09-19 "Daily Report Stock Receipt + Branch Payment
-  // Flow") — DELIBERATELY separate from `status` above: `status` is the ADMIN's own financial
-  // approval lifecycle (draft/submitted/approved/rejected/cancelled, gated by branches:approve —
-  // it governs when this dispatch increases the branch's outstanding balance) and never meant
-  // "the branch physically received the goods." Nullable/unset means "not yet confirmed" (shown
-  // as Pending inside the Daily Report's Stock Receipts step); set once, never un-set, by the
-  // destination branch's own manager via confirmBranchGoodsDispatchReceipt (gated by
-  // daily-reports:create + own-branch access, NOT branches:*) — mirrors the naming already
-  // established on DistributionLine.confirmedAt/confirmedById (an earlier, never-implemented
-  // design for the same concept) rather than inventing a new shape. Dispatch-level, not per-line —
-  // this model has no per-line "quantity actually received" concept to confirm against, and adding
-  // one is out of scope for a receipt acknowledgement (see this migration's own comment). Only
-  // ever meaningful on an "approved" dispatch (see getPendingDispatchesForBranchDate) — a
-  // draft/submitted one isn't yet a real financial commitment for the manager to confirm.
-  receivedAt   DateTime?
-  receivedById String?
-  receivedBy   User?     @relation("BranchDispatchReceivedBy", fields: [receivedById], references: [id], onDelete: SetNull)
 
   lines          BranchGoodsDispatchLine[]
   // The warehouse stock-out StockMovement rows this dispatch created — one per line, `type:
