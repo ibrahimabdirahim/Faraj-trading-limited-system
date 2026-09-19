@@ -5581,7 +5581,7 @@ export async function getBranchPaymentBalanceContext(paymentId: string): Promise
     include: {
       goodsDispatches: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
       payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
-      branchGoodsSettlements: { where: { status: "approved", date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
+      branchGoodsSettlements: { where: { status: "approved", date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } },
       goodsOpeningBalance: true,
     },
   });
@@ -6374,7 +6374,7 @@ export async function getBranchGoodsSettlementBalanceContext(settlementId: strin
     include: {
       goodsDispatches: { where: { status: "approved", date: { lte: settlement.date } }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
       payments: { where: { status: "approved", date: { lte: settlement.date } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
-      branchGoodsSettlements: { where: { status: "approved", date: { lte: settlement.date }, id: { not: settlementId } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
+      branchGoodsSettlements: { where: { status: "approved", date: { lte: settlement.date }, id: { not: settlementId } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } },
       goodsOpeningBalance: true,
     },
   });

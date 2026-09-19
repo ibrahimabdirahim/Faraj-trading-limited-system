@@ -1393,7 +1393,12 @@ export function foldBranchGoodsBalance(
   // effect) — every REAL caller (getBranchesWithGoodsBalances, getBranchGoodsBalanceOnly,
   // getBranchGoodsDetail, buildBranchStatement, getBranchGoodsOutstandingTrend, Branch Payment's
   // own balance-context helper) has been updated to pass the branch's real approved settlements.
-  settlements: { amountCdf: number; amountUsd: number; date: Date; exchangeRate?: number | null }[] = [],
+  // totalValue/currency (2026-09-19, optional — "make Branch Goods Settlement match Supplier
+  // Goods Settlement") mirror settleGoodsSettlements' own legacy-row fallback below; omitted by
+  // any caller that only ever deals with post-2026-09-14 rows (amountCdf/amountUsd already
+  // populated), in which case a genuinely legacy zero-amount row simply contributes 0, same as
+  // before this fallback existed.
+  settlements: { amountCdf: number; amountUsd: number; date: Date; exchangeRate?: number | null; totalValue?: number; currency?: string }[] = [],
 ): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number; settledCdf: number; settledUsd: number } {
   const relevantDispatches = opening ? dispatches.filter((d) => d.date >= opening.effectiveDate) : dispatches;
   const relevantPayments = opening ? payments.filter((p) => p.date >= opening.effectiveDate) : payments;
@@ -1439,9 +1444,19 @@ export function foldBranchGoodsBalance(
   // BranchGoodsSettlement at all (unlike BranchPayment's historical flowDirection) — there has
   // only ever been one correct direction for this feature, so there was nothing to make a fixed
   // per-row fact out of.
+  // Legacy-row fallback (2026-09-19, mirrors settleGoodsSettlements' own identical fallback for
+  // Supplier exactly — see that function's own comment) — a settlement recorded before the
+  // amountCdf/amountUsd financial-effect fields existed (BranchGoodsSettlement itself was created
+  // 2026-09-13, one day before those fields were added 2026-09-14) would otherwise carry
+  // amountCdf===amountUsd===0 and silently contribute nothing; falling back to its own
+  // totalValue/currency (when a caller provides them) makes any such row behave exactly like
+  // Supplier's identical legacy case, never a Branch-only special case.
   let settledCdf = 0, settledUsd = 0;
   for (const s of relevantSettlements) {
-    const applied = applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate ?? null);
+    const isLegacyRow = s.amountCdf === 0 && s.amountUsd === 0;
+    const amountCdf = isLegacyRow ? (s.currency === "CDF" ? (s.totalValue ?? 0) : 0) : s.amountCdf;
+    const amountUsd = isLegacyRow ? (s.currency === "USD" ? (s.totalValue ?? 0) : 0) : s.amountUsd;
+    const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", s.exchangeRate ?? null);
     settledCdf += applied.cdf;
     settledUsd += applied.usd;
   }
@@ -1485,7 +1500,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
     include: {
       goodsDispatches: { where: { status: "approved" }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
       payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
-      branchGoodsSettlements: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
+      branchGoodsSettlements: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } },
       goodsOpeningBalance: true,
     },
   });
@@ -1555,10 +1570,14 @@ export type BranchGoodsDetail = {
     method: string; referenceNumber: string; notes: string; status: string; locked: boolean; createdByName: string;
   }[];
   // Goods Settlements (2026-09-14) — a branch settling what it owes with physical goods, same
-  // Branch Profile visibility payments/dispatches already have.
+  // Branch Profile visibility payments/dispatches already have. `lines` (2026-09-19 — "make
+  // Branch Goods Settlement match Supplier Goods Settlement") mirrors `dispatches.lines` above and
+  // SupplierDetailModal's own goodsSettlements[].lines exactly — the real per-product goods a
+  // settlement covers must be visible here too, same as a Dispatch's own lines already are.
   settlements: {
     id: string; seq: number; date: string; amountCdf: number; amountUsd: number; exchangeRate: number | null;
     notes: string; status: string;
+    lines: { productName: string; quantity: number; unitCost: number; lineTotal: number }[];
   }[];
 };
 
@@ -1568,7 +1587,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
     include: {
       goodsDispatches: { orderBy: { date: "desc" }, include: { lines: true } },
       payments: { orderBy: { date: "desc" }, include: { createdBy: true } },
-      branchGoodsSettlements: { orderBy: { date: "desc" } },
+      branchGoodsSettlements: { orderBy: { date: "desc" }, include: { lines: true } },
       goodsOpeningBalance: true,
     },
   });
@@ -1585,6 +1604,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
     settlements: b.branchGoodsSettlements.map((s) => ({
       id: s.id, seq: s.seq, date: fmtDateInput(s.date), amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate,
       notes: s.notes, status: s.status,
+      lines: s.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
     })),
     dispatches: b.goodsDispatches.map((d) => ({
       id: d.id, seq: d.seq, date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, notes: d.notes, status: d.status,
@@ -1614,7 +1634,7 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
   const [dispatches, payments, settlements, openings] = await Promise.all([
     prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, totalValue: true, currency: true, date: true, exchangeRate: true } }),
     prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } }),
-    prisma.branchGoodsSettlement.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, amountCdf: true, amountUsd: true, date: true, exchangeRate: true } }),
+    prisma.branchGoodsSettlement.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } }),
     prisma.branchGoodsOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
   ]);
   const openingByBranch = new Map(openings.map((o) => [o.branchId, o]));

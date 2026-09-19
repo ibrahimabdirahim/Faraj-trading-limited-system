@@ -43,8 +43,14 @@ function StatementSummaryCards({ kind, statement }: { kind: "supplier" | "branch
     kind === "branch"
       ? [
           { label: "Opening Balance", value: statement.openingBalance },
-          { label: "Payments Received", value: statement.totalPayments },
-          { label: "Payments Made", value: statement.totalGoods },
+          // 2026-09-19 "make Branch Goods Settlement match Supplier Goods Settlement" — a Goods
+          // Settlement is now `kind: "settlement"` (lib/statementReport.ts), same as Supplier's
+          // own, so its real credit lands in totalSettlements; combining it with totalPayments
+          // here mirrors Supplier's own "Total Payments" card below exactly (totalPayments +
+          // totalSettlements) — cash and goods settlements both reduce what the branch owes, so
+          // both belong in the same total, never a separate/omitted figure.
+          { label: "Payments Received", value: statement.totalPayments + statement.totalSettlements },
+          { label: "Goods Dispatched", value: statement.totalGoods },
           { label: "Closing Balance", value: statement.closingBalance, caption: outstandingCaption(kind, statement.closingBalance) },
         ]
       : kind === "customer"

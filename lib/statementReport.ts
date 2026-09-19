@@ -771,7 +771,13 @@ export type BranchStatement = {
 const BRANCH_INCLUDE = {
   goodsDispatches: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitPrice: true } } } },
   payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
-  branchGoodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
+  // `lines` (2026-09-19 — "make Branch Goods Settlement match Supplier Goods Settlement") —
+  // mirrors SUPPLIER_INCLUDE's own goodsSettlements.lines exactly: the goods a settlement covers,
+  // with their real Qty/Unit Value, must be VISIBLE on the statement, even though they never
+  // drive the balance-affecting amount (that's always the real amountCdf/amountUsd below). Field
+  // is `unitCost` here (BranchGoodsSettlementLine's own column name) rather than Supplier's
+  // `unitValue`, but the same shape/role otherwise — see the settlement loop below.
+  branchGoodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { productName: true, quantity: true, unitCost: true } } } },
   goodsOpeningBalance: true,
 } as const;
 type BranchWithLedger = Prisma.BranchGetPayload<{ include: typeof BRANCH_INCLUDE }>;
@@ -869,24 +875,69 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
       ? { date: p.date, reference: ref, description: usdDesc, debit: applied.usd, credit: 0, delta: -applied.usd, kind: "payment", exchangeRate: p.exchangeRate }
       : { date: p.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: p.exchangeRate });
   }
-  // Goods Settlements (2026-09-14, direction corrected 2026-09-18 — see "FIX BRANCH & CUSTOMER
-  // SETTLEMENT REPORT DIRECTIONS") — a branch settling what it owes with physical goods instead
-  // of cash. Same shared applyCurrencySettlementDirection math foldBranchGoodsBalance itself uses
-  // for this feature, and the SAME sign as a forward ("branch_to_us") Payment — shown under
-  // Credit, ADDS unconditionally (reduces debt — deriveBranchPaymentFlowDirection's own corrected
-  // rule, deliberately reused rather than a second formula — see BranchGoodsSettlement.amountCdf's
-  // own schema comment). Previously shown under Debit and subtracted, a leftover of the
-  // superseded 2026-09-14 "FINAL CORRECTION" that was never updated when Branch Payment's own
-  // direction was fixed on 2026-09-17 — this row disagreed with foldBranchGoodsBalance's own
-  // corrected settledCdf/settledUsd term (lib/metrics.ts) until now.
+  // Goods Settlements (2026-09-14, direction corrected 2026-09-18, made byte-for-byte identical
+  // to buildSupplierStatement's own settlement loop above on 2026-09-19 — "make Branch Goods
+  // Settlement match Supplier Goods Settlement" — never a second/separate formula) — a branch
+  // settling what it owes with physical goods instead of cash. Same shared
+  // applyCurrencySettlementDirection math foldBranchGoodsBalance itself uses for this feature,
+  // and the SAME sign as a forward ("branch_to_us") Payment — shown under Credit, ADDS
+  // unconditionally (reduces debt — deriveBranchPaymentFlowDirection's own corrected rule,
+  // deliberately reused rather than a second formula — see BranchGoodsSettlement.amountCdf's own
+  // schema comment).
+  //
+  // `kind: "settlement"` (not `"goods"`, corrected 2026-09-19) — matches Supplier's own
+  // settlement loop exactly: buildCurrencyStatement's totalSettlements sums `credit` for
+  // `"settlement"`-kind rows only, so a Branch Settlement's real credit was previously invisible
+  // from every summary total (StatementSummaryCards' "Payments Received" card) the instant it was
+  // typed `"goods"` instead — the exact same fix Supplier's own totalSettlements already relies
+  // on. Also now carries real per-product Qty/Unit Value (branchGoodsSettlements.lines, optional/
+  // informational, never the source of the real credit — same rule as Supplier's own lines),
+  // using the identical 0/1/many-lines shape as buildSupplierStatement's settlement loop: 0 lines
+  // -> one plain row; exactly 1 line -> the real credit row itself carries the product's Qty/Unit
+  // Value; 2+ lines -> one zero-delta informational row per product (real Qty/Unit Value, no
+  // balance impact) followed by ONE real credit row per affected currency, so the running balance
+  // only ever moves by the real settlement amount, never a fabricated per-product allocation.
   for (const s of branch.branchGoodsSettlements) {
     if (s.date < from || s.date >= to) continue;
     const ref = branchGoodsSettlementNumber(s.seq);
     const applied = applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate);
-    const cdfDesc = s.amountUsd > 0 ? `Goods Settlement (incl. $${s.amountUsd})` : "Goods Settlement";
-    const usdDesc = s.amountCdf > 0 ? `Goods Settlement (incl. ${s.amountCdf} CDF)` : "Goods Settlement";
-    if (applied.cdf !== 0) cdfEntries.push({ date: s.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "goods", exchangeRate: s.exchangeRate });
-    if (applied.usd !== 0) usdEntries.push({ date: s.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "goods", exchangeRate: s.exchangeRate });
+    const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
+    const settlementDesc = "Goods Settlement";
+    const pushSettlementRows = (desc: string) => {
+      if (applied.cdf !== 0) cdfEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
+      if (applied.usd !== 0) usdEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
+    };
+    if (s.lines.length === 0) {
+      pushSettlementRows(settlementDesc);
+    } else if (s.lines.length === 1) {
+      // One product: real Qty/Unit Value stay on the SAME row as the real credit — no allocation
+      // ambiguity when there's only one line. Unit Value is only ever shown in the goods' OWN
+      // pricing currency (s.currency), never the other side's array — same rule as Supplier's.
+      const l = s.lines[0];
+      const desc = `${settlementDesc} — ${l.productName || "—"}`;
+      if (applied.cdf !== 0) cdfEntries.push({
+        date: s.date, reference: ref, description: desc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency,
+        ...(s.currency === "CDF" ? { productName: l.productName, quantity: l.quantity, unitValue: l.unitCost } : {}),
+      });
+      if (applied.usd !== 0) usdEntries.push({
+        date: s.date, reference: ref, description: desc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency,
+        ...(s.currency === "USD" ? { productName: l.productName, quantity: l.quantity, unitValue: l.unitCost } : {}),
+      });
+    } else {
+      // Multiple products: the real amountCdf/amountUsd doesn't necessarily reconcile with any
+      // per-line split, so each product gets its own zero-delta, zero-credit informational row
+      // (real Qty/Unit Value, no balance impact) pushed ONLY into the goods' own pricing
+      // currency's array, followed by ONE separate row per affected currency carrying the real
+      // credit.
+      const goodsEntries = s.currency === "USD" ? usdEntries : cdfEntries;
+      for (const l of s.lines) {
+        goodsEntries.push({
+          date: s.date, reference: ref, description: `${settlementDesc} — ${l.productName || "—"}`, debit: 0, credit: 0, delta: 0, kind: "settlement",
+          exchangeRate: s.exchangeRate, dualCurrency, productName: l.productName, quantity: l.quantity, unitValue: l.unitCost,
+        });
+      }
+      pushSettlementRows(settlementDesc);
+    }
   }
 
   // See invertForDisplay's own comment — Branch Statement is one of the two surfaces (with

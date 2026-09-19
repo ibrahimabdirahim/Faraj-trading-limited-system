@@ -78,7 +78,7 @@ const payment = (over: Partial<BranchGoodsDetail["payments"][number]>): BranchGo
 });
 const settlement = (over: Partial<BranchGoodsDetail["settlements"][number]>): BranchGoodsDetail["settlements"][number] => ({
   id: `s-${Math.random()}`, seq: 1, date: "2026-02-01", amountCdf: 0, amountUsd: 0, exchangeRate: null,
-  notes: "", status: "approved",
+  notes: "", status: "approved", lines: [],
   ...over,
 });
 const dispatch = (over: Partial<BranchGoodsDetail["dispatches"][number]>): BranchGoodsDetail["dispatches"][number] => ({

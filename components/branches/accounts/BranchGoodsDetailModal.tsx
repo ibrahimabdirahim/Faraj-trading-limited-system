@@ -165,15 +165,27 @@ export default function BranchGoodsDetailModal({ branchId, onClose }: { branchId
               ) : (
                 <div className="review-block">
                   {detail.settlements.map((s) => (
-                    <div className="review-line" key={s.id}>
-                      <span className="rl">
-                        <b>{branchGoodsSettlementNumber(s.seq)}</b> · {fmtDate(s.date)}
-                        {" "}<span className={`status ${s.status === "approved" ? "locked" : s.status === "rejected" || s.status === "cancelled" ? "blocked" : "pending"}`} style={{ marginLeft: 6 }}><i />{s.status.charAt(0).toUpperCase() + s.status.slice(1)}</span>
-                      </span>
-                      <span className="rv num" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
-                        {s.amountCdf > 0 && <span>{fmt(s.amountCdf)} FC</span>}
-                        {s.amountUsd > 0 && <span>${fmt(s.amountUsd, 2)}</span>}
-                      </span>
+                    <div key={s.id} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+                      <div className="review-line" style={{ padding: 0, border: "none" }}>
+                        <span className="rl">
+                          <b>{branchGoodsSettlementNumber(s.seq)}</b> · {fmtDate(s.date)}
+                          {" "}<span className={`status ${s.status === "approved" ? "locked" : s.status === "rejected" || s.status === "cancelled" ? "blocked" : "pending"}`} style={{ marginLeft: 6 }}><i />{s.status.charAt(0).toUpperCase() + s.status.slice(1)}</span>
+                        </span>
+                        <span className="rv num" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+                          {s.amountCdf > 0 && <span>{fmt(s.amountCdf)} FC</span>}
+                          {s.amountUsd > 0 && <span>${fmt(s.amountUsd, 2)}</span>}
+                        </span>
+                      </div>
+                      {/* Real per-product Qty/Unit Cost breakdown (2026-09-19 — "make Branch
+                          Goods Settlement match Supplier Goods Settlement"), mirroring the Goods
+                          Dispatched history's own lines summary directly above, and
+                          SupplierDetailModal's own goodsSettlements[].lines rendering — purely
+                          informational, never affects the real amountCdf/amountUsd shown above. */}
+                      {s.lines.length > 0 && (
+                        <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                          {s.lines.map((l) => `${l.productName} (qty ${fmt(l.quantity)}) — ${fmt(l.lineTotal)}`).join(", ")}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
