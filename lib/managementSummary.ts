@@ -8,6 +8,8 @@ import { getSuppliersWithBalances, getSupplierBalancesAsOf, getBranchesWithGoods
 import { getCustomersWithBalances, getCustomerBalancesAsOf } from "./customers";
 import { getAllDeclarerStockRows, getDeclarersWithBalances, getDeclarerBalancesAsOf } from "./declarers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
+import { getCurrentExchangeRate } from "./currencySettlement";
+import { convertOneWay } from "./currencySettlementMath";
 
 export type CurrencyAmount = { cdf: number; usd: number };
 
@@ -105,5 +107,52 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
     declarerStock: { cdf: declarerStock.totalValueCdf, usd: declarerStock.totalValueUsd },
     expenses: { cdf: expenses.cdf, usd: expenses.usd },
     cash: { cdf: cash.cdf, usd: cash.usd },
+  };
+}
+
+export type GeneralReportUsd = {
+  suppliers: number; branches: number; customers: number; declarers: number;
+  centralStock: number; declarerStock: number; expenses: number; cash: number; variance: number;
+};
+
+// Faraj General Report — USD-only presentation (2026-09-19 "General Report — USD Only" fix).
+// PURE COMPOSITION over an already-fetched ManagementSummary, same "nothing here recalculates a
+// balance" rule as this file's own header comment — ManagementSummary itself is UNCHANGED (still
+// the native CDF/USD split every other consumer, e.g. FinancialPositionPanel/dashboardOverview.ts,
+// still needs), this function only builds the General Report's own presentation layer on top of
+// it. Shared by generalTable (lib/reports.ts, Print/PDF/Excel/CSV) and the Reports page (on-screen
+// ManagementDashboard) so the two can never disagree.
+//
+// Suppliers/Branches/Customers/Declarers/Central Stock/Declarer Stock need NO conversion at all —
+// each `.usd` field is already a complete, historically-correct USD total (every CDF-denominated
+// transaction inside it already converted via ITS OWN stored/applicable exchange rate — see
+// ManagementSummary's own field comments above), used here completely as-is.
+//
+// Expenses/Cash are the two categories with no per-transaction historical rate concept anywhere in
+// this app (CompanyExpense has no exchangeRate column at all; cash-on-hand is two independently-
+// tracked physical pools, never one rate-converted from the other — see ManagementSummary.cash's
+// own comment) — for these two ONLY, the CDF portion is converted into USD via
+// getCurrentExchangeRate()/convertOneWay, the SAME canonical "no historical basis exists, fall
+// back to the current company rate, never fabricate one" pair getWarehouseStockRowsForWarehouses
+// (lib/distribution.ts) and getDeclarerStockRows (lib/declarers.ts) already use for their own
+// no-historical-basis buckets — never a hardcoded rate, never today's rate substituted for a real
+// historical one that exists elsewhere.
+export async function getGeneralReportUsd(summary: ManagementSummary): Promise<GeneralReportUsd> {
+  const rate = await getCurrentExchangeRate();
+  const toUsd = (amount: CurrencyAmount) => amount.usd + (convertOneWay(amount.cdf, "CDF", rate?.rate ?? null) ?? 0);
+  const suppliers = summary.suppliers.usd;
+  const branches = summary.branches.usd;
+  const customers = summary.customers.usd;
+  const declarers = summary.declarers.usd;
+  const centralStock = summary.centralStock.usd;
+  const declarerStock = summary.declarerStock.usd;
+  const expenses = toUsd(summary.expenses);
+  const cash = toUsd(summary.cash);
+  return {
+    suppliers, branches, customers, declarers, centralStock, declarerStock, expenses, cash,
+    // Variance — a plain USD sum-check across every row above, never a new accounting rule (same
+    // "dimensionally consistent to sum, never raw CDF added to USD" reasoning generalTable's own
+    // pre-2026-09-19 comment already established).
+    variance: suppliers + branches + customers + declarers + centralStock + declarerStock + expenses + cash,
   };
 }

@@ -373,13 +373,17 @@ describe("Duplicate prevention (5 tests, §21)", () => {
 });
 
 describe("UI — General Report / Central Stock Report / Declarer Stock Report row structure (6 tests, §21)", () => {
-  test("General Report contains exactly the 4 expected stock row labels", async (t) => {
+  // 2026-09-19 "General Report — USD Only" — supersedes the earlier "4 expected stock row
+  // labels" (FC+USD split) assertion: Central Stock/Declarer Stock now show exactly ONE USD row
+  // each, no FC/CDF row at all (see tests/generalReport.test.ts for the full USD-only suite).
+  test("General Report contains exactly one 'Central Stock' and one 'Declarer Stock' row, no FC/CDF split", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
     const table = await getReportTable("general", {});
     const labels = table.rows.map((r) => r[0]);
-    for (const expected of ["Central Stock — FC", "Central Stock — USD", "Declarer Stock — FC", "Declarer Stock — USD"]) {
-      assert.ok(labels.includes(expected), `General Report must contain the row "${expected}"`);
-    }
+    assert.ok(labels.includes("Central Stock"), `General Report must contain a single "Central Stock" row, got: ${labels.join(", ")}`);
+    assert.ok(labels.includes("Declarer Stock"), `General Report must contain a single "Declarer Stock" row, got: ${labels.join(", ")}`);
+    assert.ok(!labels.includes("Central Stock — FC") && !labels.includes("Central Stock — USD"), "the old FC/USD split rows must be gone");
+    assert.ok(!labels.includes("Declarer Stock — FC") && !labels.includes("Declarer Stock — USD"), "the old FC/USD split rows must be gone");
   });
 
   test("General Report does NOT contain any row labeled 'Combined'", async (t) => {
@@ -427,27 +431,26 @@ describe("UI — General Report / Central Stock Report / Declarer Stock Report r
 });
 
 describe("Consistency — General Report agrees with Central Stock Report and Declarer Stock Report (2 tests, §21)", () => {
-  test("General Report's Central Stock FC/USD rows equal Central Stock Report's own Total row", async (t) => {
+  // 2026-09-19 "General Report — USD Only" — the General Report's single "Central Stock"/
+  // "Declarer Stock" row is compared only against each report's own USD total now (there is no
+  // FC/CDF figure left on the General Report side to cross-check against the CDF total).
+  test("General Report's Central Stock row equals Central Stock Report's own USD Total row", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
     const [general, central] = await Promise.all([getReportTable("general", {}), getReportTable("central-stock", {})]);
-    const fcRow = general.rows.find((r) => r[0] === "Central Stock — FC")!;
-    const usdRow = general.rows.find((r) => r[0] === "Central Stock — USD")!;
+    const usdRow = general.rows.find((r) => r[0] === "Central Stock")!;
     const totalsRow = central.totals!;
-    // General Report's cells are pre-rounded, pre-formatted strings (fmtUsdCell/fmtCdfCell, 2/0
-    // decimals); Central Stock Report's totals are raw, unrounded floats — compared with a
-    // rounding tolerance, not exact equality, since both trace back to the same underlying sum.
-    assert.ok(Math.abs((totalsRow[1] as number) - parseFmtCell(String(usdRow[1]))) < 0.01, "Central Stock Report's USD total must equal General Report's Central Stock — USD row");
-    assert.ok(Math.abs((totalsRow[2] as number) - parseFmtCell(String(fcRow[1]))) < 1, "Central Stock Report's CDF total must equal General Report's Central Stock — FC row");
+    // General Report's cells are pre-rounded, pre-formatted strings (fmtUsdCell, 2 decimals);
+    // Central Stock Report's totals are raw, unrounded floats — compared with a rounding
+    // tolerance, not exact equality, since both trace back to the same underlying sum.
+    assert.ok(Math.abs((totalsRow[1] as number) - parseFmtCell(String(usdRow[1]))) < 0.01, "Central Stock Report's USD total must equal General Report's Central Stock row");
   });
 
-  test("General Report's Declarer Stock FC/USD rows equal Declarer Stock Report's own Total row", async (t) => {
+  test("General Report's Declarer Stock row equals Declarer Stock Report's own USD Total row", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
     const [general, declarer] = await Promise.all([getReportTable("general", {}), getReportTable("declarer-stock", {})]);
-    const fcRow = general.rows.find((r) => r[0] === "Declarer Stock — FC")!;
-    const usdRow = general.rows.find((r) => r[0] === "Declarer Stock — USD")!;
+    const usdRow = general.rows.find((r) => r[0] === "Declarer Stock")!;
     const totalsRow = declarer.totals!;
-    assert.ok(Math.abs((totalsRow[1] as number) - parseFmtCell(String(usdRow[1]))) < 0.01, "Declarer Stock Report's USD total must equal General Report's Declarer Stock — USD row");
-    assert.ok(Math.abs((totalsRow[2] as number) - parseFmtCell(String(fcRow[1]))) < 1, "Declarer Stock Report's CDF total must equal General Report's Declarer Stock — FC row");
+    assert.ok(Math.abs((totalsRow[1] as number) - parseFmtCell(String(usdRow[1]))) < 0.01, "Declarer Stock Report's USD total must equal General Report's Declarer Stock row");
   });
 });
 

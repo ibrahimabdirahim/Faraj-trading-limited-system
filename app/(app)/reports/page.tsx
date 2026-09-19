@@ -1,6 +1,6 @@
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
-import { getManagementSummary } from "@/lib/managementSummary";
+import { getManagementSummary, getGeneralReportUsd } from "@/lib/managementSummary";
 import { getCashLedger, addDays, startOfToday } from "@/lib/metrics";
 import { parseReportFilters } from "@/lib/reports";
 import ReportsTabs from "@/components/reports/ReportsTabs";
@@ -69,6 +69,9 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     // calculation.
     getCashLedger({ from: cashFlowFrom, to: addDays(businessToday, 1) }),
   ]));
+  // 2026-09-19 "General Report — USD Only" — the SAME shared function generalTable (lib/reports.ts,
+  // Print/PDF/Excel/CSV) calls, so the on-screen worksheet and every export can never disagree.
+  const generalUsd = await getGeneralReportUsd(summary);
   const cashFlowInitialRows = cashFlowRows.map((r) => ({
     date: fmtDateInput(r.date), type: r.type, description: r.description,
     inCdf: r.inCdf, outCdf: r.outCdf, inUsd: r.inUsd, outUsd: r.outUsd,
@@ -89,7 +92,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       />
       <ReportsTabs />
       <ManagementDashboard
-        summary={summary} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} canExpense={canExpense}
+        usd={generalUsd} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} canExpense={canExpense}
         generatedAt={generatedAt} tz={tz} periodFrom={fromParam} periodTo={toParam}
         cashFlowInitialFrom={fmtDateInput(cashFlowFrom)} cashFlowInitialTo={fmtDateInput(businessToday)} cashFlowInitialRows={cashFlowInitialRows}
       />
