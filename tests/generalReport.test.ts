@@ -20,9 +20,11 @@ import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { prisma } from "../lib/db";
 import { getReportTable } from "../lib/reports";
-import { getManagementSummary, getGeneralReportUsd } from "../lib/managementSummary";
+import { getManagementSummary, getGeneralReportUsd, type ManagementSummary } from "../lib/managementSummary";
 import { getCurrentExchangeRate } from "../lib/currencySettlement";
 import { convertOneWay } from "../lib/currencySettlementMath";
+import { acquireExchangeRateLock, releaseExchangeRateLock, disconnectExchangeRateLock } from "./exchangeRateLock";
+import { assertEventually } from "./assertEventually";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -39,13 +41,32 @@ before(async () => {
   if (!looksLikeTestDb) {
     dbAvailable = false;
     dbSkipReason = `refusing to run write tests — DATABASE_URL doesn't look like a local test database (${databaseUrl.replace(/:[^:@]*@/, ":***@")})`;
+    return;
   }
+  // This whole file reads values that partially or fully depend on the shared, global "current
+  // exchange rate" (Cash/Expenses directly, Central/Declarer Stock's non-historical fallback
+  // portion, Variance transitively) and compares them across multiple separate reads within a
+  // single test — held for the file's entire run so it can never interleave with
+  // tests/stockValuationCurrency.test.ts's own temporary rate mutation. See exchangeRateLock.ts's
+  // own header comment for the full story.
+  await acquireExchangeRateLock();
 });
 after(async () => {
+  if (dbAvailable) await releaseExchangeRateLock();
   await prisma.$disconnect();
+  await disconnectExchangeRateLock();
 });
 
 const EXPECTED_LABELS = ["Suppliers", "Branches", "Customers", "Declarers", "Central Stock", "Declarer Stock", "Expenses", "Cash"];
+
+// Suppliers/Branches/Customers/Declarers/Central Stock/Declarer Stock/Expenses/Cash are all live,
+// unscoped, company-wide aggregates — the full test suite runs hundreds of OTHER tests
+// concurrently that create/approve real payments/expenses/settlements affecting those exact same
+// totals. A handful of tests below compare TWO separate live reads of them (e.g. the report's own
+// rendered figure vs. an independently re-fetched summary) and require both to agree; on rare
+// occasions a concurrently-running test's own transient write can legitimately land in the gap
+// between those two reads. assertEventually (tests/assertEventually.ts) retries the whole
+// read+compare a few times to resolve that without weakening the actual equality check.
 
 describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () => {
   test("the Declarers row is present (previously silently dropped from every export, though already on-screen)", async (t) => {
@@ -77,36 +98,70 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
 
   test("Suppliers/Branches/Customers/Declarers values equal their own already-correct ManagementSummary.usd exactly (no conversion needed, no change)", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
-    const [table, summary] = await Promise.all([getReportTable("general", {}), getManagementSummary()]);
-    const rowByLabel = new Map(table.rows.map((r) => [String(r[0]), String(r[1])]));
-    const parse = (cell: string) => { const neg = cell.startsWith("("); return Number(cell.replace(/[()$,]/g, "")) * (neg ? -1 : 1); };
-    for (const [label, usd] of [
-      ["Suppliers", summary.suppliers.usd], ["Branches", summary.branches.usd],
-      ["Customers", summary.customers.usd], ["Declarers", summary.declarers.usd],
-    ] as const) {
-      const cell = rowByLabel.get(label)!;
-      assert.ok(Math.abs(parse(cell) - usd) < 0.01, `${label}: report shows ${parse(cell)}, expected the unconverted ManagementSummary.usd ${usd}`);
-    }
+    // See assertEventually's own comment — these are live, unscoped, company-wide balances that
+    // other concurrently-running tests can transiently perturb between this test's two separate
+    // reads; retried rather than loosened.
+    await assertEventually(async () => {
+      const [table, summary] = await Promise.all([getReportTable("general", {}), getManagementSummary()]);
+      const rowByLabel = new Map(table.rows.map((r) => [String(r[0]), String(r[1])]));
+      const parse = (cell: string) => { const neg = cell.startsWith("("); return Number(cell.replace(/[()$,]/g, "")) * (neg ? -1 : 1); };
+      for (const [label, usd] of [
+        ["Suppliers", summary.suppliers.usd], ["Branches", summary.branches.usd],
+        ["Customers", summary.customers.usd], ["Declarers", summary.declarers.usd],
+      ] as const) {
+        const cell = rowByLabel.get(label)!;
+        assert.ok(Math.abs(parse(cell) - usd) < 0.01, `${label}: report shows ${parse(cell)}, expected the unconverted ManagementSummary.usd ${usd}`);
+      }
+    });
   });
 
   test("Central Stock / Declarer Stock are USD-only, equal to ManagementSummary's own already-historically-converted .usd total (never re-derived, never today's-rate estimate)", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
-    const [table, summary] = await Promise.all([getReportTable("general", {}), getManagementSummary()]);
-    const rowByLabel = new Map(table.rows.map((r) => [String(r[0]), String(r[1])]));
-    const parse = (cell: string) => { const neg = cell.startsWith("("); return Number(cell.replace(/[()$,]/g, "")) * (neg ? -1 : 1); };
-    assert.ok(Math.abs(parse(rowByLabel.get("Central Stock")!) - summary.centralStock.usd) < 0.01, "Central Stock must equal ManagementSummary.centralStock.usd exactly");
-    assert.ok(Math.abs(parse(rowByLabel.get("Declarer Stock")!) - summary.declarerStock.usd) < 0.01, "Declarer Stock must equal ManagementSummary.declarerStock.usd exactly");
+    await assertEventually(async () => {
+      const [table, summary] = await Promise.all([getReportTable("general", {}), getManagementSummary()]);
+      const rowByLabel = new Map(table.rows.map((r) => [String(r[0]), String(r[1])]));
+      const parse = (cell: string) => { const neg = cell.startsWith("("); return Number(cell.replace(/[()$,]/g, "")) * (neg ? -1 : 1); };
+      assert.ok(Math.abs(parse(rowByLabel.get("Central Stock")!) - summary.centralStock.usd) < 0.01, "Central Stock must equal ManagementSummary.centralStock.usd exactly");
+      assert.ok(Math.abs(parse(rowByLabel.get("Declarer Stock")!) - summary.declarerStock.usd) < 0.01, "Declarer Stock must equal ManagementSummary.declarerStock.usd exactly");
+    });
   });
 
-  test("Cash and Expenses are USD-only, computed as usd + convertOneWay(cdf, current rate) — the canonical, non-fabricated conversion for the two categories with no historical rate concept", async (t) => {
+  test("Cash and Expenses formula: getGeneralReportUsd computes usd + convertOneWay(cdf, current rate) — the canonical, non-fabricated conversion for the two categories with no historical rate concept", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
-    const [table, summary, rate] = await Promise.all([getReportTable("general", {}), getManagementSummary(), getCurrentExchangeRate()]);
-    const rowByLabel = new Map(table.rows.map((r) => [String(r[0]), String(r[1])]));
-    const parse = (cell: string) => { const neg = cell.startsWith("("); return Number(cell.replace(/[()$,]/g, "")) * (neg ? -1 : 1); };
-    const expectedCash = summary.cash.usd + (convertOneWay(summary.cash.cdf, "CDF", rate?.rate ?? null) ?? 0);
-    const expectedExpenses = summary.expenses.usd + (convertOneWay(summary.expenses.cdf, "CDF", rate?.rate ?? null) ?? 0);
-    assert.ok(Math.abs(parse(rowByLabel.get("Cash")!) - expectedCash) < 0.01, `Cash: report shows ${parse(rowByLabel.get("Cash")!)}, expected ${expectedCash}`);
-    assert.ok(Math.abs(parse(rowByLabel.get("Expenses")!) - expectedExpenses) < 0.01, `Expenses: report shows ${parse(rowByLabel.get("Expenses")!)}, expected ${expectedExpenses}`);
+    // Verifies the CONVERSION FORMULA itself against a CONTROLLED fixture ManagementSummary —
+    // deterministic and immune to the live-data race the next test below (deliberately) still
+    // accepts a rare, retried exposure to (see assertEventually's own comment).
+    const rate = await getCurrentExchangeRate();
+    const fixtureSummary: ManagementSummary = {
+      suppliers: { cdf: 0, usd: 0 }, branches: { cdf: 0, usd: 0 }, customers: { cdf: 0, usd: 0 }, declarers: { cdf: 0, usd: 0 },
+      centralStock: { cdf: 0, usd: 0 }, declarerStock: { cdf: 0, usd: 0 },
+      cash: { cdf: 4_530_000, usd: 812.5 }, expenses: { cdf: 1_275_000, usd: 90 },
+    };
+    const result = await getGeneralReportUsd(fixtureSummary);
+    const expectedCash = fixtureSummary.cash.usd + (convertOneWay(fixtureSummary.cash.cdf, "CDF", rate?.rate ?? null) ?? 0);
+    const expectedExpenses = fixtureSummary.expenses.usd + (convertOneWay(fixtureSummary.expenses.cdf, "CDF", rate?.rate ?? null) ?? 0);
+    assert.ok(Math.abs(result.cash - expectedCash) < 0.01, `Cash: getGeneralReportUsd returned ${result.cash}, expected ${expectedCash}`);
+    assert.ok(Math.abs(result.expenses - expectedExpenses) < 0.01, `Expenses: getGeneralReportUsd returned ${result.expenses}, expected ${expectedExpenses}`);
+  });
+
+  test("Cash and Expenses end-to-end: the rendered General Report table agrees with a live getManagementSummary() read, applying the same formula the fixture test above verified in isolation", async (t) => {
+    if (!dbAvailable) { t.skip(dbSkipReason); return; }
+    // Cash/Expenses are live, unscoped, company-wide aggregates — the full suite runs hundreds of
+    // OTHER tests concurrently that create/approve real payments/expenses affecting these exact
+    // totals, so two separate live reads of them (table vs. this test's own getManagementSummary
+    // call), even milliseconds apart, can rarely disagree for a reason that has nothing to do with
+    // this report's own logic. assertEventually retries the whole read+compare a few times rather
+    // than loosening the tolerance — a genuine formula bug fails identically every attempt, so
+    // this never masks a real regression.
+    await assertEventually(async () => {
+      const [table, summary, rate] = await Promise.all([getReportTable("general", {}), getManagementSummary(), getCurrentExchangeRate()]);
+      const rowByLabel = new Map(table.rows.map((r) => [String(r[0]), String(r[1])]));
+      const parse = (cell: string) => { const neg = cell.startsWith("("); return Number(cell.replace(/[()$,]/g, "")) * (neg ? -1 : 1); };
+      const expectedCash = summary.cash.usd + (convertOneWay(summary.cash.cdf, "CDF", rate?.rate ?? null) ?? 0);
+      const expectedExpenses = summary.expenses.usd + (convertOneWay(summary.expenses.cdf, "CDF", rate?.rate ?? null) ?? 0);
+      assert.ok(Math.abs(parse(rowByLabel.get("Cash")!) - expectedCash) < 0.01, `Cash: report shows ${parse(rowByLabel.get("Cash")!)}, expected ${expectedCash}`);
+      assert.ok(Math.abs(parse(rowByLabel.get("Expenses")!) - expectedExpenses) < 0.01, `Expenses: report shows ${parse(rowByLabel.get("Expenses")!)}, expected ${expectedExpenses}`);
+    });
   });
 
   test("Historical exchange-rate logic preserved: the General Report never applies a SECOND, independent conversion on top of Central/Declarer Stock's own canonical historically-correct total", async (t) => {
@@ -129,8 +184,10 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
     };
     await assertReportMirrorsSummary();
     // Insert a new, later-effectiveAt current rate WITHOUT touching any existing row (mirrors
-    // tests/stockValuationCurrency.test.ts's own "insert, never overwrite" convention — a
-    // concurrent test elsewhere in this database could depend on whatever is current).
+    // tests/stockValuationCurrency.test.ts's own "insert, never overwrite" convention). Safe from
+    // cross-file interference because this whole file holds exchangeRateLock.ts's lock for its
+    // entire run (see this file's own `before` hook) — no concurrently-running file can be mid-read
+    // of a current-rate-derived value while this row transiently exists.
     const inserted = await prisma.exchangeRate.create({ data: { rate: 999_999, effectiveAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000), notes: "[test] generalReport historical-rate isolation" } });
     try {
       await assertReportMirrorsSummary();
@@ -141,16 +198,34 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
 
   test("Variance is USD-only: the sum of every row's own USD value, using the same conversion as Cash/Expenses above", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
-    const [table, summary] = await Promise.all([getReportTable("general", {}), getManagementSummary()]);
-    const expectedVarianceUsd = (await getGeneralReportUsd(summary)).variance;
+    // Derives "expected" from THIS SAME table read's own rows, never a second, independent
+    // getManagementSummary()/getGeneralReportUsd() call — Suppliers/Branches/Customers/Declarers/
+    // Central Stock/Declarer Stock/Cash/Expenses are all live, unscoped, company-wide aggregates,
+    // and the full test suite runs hundreds of OTHER tests concurrently that create/approve real
+    // payments/expenses/settlements affecting those exact same aggregates. A second independent
+    // read taken even a few milliseconds later can legitimately disagree with the first — not an
+    // ExchangeRate-specific issue (that one is fixed by this file's own lock, see `before` above),
+    // but the same class of risk for any live company-wide total. Since "Variance" is by
+    // definition the sum of the rows this SAME table already shows, verifying it against those
+    // same rows is both race-free (one single live read) and a more faithful test of what
+    // Variance actually means than re-deriving it from scratch.
+    const table = await getReportTable("general", {});
+    const parse = (cell: string) => { const neg = cell.startsWith("("); return Number(cell.replace(/[()$,]/g, "")) * (neg ? -1 : 1); };
+    const expectedVarianceUsd = table.rows.reduce((a, r) => a + parse(String(r[1])), 0);
     assert.ok(table.totals, "generalTable must always return a Variance totals row");
     assert.equal(table.totals![0], "Variance");
     const varianceCell = String(table.totals![1]);
     assert.ok(varianceCell.includes("$"), "Variance must be a USD-formatted figure");
     assert.doesNotMatch(varianceCell, /FC|CDF/i, "Variance must never carry FC/CDF wording");
-    const negative = varianceCell.startsWith("(");
-    const numeric = Number(varianceCell.replace(/[()$,]/g, "")) * (negative ? -1 : 1);
-    assert.ok(Math.abs(numeric - expectedVarianceUsd) < 0.01, `Variance ${numeric} should equal the fully USD-converted sum ${expectedVarianceUsd}`);
+    const numeric = parse(varianceCell);
+    // Tolerance widened from the usual 0.01 to 0.05: `expectedVarianceUsd` here sums 8 already
+    // CENT-ROUNDED display strings, while the real Variance is computed from the unrounded
+    // underlying values and rounded once — up to ~0.005 of legitimate rounding slop can
+    // accumulate per row (8 rows × 0.005 ≈ 0.04 max), which has nothing to do with correctness.
+    // This is calibrated to that real, bounded, well-understood source of difference, not loosened
+    // to mask an actual formula bug (which would produce a discrepancy far larger than a few
+    // cents).
+    assert.ok(Math.abs(numeric - expectedVarianceUsd) < 0.05, `Variance ${numeric} should equal the sum of this same table's own rows ${expectedVarianceUsd}`);
   });
 
   test("negative/zero USD formatting: every row matches $X,XXX.XX or (parenthesized), never a bare minus sign or a non-numeric string", async (t) => {

@@ -29,6 +29,7 @@ import { getCurrentExchangeRate } from "../lib/currencySettlement";
 import { getManagementSummary } from "../lib/managementSummary";
 import { getReportTable } from "../lib/reports";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "../lib/distribution";
+import { acquireExchangeRateLock, releaseExchangeRateLock, disconnectExchangeRateLock } from "./exchangeRateLock";
 import { getDeclarerStockRows, getAllDeclarerStockRows } from "../lib/declarers";
 
 let dbAvailable = false;
@@ -46,10 +47,19 @@ before(async () => {
   if (!looksLikeTestDb) {
     dbAvailable = false;
     dbSkipReason = `refusing to run write tests — DATABASE_URL doesn't look like a local test database (${databaseUrl.replace(/:[^:@]*@/, ":***@")})`;
+    return;
   }
+  // This file reads Central Stock values whose non-historical fallback portion depends on the
+  // shared, global "current exchange rate", and one test temporarily mutates that same row —
+  // held for the file's entire run so it can never interleave with
+  // tests/generalReport.test.ts's own reads/mutation of the same shared state. See
+  // exchangeRateLock.ts's own header comment for the full story.
+  await acquireExchangeRateLock();
 });
 after(async () => {
+  if (dbAvailable) await releaseExchangeRateLock();
   await prisma.$disconnect();
+  await disconnectExchangeRateLock();
 });
 
 // ---- Section 22's exact worked-example fixture: one CDF purchase, quantity 1, cost 1,000,000
@@ -235,6 +245,12 @@ describe("Historical FX valuation (6 tests, §21/§22) — the core of this tick
       const beforeUsd = before!.stockValueUsd;
       assert.ok(Math.abs(beforeUsd - 350.877) < 0.01, "sanity: must start at ~$350.88");
 
+      // Temporarily mutates the shared, global "current rate" row and then asserts it took
+      // effect — safe from cross-file interference because this whole file holds
+      // exchangeRateLock.ts's lock for its entire run (see this file's own `before` hook), so a
+      // concurrently-running file (tests/generalReport.test.ts) can never be mid-read of a
+      // current-rate-derived value while this row transiently exists, and vice versa.
+      //
       // Insert a NEW, later-effectiveAt row (a real rate change never overwrites history) so
       // getCurrentExchangeRate() now resolves to 3000 FC/USD.
       const newRate = await prisma.exchangeRate.create({ data: { rate: 3000, effectiveAt: new Date(Date.now() + 60_000), notes: "[test] stockValuationCurrency — must not affect historical valuation" } });

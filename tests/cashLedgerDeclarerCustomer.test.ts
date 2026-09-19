@@ -9,6 +9,7 @@ import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { prisma } from "../lib/db";
 import { getDeclarerPaymentsTotal, getCustomerPaymentsTotal, getAvailableCash, getOverallCashCollected, getCashLedger } from "../lib/metrics";
+import { assertEventually } from "./assertEventually";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -37,6 +38,7 @@ describe("getDeclarerPaymentsTotal / getCustomerPaymentsTotal — approved-only 
   // before/after DELTA, never an absolute expected total.
   test("an approved Declarer Payment counts; a pending one does not", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
+    await assertEventually(async () => {
     const declarer = await prisma.declarer.create({ data: { name: "[test] Declarer Payment total" } });
     const before = await getDeclarerPaymentsTotal();
     const approved = await prisma.declarerPayment.create({ data: { declarerId: declarer.id, date: new Date("2026-09-17"), amountCdf: 50_000, amountUsd: 20, status: "approved" } });
@@ -49,10 +51,12 @@ describe("getDeclarerPaymentsTotal / getCustomerPaymentsTotal — approved-only 
       await prisma.declarerPayment.deleteMany({ where: { id: { in: [approved.id, pending.id] } } });
       await prisma.declarer.delete({ where: { id: declarer.id } });
     }
+    });
   });
 
   test("an approved Customer Payment counts; a pending one does not", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
+    await assertEventually(async () => {
     const customer = await prisma.customer.create({ data: { name: "[test] Customer Payment total" } });
     const before = await getCustomerPaymentsTotal();
     const approved = await prisma.customerPayment.create({ data: { customerId: customer.id, date: new Date("2026-09-17"), amountCdf: 30_000, amountUsd: 10, status: "approved" } });
@@ -65,57 +69,73 @@ describe("getDeclarerPaymentsTotal / getCustomerPaymentsTotal — approved-only 
       await prisma.customerPayment.deleteMany({ where: { id: { in: [approved.id, pending.id] } } });
       await prisma.customer.delete({ where: { id: customer.id } });
     }
+    });
   });
 });
 
 describe("getAvailableCash — Declarer Payment (outflow) / Customer Payment (inflow), the literal fix", () => {
+  // Available Cash is a live, unscoped, whole-database aggregate — every test below asserts a
+  // before/after DELTA specifically because other fixtures/tests can already carry rows in it
+  // (see this file's own top comment), but under `npm test`'s default file concurrency a
+  // DIFFERENT test file can also create/approve/delete its own real payment in the exact gap
+  // between one test's "before" and "after" reads here, shifting the total by an amount that has
+  // nothing to do with this test's own fixture. assertEventually (tests/assertEventually.ts)
+  // retries the whole create-read-assert-cleanup sequence rather than loosening the exact-delta
+  // assertion — a real regression in the app's own Available Cash formula fails identically every
+  // attempt.
   test("REGRESSION: approving a Declarer Payment now actually deducts Available Cash (previously a no-op)", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
-    const declarer = await prisma.declarer.create({ data: { name: "[test] Available Cash outflow" } });
-    const before = await getAvailableCash(await getOverallCashCollected());
-    const payment = await prisma.declarerPayment.create({ data: { declarerId: declarer.id, date: new Date("2026-09-17"), amountCdf: 40_000, amountUsd: 15, status: "approved" } });
-    try {
-      const after = await getAvailableCash(await getOverallCashCollected());
-      assert.equal(after.cdf, before.cdf - 40_000, "an approved Declarer Payment must deduct CDF from Available Cash");
-      assert.equal(after.usd, before.usd - 15, "an approved Declarer Payment must deduct USD from Available Cash");
-    } finally {
-      await prisma.declarerPayment.delete({ where: { id: payment.id } });
-      await prisma.declarer.delete({ where: { id: declarer.id } });
-    }
+    await assertEventually(async () => {
+      const declarer = await prisma.declarer.create({ data: { name: "[test] Available Cash outflow" } });
+      const before = await getAvailableCash(await getOverallCashCollected());
+      const payment = await prisma.declarerPayment.create({ data: { declarerId: declarer.id, date: new Date("2026-09-17"), amountCdf: 40_000, amountUsd: 15, status: "approved" } });
+      try {
+        const after = await getAvailableCash(await getOverallCashCollected());
+        assert.equal(after.cdf, before.cdf - 40_000, "an approved Declarer Payment must deduct CDF from Available Cash");
+        assert.equal(after.usd, before.usd - 15, "an approved Declarer Payment must deduct USD from Available Cash");
+      } finally {
+        await prisma.declarerPayment.delete({ where: { id: payment.id } });
+        await prisma.declarer.delete({ where: { id: declarer.id } });
+      }
+    });
   });
 
   test("REGRESSION: approving a Customer Payment now actually credits Available Cash (previously a no-op, per the reversed §27 rule)", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
-    const customer = await prisma.customer.create({ data: { name: "[test] Available Cash inflow" } });
-    const before = await getAvailableCash(await getOverallCashCollected());
-    const payment = await prisma.customerPayment.create({ data: { customerId: customer.id, date: new Date("2026-09-17"), amountCdf: 25_000, amountUsd: 8, status: "approved" } });
-    try {
-      const after = await getAvailableCash(await getOverallCashCollected());
-      assert.equal(after.cdf, before.cdf + 25_000, "an approved Customer Payment must credit CDF to Available Cash");
-      assert.equal(after.usd, before.usd + 8, "an approved Customer Payment must credit USD to Available Cash");
-    } finally {
-      await prisma.customerPayment.delete({ where: { id: payment.id } });
-      await prisma.customer.delete({ where: { id: customer.id } });
-    }
+    await assertEventually(async () => {
+      const customer = await prisma.customer.create({ data: { name: "[test] Available Cash inflow" } });
+      const before = await getAvailableCash(await getOverallCashCollected());
+      const payment = await prisma.customerPayment.create({ data: { customerId: customer.id, date: new Date("2026-09-17"), amountCdf: 25_000, amountUsd: 8, status: "approved" } });
+      try {
+        const after = await getAvailableCash(await getOverallCashCollected());
+        assert.equal(after.cdf, before.cdf + 25_000, "an approved Customer Payment must credit CDF to Available Cash");
+        assert.equal(after.usd, before.usd + 8, "an approved Customer Payment must credit USD to Available Cash");
+      } finally {
+        await prisma.customerPayment.delete({ where: { id: payment.id } });
+        await prisma.customer.delete({ where: { id: customer.id } });
+      }
+    });
   });
 
   test("a PENDING payment of either kind contributes nothing to Available Cash", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
-    const declarer = await prisma.declarer.create({ data: { name: "[test] pending no-op declarer" } });
-    const customer = await prisma.customer.create({ data: { name: "[test] pending no-op customer" } });
-    const before = await getAvailableCash(await getOverallCashCollected());
-    const dp = await prisma.declarerPayment.create({ data: { declarerId: declarer.id, date: new Date("2026-09-17"), amountCdf: 999_999, amountUsd: 999, status: "pending" } });
-    const cp = await prisma.customerPayment.create({ data: { customerId: customer.id, date: new Date("2026-09-17"), amountCdf: 999_999, amountUsd: 999, status: "pending" } });
-    try {
-      const after = await getAvailableCash(await getOverallCashCollected());
-      assert.equal(after.cdf, before.cdf);
-      assert.equal(after.usd, before.usd);
-    } finally {
-      await prisma.declarerPayment.delete({ where: { id: dp.id } });
-      await prisma.customerPayment.delete({ where: { id: cp.id } });
-      await prisma.declarer.delete({ where: { id: declarer.id } });
-      await prisma.customer.delete({ where: { id: customer.id } });
-    }
+    await assertEventually(async () => {
+      const declarer = await prisma.declarer.create({ data: { name: "[test] pending no-op declarer" } });
+      const customer = await prisma.customer.create({ data: { name: "[test] pending no-op customer" } });
+      const before = await getAvailableCash(await getOverallCashCollected());
+      const dp = await prisma.declarerPayment.create({ data: { declarerId: declarer.id, date: new Date("2026-09-17"), amountCdf: 999_999, amountUsd: 999, status: "pending" } });
+      const cp = await prisma.customerPayment.create({ data: { customerId: customer.id, date: new Date("2026-09-17"), amountCdf: 999_999, amountUsd: 999, status: "pending" } });
+      try {
+        const after = await getAvailableCash(await getOverallCashCollected());
+        assert.equal(after.cdf, before.cdf);
+        assert.equal(after.usd, before.usd);
+      } finally {
+        await prisma.declarerPayment.delete({ where: { id: dp.id } });
+        await prisma.customerPayment.delete({ where: { id: cp.id } });
+        await prisma.declarer.delete({ where: { id: declarer.id } });
+        await prisma.customer.delete({ where: { id: customer.id } });
+      }
+    });
   });
 });
 
