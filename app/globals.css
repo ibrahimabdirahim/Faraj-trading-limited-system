@@ -692,7 +692,26 @@ tbody tr:hover td{background:var(--surface-2)}
 
 @media (max-width:1080px){
   .app{grid-template-columns:1fr}
-  .sidebar{display:none;position:fixed;inset:0 auto 0 0;z-index:200;width:270px;box-shadow:var(--shadow-lg)}
+  /* Mobile nav drawer height fix (2026-09-19 "Hidden Navigation Features") — this used to be
+     `height:100vh` inherited from the desktop `.sidebar` rule above, with no internal scroll
+     region at all: a `position:fixed` box with `inset:0 auto 0 0` PLUS an explicit `height` is
+     over-constrained (CSS2.1 §10.6.4), so the explicit height always won, and `100vh` on mobile
+     is the *largest* possible viewport (address bar hidden) — anything below that line (every nav
+     item after "Expenses" in practice) rendered outside the box with no way to scroll it into
+     view, since a `position:fixed` element doesn't scroll with the page and nothing inside it had
+     `overflow-y` set. Fixed by giving the drawer a real `100dvh` height (falls back to `100vh` on
+     browsers without `dvh` support) and splitting it into a fixed-size header (`.brand`), a
+     `flex:1;min-height:0;overflow-y:auto` scroll region (`nav`, unchanged markup — see
+     Sidebar.tsx), and a fixed-size footer (`.sidebar-foot`) — the exact same flex column the
+     desktop `.sidebar` rule already declares (`display:flex;flex-direction:column`), just now with
+     a real height and an internal scroll boundary instead of nothing. */
+  .sidebar{
+    display:none;position:fixed;top:0;left:0;z-index:200;width:270px;box-shadow:var(--shadow-lg);
+    height:100vh;height:100dvh;max-height:100dvh;
+  }
+  .sidebar > .brand{flex:none}
+  .sidebar > nav{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
+  .sidebar > .sidebar-foot{flex:none;padding-bottom:calc(env(safe-area-inset-bottom) + 14px)}
   .mobile-nav-btn{display:grid;place-items:center;width:36px;height:36px;border-radius:9px}
   .mobile-nav-btn:hover{background:var(--surface-2)}
   .mobile-nav-check:checked ~ .mobile-nav-backdrop{display:block;position:fixed;inset:0;z-index:190;background:rgba(10,15,13,.55);backdrop-filter:blur(2px)}
