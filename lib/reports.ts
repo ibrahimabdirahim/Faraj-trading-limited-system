@@ -2236,15 +2236,17 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
   const branchPerformance = reportShowsBranchPerformance(slug) && !branchStatement && !filters.branchId && summaryFilters.from && summaryFilters.to
     ? buildBranchPerformanceSection(await getBranchComparison(summaryFilters.from, summaryFilters.to, filters.branchIds))
     : undefined;
-  // Branch Settlement Report only — not gated behind any date filter (same "always attached,
-  // never conditional on a picked range" rule the Daily Report's own supplierSection follows),
-  // since buildBranchGoodsSection resolves its own default range internally exactly like
-  // purchaseTable/goodsSettlementTable already do.
-  const branchGoodsSection = slug === "branch-settlement" ? await buildBranchGoodsSection(filters) : undefined;
   // Expenses Report only — same "resolves its own default range internally" convention.
   const expenseBalanceSection = slug === "company-expense" ? await buildExpenseBalanceSection(filters) : undefined;
 
-  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary: summaryWithCounts, supplierSection, branchStatement, missingReportsPanel, branchPerformance, branchGoodsSection, expenseBalanceSection };
+  // 2026-09-18 "Fix Branches -> Settlement Report UI" — the Branch Settlement Report's own
+  // "Goods Dispatched (detail)" companion section (buildBranchGoodsSection) is removed entirely
+  // per explicit request. branchGoodsSection is left undefined on every ReportTable now — every
+  // consumer (ReportPreview.tsx, ReportDocument.tsx, the PDF/Excel export routes) already treats
+  // it as optional (`table.branchGoodsSection &&`/`?.columns ?? 0`), so leaving it undefined here
+  // is sufficient to remove the section from screen, PDF, Excel, and CSV alike — no consumer
+  // needed to change. The summary table above (branchSettlementTable) is unaffected.
+  const full: ReportTable = { ...table, documentNo, reportingPeriod, summary: summaryWithCounts, supplierSection, branchStatement, missingReportsPanel, branchPerformance, expenseBalanceSection };
   // Purchase/Payment already narrow by currency themselves (see the comment above
   // purchaseTable/paymentTable) — running them through applyCurrencyFilter too would strip a
   // "Paid USD"/"Paid CDF"-style column purely because its header contains the currency code,
