@@ -4,7 +4,7 @@
 // Inventory page, Finance page). Nothing here recalculates a balance, reinterprets a sign, or
 // introduces a second formula — this file only sums/groups numbers that already exist, for one
 // dashboard-level "at a glance" view. See each function's own home file for the real math.
-import { getSuppliersWithBalances, getSupplierBalancesAsOf, getBranchesWithGoodsBalances, getApprovedCompanyExpensesTotal, getOverallCashCollected, getAvailableCash } from "./metrics";
+import { getSuppliersWithBalances, getSupplierBalancesAsOf, getBranchesWithGoodsBalances, getApprovedCompanyExpensesTotal, getOverallCashCollected, getAvailableCash, sumBalances } from "./metrics";
 import { getCustomersWithBalances, getCustomerBalancesAsOf } from "./customers";
 import { getAllDeclarerStockRows, getDeclarersWithBalances, getDeclarerBalancesAsOf } from "./declarers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
@@ -83,10 +83,10 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
     getAvailableCash(overallCash),
   ]);
 
-  const suppliers = supplierBalances.reduce((a, s) => ({ cdf: a.cdf + s.balanceCdf, usd: a.usd + s.balanceUsd }), { cdf: 0, usd: 0 });
-  const branches = branchBalances.reduce((a, b) => ({ cdf: a.cdf + b.balanceCdf, usd: a.usd + b.balanceUsd }), { cdf: 0, usd: 0 });
-  const customers = customerBalances.reduce((a, c) => ({ cdf: a.cdf + c.balanceCdf, usd: a.usd + c.balanceUsd }), { cdf: 0, usd: 0 });
-  const declarers = declarerBalances.reduce((a, d) => ({ cdf: a.cdf + d.balanceCdf, usd: a.usd + d.balanceUsd }), { cdf: 0, usd: 0 });
+  const suppliers = sumBalances(supplierBalances);
+  const branches = sumBalances(branchBalances);
+  const customers = sumBalances(customerBalances);
+  const declarers = sumBalances(declarerBalances);
 
   // 2026-09-18 "Final Stock Currency Report Structure + Historical FX Valuation" — cdf/usd are
   // each a real, historically-correct total, summed directly from every product row's own

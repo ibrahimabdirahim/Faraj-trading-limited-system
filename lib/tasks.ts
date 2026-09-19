@@ -234,11 +234,13 @@ export async function getTasksForGoal(goalId: string): Promise<GoalTaskRow[]> {
 // never spawns a new Task row. "custom" repeats every `days` days (falls back to "never"/no
 // advance if reminderRepeatDays wasn't actually set, since there's no sane interval to apply).
 export function computeNextReminderDate(current: Date, repeat: string, days: number | null): Date | null {
-  const next = new Date(current);
-  if (repeat === "daily") next.setDate(next.getDate() + 1);
-  else if (repeat === "weekly") next.setDate(next.getDate() + 7);
-  else if (repeat === "monthly") next.setMonth(next.getMonth() + 1);
-  else if (repeat === "custom" && days && days > 0) next.setDate(next.getDate() + days);
-  else return null;
-  return next;
+  // addDays (lib/metrics.ts) — a fixed ms offset, immune to the local-setter corruption a raw
+  // `d.setDate(d.getDate()+n)` risks under a non-UTC ambient server timezone (see addDays' own
+  // header comment). "monthly" genuinely needs calendar-month arithmetic (months aren't a fixed
+  // number of days), so that one branch alone still uses setMonth.
+  if (repeat === "daily") return addDays(current, 1);
+  if (repeat === "weekly") return addDays(current, 7);
+  if (repeat === "monthly") { const next = new Date(current); next.setMonth(next.getMonth() + 1); return next; }
+  if (repeat === "custom" && days && days > 0) return addDays(current, days);
+  return null;
 }

@@ -393,6 +393,10 @@ model StockReceipt {
   @@index([reportId])
   @@index([distributionLineId])
   @@index([date])
+  // getBranchComparison (Dashboard), buildBranchStatement/buildDailyBranchStatement (report
+  // generation) and getBranchDetail all filter on exactly this (branchId, date) pair — only
+  // single-column indexes existed on each separately before this.
+  @@index([branchId, date])
 }
 
 model Expense {
@@ -1297,6 +1301,9 @@ model BranchPayment {
   @@index([dailyReportId])
   @@index([status])
   @@index([date])
+  // getBranchGoodsBalanceOnly/getBranchGoodsOutstandingTrend both filter on exactly this
+  // (branchId, status) pair — only single-column indexes existed on each separately before this.
+  @@index([branchId, status])
 }
 
 // The financial/invoice side of buying from a supplier — increases outstanding balance.
@@ -1719,6 +1726,9 @@ model SupplierPayment {
   @@index([supplierId])
   @@index([status, date])
   @@index([branchId])
+  // buildBranchStatement/buildDailyBranchStatement (lib/reports.ts) filters on exactly this
+  // 3-field match (branchId, date, status) — no existing composite covers it.
+  @@index([branchId, date, status])
 }
 
 // ============================================================================

@@ -82,6 +82,7 @@ export type CustomerBalance = {
 };
 
 const SALE_FOLD_SELECT = { amountCdf: true, amountUsd: true, exchangeRate: true, date: true } as const;
+const PAYMENT_FOLD_SELECT = { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } as const;
 
 export async function getCustomersWithBalances(): Promise<CustomerBalance[]> {
   const customers = await prisma.customer.findMany({
@@ -90,7 +91,7 @@ export async function getCustomersWithBalances(): Promise<CustomerBalance[]> {
       // A voided sale (see voidCustomerSale) is excluded — its financial effect is reversed, not
       // just its record hidden; the row itself stays in the database untouched.
       sales: { where: { voidedAt: null }, select: SALE_FOLD_SELECT },
-      payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
+      payments: { where: { status: "approved" }, select: PAYMENT_FOLD_SELECT },
       openingBalance: true,
     },
   });
@@ -135,7 +136,7 @@ export async function getCustomerBalancesAsOf(asOf: Date, customerIds?: string[]
     orderBy: { name: "asc" },
     include: {
       sales: { where: { voidedAt: null, date: { lt: asOf } }, select: SALE_FOLD_SELECT },
-      payments: { where: { status: "approved", date: { lt: asOf } }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
+      payments: { where: { status: "approved", date: { lt: asOf } }, select: PAYMENT_FOLD_SELECT },
       openingBalance: true,
     },
   });
@@ -155,7 +156,7 @@ export async function getCustomerBalanceOnly(customerId: string, client: PrismaO
     where: { id: customerId },
     select: {
       sales: { where: { voidedAt: null }, select: SALE_FOLD_SELECT },
-      payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
+      payments: { where: { status: "approved" }, select: PAYMENT_FOLD_SELECT },
       openingBalance: true,
     },
   });

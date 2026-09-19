@@ -1,8 +1,8 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, supplierPaymentStatus, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances } from "./expenses";
-import { fmt, fmtDate, fmtQty, fmtUsdCell, fmtCdfCell, money, reportNumber, goodsSettlementNumber, branchDispatchNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
+import { fmt, fmtDate, fmtQty, fmtUsdCell, fmtCdfCell, money, reportNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -218,7 +218,7 @@ export type StatementSection = SupplierSection;
 // one: Branch Name/Report Number/Submitted By/Approved By/Status up top, then Executive Summary
 // → Cash Summary → Products Received → Supplier Report → Expenses → Currency Conversion Summary
 // → Final Totals → signatures, in that order. Only built when the report is narrowed to exactly
-// one branch and exactly one calendar day (see buildBranchStatement) — otherwise the report
+// one branch and exactly one calendar day (see buildDailyBranchStatement) — otherwise the report
 // stays the plain multi-branch comparison table.
 export type BranchStatement = {
   branchName: string;
@@ -231,7 +231,7 @@ export type BranchStatement = {
   cashCollectedCdf: number; cashCollectedUsd: number;
   expenses: StatementSection; expensesCdf: number; expensesUsd: number;
   // Supplier Payments tagged to this branch on this day, presented as the merged-in Supplier
-  // Report section — see buildBranchStatement for why this can only ever be payments (not
+  // Report section — see buildDailyBranchStatement for why this can only ever be payments (not
   // purchase invoices, which the schema never ties to a branch). Shown for context only:
   // paymentsCdf/paymentsUsd is NEVER folded into this branch's own closingCdf/closingUsd — a
   // branch's own cash never pays a supplier, that cash always comes from Head Office's central
@@ -271,7 +271,10 @@ export type ReportTable = {
   // branchStatement already do.
   branchPerformance?: SupplierSection;
   missingReportsPanel?: SupplierSection;
-  // Branch Settlement Report only (2026-09-09) — see buildBranchGoodsSection's own comment.
+  // Branch Settlement Report only — 2026-09-09 addition, removed 2026-09-18 (see getReportTable's
+  // own comment). Kept as an optional field, always undefined for any report generated now,
+  // purely so any GeneratedReport snapshot saved before that removal — which can genuinely have
+  // this populated — still renders correctly on screen/PDF/Excel/CSV.
   branchGoodsSection?: SupplierSection;
   // Expenses Report only (2026-09-09) — see buildExpenseBalanceSection's own comment.
   expenseBalanceSection?: SupplierSection;
@@ -923,7 +926,10 @@ async function purchaseTable(filters: ReportFilters): Promise<ReportTableBase> {
       ...(filters.supplierId ? { supplierId: filters.supplierId } : {}),
       ...(filters.currency ? { currency: filters.currency } : {}),
     },
-    include: { supplier: true, createdBy: true, lines: { include: { product: { select: { unit: true } } } } },
+    // Only supplier.name/createdBy.name are ever read below — select instead of a bare `true`,
+    // which pulled every column of the full related Supplier/User rows (incl. User.passwordHash)
+    // per purchase row, for a report that can return thousands of rows over "all time."
+    include: { supplier: { select: { name: true } }, createdBy: { select: { name: true } }, lines: { include: { product: { select: { unit: true } } } } },
     orderBy: { date: "desc" },
   });
   const columns = ["Date", "Purchase Reference", "Supplier", "Goods / Products", "Quantity", "Unit", "Unit Price", "Goods Amount", "USD Amount", "CDF Amount", "Exchange Rate", "Status", "Due Date", "Linked Delivery", "Attachment", "Recorded By"];
@@ -981,7 +987,8 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
       ...(filters.status ? { status: filters.status } : {}),
       ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
     },
-    include: { supplier: true, createdBy: true, branch: true },
+    // Only .name is ever read from supplier/createdBy/branch below.
+    include: { supplier: { select: { name: true } }, createdBy: { select: { name: true } }, branch: { select: { name: true } } },
     orderBy: { date: "desc" },
   });
   // A payment can carry both currencies at once, so "only USD"/"only CDF" narrows to payments
@@ -1056,7 +1063,7 @@ async function declarationTable(filters: ReportFilters): Promise<ReportTableBase
       ...(filters.supplierId ? { supplierId: filters.supplierId } : {}),
       ...(filters.currency ? { currency: filters.currency } : {}),
     },
-    include: { supplier: true, declarer: true, lines: true },
+    include: { supplier: { select: { name: true } }, declarer: { select: { name: true } }, lines: true },
     orderBy: { date: "desc" },
   });
   const columns = ["Date", "Reference", "Declarer", "Supplier", "Purchase", "Product", "Quantity", "Declaration Fee", "USD Amount", "CDF Amount", "Exchange Rate", "Status"];
@@ -1111,7 +1118,13 @@ async function declarerPaymentTable(filters: ReportFilters): Promise<ReportTable
       ...(filters.declarerId ? { declarerId: filters.declarerId } : {}),
       ...(filters.status ? { status: filters.status } : {}),
     },
-    include: { declarer: true, createdBy: true, branch: true, purchase: { include: { supplier: true, lines: true } } },
+    // createdBy/branch were fetched here but never read anywhere below — dropped entirely rather
+    // than narrowed. declarer/purchase.supplier only ever need .name; purchase.lines only ever
+    // needs productName/quantity.
+    include: {
+      declarer: { select: { name: true } },
+      purchase: { select: { id: true, supplierId: true, invoiceNumber: true, supplier: { select: { name: true } }, lines: { select: { productName: true, quantity: true } } } },
+    },
     orderBy: { date: "desc" },
   });
   // A supplierId filter (shared UI slot with every other supplier-domain report) narrows to
@@ -1174,7 +1187,7 @@ async function declarerDispatchTable(filters: ReportFilters): Promise<ReportTabl
       ...(filters.declarerId ? { declarerId: filters.declarerId } : {}),
       ...statusWhere,
     },
-    include: { declarer: true, lines: { include: { product: { select: { name: true, unit: true } } } } },
+    include: { declarer: { select: { name: true } }, lines: { include: { product: { select: { name: true, unit: true } } } } },
     orderBy: { date: "desc" },
   });
   const columns = ["Date", "Reference", "Declarer", "Product", "Quantity", "Unit", "Unit Cost", "Goods Value", "Status"];
@@ -1216,7 +1229,9 @@ async function customerSalesTable(filters: ReportFilters): Promise<ReportTableBa
       ...(filters.customerId ? { customerId: filters.customerId } : {}),
       ...(filters.currency ? { currency: filters.currency } : {}),
     },
-    include: { customer: true, createdBy: true, lines: true },
+    // createdBy was fetched here but never read below — dropped entirely. customer only ever
+    // needs .name.
+    include: { customer: { select: { name: true } }, lines: true },
     orderBy: { date: "desc" },
   });
   const columns = ["Date", "Sale #", "Customer", "Product", "Quantity", "Unit", "Unit Price", "USD Amount", "CDF Amount", "Exchange Rate", "Status"];
@@ -1270,7 +1285,9 @@ async function customerPaymentTable(filters: ReportFilters): Promise<ReportTable
       ...(filters.customerId ? { customerId: filters.customerId } : {}),
       ...(filters.status ? { status: filters.status } : {}),
     },
-    include: { customer: true, createdBy: true, branch: true, sale: { select: { referenceNumber: true, id: true } } },
+    // createdBy/branch were fetched here but never read below — dropped entirely. customer only
+    // ever needs .name.
+    include: { customer: { select: { name: true } }, sale: { select: { referenceNumber: true, id: true } } },
     orderBy: { date: "desc" },
   });
   const paymentAffectsCurrency = (p: (typeof payments)[number], currency: "CDF" | "USD"): boolean => {
@@ -1320,7 +1337,12 @@ async function goodsReceivedTable(filters: ReportFilters): Promise<ReportTableBa
       ...(filters.branchId ? { branchId: filters.branchId } : {}),
       ...(filters.supplierId ? { goodsReceipt: { supplierId: filters.supplierId } } : {}),
     },
-    include: { branch: true, product: true, goodsReceipt: { include: { supplier: true, createdBy: true, purchases: { select: { id: true } } } } },
+    // branch/product only ever need .name; goodsReceipt only ever needs its own attachment plus
+    // supplier.name/createdBy.name/purchases (already narrowed).
+    include: {
+      branch: { select: { name: true } }, product: { select: { name: true } },
+      goodsReceipt: { select: { attachment: true, supplier: { select: { name: true } }, createdBy: { select: { name: true } }, purchases: { select: { id: true } } } },
+    },
     orderBy: { date: "desc" },
   });
   const columns = ["Date", "Supplier", "Branch", "Goods", "Quantity", "Attachment", "Linked Purchase", "Recorded By"];
@@ -1368,7 +1390,7 @@ async function goodsSettlementTable(filters: ReportFilters): Promise<ReportTable
       ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
       ...statusWhere,
     },
-    include: { supplier: true, lines: { include: { product: { select: { unit: true } } } } },
+    include: { supplier: { select: { name: true } }, lines: { include: { product: { select: { unit: true } } } } },
     orderBy: { date: "desc" },
   });
   // A settlement can carry both currencies at once (2026-09-08 redesign) — "CDF only"/"USD only"
@@ -1436,7 +1458,7 @@ async function branchGoodsSettlementTable(filters: ReportFilters): Promise<Repor
       ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
       ...statusWhere,
     },
-    include: { branch: true, lines: { include: { product: { select: { unit: true } } } } },
+    include: { branch: { select: { name: true } }, lines: { include: { product: { select: { unit: true } } } } },
     orderBy: { date: "desc" },
   });
 
@@ -1702,9 +1724,9 @@ async function declarerBalanceTable(filters: ReportFilters): Promise<ReportTable
 // only (Opening/Dispatched/Payments all dropped, in both the unranged AND ranged/period modes —
 // the ranged mode's own Opening(before range)/Period Dispatched/Period Payments detail is the
 // SAME figures a Branch Statement of Account already itemizes in full). Full detail stays on that
-// branch's own Statement of Account, reachable per-row via `rowIds` (this row's branchId). The
-// itemized goods-dispatch companion section below (buildBranchGoodsSection) is untouched — this
-// only simplifies the summary table itself, never removes the detail entirely from the page.
+// branch's own Statement of Account, reachable per-row via `rowIds` (this row's branchId). (The
+// itemized goods-dispatch companion section this comment originally described was later removed
+// entirely — see getReportTable's own 2026-09-18 comment below.)
 //
 // No date filter picked: an all-time live snapshot, same convention as Suppliers'
 // outstandingBalanceTable ("As of {today}"). A date filter picked: getBranchesWithGoodsBalances'
@@ -1744,61 +1766,6 @@ async function branchSettlementTable(filters: ReportFilters): Promise<ReportTabl
   };
 }
 
-// Branch Settlement Report's own goods-detail companion section (2026-09-09) — the balance
-// table above intentionally stays a per-branch SUMMARY (Opening/Dispatched/Payments/Outstanding
-// totals only, same shape as Suppliers' own outstandingBalanceTable), so this is added
-// ALONGSIDE it rather than replacing it, exactly the same "summary table + itemized detail
-// section" pattern the Daily Report already uses for its own supplierSection (see
-// buildSupplierSection below and getReportTable's own wiring) — reusing the same generic
-// SupplierSection shape (title/columns/rows/totals/numericCols) and the SAME
-// PDF/Excel/on-screen renderers, no new UI component needed.
-//
-// One row per PRODUCT LINE (same convention purchaseTable/goodsSettlementTable already use), not
-// one row per dispatch — the actual goods a dispatch moved were previously invisible from this
-// report entirely. USD Amount/CDF Amount are the dispatch's own REAL dual-currency effect via
-// applyCurrencySettlementDirection's shared "both" formula (the same one foldBranchGoodsBalance
-// uses for the balance math) — deliberately named "Amount", not "Paid": there is no schema link
-// from a BranchPayment to a specific BranchGoodsDispatch (payments aren't allocated to a specific
-// dispatch, mirroring how Supplier Payments aren't allocated to a specific Purchase either — see
-// SupplierPurchase's own schema comment), so this shows what the dispatch is actually WORTH, not
-// a fabricated per-dispatch payment match. The branch's real Payments/Outstanding total is
-// already shown correctly in the balance-summary table above; this section only adds the goods
-// that balance is derived from.
-async function buildBranchGoodsSection(filters: ReportFilters): Promise<SupplierSection> {
-  const { from, to } = resolveUnboundedRange(filters, await getConfiguredTimezone());
-  const dispatches = await prisma.branchGoodsDispatch.findMany({
-    where: {
-      date: { gte: from, lt: to }, status: "approved",
-      ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
-    },
-    include: { branch: true, lines: { include: { product: { select: { unit: true } } } } },
-    orderBy: { date: "desc" },
-  });
-  const columns = ["Date", "Reference", "Branch", "Goods / Products", "Quantity", "Unit", "Unit Price", "Goods Amount", "USD Amount", "CDF Amount", "Rate", "Status"];
-  const rows: (string | number)[][] = [];
-  for (const d of dispatches) {
-    const applied = applyCurrencySettlementDirection(d.currency === "CDF" ? d.totalValue : 0, d.currency === "USD" ? d.totalValue : 0, "both", d.exchangeRate);
-    const shared = [fmtDate(d.date), branchDispatchNumber(d.seq), d.branch.name] as (string | number)[];
-    const tail = [applied.usd, applied.cdf, d.exchangeRate ?? "—", d.status] as (string | number)[];
-    if (d.lines.length === 0) {
-      rows.push([...shared, "—", "—", "—", "—", "—", ...tail]);
-      continue;
-    }
-    for (const l of d.lines) {
-      rows.push([...shared, l.productName, l.quantity, l.product?.unit ?? "Unit", money(l.unitPrice, d.currency as "CDF" | "USD"), money(l.lineTotal, d.currency as "CDF" | "USD"), ...tail]);
-    }
-  }
-  const approved = dispatches; // already filtered to status: "approved" in the query
-  const totalUsd = approved.reduce((a, d) => a + applyCurrencySettlementDirection(d.currency === "CDF" ? d.totalValue : 0, d.currency === "USD" ? d.totalValue : 0, "both", d.exchangeRate).usd, 0);
-  const totalCdf = approved.reduce((a, d) => a + applyCurrencySettlementDirection(d.currency === "CDF" ? d.totalValue : 0, d.currency === "USD" ? d.totalValue : 0, "both", d.exchangeRate).cdf, 0);
-  return {
-    title: "Goods Dispatched (detail)",
-    columns, rows,
-    totals: ["Total", "", "", "", "", "", "", "", totalUsd, totalCdf, "", ""],
-    numericCols: [4, 6, 7, 8, 9, 10],
-  };
-}
-
 // Short, readable internal reference for records that don't carry a dedicated reference field
 // of their own (SupplierPurchase and GoodsReceipt) — derived from the record's own id, not a
 // new persisted number, matching this file's existing "compute, don't store" convention.
@@ -1820,12 +1787,15 @@ function settlementActualAmounts(s: { totalValue: number; currency: string; amou
   return { cdf: s.amountCdf, usd: s.amountUsd };
 }
 
-function supplierStatus(bal: { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number }): string {
-  if (bal.paidCdf <= 0 && bal.paidUsd <= 0) return "Unpaid";
-  // "Paid" = balance is zero or positive credit — negative means we still owe (see
-  // foldOpeningBalance's own sign-convention comment).
-  if (bal.balanceCdf >= 0 && bal.balanceUsd >= 0) return "Paid";
-  return "Partially Paid";
+// Delegates to the canonical supplierPaymentStatus (lib/metrics.ts) — the same rule the
+// Suppliers page/Dashboard use — only translating its "paid"/"partial"/"unpaid" into this
+// report's own display wording. Previously reimplemented independently here and only looked at
+// paidCdf/paidUsd, so a supplier settled purely through Goods Settlement (paidCdf=paidUsd=0)
+// showed "Unpaid" in the Daily Report while every other module already showed "Paid" — a live
+// disagreement about the same fact. Never reintroduce a second copy of this rule.
+export function supplierStatus(bal: { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; settledCdf?: number; settledUsd?: number }): string {
+  const status = supplierPaymentStatus(bal);
+  return status === "paid" ? "Paid" : status === "unpaid" ? "Unpaid" : "Partially Paid";
 }
 
 // Daily Report's Supplier Report section — every supplier purchase (invoice) and approved
@@ -1837,13 +1807,13 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     prisma.supplierPurchase.findMany({
       where: { date: { gte: from, lt: to }, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
       // `lines` (2026-09-09) — same reason as goodsSettlements' own include below: without this,
-      // a purchase's actual goods never appeared here at all.
-      include: { supplier: true, lines: true },
+      // a purchase's actual goods never appeared here at all. supplier only ever needs .name.
+      include: { supplier: { select: { name: true } }, lines: true },
       orderBy: { date: "asc" },
     }),
     prisma.supplierPayment.findMany({
       where: { date: { gte: from, lt: to }, status: "approved", ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
-      include: { supplier: true },
+      include: { supplier: { select: { name: true } } },
       orderBy: { date: "asc" },
     }),
     prisma.supplierGoodsSettlement.findMany({
@@ -1851,7 +1821,8 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
       // `lines` (2026-09-09) — previously omitted here, which is exactly why a settlement's own
       // goods never appeared in the Daily Report: the query simply never loaded them, even though
       // SupplierGoodsSettlementLine has always carried real productName/quantity per settlement.
-      include: { supplier: true, lines: true },
+      // supplier only ever needs .name.
+      include: { supplier: { select: { name: true } }, lines: true },
       orderBy: { date: "asc" },
     }),
     prisma.goodsReceipt.findMany({
@@ -1957,17 +1928,18 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
 // Conversion Summary, Cash Summary, and richer Executive Summary counts. Returns undefined when
 // the range isn't exactly one day — the caller falls back to the plain multi-branch table in
 // that case.
-async function buildBranchStatement(branchId: string, from: Date, to: Date): Promise<BranchStatement | undefined> {
+async function buildDailyBranchStatement(branchId: string, from: Date, to: Date): Promise<BranchStatement | undefined> {
   if (addDays(from, 1).getTime() !== to.getTime()) return undefined;
 
   const [branch, report, opening, dayPayments, receipts, conversionRows, conversionImpact, balances] = await Promise.all([
     prisma.branch.findUnique({ where: { id: branchId } }),
-    prisma.dailyReport.findFirst({ where: { branchId, date: from, deletedAt: null }, include: { expenses: true, createdBy: true, approvedBy: true } }),
+    // createdBy/approvedBy only ever need .name below.
+    prisma.dailyReport.findFirst({ where: { branchId, date: from, deletedAt: null }, include: { expenses: true, createdBy: { select: { name: true } }, approvedBy: { select: { name: true } } } }),
     branchRunningBalanceBefore(branchId, from),
-    prisma.supplierPayment.findMany({ where: { branchId, date: from, status: "approved" }, include: { supplier: true } }),
-    prisma.stockReceipt.findMany({ where: { branchId, date: { gte: from, lt: to } }, include: { product: true, goodsReceipt: { include: { supplier: true } } }, orderBy: { id: "asc" } }),
+    prisma.supplierPayment.findMany({ where: { branchId, date: from, status: "approved" }, include: { supplier: { select: { name: true } } } }),
+    prisma.stockReceipt.findMany({ where: { branchId, date: { gte: from, lt: to } }, include: { product: { select: { name: true } }, goodsReceipt: { select: { supplier: { select: { name: true } } } } }, orderBy: { id: "asc" } }),
     // Company-wide (not branch-scoped — see BranchStatement) conversions approved on this date.
-    prisma.currencyConversion.findMany({ where: { date: { gte: from, lt: to }, status: "approved", deletedAt: null }, include: { createdBy: true }, orderBy: { date: "asc" } }),
+    prisma.currencyConversion.findMany({ where: { date: { gte: from, lt: to }, status: "approved", deletedAt: null }, include: { createdBy: { select: { name: true } } }, orderBy: { date: "asc" } }),
     getCurrencyConversionCashImpact(from, to),
     getSuppliersWithBalances(),
   ]);
@@ -2210,7 +2182,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
   // narrowed to exactly one branch — with every branch shown at once there's no single "Branch
   // Name" to head the document with, so it stays the multi-branch comparison table.
   const branchStatement = slug === "daily" && filters.branchId && summaryFilters.from && summaryFilters.to
-    ? await buildBranchStatement(filters.branchId, summaryFilters.from, summaryFilters.to)
+    ? await buildDailyBranchStatement(filters.branchId, summaryFilters.from, summaryFilters.to)
     : undefined;
 
   const summaryWithCounts: ReportSummary = statusCounts

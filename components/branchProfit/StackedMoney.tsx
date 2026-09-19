@@ -1,4 +1,3 @@
-"use client";
 import { fmt } from "@/lib/format";
 
 // Same 4-tier thresholds as ReportPreview.tsx's scoreColor — reused here so a branch's Score

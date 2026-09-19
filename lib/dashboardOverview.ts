@@ -3,7 +3,7 @@ import { cache } from "react";
 import { prisma } from "./db";
 import {
   getSuppliersWithBalances, getBranchesWithGoodsBalances, getApprovedCompanyExpensesTotal,
-  getOverallCashCollected, getAvailableCash,
+  getOverallCashCollected, getAvailableCash, sumBalances,
 } from "./metrics";
 import { getCustomersWithBalances } from "./customers";
 import { getAllDeclarerStockRows, getDeclarerStockByDeclarer, getDeclarersWithBalances } from "./declarers";
@@ -78,10 +78,10 @@ export const getDashboardOverview = cache(async (branchIds?: string[]): Promise<
     branchIdsForStock.length > 0 ? getBranchStockRowsForBranches(branchIdsForStock) : Promise.resolve(new Map<string, BranchStockRow[]>()),
   ]);
 
-  const suppliers = supplierBalances.reduce((a, s) => ({ cdf: a.cdf + s.balanceCdf, usd: a.usd + s.balanceUsd }), { cdf: 0, usd: 0 });
-  const branches = branchBalances.reduce((a, b) => ({ cdf: a.cdf + b.balanceCdf, usd: a.usd + b.balanceUsd }), { cdf: 0, usd: 0 });
-  const customers = customerBalances.reduce((a, c) => ({ cdf: a.cdf + c.balanceCdf, usd: a.usd + c.balanceUsd }), { cdf: 0, usd: 0 });
-  const declarers = declarerBalances.reduce((a, d) => ({ cdf: a.cdf + d.balanceCdf, usd: a.usd + d.balanceUsd }), { cdf: 0, usd: 0 });
+  const suppliers = sumBalances(supplierBalances);
+  const branches = sumBalances(branchBalances);
+  const customers = sumBalances(customerBalances);
+  const declarers = sumBalances(declarerBalances);
 
   // Units summed from the SAME centralStockRows used for the value below (2026-09-16 "Real Data
   // Integrity" fix) — this used to call getWarehouseStockTotal() instead, which sums EVERY

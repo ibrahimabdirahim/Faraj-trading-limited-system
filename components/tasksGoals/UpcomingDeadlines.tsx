@@ -1,4 +1,3 @@
-"use client";
 import Link from "next/link";
 import { GOAL_CATEGORY_META } from "./goalCategoryMeta";
 import { normalizeGoalCategory, daysUntil, isGoalOverdue, type GoalRow } from "@/lib/goalTypes";

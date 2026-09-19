@@ -89,12 +89,15 @@ export function relevantSince<T extends { date: Date }>(rows: T[], opening: { ef
   return opening ? rows.filter((r) => r.date >= opening.effectiveDate) : rows;
 }
 
+const DECLARER_PURCHASE_FOLD_SELECT = { date: true, currency: true, exchangeRate: true, lines: { select: { quantity: true, declarationFee: true } } } as const;
+const DECLARER_PAYMENT_FOLD_SELECT = { date: true, amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true } as const;
+
 export async function getDeclarersWithBalances(): Promise<DeclarerBalance[]> {
   const declarers = await prisma.declarer.findMany({
     orderBy: { name: "asc" },
     include: {
-      purchases: { where: { voidedAt: null }, select: { date: true, currency: true, exchangeRate: true, lines: { select: { quantity: true, declarationFee: true } } } },
-      payments: { where: { status: "approved" }, select: { date: true, amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true } },
+      purchases: { where: { voidedAt: null }, select: DECLARER_PURCHASE_FOLD_SELECT },
+      payments: { where: { status: "approved" }, select: DECLARER_PAYMENT_FOLD_SELECT },
       openingBalance: true,
     },
   });
@@ -149,8 +152,8 @@ export async function getDeclarerBalancesAsOf(asOf: Date, declarerIds?: string[]
     where: declarerIds ? { id: { in: declarerIds } } : undefined,
     orderBy: { name: "asc" },
     include: {
-      purchases: { where: { voidedAt: null, date: { lt: asOf } }, select: { date: true, currency: true, exchangeRate: true, lines: { select: { quantity: true, declarationFee: true } } } },
-      payments: { where: { status: "approved", date: { lt: asOf } }, select: { date: true, amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true } },
+      purchases: { where: { voidedAt: null, date: { lt: asOf } }, select: DECLARER_PURCHASE_FOLD_SELECT },
+      payments: { where: { status: "approved", date: { lt: asOf } }, select: DECLARER_PAYMENT_FOLD_SELECT },
       openingBalance: true,
     },
   });
@@ -170,8 +173,8 @@ export async function getDeclarerBalanceOnly(declarerId: string, client: PrismaO
   const d = await client.declarer.findUnique({
     where: { id: declarerId },
     select: {
-      purchases: { where: { voidedAt: null }, select: { date: true, currency: true, exchangeRate: true, lines: { select: { quantity: true, declarationFee: true } } } },
-      payments: { where: { status: "approved" }, select: { date: true, amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true } },
+      purchases: { where: { voidedAt: null }, select: DECLARER_PURCHASE_FOLD_SELECT },
+      payments: { where: { status: "approved" }, select: DECLARER_PAYMENT_FOLD_SELECT },
       openingBalance: true,
     },
   });
@@ -489,11 +492,6 @@ export async function getDeclarerStockOptions(declarerId: string, includeProduct
 }
 
 export type DeclarerTotals = { totalQuantity: number; totalValue: number };
-
-export async function getDeclarerStockTotals(declarerId: string): Promise<DeclarerTotals> {
-  const rows = await getDeclarerStockRows(declarerId);
-  return { totalQuantity: rows.reduce((a, r) => a + r.quantity, 0), totalValue: rows.reduce((a, r) => a + r.stockValue, 0) };
-}
 
 // Every declarer's stock, combined by product — the Inventory page's own "Declarer Stock" card
 // (company-wide, not scoped to one declarer). Standardized 2026-09-13 to the SAME column shape as

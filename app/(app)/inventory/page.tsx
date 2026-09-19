@@ -25,17 +25,19 @@ export const dynamic = "force-dynamic";
 export default async function InventoryPage() {
   const { user, allowed } = await checkPageAccess("inventory", "view");
   if (!allowed) return <AccessDenied module="Inventory" />;
-  const canAdjustStock = await hasPermission(user.id, "inventory", "edit");
-  const canCreateProduct = await hasPermission(user.id, "products", "create");
+  // Every permission check below is independent — batched into one Promise.all instead of
+  // stacking sequential round-trips.
   // Same permission Products → Edit Product already requires — the Inventory table's own Edit
   // action reuses that exact component/action (EditProductForm/updateProduct), never a second
   // Inventory-specific edit permission.
-  const canEditProduct = await hasPermission(user.id, "products", "edit");
   // Selling price is a strictly separate permission from inventory itself — see the module
   // comment on setBranchPrice in app/actions.ts. canViewBranchPricing gates the column entirely
   // (e.g. the Warehouse Manager role has no grant on this module at all); canEditBranchPricing
   // further narrows to WHICH branches, resolved into editableBranchIds below.
-  const [canViewBranchPricing, canEditBranchPricing, tz] = await Promise.all([
+  const [canAdjustStock, canCreateProduct, canEditProduct, canViewBranchPricing, canEditBranchPricing, tz] = await Promise.all([
+    hasPermission(user.id, "inventory", "edit"),
+    hasPermission(user.id, "products", "create"),
+    hasPermission(user.id, "products", "edit"),
     hasPermission(user.id, "branch-pricing", "view"),
     hasPermission(user.id, "branch-pricing", "edit"),
     getConfiguredTimezone(),

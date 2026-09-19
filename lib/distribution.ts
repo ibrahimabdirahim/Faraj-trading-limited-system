@@ -757,9 +757,16 @@ export async function getProductTransactionHistoryPage(productId: string, offset
   return { items: page, hasMore: offset + pageSize < rows.length };
 }
 
-export async function getProductStockStats(productId: string): Promise<ProductStockStats> {
-  const warehouses = await getWarehouseBranches();
-  const warehouseMaps = await getWarehouseStockMaps(warehouses.map((w) => w.id));
+// `shared` (optional) — the exact same formula/output shape either way, never a second stock
+// calculation. It only lets a caller that's about to call this once PER PRODUCT (getProductStockLevels
+// below) hoist the parts that don't vary by product — getWarehouseBranches/getWarehouseStockMaps
+// (the full-catalog aggregate across every warehouse) and the plain branch id/name list — out of
+// the per-product loop, instead of each of N calls redundantly re-running that same catalog-wide
+// computation from scratch. A single-product caller (the Product Detail modal, via
+// getProductStockStatsAction) omits it and gets byte-for-byte the same behavior as before.
+export async function getProductStockStats(productId: string, shared?: { warehouses: { id: string; name: string }[]; warehouseMaps: Map<string, Map<string, number>>; branches: { id: string; name: string }[] }): Promise<ProductStockStats> {
+  const warehouses = shared?.warehouses ?? await getWarehouseBranches();
+  const warehouseMaps = shared?.warehouseMaps ?? await getWarehouseStockMaps(warehouses.map((w) => w.id));
   const warehouseBreakdown = warehouses.map((w) => ({ branchId: w.id, branchName: w.name, available: warehouseMaps.get(w.id)?.get(productId) ?? 0 }));
 
   const [product, approvedBranchReceipts, directBranchReceipts, adjustments, dispatchesIn, settlementsOut, movementCount, branches] = await Promise.all([
@@ -784,7 +791,7 @@ export async function getProductStockStats(productId: string): Promise<ProductSt
     // Branch Stock table in permanent agreement, never a second stock formula).
     prisma.stockMovement.groupBy({ by: ["branchId"], where: { productId, type: "settlement", settlementId: { not: null }, settlement: { status: "approved" } }, _sum: { quantity: true } }),
     prisma.stockMovement.count({ where: { productId } }),
-    prisma.branch.findMany({ select: { id: true, name: true } }),
+    shared?.branches ?? prisma.branch.findMany({ select: { id: true, name: true } }),
   ]);
   const openingQuantity = product?.openingQuantity ?? 0;
   // Opening Quantity is a product-level addition, never per-warehouse — see this type's own
@@ -806,19 +813,31 @@ export async function getProductStockStats(productId: string): Promise<ProductSt
 // Every product's live Central Stock vs. its own minimumStock — powers the Products page's Low
 // Stock card/list (2026-09-07). Central Stock here is deliberately getProductStockStats'
 // totalWarehouseQty (Central Stock + Opening Quantity, exactly what the Product Detail modal
-// already shows) for BOTH figures, per-product, rather than a separate hand-rolled batch query —
-// this app's product catalogue is small enough that the N-query cost is negligible, and reusing
-// the exact same canonical function the Product Detail modal already calls guarantees this list
-// can never disagree with what that modal shows for the same product. Never a second stock
-// formula — see getWarehouseStockMaps' own header comment for the one engine both ultimately read.
+// already shows) for BOTH figures, per-product, reusing the exact same canonical function the
+// Product Detail modal already calls, so this list can never disagree with what that modal shows
+// for the same product. Never a second stock formula — see getWarehouseStockMaps' own header
+// comment for the one engine both ultimately read.
+//
+// The warehouses/warehouseMaps/branches fetches are identical for every product in this call (none
+// of the three vary by productId), so they're computed ONCE here and passed into every
+// getProductStockStats call via its `shared` param — avoiding the full-catalog
+// getWarehouseStockMaps aggregate (itself several queries) being redundantly re-run once per
+// product on every Dashboard/Products-page load. getProductStockStats' own per-product-scoped
+// queries still run once per product as before — only the catalog-wide sub-computation is shared.
 export type ProductStockLevel = {
   productId: string; productName: string; unit: string;
   centralStock: number; minimumStock: number; difference: number; status: StockStatus;
 };
 export async function getProductStockLevels(): Promise<ProductStockLevel[]> {
-  const products = await prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } });
+  const [products, warehouses, branches] = await Promise.all([
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
+    getWarehouseBranches(),
+    prisma.branch.findMany({ select: { id: true, name: true } }),
+  ]);
+  const warehouseMaps = await getWarehouseStockMaps(warehouses.map((w) => w.id));
+  const shared = { warehouses, warehouseMaps, branches };
   return Promise.all(products.map(async (p) => {
-    const stats = await getProductStockStats(p.id);
+    const stats = await getProductStockStats(p.id, shared);
     const centralStock = stats.totalWarehouseQty;
     return {
       productId: p.id, productName: p.name, unit: p.unit,

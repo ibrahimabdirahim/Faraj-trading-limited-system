@@ -3,20 +3,11 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { getCashFlowChartDataAction } from "@/app/actions";
-import { fmt, todayInZone } from "@/lib/format";
+import { fmt, todayInZone, localDateOffset } from "@/lib/format";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 
 type Window = 7 | 30 | 90;
 type Currency = "CDF" | "USD";
-
-// Anchored on todayInZone(tz) (the COMPANY calendar day), never the browser's own ambient
-// `new Date()` — see lib/format.ts's todayInZone for the real, previously-shipped bug this
-// pattern replaces app-wide (2026-09-16 "Trace One Wrong Date Against Audit Log").
-function daysAgo(n: number, tz: string): string {
-  const [y, m, day] = todayInZone(tz).split("-").map(Number);
-  const d = new Date(y, m - 1, day - n);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 function amt(n: number): string {
   return n < 0 ? `-${fmt(Math.abs(n))}` : fmt(n);
@@ -38,7 +29,7 @@ export default function DashboardCashFlowPanel({ tz }: { tz: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    getCashFlowChartDataAction(daysAgo(win, tz), todayInZone(tz))
+    getCashFlowChartDataAction(localDateOffset(tz, win), todayInZone(tz))
       .then((data) => { if (!cancelled) { setRows(data); setError(false); } })
       .catch((err) => {
         if (isNextRedirectError(err)) throw err;

@@ -23,13 +23,20 @@ export default async function ProductsPage() {
     getConfiguredTimezone(),
   ]);
 
-  const products = await prisma.product.findMany({ orderBy: { createdAt: "desc" }, include: { category: true, updatedBy: true } });
-  const categories = await prisma.category.findMany({ orderBy: { name: "asc" } });
-  // Real, database-backed Low Stock — live Central Stock (via the one canonical
-  // getProductStockLevels/lib/distribution.ts engine) at or below each product's own
-  // minimumStock, never the manually-set Product.status field (that's a separate, user-set
-  // label — see ProductsTable's own Status column/filter, still untouched).
-  const stockLevels = await getProductStockLevels();
+  // Independent queries, run in parallel — previously sequential, stacking their latencies on
+  // top of each other for no reason (none depends on another's result).
+  const [products, categories, stockLevels] = await Promise.all([
+    // Only category.name / updatedBy.name are ever read below (never a second field of either) —
+    // select instead of a bare `include: { category: true, updatedBy: true }`, which pulled every
+    // column of the full related User row (incl. passwordHash) per product.
+    prisma.product.findMany({ orderBy: { createdAt: "desc" }, include: { category: { select: { name: true } }, updatedBy: { select: { name: true } } } }),
+    prisma.category.findMany({ orderBy: { name: "asc" } }),
+    // Real, database-backed Low Stock — live Central Stock (via the one canonical
+    // getProductStockLevels/lib/distribution.ts engine) at or below each product's own
+    // minimumStock, never the manually-set Product.status field (that's a separate, user-set
+    // label — see ProductsTable's own Status column/filter, still untouched).
+    getProductStockLevels(),
+  ]);
   const lowStockRows = stockLevels.filter((r) => r.status !== "Normal");
   // Distinguishes "0 products are currently low" from "no product has a reorder level configured
   // at all" (computeStockStatus/lib/stockStatus.ts never flags a product with no threshold,

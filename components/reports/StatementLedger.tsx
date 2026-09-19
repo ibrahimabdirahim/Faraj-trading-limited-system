@@ -1,4 +1,3 @@
-"use client";
 import Icon from "@/components/shared/Icon";
 import StatementHeader from "./StatementHeader";
 import StatementExportButtons from "./StatementExportButtons";

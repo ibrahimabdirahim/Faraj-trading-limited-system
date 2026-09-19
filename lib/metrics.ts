@@ -5,7 +5,7 @@ import { getMonthlyBranchProfits } from "./branchProfit";
 import { getDistributionVsReceivedByBranch } from "./distribution";
 import { getConfiguredTimezone, startOfTodayInZone, businessTodayInZone } from "./timezone";
 import { parseBusinessDate } from "./businessDate";
-import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
+import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
 import { fmt, fmtDateInput, endOfBusinessDate } from "./format";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
@@ -218,16 +218,6 @@ export const getLowStockProducts = cache(async (): Promise<LowStockAlert[]> => {
     }
   }
   return rows;
-});
-
-// Dashboard-only wording helper — distinguishes "no reorder thresholds configured anywhere"
-// from "thresholds exist and nothing is currently low" (both would otherwise render as the same
-// misleading "0 low-stock" text). Deliberately a separate, additive check from
-// getLowStockProducts above (which counts status:"Low" — a different, legacy field) — this one
-// only asks whether Product.minimumStock has been set on anything at all, never touching or
-// duplicating the actual low-stock count itself.
-export const getProductsHaveReorderLevels = cache(async (): Promise<boolean> => {
-  return (await prisma.product.count({ where: { minimumStock: { gt: 0 } } })) > 0;
 });
 
 export type DateRangePreset = "today" | "yesterday" | "week" | "month" | "lastMonth" | "year" | "custom";
@@ -831,8 +821,11 @@ export async function getBranchDetail(branchId: string): Promise<BranchDetail | 
   if (!branch) return null;
 
   const today = startOfToday(await getConfiguredTimezone());
-  const todayReport = await prisma.dailyReport.findUnique({ where: { branchId_date: { branchId, date: today }, deletedAt: null }, include: { expenses: true } });
-  const lastReport = await prisma.dailyReport.findFirst({ where: { branchId, deletedAt: null }, orderBy: { date: "desc" } });
+  // Independent of each other — run in parallel instead of two sequential round-trips.
+  const [todayReport, lastReport] = await Promise.all([
+    prisma.dailyReport.findUnique({ where: { branchId_date: { branchId, date: today }, deletedAt: null }, include: { expenses: true } }),
+    prisma.dailyReport.findFirst({ where: { branchId, deletedAt: null }, orderBy: { date: "desc" } }),
+  ]);
   // "Today" money is gated to approved only, same "confirmed money" boundary getBranchMetrics
   // (the ranking cards this drawer opens FROM) already uses — status above still reflects the
   // report's own submission state regardless of approval, only these figures are gated.
@@ -844,12 +837,14 @@ export async function getBranchDetail(branchId: string): Promise<BranchDetail | 
 
   const receipts = await prisma.stockReceipt.findMany({ where: { branchId, date: { gte: today, lt: addDays(today, 1) } } });
 
-  const weeklyRange = await branchRevenueBetween(branchId, addDays(today, -6), addDays(today, 1));
   const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
-  const monthlyRange = await branchRevenueBetween(branchId, monthStart, addDays(today, 1));
-
-  const weeklyVal = await prisma.inventoryValuation.findFirst({ where: { branchId, periodType: "weekly" }, orderBy: { periodEnding: "desc" } });
-  const monthlyVal = await prisma.inventoryValuation.findFirst({ where: { branchId, periodType: "monthly" }, orderBy: { periodEnding: "desc" } });
+  // Each of these 4 is independent of the others — run in parallel.
+  const [weeklyRange, monthlyRange, weeklyVal, monthlyVal] = await Promise.all([
+    branchRevenueBetween(branchId, addDays(today, -6), addDays(today, 1)),
+    branchRevenueBetween(branchId, monthStart, addDays(today, 1)),
+    prisma.inventoryValuation.findFirst({ where: { branchId, periodType: "weekly" }, orderBy: { periodEnding: "desc" } }),
+    prisma.inventoryValuation.findFirst({ where: { branchId, periodType: "monthly" }, orderBy: { periodEnding: "desc" } }),
+  ]);
 
   const history: { label: string; revenueCdf: number }[] = [];
   for (let i = 6; i >= 0; i--) {
@@ -932,8 +927,6 @@ export function settleSupplierPayments(rows: { amountCdf: number; amountUsd: num
   return { cdf, usd };
 }
 
-export type SupplierOpeningBalanceRow = { amountCdf: number; amountUsd: number; effectiveDate: Date | null; notes: string };
-
 // THE canonical "opening − purchases + payments + goods settlements = outstanding" composition —
 // mirrors foldBranchGoodsBalance's own "opening − dispatched + paid" shape exactly (2026-09-07
 // sign fix — see this function's own history: it used to ADD purchased and SUBTRACT paid/settled,
@@ -1007,6 +1000,15 @@ function settlePurchases(rows: { totalAmount: number; currency: string; exchange
   return { cdf, usd };
 }
 
+// Plain sum of an already-computed list of per-entity balances (each entity's own balanceCdf/
+// balanceUsd, from whichever canonical fold produced it — foldOpeningBalance/
+// foldBranchGoodsBalance/foldCustomerBalance/foldDeclarerBalance) into one dashboard-level total.
+// Never a formula of its own — the composition layer (ManagementSummary/DashboardOverview) uses
+// this identical reduce for Suppliers/Branches/Customers/Declarers instead of each re-typing it.
+export function sumBalances<T extends { balanceCdf: number; balanceUsd: number }>(rows: T[]): { cdf: number; usd: number } {
+  return rows.reduce((a, r) => ({ cdf: a.cdf + r.balanceCdf, usd: a.usd + r.balanceUsd }), { cdf: 0, usd: 0 });
+}
+
 export function foldOpeningBalance(
   purchases: { totalAmount: number; currency: string; exchangeRate?: number | null; date: Date }[],
   payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; date: Date }[],
@@ -1047,12 +1049,32 @@ export type SupplierBalance = {
   settledCdf: number; settledUsd: number;
 };
 
+// The exact field set foldOpeningBalance's own args need, nothing more (mirrors
+// getSupplierBalanceOnly's own lean selects) — shared by every bulk caller below. Previously
+// these two functions used a bare `include: { purchases: true, payments: true,
+// goodsSettlements: true }` with no select, pulling every column (including SupplierPurchase's
+// base64 `attachment` and free-text `notes`) for EVERY purchase/payment/settlement of EVERY
+// supplier, all-time, on every Dashboard load, just to sum a handful of numeric fields — the
+// worst-scaling query in the app as purchase history/attachments grow. `status` is selected here
+// (unlike getSupplierBalanceOnly's versions, which already filter to status:"approved" in the
+// `where` clause) because these two callers need every status to compute lastPaymentAt/
+// avgPaymentDays over approved rows specifically while still counting purchases regardless.
+const SUPPLIER_PURCHASE_BULK_FOLD_SELECT = { totalAmount: true, currency: true, exchangeRate: true, date: true } as const;
+const SUPPLIER_PAYMENT_BULK_FOLD_SELECT = { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true, status: true } as const;
+const SUPPLIER_GOODS_SETTLEMENT_BULK_FOLD_SELECT = { totalValue: true, currency: true, amountCdf: true, amountUsd: true, exchangeRate: true, date: true, status: true } as const;
+
 export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
   const suppliers = await prisma.supplier.findMany({
     orderBy: { name: "asc" },
-    // A voided purchase (see voidSupplierPurchase) is excluded here — its financial effect is
-    // reversed, not just its record hidden; the row itself stays in the database untouched.
-    include: { purchases: { where: { voidedAt: null } }, payments: true, goodsSettlements: true, openingBalance: true },
+    select: {
+      id: true, name: true, company: true, contactPerson: true, phone: true, status: true, notes: true,
+      // A voided purchase (see voidSupplierPurchase) is excluded here — its financial effect is
+      // reversed, not just its record hidden; the row itself stays in the database untouched.
+      purchases: { where: { voidedAt: null }, select: SUPPLIER_PURCHASE_BULK_FOLD_SELECT },
+      payments: { select: SUPPLIER_PAYMENT_BULK_FOLD_SELECT },
+      goodsSettlements: { select: SUPPLIER_GOODS_SETTLEMENT_BULK_FOLD_SELECT },
+      openingBalance: true,
+    },
   });
   return suppliers.map((s) => {
     // Only approved payments/settlements reduce the balance — draft/submitted/rejected/cancelled
@@ -1191,7 +1213,15 @@ function averagePaymentDays(purchaseDates: Date[], paymentDates: Date[]): number
 // per-purchase/per-payment dates for purchaseCount/lastPaymentAt/avgPaymentDays, not just the
 // aggregated balance that function returns.
 export async function getSupplierPaymentSummary(): Promise<SupplierPaymentSummary> {
-  const suppliers = await prisma.supplier.findMany({ include: { purchases: { where: { voidedAt: null } }, payments: true, goodsSettlements: true, openingBalance: true } });
+  const suppliers = await prisma.supplier.findMany({
+    select: {
+      id: true, name: true,
+      purchases: { where: { voidedAt: null }, select: SUPPLIER_PURCHASE_BULK_FOLD_SELECT },
+      payments: { select: SUPPLIER_PAYMENT_BULK_FOLD_SELECT },
+      goodsSettlements: { select: SUPPLIER_GOODS_SETTLEMENT_BULK_FOLD_SELECT },
+      openingBalance: true,
+    },
+  });
 
   const rows: SupplierPaymentSummaryRow[] = suppliers.map((s) => {
     const approvedPayments = s.payments.filter((p) => p.status === "approved");
@@ -1490,6 +1520,16 @@ export type BranchGoodsBalance = {
 // includeInactive defaults to false, so every existing caller (Branch module, Dashboard, every
 // report except the opt-in checkbox below) keeps today's "active branches only" behavior
 // byte-for-byte. When true, a deactivated branch's goods/payment history — real, saved
+// The exact field set foldBranchGoodsBalance's 3 array args need, nothing more — shared by every
+// caller below so the same select can never again silently drift out of sync between call sites
+// (that drift, specifically totalValue/currency being dropped from one copy, is what caused the
+// 2026-09-19 Critical Fix — getBranchGoodsBalanceOnly's legacy-settlement balance silently
+// disagreeing with getBranchesWithGoodsBalances/getBranchGoodsOutstandingTrend for the exact same
+// rows). Never inline a hand-typed copy of these three shapes again.
+const BRANCH_GOODS_DISPATCH_FOLD_SELECT = { totalValue: true, currency: true, date: true, exchangeRate: true } as const;
+const BRANCH_PAYMENT_FOLD_SELECT = { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } as const;
+const BRANCH_GOODS_SETTLEMENT_FOLD_SELECT = { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } as const;
+
 // transactions foldBranchGoodsBalance itself is never touched or re-derived differently — is
 // still included, so a closed branch that still owes money doesn't silently vanish from the
 // Branch Settlement Report the moment someone deactivates it (Phase 3 Item 11).
@@ -1498,9 +1538,9 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
     where: { type: "branch", ...(includeInactive ? {} : { active: true }), ...(branchIds ? { id: { in: branchIds } } : {}) },
     orderBy: { sortOrder: "asc" },
     include: {
-      goodsDispatches: { where: { status: "approved" }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
-      payments: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
-      branchGoodsSettlements: { where: { status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } },
+      goodsDispatches: { where: { status: "approved" }, select: BRANCH_GOODS_DISPATCH_FOLD_SELECT },
+      payments: { where: { status: "approved" }, select: BRANCH_PAYMENT_FOLD_SELECT },
+      branchGoodsSettlements: { where: { status: "approved" }, select: BRANCH_GOODS_SETTLEMENT_FOLD_SELECT },
       goodsOpeningBalance: true,
     },
   });
@@ -1542,10 +1582,10 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
 // LOCK.BRANCH_GOODS_BALANCE in lib/txRetry.ts).
 export async function getBranchGoodsBalanceOnly(branchId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
   const [dispatches, payments, opening, settlements] = await Promise.all([
-    client.branchGoodsDispatch.findMany({ where: { branchId, status: "approved" }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } }),
-    client.branchPayment.findMany({ where: { branchId, status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } }),
+    client.branchGoodsDispatch.findMany({ where: { branchId, status: "approved" }, select: BRANCH_GOODS_DISPATCH_FOLD_SELECT }),
+    client.branchPayment.findMany({ where: { branchId, status: "approved" }, select: BRANCH_PAYMENT_FOLD_SELECT }),
     client.branchGoodsOpeningBalance.findUnique({ where: { branchId } }),
-    client.branchGoodsSettlement.findMany({ where: { branchId, status: "approved" }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } }),
+    client.branchGoodsSettlement.findMany({ where: { branchId, status: "approved" }, select: BRANCH_GOODS_SETTLEMENT_FOLD_SELECT }),
   ]);
   const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(dispatches, payments, opening, settlements);
   return { balanceCdf, balanceUsd };
@@ -1632,9 +1672,9 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
   if (ids.length === 0) return { today: [0, 0], week: Array(7).fill(0), month: Array(30).fill(0) };
 
   const [dispatches, payments, settlements, openings] = await Promise.all([
-    prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, totalValue: true, currency: true, date: true, exchangeRate: true } }),
-    prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } }),
-    prisma.branchGoodsSettlement.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } }),
+    prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_GOODS_DISPATCH_FOLD_SELECT } }),
+    prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_PAYMENT_FOLD_SELECT } }),
+    prisma.branchGoodsSettlement.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_GOODS_SETTLEMENT_FOLD_SELECT } }),
     prisma.branchGoodsOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
   ]);
   const openingByBranch = new Map(openings.map((o) => [o.branchId, o]));
@@ -1856,7 +1896,9 @@ export function validateConversionAmounts(type: ConversionType, amount: number, 
   if (!Number.isFinite(amount) || amount <= 0) return "Enter the amount to convert.";
   if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) return "Enter the exchange rate used.";
   if (!Number.isFinite(convertedAmount) || convertedAmount <= 0) return "Enter the converted amount.";
-  const expected = type === "USD_TO_CDF" ? amount * exchangeRate : amount / exchangeRate;
+  // convertOneWay (lib/currencySettlementMath.ts) — amount/exchangeRate already validated > 0
+  // above, so this can never fall back to its null case.
+  const expected = convertOneWay(amount, type === "USD_TO_CDF" ? "USD" : "CDF", exchangeRate) ?? 0;
   if (Math.abs(convertedAmount - expected) / expected > CONVERSION_RATE_TOLERANCE) {
     return `This doesn't add up — converting ${fmt(amount)} at that rate should give about ${fmt(expected, 2)}, not ${fmt(convertedAmount, 2)}. Double-check the figures.`;
   }

@@ -155,10 +155,3 @@ export async function listSavedStatements(access: BranchAccess, opts?: { kind?: 
     generatedAt: r.generatedAt, generatedByName: r.generatedBy?.name ?? "—",
   }));
 }
-
-export async function softDeleteSavedStatement(id: string, userId: string, reason: string): Promise<void> {
-  await prisma.savedStatement.update({
-    where: { id },
-    data: { deletedAt: new Date(), deletedById: userId, deletionReason: reason },
-  });
-}

@@ -125,6 +125,25 @@ export function todayInZone(tz: string): string {
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
+// Local-getter ISO date string ("YYYY-MM-DD") for a Date already anchored on a COMPANY calendar
+// day (via todayInZone above), never fmtDateInput's UTC getters — deliberately paired with
+// LOCAL-getter Date construction (`new Date(y, m, d)`) throughout the client components that use
+// this, since mixing local construction with UTC-getter formatting was the exact previously-
+// shipped bug this pattern replaces (see todayInZone's own "Trace One Wrong Date Against Audit
+// Log" comment above). Client-safe — no server-only import.
+export function localIso(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// `n` days before todayInZone(tz) (0 = today itself), as a local ISO date string — shared by
+// every client component that needs "N days ago" in company-calendar terms (Dashboard Cash Flow
+// panel, Report Toolbar's own presetRange), rather than each reimplementing the same
+// todayInZone-anchor + local-getter-arithmetic pattern independently.
+export function localDateOffset(tz: string, days: number): string {
+  const [y, m, d] = todayInZone(tz).split("-").map(Number);
+  return localIso(new Date(y, m - 1, d - days));
+}
+
 // @deprecated (2026-09-16 date/time consistency audit) — DO NOT USE for any real event
 // timestamp (createdAt/approvedAt/generatedAt/etc). `toLocaleTimeString` with no `timeZone`
 // resolves in whichever timezone the CURRENT PROCESS happens to run in — the server's own

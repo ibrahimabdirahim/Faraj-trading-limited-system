@@ -143,9 +143,9 @@ export async function captureGoalBaselineIfApplicable(goalId: string, userId: st
 // scoped in this schema, matching how a Debt Reduction goal is expected to always be
 // scope="company".
 export async function getDebtReductionProgress(goalId: string, currency: "CDF" | "USD"): Promise<{ reducedBy: number; liveBalance: number; baseline: number | null }> {
-  const summary = await getSupplierPaymentSummary();
+  // Independent of each other — run in parallel.
+  const [summary, baseline] = await Promise.all([getSupplierPaymentSummary(), getGoalBaseline(goalId)]);
   const liveBalance = currency === "USD" ? summary.totalOutstandingUsd : summary.totalOutstandingCdf;
-  const baseline = await getGoalBaseline(goalId);
   return { reducedBy: baseline === null ? 0 : Math.max(0, baseline - liveBalance), liveBalance, baseline };
 }
 
@@ -153,7 +153,7 @@ export async function getDebtReductionProgress(goalId: string, currency: "CDF" |
 // elsewhere) compared against the count captured at goal creation. Simpler than debt reduction:
 // a branch count only ever needs a delta, never a currency/direction distinction.
 export async function getBranchExpansionProgress(goalId: string): Promise<{ opened: number; liveCount: number; baseline: number | null }> {
-  const liveCount = await getActiveBranchCount();
-  const baseline = await getGoalBaseline(goalId);
+  // Independent of each other — run in parallel.
+  const [liveCount, baseline] = await Promise.all([getActiveBranchCount(), getGoalBaseline(goalId)]);
   return { opened: baseline === null ? 0 : Math.max(0, liveCount - baseline), liveCount, baseline };
 }

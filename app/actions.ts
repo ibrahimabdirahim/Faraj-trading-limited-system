@@ -11,7 +11,7 @@ import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, addDays, foldBranchGoodsBalance, foldOpeningBalance, getCashLedger, validateConversionAmounts, conversionDirectionLabel, DEFAULT_CONVERSION_TYPE, type ConversionType } from "@/lib/metrics";
-import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchPaymentEffect, type SettlementDirection } from "@/lib/currencySettlementMath";
+import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchPaymentEffect, convertOneWay, type SettlementDirection } from "@/lib/currencySettlementMath";
 import {
   findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
   TASK_CATEGORY_LABELS,
@@ -42,7 +42,7 @@ import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/ex
 import { audit, auditChange } from "@/lib/audit";
 import { revalidatePath } from "next/cache";
 import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, getDeclarerStatement, getAllDeclarersStatement, getCustomerStatement, getAllCustomersStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset, type AllBranchesStatement } from "@/lib/statementReport";
-import { saveStatementSnapshot, getSavedStatement, listSavedStatements, softDeleteSavedStatement, type StatementFilters } from "@/lib/statementHistory";
+import { saveStatementSnapshot, type StatementFilters } from "@/lib/statementHistory";
 import { runSystemHealthCheck } from "@/lib/healthCheck";
 import { BRANCH_PAYMENT_SOURCE, resolveBranchPaymentLink, recomputeLinkedDailyReportTotals, syncApprovalToLinkedPayments, syncApprovalToLinkedReport } from "@/lib/branchDailyLink";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
@@ -2356,10 +2356,14 @@ export type SupplierPaymentInput = {
 function describePaymentAmounts(amountUsd: number, amountCdf: number, usdSettlesCdf = false, exchangeRate: number | null = null, cdfSettlesUsd = false): string {
   const parts: string[] = [];
   if (amountCdf > 0) {
-    parts.push(cdfSettlesUsd && exchangeRate ? `${amountCdf} CDF @ ${exchangeRate} FC/$ → $${fmt(amountCdf / exchangeRate, 2)}` : `${amountCdf} CDF`);
+    // convertOneWay (lib/currencySettlementMath.ts) — the same conversion every balance fold
+    // uses — rather than a second hand-written amountCdf/exchangeRate here.
+    const usdEquivalent = cdfSettlesUsd ? convertOneWay(amountCdf, "CDF", exchangeRate) : null;
+    parts.push(usdEquivalent !== null ? `${amountCdf} CDF @ ${exchangeRate} FC/$ → $${fmt(usdEquivalent, 2)}` : `${amountCdf} CDF`);
   }
   if (amountUsd > 0) {
-    parts.push(usdSettlesCdf && exchangeRate ? `$${amountUsd} @ ${exchangeRate} FC/$ → ${fmt(amountUsd * exchangeRate)} CDF` : `$${amountUsd}`);
+    const cdfEquivalent = usdSettlesCdf ? convertOneWay(amountUsd, "USD", exchangeRate) : null;
+    parts.push(cdfEquivalent !== null ? `$${amountUsd} @ ${exchangeRate} FC/$ → ${fmt(cdfEquivalent)} CDF` : `$${amountUsd}`);
   }
   return parts.join(" + ") || "0";
 }
@@ -6824,7 +6828,7 @@ function statementPeriodLabel(preset: StatementDateRangePreset, customFrom: stri
   if (preset === "custom" && customFrom && customTo) {
     return `${fmtDate(parseBusinessDate(customFrom))} – ${fmtDate(parseBusinessDate(customTo))}`;
   }
-  return `${fmtDate(from)} – ${fmtDate(new Date(to.getTime() - 86400000))}`;
+  return `${fmtDate(from)} – ${fmtDate(addDays(to, -1))}`;
 }
 
 export async function getSupplierStatementAction(input: { supplierId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {

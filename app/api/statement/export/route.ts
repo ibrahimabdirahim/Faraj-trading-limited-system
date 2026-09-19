@@ -12,6 +12,7 @@ import {
   resolveDateRange, type DateRangePreset, type CurrencyStatement, type AllSuppliersStatement, type AllBranchesStatement,
 } from "@/lib/statementReport";
 import { buildCrossCurrencyLedgerRows, statementCurrencyLine, type LedgerRow } from "@/lib/statementExportRows";
+import { addDays } from "@/lib/metrics";
 import { THIN_BORDER, safeSheetName, drawPdfPageHeader, drawPdfFooters, looksNegative } from "@/lib/exportDoc";
 import { DOC_THEME, docColor } from "@/lib/docTheme";
 import { fmtDate, money } from "@/lib/format";
@@ -415,7 +416,7 @@ export async function POST(req: Request) {
     currency = saved.filters.currency ?? "CDF";
   } else {
     const { from, to } = resolveDateRange(body.preset, await getConfiguredTimezone(), body.customFrom, body.customTo);
-    periodLabel = `${fmtDate(from)} – ${fmtDate(new Date(to.getTime() - 86400000))}`;
+    periodLabel = `${fmtDate(from)} – ${fmtDate(addDays(to, -1))}`;
     isSingle = !!body.entityId;
     currency = body.currency ?? "CDF";
 

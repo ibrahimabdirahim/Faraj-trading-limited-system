@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useState } from "react";
 import Icon from "@/components/shared/Icon";
-import { todayInZone } from "@/lib/format";
+import { todayInZone, localIso } from "@/lib/format";
 import type { DateRangePreset } from "@/lib/metrics";
 import type { ReportFilterState } from "@/lib/reportClient";
 import ReportExportActions from "./ReportExportActions";
@@ -25,16 +25,14 @@ export const EMPTY_FILTERS: ReportFilterState = { from: "", to: "", branchId: ""
 // than re-implemented, but computed client-side (no fetch) since we only need the wire strings.
 //
 // Anchored on `todayInZone(tz)` (the COMPANY calendar day), never on the browser's own ambient
-// `new Date()` reading — and formatted via LOCAL getters (`localIso`, matching the LOCAL-getter
+// `new Date()` reading — and formatted via LOCAL getters (`localIso`, imported from lib/format.ts
+// — shared with DashboardCashFlowPanel's own "N days ago" helper — matching the LOCAL-getter
 // Dates constructed from that anchor throughout this function), never `fmtDateInput` (UTC
 // getters) — that exact local/UTC-getter mismatch was the real root cause of a previously-shipped
 // bug (2026-09-16 "Trace One Wrong Date Against Audit Log"): this function's own "Today"/"This
 // Week"/etc. buttons silently resolved to the WRONG calendar day whenever the browser's own
 // timezone was east of UTC (which includes Africa/Lubumbashi itself), specifically between
 // midnight and ~2 AM company time every single day.
-export function localIso(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 export function presetRange(preset: DateRangePreset, tz: string, customFrom?: string, customTo?: string): { from: string; to: string } {
   const [ty, tm, td] = todayInZone(tz).split("-").map(Number);
   const y = ty, m = tm - 1, d = td;
