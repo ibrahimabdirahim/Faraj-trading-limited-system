@@ -39,34 +39,55 @@ export default function RecentActivityPanel({ rows, tz }: { rows: RecentActivity
           No recent activity.
         </div>
       ) : (
-        <div className="table-wrap">
-          {/* Fixed narrow anchors for Time/Type/Entity/User, Description gets whatever's left —
-              this card is the smaller ~4/12 column next to Top Performing Branches (2026-09-16
-              "Final Dashboard Layout Rebuild"), so every other column is trimmed to its shortest
-              readable width and Description truncates with an ellipsis (title attr on the cell
-              carries the full text) rather than forcing the table wider than the card. */}
-          <table className="dash-table recent-activity-table" style={{ tableLayout: "fixed", width: "100%" }}>
-            <colgroup>
-              <col style={{ width: 92 }} /><col style={{ width: 66 }} /><col /><col style={{ width: 96 }} /><col style={{ width: 54 }} />
-            </colgroup>
-            <thead>
-              <tr>
-                <th>Time</th><th>Type</th><th>Description</th><th>Entity</th><th>User</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.id}>
-                  <td style={{ color: "var(--muted)", whiteSpace: "nowrap" }}>{formatLocalDateTime(r.createdAt, tz)}</td>
-                  <td style={{ whiteSpace: "nowrap" }}>{ACTION_LABEL[r.action] ?? r.action}</td>
-                  <td style={{ color: "var(--text-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.detail}>{r.detail}</td>
-                  <td style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{ENTITY_LABEL[r.entity] ?? r.entity}</td>
-                  <td style={{ color: "var(--muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.actorName}</td>
+        <>
+          <div className="table-wrap">
+            {/* Fixed narrow anchors for Time/Type/Entity/User, Description gets whatever's left —
+                this card is the smaller ~4/12 column next to Top Performing Branches (2026-09-16
+                "Final Dashboard Layout Rebuild"), so every other column is trimmed to its shortest
+                readable width and Description truncates with an ellipsis (title attr on the cell
+                carries the full text) rather than forcing the table wider than the card. Hidden on
+                mobile (.recent-activity-table, app/globals.css) in favor of the card list below —
+                same rows, same fields, never a squeezed desktop table (§15). */}
+            <table className="dash-table recent-activity-table" style={{ tableLayout: "fixed", width: "100%" }}>
+              <colgroup>
+                <col style={{ width: 92 }} /><col style={{ width: 66 }} /><col /><col style={{ width: 96 }} /><col style={{ width: 54 }} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>Time</th><th>Type</th><th>Description</th><th>Entity</th><th>User</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.id}>
+                    <td style={{ color: "var(--muted)", whiteSpace: "nowrap" }}>{formatLocalDateTime(r.createdAt, tz)}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>{ACTION_LABEL[r.action] ?? r.action}</td>
+                    <td style={{ color: "var(--text-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.detail}>{r.detail}</td>
+                    <td style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{ENTITY_LABEL[r.entity] ?? r.entity}</td>
+                    <td style={{ color: "var(--muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.actorName}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {/* Mobile card list (§10, .recent-activity-mobile-list hidden ≥769px) — the exact same
+              rows/fields as the table above (Entity/Action/Description/branchName/Time/actorName),
+              never a re-derived or parsed-out figure: AuditLog's own `detail` string already
+              carries whatever amount is relevant to that event (see this file's own top comment
+              on why there's no separate structured "amount" column to pull one out of). */}
+          <div className="recent-activity-mobile-list">
+            {rows.map((r) => (
+              <div key={r.id} className="ra-card">
+                <div className="ra-card-top">
+                  <span className="ra-card-type">{ACTION_LABEL[r.action] ?? r.action} {ENTITY_LABEL[r.entity] ?? r.entity}</span>
+                  <span className="ra-card-time">{formatLocalDateTime(r.createdAt, tz)}</span>
+                </div>
+                <div className="ra-card-detail">{r.detail}</div>
+                <div className="ra-card-meta">{r.branchName ? `${r.branchName} · ` : ""}{r.actorName}</div>
+              </div>
+            ))}
+          </div>
+        </>
       )}
     </div>
   );

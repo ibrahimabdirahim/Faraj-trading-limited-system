@@ -134,6 +134,15 @@ input,select,textarea{font-family:inherit}
    (e.g. no icon assigned). The .active rule above still wins when active (higher specificity),
    so the icon goes white against the highlighted gradient background same as before. */
 .nav-item .ico{width:18px;height:18px;flex:none;color:var(--nav-icon-color, var(--muted));transition:color .14s,transform .14s}
+/* .nav-item-text/.nav-item-desc/.nav-item-chevron and [data-mobile-only] (2026-09-19 "Mobile UI
+   Rebuild") — all OFF by default (desktop keeps today's exact single-line compact row); only the
+   ≤768px "MOBILE-FIRST COMPACT APP SHELL" block below turns them on, for the mobile "More" list
+   specifically. Unconditional defaults must precede that media query, same reasoning as
+   .mobile-bottom-nav's own comment above it. */
+.nav-item-text{display:flex;flex-direction:column;gap:0;min-width:0;flex:1}
+.nav-item-desc{display:none}
+.nav-item-chevron{display:none}
+.nav-item[data-mobile-only]{display:none}
 .nav-badge{margin-left:auto;font-size:11px;font-weight:700;background:var(--crit);color:#fff;
   min-width:18px;height:18px;padding:0 5px;border-radius:9px;display:grid;place-items:center}
 .sidebar-foot{margin-top:auto;border-top:1px solid var(--border);padding-top:14px;display:flex;align-items:center;gap:6px}
@@ -1841,8 +1850,12 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 /* Same reasoning as .mobile-bottom-nav above — a plain <span>, inline by default, so it must be
    hidden outside the media query or it would show company-name text inline in the topbar on
    every screen size instead of only replacing the hidden search bar's space on mobile. */
-.topbar-brand{display:none; font-size:14px; font-weight:700; color:var(--text);
-  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; min-width:0}
+.topbar-brand{display:none; align-items:center; gap:8px; flex:1; min-width:0}
+.topbar-brand-mark{border-radius:7px; flex:none}
+.topbar-brand-text{display:flex; flex-direction:column; min-width:0; line-height:1.2}
+.topbar-brand-title{font-size:13.5px; font-weight:800; color:var(--text); white-space:nowrap}
+.topbar-brand-sub{font-size:10.5px; font-weight:600; color:var(--muted);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
 /* Same reasoning again — a plain <div> defaults to display:block, not none, so the ≤768px
    media query's own `.mobile-branch-list{display:flex}` rule needs an UNCONDITIONAL default to
    override on wider screens. This default must live BEFORE that media query, not after: an
@@ -1852,6 +1865,22 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
    (an earlier version of this rule sat after the block below and the mobile list never actually
    rendered, despite every other check passing). */
 .mobile-branch-list{display:none}
+/* Dashboard Cash Flow panel's mobile-only prominent headline + mini bar chart (§8) — see
+   DashboardCashFlowPanel.tsx's own comment. Unconditional defaults for the same reason as
+   .mobile-branch-list above: desktop keeps its existing compact 4-stat card exactly as before. */
+.dash-cashflow-headline{display:none}
+.dash-cashflow-chart{display:none}
+/* Quick Actions (§9) — mobile-only, see DashboardQuickActions.tsx's own comment. */
+.dash-quick-actions{display:none}
+/* Recent Activity's mobile card list (§10) — see RecentActivityPanel.tsx's own comment. */
+.recent-activity-mobile-list{display:none}
+/* Branches page's mobile card list (§13) — see BranchPerformanceOverviewTable.tsx's own comment. */
+.branch-ov-mobile-list{display:none}
+/* Expenses page's mobile card list + quick date filter (§12) — see ExpensesTable.tsx's own comment. */
+.expenses-mobile-list{display:none}
+.exp-mobile-quickdate{display:none; gap:8px; overflow-x:auto; padding-bottom:10px; margin-bottom:2px}
+/* Reports mobile menu (§14) — see ReportsMobileMenu.tsx's own comment. */
+.reports-mobile-menu{display:none}
 
 @media (max-width:768px){
   :root{ --mobile-topbar-h:56px; --mobile-bottomnav-h:58px; }
@@ -1881,7 +1910,7 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
   }
 
   /* ---- Compact topbar content ---- */
-  .topbar-brand{display:block}
+  .topbar-brand{display:flex}
   .icon-btn{width:36px; height:36px; border-radius:10px}
   /* The Faraj AI button carries its own inline width:"auto" (Topbar.tsx), which beats any CSS
      width rule above — hiding its text label is what actually shrinks it, letting the button's
@@ -1909,6 +1938,21 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
     display:grid; place-items:center; border:2px solid var(--surface);
   }
 
+  /* ---- "More" drawer (the existing Sidebar, reused as-is — see Sidebar.tsx's own comment on
+     .nav-item-text/.nav-item-desc/[data-mobile-only]) — richer rows (icon, title, one-line
+     description, trailing chevron) and a few extra real destinations desktop's compact rail
+     doesn't show, matching the reference "More" screen. Every `.nav-item` gets this treatment
+     here, not just the [data-mobile-only] ones — a description was added to every existing item
+     too (Sidebar.tsx's NAV array), so this list reads the same as the reference for the app's
+     whole set of modules, not only the newly-added ones. */
+  .nav-item[data-mobile-only]{display:flex}
+  .nav-item{padding:12px 10px; gap:12px; border-radius:12px}
+  .nav-item .ico{width:20px; height:20px}
+  .nav-item-desc{display:block; font-size:11.5px; font-weight:500; color:var(--muted); margin-top:1px}
+  .nav-item.active .nav-item-desc{color:rgba(255,255,255,.85)}
+  .nav-item-chevron{display:block; margin-left:auto; color:var(--faint); flex:none}
+  .nav-item.active .nav-item-chevron{color:#fff}
+
   /* ---- Dashboard priority reorder ----
      Real content reordering, not a visual trick: `.dash-fit` renders no box of its own here
      (display:contents), so its own direct children (hero/filter bar/KPIs/charts) become flex
@@ -1920,13 +1964,33 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
      -> KPI grid -> Tasks & Reminders -> Charts -> everything else. Top Performing Branches isn't
      part of this reorder at all — it lives outside .dash-2col entirely (see .dash-branches-section
      above), so it always renders after this whole block regardless of viewport width. */
-  .dash-2col{display:flex; flex-direction:column; gap:16px}
-  .dash-fit{display:contents}
-  .dash-fit-hero{order:1}
-  .rank-filter-bar{order:2; margin-bottom:0}
-  .dash-fit-kpis{order:3}
-  .dash-2col-right{order:4}
-  .dash-fit-charts{order:5}
+  /* ---- Dashboard priority reorder (corrected 2026-09-19 "Mobile UI Rebuild" — the previous
+     version of this rule targeted .dash-fit-hero/.dash-fit-kpis/.dash-2col/.dash-2col-right/
+     .dash-fit-charts, classes from an earlier dashboard layout that no longer exist anywhere in
+     the actual markup since the 2026-09-16 "One-screen Dashboard redesign" folded Tasks &
+     Reminders into the title row's own SmartAlertsCompactControl; it also set
+     `.dash-fit{display:contents}`, which stops .dash-fit from being a flex container AT ALL on
+     mobile, so `order` had zero effect on anything below it even if the classnames had matched.
+     Net effect: this whole block was inert on real phones. Fixed to target .dash-fit's REAL
+     direct children (.dash-title-row/.dash-kpi-row/.dash-quick-actions/.dash-content-row.r1/.r2/
+     .dash-footer — see app/(app)/dashboard/page.tsx) and keep .dash-fit an actual flex column so
+     `order` can apply. Real content reordering, not a visual trick: zero extra data fetches, zero
+     component-tree changes, pure CSS restructuring of the SAME markup desktop already renders.
+     Priority order: Greeting+period filter -> KPI grid (Available Cash included) -> Quick
+     Actions -> Cash Flow/Financial Position/Inventory Position -> Top Branches/Recent Activity
+     -> footer. */
+  .dash-fit{display:flex; flex-direction:column; gap:12px}
+  .dash-title-row{order:1}
+  .dash-kpi-row{order:2}
+  .dash-quick-actions{order:3}
+  .dash-content-row.r1{order:4}
+  .dash-content-row.r2{order:5}
+  .dash-footer{order:6}
+  /* Period selector (§4) — horizontal scroll instead of wrapping to several lines; a phone-width
+     screen has no room for 8 buttons (Today/Yesterday/This Week/This Month/Last Month/This
+     Year/Custom Date/Custom Range) plus the Smart Alerts control on one row otherwise. */
+  .rank-filter-bar{margin-bottom:0; flex-wrap:nowrap; overflow-x:auto; -webkit-overflow-scrolling:touch; padding-bottom:2px}
+  .rank-filter-bar > *{flex:none}
   .rank-filter-btn{padding:6px 11px; font-size:11.5px}
 
   /* ---- KPI grid — always exactly 2 columns on mobile (never the 1-column collapse the desktop
@@ -1939,14 +2003,88 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
   .kpi-grid-v2.dash .kpi-v2.compact .kpi-ico{width:20px; height:20px}
   .kpi-grid-v2.dash .kpi-v2.compact .kpi-ico svg{width:11px; height:11px}
   .kpi-grid-v2.dash .dual-plain-val{font-size:12.5px}
+  /* Available Cash (§5) — the KPI row's 2nd card (DualCurrencyStat, "Available Cash") is made a
+     full-width, larger "hero" card on mobile only, same real data already in this row (never a
+     second fetch) — no invented trend/sparkline (see DashboardFilteredSection.tsx's own comment:
+     Available Cash is a running balance, not a period sum, so there is no real delta to show).
+     Total Stock Value (§6, the row's last card, when it renders — canInventory-gated) gets the
+     same full-width treatment, matching the reference's own layout. `dense` packing (rather than
+     the default sparse) lets the remaining 1x1 cards correctly backfill the gap a full-width card
+     would otherwise leave beside it, instead of leaving an empty cell. */
+  .kpi-grid-v2.dash{grid-auto-flow:dense}
+  .kpi-grid-v2.dash .kpi-v2.compact:nth-child(2),
+  .kpi-grid-v2.dash .kpi-v2.compact:last-child{grid-column:1 / -1; padding:16px}
+  .kpi-grid-v2.dash .kpi-v2.compact:nth-child(2) .kpi-val{font-size:26px}
+  .kpi-grid-v2.dash .kpi-v2.compact:nth-child(2) .kpi-label{font-size:10.5px}
 
   /* ---- Chart cards — trimmed toward the 180-240px target range (was 220px) ---- */
-  .dash-fit-charts > .report-chart-card.compact{height:200px}
+  .dash-content-row.r1 > .report-chart-card.compact{height:auto; min-height:200px}
   .dash-branches-section > *{height:260px}
+
+  /* ---- Cash Flow panel mobile treatment (§8) — headline + chart shown, the desktop-only title
+     row hidden (the headline replaces it). ---- */
+  .dash-cashflow-headline{display:block; margin-bottom:8px}
+  .dash-cashflow-title{display:none}
+  .dash-cashflow-headline-label{font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; color:var(--muted)}
+  .dash-cashflow-headline-sub{font-size:11.5px; color:var(--muted); margin-top:2px}
+  .dash-cashflow-chart{display:flex; align-items:flex-end; gap:3px; height:64px; margin:8px 0 12px}
+  .dash-cashflow-bar-col{flex:1; height:100%; display:flex; align-items:flex-end}
+  .dash-cashflow-bar{width:100%; border-radius:3px 3px 0 0; min-height:4px}
+
+  /* ---- Quick Actions (§9) ---- */
+  .dash-quick-actions{display:block}
+  .dash-quick-actions-head{margin-bottom:8px}
+  .dash-quick-actions-grid{display:grid; grid-template-columns:repeat(2,1fr); gap:10px}
+  .dash-quick-action{display:flex; align-items:center; gap:10px; background:var(--surface); border:1px solid var(--border);
+    border-radius:12px; padding:12px; font-size:12.5px; font-weight:650; color:var(--text); text-decoration:none; min-height:44px}
+  .dash-quick-action-ico{width:32px; height:32px; border-radius:9px; display:flex; align-items:center; justify-content:center; flex:none}
+
+  /* ---- Recent Activity mobile card list (§10) ---- */
+  .recent-activity-table{display:none}
+  .recent-activity-mobile-list{display:flex; flex-direction:column}
+  .ra-card{display:flex; flex-direction:column; gap:2px; padding:11px 2px; border-bottom:1px solid var(--border)}
+  .ra-card:last-child{border-bottom:none}
+  .ra-card-top{display:flex; align-items:center; gap:8px}
+  .ra-card-type{font-size:12.5px; font-weight:700; color:var(--text)}
+  .ra-card-time{margin-left:auto; font-size:10.5px; color:var(--faint); white-space:nowrap}
+  .ra-card-detail{font-size:12px; color:var(--text-2)}
+  .ra-card-meta{font-size:11px; color:var(--muted)}
 
   /* ---- Branches: compact card list instead of a horizontally-scrolling table ---- */
   .branch-table-desktop{display:none}
   .mobile-branch-list{display:flex; flex-direction:column}
+  .branch-ov-table{display:none}
+  .branch-ov-mobile-list{display:flex; flex-direction:column; gap:10px}
+  .bov-card{display:block; text-align:left; background:var(--surface); border:1px solid var(--border);
+    border-radius:12px; padding:13px; width:100%; min-height:44px}
+  .bov-card-top{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:2px}
+  .bov-card-name{font-size:14px; font-weight:700; color:var(--text); display:flex; align-items:center; gap:7px}
+  .bov-card-sub{font-size:11.5px; color:var(--muted); margin-bottom:8px}
+  .bov-card-cash{display:grid; grid-template-columns:1fr 1fr; gap:10px; padding-top:8px; border-top:1px solid var(--border)}
+  .bov-card-cash-label{font-size:9.5px; font-weight:700; text-transform:uppercase; letter-spacing:.03em; color:var(--muted)}
+  .bov-card-cash-val{font-size:13.5px; font-weight:700; color:var(--text); margin-top:2px}
+
+  /* ---- Expenses: compact card list instead of a horizontally-scrolling table ---- */
+  .exp-mobile-quickdate{display:flex}
+  .expenses-table-desktop{display:none}
+  .expenses-mobile-list{display:flex; flex-direction:column; gap:10px}
+  .exp-card{background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:13px}
+  .exp-card-top{display:flex; align-items:center; justify-content:space-between; gap:8px}
+  .exp-card-name{font-size:13.5px; font-weight:700; color:var(--text)}
+  .exp-card-sub{font-size:11.5px; color:var(--muted); margin-top:2px}
+  .exp-card-bottom{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:10px}
+  .exp-card-amount{font-size:15px; font-weight:700; color:var(--text)}
+
+  /* ---- Reports mobile menu (§14) ---- */
+  .reports-mobile-menu{display:flex; flex-direction:column; gap:8px; margin-bottom: 14px}
+  .rmm-item{display:flex; align-items:center; gap:12px; background:var(--surface); border:1px solid var(--border);
+    border-radius:12px; padding:13px; text-decoration:none; min-height:44px}
+  .rmm-item-ico{width:34px; height:34px; border-radius:9px; background:var(--brand-soft); color:var(--brand);
+    display:flex; align-items:center; justify-content:center; flex:none}
+  .rmm-item-text{display:flex; flex-direction:column; min-width:0; flex:1}
+  .rmm-item-title{font-size:13.5px; font-weight:700; color:var(--text)}
+  .rmm-item-desc{font-size:11.5px; color:var(--muted); margin-top:1px}
+  .rmm-item-chevron{color:var(--faint); flex:none}
 
   /* ---- General mobile typography (cascades to every page, not just the Dashboard) ---- */
   .page-title{font-size:20px}

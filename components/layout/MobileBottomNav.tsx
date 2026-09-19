@@ -1,21 +1,22 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, ClipboardList, CheckSquare, Target, Menu } from "lucide-react";
+import { LayoutDashboard, FileBarChart, Boxes, Menu } from "lucide-react";
 import type { PermissionMap, Module } from "@/lib/permissionTypes";
 import { matchesRoute } from "./Sidebar";
 
-// Deliberately only 4 primary destinations + "More" — NOT a mirror of the full desktop Sidebar
-// (that would just be a cramped, unreadable version of it). These 4 are the highest-frequency
-// destinations for a day-to-day user; everything else (Branches, Suppliers, Inventory,
-// Expenses, Users, Settings, ...) lives one tap away behind "More", which opens the
-// EXACT SAME mobile drawer as Topbar's hamburger (see the shared #mobile-nav checkbox in
-// app/(app)/layout.tsx) — not a second nav list to keep in sync.
-const ITEMS: { href: string; label: string; icon: typeof LayoutDashboard; module: Module; badgeKey?: "pending" }[] = [
+// Deliberately only 3 primary destinations + "More" (2026-09-19 "Mobile UI Rebuild" — was
+// Home/Reports/Tasks/Goals) — NOT a mirror of the full desktop Sidebar (that would just be a
+// cramped, unreadable version of it). "Reports" here means the Reports Center (/reports), not
+// Daily Reports — Daily Reports still lives one tap away behind "More", same as every other
+// module. "Stock" is this app's existing Inventory module, relabeled only for this short nav
+// slot. Everything else lives behind "More", which opens the EXACT SAME mobile drawer as
+// Topbar's hamburger (see the shared #mobile-nav checkbox in app/(app)/layout.tsx) — not a
+// second nav list to keep in sync.
+const ITEMS: { href: string; label: string; icon: typeof LayoutDashboard; module: Module }[] = [
   { href: "/dashboard", label: "Home", icon: LayoutDashboard, module: "dashboard" },
-  { href: "/reports-daily", label: "Reports", icon: ClipboardList, module: "daily-reports", badgeKey: "pending" },
-  { href: "/tasks-goals/tasks", label: "Tasks", icon: CheckSquare, module: "tasks" },
-  { href: "/tasks-goals/goals", label: "Goals", icon: Target, module: "goals" },
+  { href: "/reports", label: "Reports", icon: FileBarChart, module: "reports" },
+  { href: "/inventory", label: "Stock", icon: Boxes, module: "inventory" },
 ];
 
 // Same permission-gating convention as Sidebar (dim + lock-cursor rather than hide) — reused,
@@ -40,16 +41,21 @@ export default function MobileBottomNav({ permissions, pending }: { permissions:
           >
             <span className="mbn-item-ico">
               <it.icon size={20} strokeWidth={2} />
-              {!restricted && it.badgeKey === "pending" && pending > 0 && <span className="mbn-badge">{pending > 9 ? "9+" : pending}</span>}
             </span>
             {it.label}
           </Link>
         );
       })}
       {/* Same #mobile-nav checkbox Topbar's hamburger already toggles — opens the full Sidebar as
-          a drawer, listing every remaining module with the exact same permission dimming. */}
+          a drawer, listing every remaining module with the exact same permission dimming. Daily
+          Reports' own "N branches still to report today" count (previously shown as a badge on
+          this nav's own Reports tab, before that tab pointed at Daily Reports) now surfaces here
+          instead, since Daily Reports itself lives inside this drawer. */}
       <label htmlFor="mobile-nav" className="mbn-item" aria-label="More">
-        <span className="mbn-item-ico"><Menu size={20} strokeWidth={2} /></span>
+        <span className="mbn-item-ico">
+          <Menu size={20} strokeWidth={2} />
+          {pending > 0 && <span className="mbn-badge">{pending > 9 ? "9+" : pending}</span>}
+        </span>
         More
       </label>
     </nav>

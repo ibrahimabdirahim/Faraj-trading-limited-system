@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, ClipboardList, Boxes, Building2, Handshake, ShoppingBag,
   Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon, Target,
+  Truck, Coins, CheckSquare,
   type LucideIcon,
 } from "lucide-react";
 import Icon from "@/components/shared/Icon";
@@ -47,10 +48,20 @@ function closeMobileNav() {
 // new one-off hex value — so the sidebar's accent palette stays the same one used for KPI icons,
 // status badges, etc. elsewhere. `--crit` (red) is deliberately never used decoratively here: it
 // means "blocked/danger" everywhere else in the app, and none of these modules is that.
-const NAV: { group: string; items: { href: string; label: string; icon?: LucideIcon; color?: string; module: Module; badgeKey?: string }[] }[] = [
+// `desc` (2026-09-19 "Mobile UI Rebuild") — a short one-line description, rendered ONLY inside
+// the mobile drawer's richer "More" list (`.nav-item-desc`, hidden on the desktop rail via CSS —
+// see app/globals.css), never on desktop, so desktop's existing compact rows stay pixel-identical.
+// `mobileOnly` marks a small number of items that appear ONLY in that same mobile "More" list,
+// never on the desktop rail — real, already-working destinations that desktop's own compact nav
+// deliberately leaves out for information density (see each one's own inline comment for why),
+// but which the mobile "More" screen has room to surface directly instead of making the user
+// find them another way. Both flags are additive to the ONE shared NAV array every render path
+// below reads — still not a second nav list to keep in sync; a page added here is automatically
+// correct on desktop, the mobile bottom-nav-adjacent drawer, AND the mobile "More" list.
+const NAV: { group: string; items: { href: string; label: string; icon?: LucideIcon; color?: string; module: Module; badgeKey?: string; desc?: string; mobileOnly?: boolean }[] }[] = [
   { group: "Overview", items: [
-    { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, color: "var(--brand)", module: "dashboard" },
-    { href: "/reports-daily", label: "Daily Reports", icon: ClipboardList, color: "var(--info)", module: "daily-reports", badgeKey: "pending" },
+    { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, color: "var(--brand)", module: "dashboard", desc: "Business overview" },
+    { href: "/reports-daily", label: "Daily Reports", icon: ClipboardList, color: "var(--info)", module: "daily-reports", badgeKey: "pending", desc: "Daily operations summary" },
   ] },
   { group: "Operations", items: [
     // Products deliberately has NO sidebar item (2026-09-10) — it's now an internal Inventory
@@ -58,31 +69,42 @@ const NAV: { group: string; items: { href: string; label: string; icon?: LucideI
     // which reuse the exact same Product components/actions this page used to link to). The
     // /products route and every Product component/action still exist and work exactly as
     // before — only this navigation entry is gone.
-    { href: "/inventory", label: "Inventory", icon: Boxes, color: "var(--warn)", module: "inventory" },
-    { href: "/branches", label: "Branches", icon: Building2, color: "var(--info)", module: "branches" },
-    { href: "/suppliers", label: "Suppliers", icon: Handshake, color: "var(--good)", module: "suppliers" },
+    { href: "/inventory", label: "Inventory", icon: Boxes, color: "var(--warn)", module: "inventory", desc: "Stock and products" },
+    { href: "/branches", label: "Branches", icon: Building2, color: "var(--info)", module: "branches", desc: "Manage all branches" },
+    { href: "/suppliers", label: "Suppliers", icon: Handshake, color: "var(--good)", module: "suppliers", desc: "Manage suppliers" },
     // Customers (2026-09-12) — its own independent operation, deliberately never folded into
     // Suppliers/Branches (see Customer's own schema comment: a separate financial party, buyers
     // rather than payables).
-    { href: "/customers", label: "Customers", icon: ShoppingBag, color: "var(--brand)", module: "customers" },
+    { href: "/customers", label: "Customers", icon: ShoppingBag, color: "var(--brand)", module: "customers", desc: "Manage customers" },
+    // Mobile "More" only — Declarers already has its own full module (customs/import declaration
+    // agents — see SupplierPurchase.declarerId's own schema comment), reached today via a tab
+    // inside /suppliers/declarers; desktop's compact rail leaves it nested there rather than
+    // adding a 5th Operations row, but the mobile "More" list has room to surface it directly.
+    { href: "/suppliers/declarers", label: "Declarers", icon: Truck, color: "var(--cdf)", module: "suppliers", desc: "Manage declarers", mobileOnly: true },
   ] },
   { group: "Finance & Insight", items: [
-    { href: "/finance", label: "Finance", icon: Wallet, color: "var(--good)", module: "finance" },
-    { href: "/finance/expenses", label: "Expenses", icon: Receipt, color: "var(--warn)", module: "expense-management" },
-    { href: "/monthly-branch-profit", label: "Branch Performance", icon: BarChart3, color: "var(--cdf)", module: "monthly-branch-profit" },
-    { href: "/reports", label: "Reports", icon: FileBarChart, color: "var(--info)", module: "reports" },
-    // Tasks & Reminders deliberately has NO sidebar item — the Dashboard's own top-right panel
-    // (TasksRemindersColumn, always visible) plus its "View All Tasks" drawer link are the only
-    // entry points now; the page itself (/tasks-goals/tasks) still exists and works, just isn't
-    // permanently pinned in the nav. Business Goals keeps its own item — a deliberately separate
-    // module from Tasks & Reminders (see the Goal model's own schema comment on why the two are
-    // never merged), with no dashboard-panel equivalent of its own.
-    { href: "/tasks-goals/goals", label: "Business Goals", icon: Target, color: "var(--cdf)", module: "goals" },
+    { href: "/finance", label: "Finance", icon: Wallet, color: "var(--good)", module: "finance", desc: "Cash & profit summaries" },
+    // Mobile "More" only — the closest single real "payments" ledger (Supplier Payments); no one
+    // page lists supplier/customer/declarer payments together, so this points at the most
+    // frequently used one rather than a fabricated combined view.
+    { href: "/suppliers/payments", label: "Payments", icon: Coins, color: "var(--info)", module: "suppliers", desc: "Supplier payments", mobileOnly: true },
+    { href: "/finance/expenses", label: "Expenses", icon: Receipt, color: "var(--warn)", module: "expense-management", desc: "Manage expenses" },
+    { href: "/monthly-branch-profit", label: "Branch Performance", icon: BarChart3, color: "var(--cdf)", module: "monthly-branch-profit", desc: "Branch performance trends" },
+    { href: "/reports", label: "Reports", icon: FileBarChart, color: "var(--info)", module: "reports", desc: "All reports" },
+    // Mobile "More" only — Tasks & Reminders' only entry point on desktop is the Dashboard's own
+    // top-right panel (TasksRemindersColumn) plus its "View All Tasks" link; the page itself
+    // (/tasks-goals/tasks) already exists and works. The mobile "More" list surfaces it directly
+    // since there's no equivalent always-visible panel in the mobile layout to reach it from.
+    { href: "/tasks-goals/tasks", label: "Tasks", icon: CheckSquare, color: "var(--info)", module: "tasks", desc: "Reminders and tasks", mobileOnly: true },
+    // Business Goals keeps its own item — a deliberately separate module from Tasks & Reminders
+    // (see the Goal model's own schema comment on why the two are never merged), with no
+    // dashboard-panel equivalent of its own.
+    { href: "/tasks-goals/goals", label: "Business Goals", icon: Target, color: "var(--cdf)", module: "goals", desc: "Track business goals" },
   ] },
   { group: "Administration", items: [
-    { href: "/users", label: "User Management", icon: Users, color: "var(--brand)", module: "user-management" },
-    { href: "/audit-log", label: "Audit Log", icon: History, color: "var(--warn)", module: "audit-log" },
-    { href: "/settings", label: "Settings", icon: SettingsIcon, color: "var(--muted)", module: "settings" },
+    { href: "/users", label: "User Management", icon: Users, color: "var(--brand)", module: "user-management", desc: "Manage users" },
+    { href: "/audit-log", label: "Audit Log", icon: History, color: "var(--warn)", module: "audit-log", desc: "System activity" },
+    { href: "/settings", label: "Settings", icon: SettingsIcon, color: "var(--muted)", module: "settings", desc: "App settings" },
   ] },
 ];
 
@@ -111,11 +133,19 @@ export default function Sidebar({ userName, role, pending, companyName, companyL
                   style={restricted ? { opacity: 0.5 } : undefined}
                   title={restricted ? "Access restricted — click to see what's needed" : undefined}
                   onClick={closeMobileNav}
+                  data-mobile-only={it.mobileOnly ? "" : undefined}
                 >
                   {it.icon && <it.icon className="ico" size={18} strokeWidth={2} style={it.color ? ({ "--nav-icon-color": it.color } as React.CSSProperties) : undefined} />}
-                  {it.label}
+                  {/* .nav-item-text/.nav-item-desc only render visibly inside the mobile "More"
+                      list (app/globals.css) — on desktop this is just the same single-line label
+                      as before, .nav-item-desc collapsed to display:none. */}
+                  <span className="nav-item-text">
+                    {it.label}
+                    {it.desc && <span className="nav-item-desc">{it.desc}</span>}
+                  </span>
                   {restricted && <Icon name="lock" size={12} style={{ marginLeft: "auto" }} />}
                   {!restricted && it.badgeKey === "pending" && pending > 0 && <span className="nav-badge">{pending}</span>}
+                  {!restricted && <Icon name="chevronDown" size={14} className="nav-item-chevron" style={{ transform: "rotate(-90deg)" }} />}
                 </Link>
               );
             })}

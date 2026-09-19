@@ -55,7 +55,7 @@ export default async function BranchesPage() {
     const gb = goodsBalanceById.get(m.id);
     return {
       id: m.id, name: m.name, color: m.color, manager: m.manager, rank: m.rank,
-      cashCdf: m.cashCdf,
+      cashCdf: m.cashCdf, cashUsd: m.cashUsd,
       balanceCdf: gb?.balanceCdf ?? 0, balanceUsd: gb?.balanceUsd ?? 0,
       lastReport: m.lastReport,
       trendPct: trendById.get(m.id) ?? 0,

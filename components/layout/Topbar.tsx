@@ -285,8 +285,17 @@ export default function Topbar({ userName, role, unreadNotifications, canCreateR
     <header className="topbar">
       <label htmlFor="mobile-nav" className="mobile-nav-btn" aria-label="Open navigation menu"><Icon name="menu" size={20} /></label>
       {/* Fills the space GlobalSearch leaves behind on mobile (.search is display:none there) —
-          see .topbar-brand in globals.css, hidden by default, shown only at the mobile breakpoint. */}
-      <span className="topbar-brand">{companyName}</span>
+          see .topbar-brand in globals.css, hidden by default, shown only at the mobile breakpoint.
+          Two-line "Faraj OS / {companyName}" (2026-09-19 "Mobile UI Rebuild") — same brand mark
+          image Sidebar's own desktop brand block and the login page already use
+          (/faraj-logo-icon.png, a static public asset), not a second logo. */}
+      <span className="topbar-brand">
+        <img src="/faraj-logo-icon.png" alt="" width={26} height={26} className="topbar-brand-mark" />
+        <span className="topbar-brand-text">
+          <span className="topbar-brand-title">Faraj&nbsp;OS</span>
+          <span className="topbar-brand-sub">{companyName}</span>
+        </span>
+      </span>
       <GlobalSearch />
       <div className="top-actions">
         <NotificationBell initialUnread={unreadNotifications} />

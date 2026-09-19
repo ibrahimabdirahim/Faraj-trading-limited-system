@@ -10,6 +10,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { fmt, fmtDate, money, companyExpenseNumber } from "@/lib/format";
 import ExpenseRowActions from "./ExpenseRowActions";
+import { presetRange } from "@/components/reports/ReportToolbar";
 
 type Category = { id: string; name: string };
 type Branch = { id: string; name: string };
@@ -86,6 +87,23 @@ export default function ExpensesTable({
     // if a parent ever lays this out as a multi-column grid/flex row (each piece would land in
     // its own column instead of staying together as one block).
     <div className="expenses-table-block">
+      {/* Mobile-only quick date filter (§12) — sets the SAME from/to URL filter state the desktop
+          date-range inputs below already own (never a second date concept), computed via
+          ReportToolbar.tsx's own presetRange (the exact function the Reports Center's period
+          filter already uses) rather than a new date calculation. */}
+      <div className="exp-mobile-quickdate">
+        {(["", "today", "week", "month"] as const).map((p) => {
+          const active = p === "" ? !from && !to : (() => { const r = presetRange(p, tz); return from === r.from && to === r.to; })();
+          return (
+            <button
+              key={p || "all"} type="button" className={`btn ${active ? "btn-primary" : ""}`}
+              onClick={() => { if (p === "") { setFilter("from", ""); setFilter("to", ""); } else { const r = presetRange(p, tz); setFilter("from", r.from); setFilter("to", r.to); } }}
+            >
+              {p === "" ? "All" : p === "today" ? "Today" : p === "week" ? "This Week" : "This Month"}
+            </button>
+          );
+        })}
+      </div>
       <div style={{ display: "flex", gap: 10, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
         {["", "draft", "submitted", "approved", "rejected", "cancelled"].map((s) => (
           <button key={s || "all"} className={`btn ${status === s ? "btn-primary" : ""}`} style={{ padding: "6px 12px", fontSize: 12.5 }} onClick={() => setFilter("status", s)}>
@@ -105,7 +123,7 @@ export default function ExpensesTable({
         <EmptyState icon="search" title="No expenses match these filters" />
       ) : (
         <>
-          <div className="card table-wrap">
+          <div className="card table-wrap expenses-table-desktop">
             <table>
               <thead><tr>
                 <th>Reference</th>
@@ -137,6 +155,27 @@ export default function ExpensesTable({
                 <td colSpan={4}></td>
               </tr></tfoot>
             </table>
+          </div>
+          {/* Mobile card list (§12, .expenses-mobile-list hidden ≥769px) — same pageRows/fields
+              as the table above, including the exact same ExpenseRowActions component for
+              edit/approve/delete (never a second copy of that logic). */}
+          <div className="expenses-mobile-list">
+            {pageRows.map((r) => (
+              <div key={r.id} className="exp-card">
+                <div className="exp-card-top">
+                  <div>
+                    <div className="exp-card-name">{r.categoryName}</div>
+                    <div className="exp-card-sub">{r.description}</div>
+                    <div className="exp-card-sub">{r.branchName || "Head Office"} · {fmtDate(r.date)}</div>
+                  </div>
+                  <ExpenseRowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} tz={tz} />
+                </div>
+                <div className="exp-card-bottom">
+                  <span className="exp-card-amount">{money(r.amount, r.currency as "CDF" | "USD")}</span>
+                  <StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} />
+                </div>
+              </div>
+            ))}
           </div>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, flexWrap: "wrap", gap: 10 }}>
             <div style={{ fontSize: 12.5, color: "var(--muted)" }}>

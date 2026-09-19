@@ -17,6 +17,7 @@ import { withPerf } from "@/lib/perfMonitor";
 import DashboardHero from "@/components/dashboard/DashboardHero";
 import DashboardFilteredSection from "@/components/dashboard/DashboardFilteredSection";
 import DashboardCashFlowPanel from "@/components/dashboard/DashboardCashFlowPanel";
+import DashboardQuickActions from "@/components/dashboard/DashboardQuickActions";
 import FinancialPositionPanel from "@/components/dashboard/FinancialPositionPanel";
 import InventoryPositionPanel from "@/components/dashboard/InventoryPositionPanel";
 import TopBranchesTable from "@/components/dashboard/TopBranchesTable";
@@ -150,7 +151,7 @@ export default async function DashboardPage() {
     return <Workspace user={user} data={data} tz={workspaceTz} />;
   }
 
-  const [settings, submitted, totalBranches, tz, overview, canSuppliers, canBranches, canCustomers, canInventory, canAuditLog] = await withPerf("navigation:dashboard", () => Promise.all([
+  const [settings, submitted, totalBranches, tz, overview, canSuppliers, canBranches, canCustomers, canInventory, canAuditLog, canExpense] = await withPerf("navigation:dashboard", () => Promise.all([
     getSettings(),
     getSubmittedTodayCount(),
     getActiveBranchCount(),
@@ -165,6 +166,9 @@ export default async function DashboardPage() {
     hasPermission(user.id, "customers", "view"),
     hasPermission(user.id, "inventory", "view"),
     hasPermission(user.id, "audit-log", "view"),
+    // Mobile-only Quick Actions row's own "New Expense" tile (§9, 2026-09-19 "Mobile UI
+    // Rebuild") — canSuppliers/canCustomers above already cover its other 3 tiles.
+    hasPermission(user.id, "expense-management", "view"),
   ]));
   // Declarer figures are gated on the same "suppliers" module as everywhere else a Declarer
   // financial figure appears (see ManagementDashboard.tsx's own canDeclarer comment) — never a
@@ -208,6 +212,8 @@ export default async function DashboardPage() {
           </Suspense>
         )}
       </div>
+
+      <DashboardQuickActions canCustomers={canCustomers} canExpense={canExpense} canSuppliers={canSuppliers} />
 
       <DashboardFooter companyName={settings.companyName} />
     </div>

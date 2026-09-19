@@ -4,6 +4,7 @@ import { getManagementSummary, getGeneralReportUsd } from "@/lib/managementSumma
 import { getCashLedger, addDays, startOfToday } from "@/lib/metrics";
 import { parseReportFilters } from "@/lib/reports";
 import ReportsTabs from "@/components/reports/ReportsTabs";
+import ReportsMobileMenu from "@/components/reports/ReportsMobileMenu";
 import ManagementDashboard from "@/components/reports/ManagementDashboard";
 import ExportGeneralButton from "@/components/reports/ExportGeneralButton";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -26,11 +27,13 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const { user, allowed } = await checkPageAccess("reports", "view");
   if (!allowed) return <AccessDenied module="Reports" />;
 
-  const [canSuppliers, canBranches, canCustomers, canExpense] = await Promise.all([
+  const [canSuppliers, canBranches, canCustomers, canExpense, canInventory] = await Promise.all([
     hasPermission(user.id, "suppliers", "view"),
     hasPermission(user.id, "branches", "view"),
     hasPermission(user.id, "customers", "view"),
     hasPermission(user.id, "expense-management", "view"),
+    // Mobile Reports menu's own "Inventory Report" tile (§14, 2026-09-19 "Mobile UI Rebuild").
+    hasPermission(user.id, "inventory", "view"),
   ]);
   // Declarer is gated on the same "suppliers" module as everywhere else a Declarer financial
   // figure appears (see StatementWorkspace's own canDeclarer, reportRequiredModule's
@@ -91,6 +94,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         }
       />
       <ReportsTabs />
+      <ReportsMobileMenu canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canInventory={canInventory} canExpense={canExpense} />
       <ManagementDashboard
         usd={generalUsd} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} canExpense={canExpense}
         generatedAt={generatedAt} tz={tz} periodFrom={fromParam} periodTo={toParam}
