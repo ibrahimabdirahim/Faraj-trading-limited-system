@@ -213,3 +213,20 @@ describe("Branch Manager receipt confirmation — restored without any new permi
     }
   });
 });
+
+// The Transport section is hidden unless the form is handed `canRecordTransport`. The Inventory
+// page's "Declarer Dispatch" button was once missed, so the section never appeared there.
+describe("Transport section is wired into EVERY place its forms are opened", () => {
+  const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
+  const sources = ["app", "components"].flatMap((d) => walk(path.join(__dirname, "..", d))).filter((f) => f.endsWith(".tsx"));
+  for (const form of ["DeclarerDispatchForm", "RecordPurchaseForm"]) {
+    test(`every <${form}> usage passes canRecordTransport`, () => {
+      const missing: string[] = [];
+      for (const f of sources) {
+        const src = fs.readFileSync(f, "utf8");
+        for (const m of src.matchAll(new RegExp(`<${form}\\b[\\s\\S]*?/>`, "g"))) if (!/canRecordTransport=/.test(m[0])) missing.push(path.relative(path.join(__dirname, ".."), f));
+      }
+      assert.deepEqual(missing, []);
+    });
+  }
+});
