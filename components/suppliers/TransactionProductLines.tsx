@@ -2,6 +2,7 @@
 import Icon from "@/components/shared/Icon";
 import { fmt, money } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
+import { convertOneWay } from "@/lib/currencySettlementMath";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 
 // One shared table-style product-line editor for Purchase and Goods Received (2026-09-12 "make
@@ -41,6 +42,7 @@ export function transactionLineTotals(lines: TransactionLine[], declarationMode:
 export default function TransactionProductLines({
   lines, onChange, products, onProductCreated, canCreateProduct, requireProductSelection,
   currency, priceMode, declarationMode, addLabel = "Add Product", quantityLabel = "Qty",
+  showConvertedValue = false, exchangeRate = null,
 }: {
   lines: TransactionLine[];
   onChange: (lines: TransactionLine[]) => void;
@@ -53,6 +55,16 @@ export default function TransactionProductLines({
   declarationMode: LineFieldMode;
   addLabel?: string;
   quantityLabel?: string;
+  // 2026-09-20 "Redesign the Transport form" — optional, additive-only (default false/null):
+  // every OTHER consumer of this shared component (Goods Received, Sales) renders exactly as
+  // before, byte-for-byte, since they never pass these two props. When enabled (Supplier
+  // Purchases only), each line's existing native "Value" (qty × cost, already computed below)
+  // is ALSO shown converted into the other currency via the SAME canonical convertOneWay utility
+  // (lib/currencySettlementMath.ts) every other dual-currency display in this app already uses —
+  // never a new FX formula, never a hardcoded rate, and never a change to the native "Value" or
+  // any other column's own meaning/calculation.
+  showConvertedValue?: boolean;
+  exchangeRate?: number | null;
 }) {
   function updateLine(i: number, patch: Partial<TransactionLine>) {
     onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -68,6 +80,13 @@ export default function TransactionProductLines({
   // "Supplier Price" when a Declarer is involved). Purely a label change: the underlying field is
   // still unitCost, still Quantity × Price for the Supplier's own account, never touched here.
   const priceLabel = "Price";
+  const rateNum = exchangeRate && exchangeRate > 0 ? exchangeRate : null;
+  const canConvert = showConvertedValue && showCostValue;
+  // Native value is whatever "Value" already is (qty × cost, in `currency`) — the converted side
+  // is read back via convertOneWay, the exact same utility every other dual-currency preview in
+  // this app already uses. null rate -> null converted value, never fabricated.
+  const convertedOf = (nativeValue: number) => (rateNum ? convertOneWay(nativeValue, currency, rateNum) : null);
+  const totalConverted = canConvert ? convertedOf(totals.stockValue) : null;
 
   return (
     <div>
@@ -87,7 +106,9 @@ export default function TransactionProductLines({
               {priceMode !== "hidden" && <th className="num" style={{ width: 100 }}>{priceLabel}</th>}
               {declarationMode !== "hidden" && <th className="num" style={{ width: 110 }}>Declaration</th>}
               {showCostValue && <th className="num" style={{ width: 90 }}>Cost</th>}
-              {showCostValue && <th className="num" style={{ width: 110 }}>Value</th>}
+              {showCostValue && !canConvert && <th className="num" style={{ width: 110 }}>Value</th>}
+              {canConvert && <th className="num" style={{ width: 110 }}>Value FC</th>}
+              {canConvert && <th className="num" style={{ width: 110 }}>Value $</th>}
               <th style={{ width: 36 }}></th>
             </tr>
           </thead>
@@ -128,7 +149,19 @@ export default function TransactionProductLines({
                     </td>
                   )}
                   {showCostValue && <td className="num">{started ? fmt(cost, 2) : "—"}</td>}
-                  {showCostValue && <td className="num">{started ? fmt(qty * cost) : "—"}</td>}
+                  {showCostValue && !canConvert && <td className="num">{started ? fmt(qty * cost) : "—"}</td>}
+                  {canConvert && (() => {
+                    const native = qty * cost;
+                    const converted = started ? convertedOf(native) : null;
+                    const cdfValue = currency === "CDF" ? native : converted;
+                    const usdValue = currency === "USD" ? native : converted;
+                    return (
+                      <>
+                        <td className="num">{started && cdfValue != null ? fmt(cdfValue) : "—"}</td>
+                        <td className="num">{started && usdValue != null ? fmt(usdValue, 2) : "—"}</td>
+                      </>
+                    );
+                  })()}
                   <td><button type="button" className="rm-line" onClick={() => removeLine(i)}><Icon name="x" size={15} /></button></td>
                 </tr>
               );
@@ -147,7 +180,17 @@ export default function TransactionProductLines({
                     other totals rows already use for non-summable per-unit columns (e.g.
                     PaymentsTable's Rate column). */}
                 <td className="num">—</td>
-                <td className="num">{money(totals.stockValue, currency)}</td>
+                {!canConvert && <td className="num">{money(totals.stockValue, currency)}</td>}
+                {canConvert && (() => {
+                  const cdfTotal = currency === "CDF" ? totals.stockValue : totalConverted;
+                  const usdTotal = currency === "USD" ? totals.stockValue : totalConverted;
+                  return (
+                    <>
+                      <td className="num">{cdfTotal != null ? fmt(cdfTotal) : "—"}</td>
+                      <td className="num">{usdTotal != null ? fmt(usdTotal, 2) : "—"}</td>
+                    </>
+                  );
+                })()}
                 <td></td>
               </tr>
             </tfoot>

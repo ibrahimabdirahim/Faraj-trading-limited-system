@@ -23,11 +23,11 @@ import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { calculateLineTotal } from "./calc";
-import { fmt, warehouseDisplayName } from "./format";
+import { fmt, fmtDateInput, parseBusinessDate, endOfBusinessDate, warehouseDisplayName } from "./format";
 import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
-import { getDeclarerDispatchedValueByProduct, type DeclarerDispatchedValue } from "./declarers";
+import { computeMovingAverageCosts, type StockCostEvent, type StockUnitCost, type MovingAverageCost } from "./stockCosting";
 
 // Accepts either the module-level PrismaClient (the default, for ordinary reads) or an
 // in-progress transaction client. Exported so app/actions.ts's purchase edit/void safety checks
@@ -266,134 +266,126 @@ export async function checkPurchaseStockReduction(
   return null;
 }
 
-// The Central Stock counterpart to getDeclarerStockRows' own weighted-average pool (lib/
-// declarers.ts) — same reasoning applied to the SUPPLIER -> PURCHASE -> CENTRAL STOCK leg instead
-// of the declarer one: this app has no FIFO/batch depletion tracking (Central Stock's own quantity
-// is already a plain running total, never per-batch — see getWarehouseStockMaps above), so a
-// perpetual quantity-weighted average over every contributing purchase line is the correct match
-// for that same quantity, not a single most-recent price. 2026-09-14 "Purchase -> Central Stock"
-// fix — this DIDN'T EXIST before: getWarehouseStockRowsForWarehouses valued every non-declarer
-// unit at Product.baseCost regardless of what was actually paid for it (baseCost defaults to 0 for
-// a product quick-created from the Purchase form and is never updated by a purchase), so newly
-// purchased stock showed a $0/0 CDF Stock Value even though the quantity itself was already
-// correct — the root cause behind "Purchase → Central Stock not updating".
-//
-// Scoped with the EXACT SAME filter getWarehouseStockMaps' own purchaseStockIn bucket already uses
-// (voidedAt: null, goodsReceiptId: null, declarerId: null) — a line only ever contributes its cost
-// here when its quantity ALSO contributes to Central Stock via that bucket, so the two can never
-// disagree about which lines are "in" (no double counting, no orphaned valuation).
-//
-// `productCurrencyById` narrows each line's cost into that PRODUCT's own catalog currency: a line
-// already in that currency is summed directly (the common case, and the only case the ticket's own
-// reproduction scenario exercises); a line in the OTHER currency converts via that SPECIFIC
-// purchase's own stored historical exchangeRate (SupplierPurchase.exchangeRate) — never today's
-// rate (rule: never fabricate/use a current rate for an old Purchase). A cross-currency line whose
-// own purchase has no stored rate contributes nothing here — its quantity still counts toward
-// Central Stock as always (getWarehouseStockMaps is untouched), it just falls back to
-// Product.baseCost for valuation via the "other" bucket in getWarehouseStockRowsForWarehouses
-// below, exactly like every other un-priceable stock source (opening quantity, Goods Receipts,
-// manual adjustments) already does — never an invented rate.
-export type PurchaseCostBothCurrencies = { quantity: number; costValueCdf: number; costValueUsd: number };
-
-// 2026-09-18 "Stock valuation — historical FX, no Combined row" fix — generalizes the original
-// getPurchaseCostByProduct (which computed cost in ONE target currency, the product's own) into
-// BOTH currencies at once, in the same single query pass, so the General Report/Central Stock
-// Report/Declarer Stock Report can show a genuine historical-cost USD figure alongside the native
-// FC figure without a second query or a second costing engine. `quantity` is currency-agnostic —
-// a line's full quantity counts once, regardless of which currency (or both) its cost could be
-// expressed in — so a caller blending this against the declarer/baseCost buckets (see
-// getWarehouseStockRowsForWarehouses below) gets the exact same purchase-sourced quantity cap for
-// both currency computations; only the per-unit COST differs. A line already in a target currency
-// needs no rate at all (direct sum); a line in the OTHER currency converts via THAT SPECIFIC
-// purchase's own stored historical exchangeRate (SupplierPurchase.exchangeRate) — never today's
-// rate, never a fabricated one. If a cross-currency line's purchase has no stored rate, that one
-// target currency's costValue simply doesn't include it (quantity still counts, so the resulting
-// weighted-average unit cost for that currency is a genuine average over however much COULD be
-// priced — never silently zeroed, never fabricated).
-export async function getPurchaseCostByProductBothCurrencies(client: PrismaOrTx = prisma): Promise<Map<string, PurchaseCostBothCurrencies>> {
-  const lines = await client.supplierPurchaseLine.findMany({
-    where: { productId: { not: null }, purchase: { voidedAt: null, goodsReceiptId: null, declarerId: null } },
-    select: { productId: true, quantity: true, unitCost: true, purchase: { select: { currency: true, exchangeRate: true } } },
-  });
-  const byProduct = new Map<string, PurchaseCostBothCurrencies>();
-  for (const l of lines) {
-    if (!l.productId || l.quantity <= 0) continue;
-    const entry = byProduct.get(l.productId) ?? { quantity: 0, costValueCdf: 0, costValueUsd: 0 };
-    entry.quantity += l.quantity;
-    if (l.purchase.currency === "CDF") {
-      entry.costValueCdf += l.quantity * l.unitCost;
-      const usdUnit = convertOneWay(l.unitCost, "CDF", l.purchase.exchangeRate ?? null);
-      if (usdUnit !== null) entry.costValueUsd += l.quantity * usdUnit;
-    } else {
-      entry.costValueUsd += l.quantity * l.unitCost;
-      const cdfUnit = convertOneWay(l.unitCost, "USD", l.purchase.exchangeRate ?? null);
-      if (cdfUnit !== null) entry.costValueCdf += l.quantity * cdfUnit;
-    }
-    byProduct.set(l.productId, entry);
-  }
-  return byProduct;
-}
-
-// unitCost/costCurrency are Product.baseCost/currency, live — this is a CURRENT-STATE view
-// (what's on hand right now, valued at today's catalog cost), unlike a Distribution record's own
-// unitCost/unitCostCurrency, which is a snapshot of what the cost was at the moment that specific
-// transfer happened (see the schema comment on DistributionLine.unitCost) — UNLESS this row's
-// quantity includes stock that arrived via an approved Declarer Dispatch (2026-09-11 audit fix),
-// in which case that portion keeps ITS OWN real landed cost (see below) instead of being silently
-// revalued at the catalog figure the moment it crosses into Central Stock. Deliberately no
-// selling-price field on this type at all — this is the Warehouse Manager's view, and the
-// Warehouse Manager must never see branch selling prices (see getBranchStockRows for that).
-// stockValueCdf/stockValueUsd (2026-09-18 "Stock valuation — historical FX, no Combined row" fix)
-// are ADDITIVE — unitCost/costCurrency/stockValue (the product's own native-currency figure) stay
-// byte-identical to before, for every existing consumer (Inventory page's own Central/Declarer
-// Stock tables, etc.). The new pair values the SAME blended quantity (declarer-sourced +
-// purchase-sourced + baseCost-fallback, same capping logic, computed once and shared) in BOTH
-// currencies: the purchase-sourced portion via getPurchaseCostByProductBothCurrencies (each
-// purchase's OWN historical exchangeRate, never today's); the declarer-sourced portion's
-// cross-currency conversion and the baseCost-fallback portion both via the CURRENT company rate
-// (getCurrentExchangeRate) — the same already-established convention this function already used
-// for the declarer bucket's cross-currency case (never a NEW rule), and consistent with
-// baseCost's own nature (a live, current-state catalog figure with no historical cost basis to
-// preserve in the first place — never a violation of "never revalue historical stock at today's
-// rate", since that portion never had a historical rate to begin with). A portion that can't be
-// converted (no company rate configured at all) contributes 0 to it, same "no rate yet -> 0,
-// never fabricated" convention this function's own declarer-bucket handling already uses — never
-// null here; callers that need to distinguish "genuinely zero" from "no rate configured company-
-// wide" check getCurrentExchangeRate()/ManagementSummary.stockExchangeRate directly (a single,
-// simple, whole-company condition) rather than this per-row pair trying to encode it.
+// unitCost is the product's Central Stock price in its own catalog currency (costCurrency): the
+// moving weighted average of everything received, per lib/stockCosting.ts — or Product.baseCost
+// when the product has no stock history at all (and always, for a non-central warehouse).
+// stockValue = available × unitCost. stockValueCdf/stockValueUsd are the same quantity valued in
+// each currency: purchase costs convert at THAT purchase's own stored rate, costs with no rate of
+// their own (declarer dispatch lines, baseCost) at the current company rate, and an unconvertible
+// portion contributes 0 — never fabricated (see getCentralStockCostEvents). Deliberately no
+// selling-price field — this is the Warehouse Manager's view (see getBranchStockRows for that).
 export type WarehouseStockRow = {
   productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number;
   stockValueCdf: number; stockValueUsd: number;
 };
 
-// Joined with Product — powers the Inventory page's per-warehouse breakdown, one product fetch
-// and one getWarehouseStockMaps call shared across every warehouse.
+// Every event that moves Central Stock, with a per-unit cost on the ones that bring stock IN.
+// The filters mirror getWarehouseStockMaps' own buckets one-for-one (same approved-only gates,
+// same purchase routing rules) so valuation can never see stock that quantity doesn't, or the
+// reverse — quantity itself still comes from getWarehouseStockMaps, never from here.
 //
-// Product.openingQuantity is folded in here too (2026-09-10), same one-time, central-branch-only
-// addition getProductStockStats.totalWarehouseQty already makes — see that field's own schema
-// comment ("never into any specific warehouse's own breakdown row"). getWarehouseStockMaps itself
-// deliberately stays pure (no opening quantity in its own per-warehouse map, since
-// checkPurchaseStockReduction and other callers read that directly), so the addition happens only
-// here, attributed to whichever row is the ONE canonical Central Branch (getCentralBranch) —
-// never to a second/legacy warehouse-type branch, and never more than once regardless of how many
-// warehouse branches are requested.
+// Cost of each inflow:
+//  - direct Supplier Purchase line: its own unitCost; the other currency via THAT purchase's
+//    stored historical exchangeRate (never today's; no rate -> contributes 0, never fabricated).
+//  - approved Declarer Dispatch line: its snapshotted landed unitCost/currency; cross-currency
+//    via the current company rate (this line stores no rate of its own).
+//  - Goods Received stock linked to a Supplier Purchase: that purchase's price for the same
+//    product (quantity-weighted across its lines). The purchase is the real cost of those exact
+//    goods — without this, stock received this way stayed at the catalog price forever.
+//  - anything with no cost data at all (opening quantity, unlinked receipts, positive
+//    adjustments, Branch Goods Settlement returns): Product.baseCost, as before.
+async function getCentralStockCostEvents(centralBranchId: string, products: { id: string; baseCost: number; currency: string; openingQuantity: number }[], rate: number | null): Promise<StockCostEvent[]> {
+  const [receipts, committed, movements, purchaseLines, declarerLines, settlementLines] = await Promise.all([
+    prisma.stockReceipt.findMany({
+      where: { branchId: centralBranchId, OR: [{ goodsReceiptId: null }, { goodsReceipt: { status: "approved" } }] },
+      select: {
+        productId: true, quantity: true, date: true,
+        goodsReceipt: { select: { purchases: { where: { voidedAt: null }, select: { currency: true, exchangeRate: true, lines: { select: { productId: true, quantity: true, unitCost: true } } } } } },
+      },
+    }),
+    prisma.distributionLine.findMany({
+      where: { distribution: { warehouseBranchId: centralBranchId, status: { in: ["approved", "completed"] } } },
+      select: { productId: true, quantitySent: true, distribution: { select: { date: true, createdAt: true } } },
+    }),
+    prisma.stockMovement.findMany({
+      where: { branchId: centralBranchId, OR: [{ type: "adjustment" }, { type: "dispatch", dispatchId: { not: null }, dispatch: { status: "approved" } }] },
+      select: { productId: true, quantity: true, date: true, dispatch: { select: { date: true, createdAt: true } } },
+    }),
+    prisma.supplierPurchaseLine.findMany({
+      where: { productId: { not: null }, purchase: { voidedAt: null, goodsReceiptId: null, declarerId: null } },
+      select: { productId: true, quantity: true, unitCost: true, purchase: { select: { currency: true, exchangeRate: true, date: true, createdAt: true } } },
+    }),
+    prisma.declarerDispatchLine.findMany({
+      where: { dispatch: { status: "approved" } },
+      select: { productId: true, quantity: true, unitCost: true, currency: true, dispatch: { select: { date: true, createdAt: true } } },
+    }),
+    prisma.branchGoodsSettlementLine.findMany({
+      where: { productId: { not: null }, settlement: { status: "approved" } },
+      select: { productId: true, quantity: true, settlement: { select: { date: true, createdAt: true } } },
+    }),
+  ]);
+
+  const productById = new Map(products.map((p) => [p.id, p]));
+  // A cost known in ONE currency, expressed in all three. `historicalRate === undefined` means the
+  // source has no rate of its own, so the current company rate applies.
+  const costFrom = (unit: number, cur: string, productCurrency: string, historicalRate?: number | null): StockUnitCost => {
+    const r = historicalRate === undefined ? rate : historicalRate;
+    const cdf = cur === "CDF" ? unit : (convertOneWay(unit, "USD", r) ?? 0);
+    const usd = cur === "USD" ? unit : (convertOneWay(unit, "CDF", r) ?? 0);
+    return { native: productCurrency === "CDF" ? cdf : usd, cdf, usd };
+  };
+  const catalogCost = (productId: string): StockUnitCost => {
+    const p = productById.get(productId);
+    return p ? costFrom(p.baseCost, p.currency, p.currency) : { native: 0, cdf: 0, usd: 0 };
+  };
+
+  const events: StockCostEvent[] = [];
+  const push = (productId: string | null, quantity: number | null | undefined, date: Date, createdAt: Date | null, cost?: StockUnitCost) => {
+    if (!productId || !quantity || !productById.has(productId)) return;
+    events.push({ productId, at: date.getTime(), order: (createdAt ?? date).getTime(), quantity, cost: quantity > 0 ? (cost ?? catalogCost(productId)) : undefined });
+  };
+
+  for (const p of products) if (p.openingQuantity) events.push({ productId: p.id, at: -Infinity, order: -Infinity, quantity: p.openingQuantity, cost: catalogCost(p.id) });
+  for (const r of receipts) {
+    let cost: StockUnitCost | undefined;
+    const productCurrency = productById.get(r.productId)?.currency;
+    if (productCurrency) {
+      let qty = 0; const sum = { native: 0, cdf: 0, usd: 0 };
+      for (const pu of r.goodsReceipt?.purchases ?? []) for (const l of pu.lines) {
+        if (l.productId !== r.productId || l.quantity <= 0) continue;
+        const c = costFrom(l.unitCost, pu.currency, productCurrency, pu.exchangeRate ?? null);
+        qty += l.quantity; sum.native += l.quantity * c.native; sum.cdf += l.quantity * c.cdf; sum.usd += l.quantity * c.usd;
+      }
+      if (qty > 0) cost = { native: sum.native / qty, cdf: sum.cdf / qty, usd: sum.usd / qty };
+    }
+    push(r.productId, r.quantity, r.date, null, cost);
+  }
+  for (const r of committed) push(r.productId, r.quantitySent ? -r.quantitySent : 0, r.distribution.date, r.distribution.createdAt);
+  for (const m of movements) push(m.productId, m.quantity, m.dispatch?.date ?? m.date, m.dispatch?.createdAt ?? null);
+  for (const l of purchaseLines) {
+    const productCurrency = l.productId ? productById.get(l.productId)?.currency : undefined;
+    if (productCurrency) push(l.productId, l.quantity, l.purchase.date, l.purchase.createdAt, costFrom(l.unitCost, l.purchase.currency, productCurrency, l.purchase.exchangeRate ?? null));
+  }
+  for (const l of declarerLines) {
+    const productCurrency = productById.get(l.productId)?.currency;
+    if (productCurrency) push(l.productId, l.quantity, l.dispatch.date, l.dispatch.createdAt, costFrom(l.unitCost, l.currency, productCurrency));
+  }
+  for (const l of settlementLines) push(l.productId, l.quantity, l.settlement.date, l.settlement.createdAt);
+  return events;
+}
+
+// Joined with Product — powers the Inventory page's per-warehouse breakdown, and every report or
+// dashboard figure that shows a Central Stock price/value (they all read this one function).
 //
-// Landed-cost preservation (2026-09-11 audit fix, extended 2026-09-14 — see
-// getPurchaseCostByProduct's own header comment above for the second bucket added then): for the
-// Central Branch specifically, any product with approved-Declarer-Dispatch-sourced quantity AND/OR
-// direct-Purchase-sourced quantity gets a BLENDED valuation instead of the plain
-// `available * p.baseCost` every other row (and every non-central warehouse) still uses untouched
-// — each sourced portion is valued at its own real weighted-average cost, and only whatever
-// quantity remains after both (opening quantity, Goods Receipts, manual adjustments, Branch Goods
-// Settlement returns — none of which carry any cost data of their own) falls back to
-// Product.baseCost exactly as before. A cross-currency declarer amount (rare — a product whose
-// catalog currency differs from the currency its declarer-routed purchase was recorded in) is
-// converted for DISPLAY ONLY via the current company exchange rate (same informational-conversion
-// convention as every other "Equivalent" figure in this app, e.g. Purchase's own Converted Value
-// field) — never a second valuation engine, and the underlying DeclarerDispatchLine row itself is
-// never touched or recalculated. The direct-Purchase bucket instead uses each purchase's OWN
-// stored historical rate (getPurchaseCostByProduct), never today's — see that function's own
-// comment for why the two buckets deliberately convert differently.
+// QUANTITY is getWarehouseStockMaps (+ Product.openingQuantity on the ONE canonical Central
+// Branch only — see that field's schema comment), exactly as before.
+//
+// PRICE for the Central Branch is the moving weighted average from lib/stockCosting.ts, fed by
+// getCentralStockCostEvents above: every receipt re-averages against the stock AVAILABLE at that
+// moment, stock leaves at the current average, and stockValue = available × that price. This
+// replaced an all-time-average-per-source blend (capped at what was left) that drifted as soon as
+// stock was dispatched between two purchases. Historical purchase/dispatch rows are only read,
+// never rewritten. Any other warehouse-type branch still values at Product.baseCost, untouched.
 export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: string[]): Promise<Map<string, WarehouseStockRow[]>> {
   const [stockMaps, products, centralBranch, currentRate] = await Promise.all([
     getWarehouseStockMaps(warehouseBranchIds),
@@ -402,85 +394,57 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
     getCurrentExchangeRate(),
   ]);
   const rate = currentRate?.rate ?? null;
-  const centralRequested = warehouseBranchIds.some((id) => id === centralBranch?.id);
-  const [declarerValueByProduct, purchaseCostByProduct] = centralRequested
-    ? await Promise.all([getDeclarerDispatchedValueByProduct(), getPurchaseCostByProductBothCurrencies()])
-    : [new Map<string, DeclarerDispatchedValue>(), new Map<string, PurchaseCostBothCurrencies>()];
+  const centralRequested = !!centralBranch && warehouseBranchIds.includes(centralBranch.id);
+  const averages = centralRequested
+    ? computeMovingAverageCosts(await getCentralStockCostEvents(centralBranch.id, products, rate))
+    : new Map<string, MovingAverageCost>();
   const result = new Map<string, WarehouseStockRow[]>();
   for (const id of warehouseBranchIds) {
     const stockMap = stockMaps.get(id) ?? new Map();
     const isCentral = centralBranch?.id === id;
     result.set(id, products.map((p) => {
       const available = (stockMap.get(p.id) ?? 0) + (isCentral ? p.openingQuantity : 0);
-      const declarerInfo = isCentral ? declarerValueByProduct.get(p.id) : undefined;
-      const purchaseInfo = isCentral ? purchaseCostByProduct.get(p.id) : undefined;
-      if ((!declarerInfo || declarerInfo.quantity <= 0) && (!purchaseInfo || purchaseInfo.quantity <= 0)) {
-        const nativeValue = available * p.baseCost;
-        // No historical cost basis at all for this row (pure catalog cost) — the "other" currency
-        // can only ever come from today's company rate (never a historical one, since none applies
-        // here — baseCost is itself a live, current-state figure, not a snapshot of a real past
-        // transaction). 0 when no rate is configured, matching this function's own established
-        // "no rate yet -> 0, never fabricated" convention for the declarer cross-currency case below.
-        const stockValueCdf = p.currency === "CDF" ? nativeValue : (convertOneWay(nativeValue, "USD", rate) ?? 0);
-        const stockValueUsd = p.currency === "USD" ? nativeValue : (convertOneWay(nativeValue, "CDF", rate) ?? 0);
-        return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost: p.baseCost, costCurrency: p.currency, stockValue: nativeValue, stockValueCdf, stockValueUsd };
-      }
-      let declarerValue = 0, declarerValueCdf = 0, declarerValueUsd = 0;
-      if (declarerInfo && declarerInfo.quantity > 0) {
-        for (const [cur, val] of declarerInfo.valueByCurrency) {
-          if (cur === p.currency) declarerValue += val; else declarerValue += convertOneWay(val, cur as "CDF" | "USD", rate) ?? 0; // no company exchange rate recorded yet — that portion's value is 0 until one is, never fabricated.
-          // Both-currency accumulation: native-direct for the matching currency, converted (via
-          // the same current rate — this bucket has no per-line historical rate) for the other.
-          if (cur === "CDF") { declarerValueCdf += val; declarerValueUsd += convertOneWay(val, "CDF", rate) ?? 0; }
-          else { declarerValueUsd += val; declarerValueCdf += convertOneWay(val, "USD", rate) ?? 0; }
-        }
-      }
-      // declarerInfo.quantity/declarerValue and purchaseInfo.quantity/costValueCdf/costValueUsd
-      // are each CUMULATIVE all-time figures (getDeclarerDispatchedValueByProduct/
-      // getPurchaseCostByProductBothCurrencies never decrease them when that stock later leaves
-      // Central Stock via a Branch Goods Dispatch) — `available` is the CURRENT quantity, which
-      // can be less than either cumulative figure once some has shipped onward. Bug fixed
-      // 2026-09-12 (declarer bucket only, extended here to the same two-bucket shape): the naive
-      // `available - cumulative` formula for the "remaining" share implicitly assumed available
-      // >= that cumulative figure always; once it wasn't, the remaining share clamped to 0 but the
-      // FULL cumulative value still got divided across only the reduced `available`, overvaluing
-      // what's actually left. Since this app has no FIFO/batch cost tracking (Product.baseCost is
-      // already a single "current figure", not a weighted average per batch — see this function's
-      // own header comment), the correct blend caps EACH bucket at min(available so far, that
-      // bucket's own cumulative quantity), declarer first (matches the pre-existing, already-
-      // audited priority), then purchase, then whatever remains falls back to the catalog cost.
-      // This exact same capping (declarerQtyRemaining/purchaseQtyRemaining/otherQty) is reused
-      // unchanged for the CDF/USD computation below (2026-09-18 fix) — the physical quantity
-      // split can never depend on which currency it's being valued in, only the per-unit cost does.
-      const declarerQty = declarerInfo?.quantity ?? 0;
-      const declarerQtyRemaining = Math.min(available, declarerQty);
-      const purchaseQty = purchaseInfo?.quantity ?? 0;
-      const purchaseQtyRemaining = Math.min(Math.max(0, available - declarerQtyRemaining), purchaseQty);
-      const otherQty = Math.max(0, available - declarerQtyRemaining - purchaseQtyRemaining);
-      const avgDeclarerUnitCost = declarerQty > 0 ? declarerValue / declarerQty : 0;
-      const avgPurchaseUnitCostNative = purchaseQty > 0 ? (p.currency === "CDF" ? (purchaseInfo?.costValueCdf ?? 0) : (purchaseInfo?.costValueUsd ?? 0)) / purchaseQty : 0;
-      const stockValue = otherQty * p.baseCost + declarerQtyRemaining * avgDeclarerUnitCost + purchaseQtyRemaining * avgPurchaseUnitCostNative;
-      const unitCost = available > 0 ? stockValue / available : p.baseCost;
-
-      // 2026-09-18 "Stock valuation — historical FX, no Combined row" fix — the CDF/USD dual
-      // computation, reusing the exact same quantity split above. Purchase-sourced portion uses
-      // EACH PURCHASE'S OWN historical rate (getPurchaseCostByProductBothCurrencies) — never
-      // today's. Declarer-sourced and baseCost-fallback portions use the current company rate for
-      // whichever side isn't already native — the same already-established convention this
-      // function uses elsewhere, not a new rule.
-      const avgDeclarerUnitCostCdf = declarerQty > 0 ? declarerValueCdf / declarerQty : 0;
-      const avgDeclarerUnitCostUsd = declarerQty > 0 ? declarerValueUsd / declarerQty : 0;
-      const avgPurchaseUnitCostCdf = purchaseQty > 0 ? (purchaseInfo?.costValueCdf ?? 0) / purchaseQty : 0;
-      const avgPurchaseUnitCostUsd = purchaseQty > 0 ? (purchaseInfo?.costValueUsd ?? 0) / purchaseQty : 0;
-      const otherValueNative = otherQty * p.baseCost;
-      const otherValueCdf = p.currency === "CDF" ? otherValueNative : (convertOneWay(otherValueNative, "USD", rate) ?? 0);
-      const otherValueUsd = p.currency === "USD" ? otherValueNative : (convertOneWay(otherValueNative, "CDF", rate) ?? 0);
-      const stockValueCdf = otherValueCdf + declarerQtyRemaining * avgDeclarerUnitCostCdf + purchaseQtyRemaining * avgPurchaseUnitCostCdf;
-      const stockValueUsd = otherValueUsd + declarerQtyRemaining * avgDeclarerUnitCostUsd + purchaseQtyRemaining * avgPurchaseUnitCostUsd;
-      return { productId: p.id, productName: p.name, unit: p.unit, available, unitCost, costCurrency: p.currency, stockValue, stockValueCdf, stockValueUsd };
+      const average = isCentral ? averages.get(p.id) : undefined;
+      // No costed history at all (or not the Central Branch): catalog cost, the other currency via
+      // today's company rate — 0 when none is configured, never fabricated.
+      const unit: StockUnitCost = average?.unitCost ?? {
+        native: p.baseCost,
+        cdf: p.currency === "CDF" ? p.baseCost : (convertOneWay(p.baseCost, "USD", rate) ?? 0),
+        usd: p.currency === "USD" ? p.baseCost : (convertOneWay(p.baseCost, "CDF", rate) ?? 0),
+      };
+      return {
+        productId: p.id, productName: p.name, unit: p.unit, available, unitCost: unit.native, costCurrency: p.currency,
+        stockValue: available * unit.native, stockValueCdf: available * unit.cdf, stockValueUsd: available * unit.usd,
+      };
     }));
   }
   return result;
+}
+
+
+export type LatestPurchasePrice = { unitCost: number; currency: string };
+
+// The ONE canonical "what did we actually last pay for this product" lookup (2026-09-20) — every
+// product's own most recent, non-voided Supplier Purchase line, reduced to "latest per product"
+// here so every caller gets the exact same answer instead of re-implementing this reduction (see
+// RecordBranchDispatchForm's own lastPurchasePrice/lastPurchaseCurrency comment for the original
+// version of this logic, which lived inline in the dispatch page before this extraction). Ordered
+// by the purchase's own date, newest first — a product bought multiple times, possibly in
+// different currencies, always resolves to its single most recent price, never an average or an
+// arbitrary pick. A purchase line with no recorded unitCost (>0) is never a usable saved price, so
+// those are excluded at the query level rather than surfacing a $0 default.
+export async function getLatestPurchasePriceByProduct(client: PrismaOrTx = prisma): Promise<Map<string, LatestPurchasePrice>> {
+  const latestPurchaseLines = await client.supplierPurchaseLine.findMany({
+    where: { productId: { not: null }, unitCost: { gt: 0 }, purchase: { voidedAt: null } },
+    select: { productId: true, unitCost: true, purchase: { select: { currency: true, date: true } } },
+    orderBy: { purchase: { date: "desc" } },
+  });
+  const map = new Map<string, LatestPurchasePrice>();
+  for (const l of latestPurchaseLines) {
+    if (!l.productId || map.has(l.productId)) continue;
+    map.set(l.productId, { unitCost: l.unitCost, currency: l.purchase.currency });
+  }
+  return map;
 }
 
 // Live current-state stock for ONE regular branch (not a warehouse) — quantity is the same
@@ -490,14 +454,38 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
 // StockMovement "adjustment" entries, plus approved BranchGoodsDispatch quantity received
 // (2026-09-07 — see this bucket's own comment below for why this is new and how it's gated).
 // unitCost/costCurrency are live Product.baseCost/currency (current catalog cost, not a
-// historical snapshot — see WarehouseStockRow's comment for why). sellingPrice/priceCurrency come
-// from BranchPrice, null until the Branch Manager sets one for that product — this is the ONE
-// stock view in the app that includes selling price, and it must only ever be called from Branch
-// Manager/Admin-facing code, never from the Warehouse Manager's Product Distribution flow.
+// historical snapshot — see WarehouseStockRow's comment for why) — UNCHANGED by
+// lastPurchasePrice/lastPurchaseCurrency below (2026-09-20, purely additive): Inventory
+// (app/(app)/inventory/page.tsx) and the Dashboard (lib/dashboardOverview.ts) both read
+// unitCost/stockValue and must keep seeing exactly the same baseCost-derived figures they always
+// have. lastPurchasePrice/lastPurchaseCurrency exist ONLY for Branch Goods Settlement's own
+// "Itemize goods returned" picker/pricing (resolveBranchSettlementLineCosts in app/actions.ts) to
+// prefer the branch's real last-purchase price over the arbitrary catalog baseCost when one
+// exists — every other consumer of this function simply never reads these two fields.
+// sellingPrice/priceCurrency come from BranchPrice, null until the Branch Manager sets one for
+// that product — this is the ONE stock view in the app that includes selling price, and it must
+// only ever be called from Branch Manager/Admin-facing code, never from the Warehouse Manager's
+// Product Distribution flow.
+// The product list the Goods Dispatched form needs (saved-price auto-fill reads
+// lastPurchasePrice/lastPurchaseCurrency, falling back to baseCost/currency). One builder, so the
+// Branches → Goods Dispatched page and Daily Report Step 2 always hand the form identical data.
+export async function getDispatchProductOptions() {
+  const [products, latest] = await Promise.all([
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true, baseCost: true, currency: true } }),
+    getLatestPurchasePriceByProduct(),
+  ]);
+  return products.map((p) => {
+    const lp = latest.get(p.id);
+    return { ...p, lastPurchasePrice: lp?.unitCost, lastPurchaseCurrency: lp?.currency };
+  });
+}
+
 export type BranchStockRow = {
   productId: string; productName: string; unit: string; quantity: number;
   unitCost: number; costCurrency: string; stockValue: number;
+  stockValueCdf: number; stockValueUsd: number;
   sellingPrice: number | null; priceCurrency: string | null;
+  lastPurchasePrice?: number; lastPurchaseCurrency?: string;
 };
 
 // Batched form — one set of queries (filtered to `branchId: { in: ... }`) covering every
@@ -525,7 +513,7 @@ export async function getBranchStockRowsForBranches(branchIds: string[], client:
   // not-yet-approved goods receipt to a branch inflated its displayed stock immediately, unlike
   // the identical scenario at a warehouse), a real mismatch fixed here without changing what
   // "direct" receipts have always meant.
-  const [approvedReceipts, directReceipts, adjustments, dispatchesIn, settlementsOut, products, prices] = await Promise.all([
+  const [approvedReceipts, directReceipts, adjustments, dispatchesIn, settlementsOut, products, prices, latestPurchasePriceByProduct, currentRate] = await Promise.all([
     client.stockReceipt.groupBy({
       by: ["branchId", "productId"],
       where: { branchId: { in: branchIds }, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } },
@@ -567,7 +555,10 @@ export async function getBranchStockRowsForBranches(branchIds: string[], client:
     }),
     client.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true } }),
     client.branchPrice.findMany({ where: { branchId: { in: branchIds } } }),
+    getLatestPurchasePriceByProduct(client),
+    getCurrentExchangeRate(),
   ]);
+  const rate = currentRate?.rate ?? null;
 
   const qtyByBranch = new Map<string, Map<string, number>>();
   const add = (branchId: string, productId: string | null, qty: number | null | undefined) => {
@@ -595,10 +586,23 @@ export async function getBranchStockRowsForBranches(branchIds: string[], client:
     result.set(branchId, products.map((p) => {
       const quantity = qtyByProduct.get(p.id) ?? 0;
       const price = priceByProduct.get(p.id);
+      const nativeValue = calculateLineTotal(quantity, p.baseCost);
+      // Live-rate conversion only (2026-09-20 "all stocks must show prices in both currencies") —
+      // unlike Central/Declarer Stock's own purchase-sourced buckets, Branch Stock's unitCost is
+      // ALWAYS Product.baseCost, a live current-catalog figure with no historical purchase-time
+      // snapshot to preserve (see this type's own comment) — so converting via today's company
+      // rate is the correct, non-fabricated choice here, exactly the same "no historical basis"
+      // formula getWarehouseStockRowsForWarehouses already applies to its own baseCost-only rows.
+      // 0 when no rate is configured yet, never fabricated.
+      const stockValueCdf = p.currency === "CDF" ? nativeValue : (convertOneWay(nativeValue, "USD", rate) ?? 0);
+      const stockValueUsd = p.currency === "USD" ? nativeValue : (convertOneWay(nativeValue, "CDF", rate) ?? 0);
       return {
         productId: p.id, productName: p.name, unit: p.unit, quantity,
-        unitCost: p.baseCost, costCurrency: p.currency, stockValue: calculateLineTotal(quantity, p.baseCost),
+        unitCost: p.baseCost, costCurrency: p.currency, stockValue: nativeValue,
+        stockValueCdf, stockValueUsd,
         sellingPrice: price?.sellingPrice ?? null, priceCurrency: price?.currency ?? null,
+        lastPurchasePrice: latestPurchasePriceByProduct.get(p.id)?.unitCost,
+        lastPurchaseCurrency: latestPurchasePriceByProduct.get(p.id)?.currency,
       };
     }));
   }
@@ -610,20 +614,29 @@ export async function getBranchStockRows(branchId: string): Promise<BranchStockR
   return rows.get(branchId) ?? [];
 }
 
-export type BranchStockOption = { productId: string; productName: string; unit: string; available: number; unitCost: number; currency: string };
+export type BranchStockOption = {
+  productId: string; productName: string; unit: string; available: number; unitCost: number; currency: string;
+  lastPurchasePrice?: number; lastPurchaseCurrency?: string;
+};
 
 // The Branch Goods Settlement form's own "Available Branch Stock" picker (2026-09-13) — every
-// product this branch currently holds any positive stock of, at Product.baseCost (the ONLY unit
-// cost Branch Stock has — unlike Declarer Stock, which tracks a real per-purchase weighted-average
-// landed cost, this app has no per-branch acquisition-cost ledger; see
-// BranchGoodsSettlementLine.unitCost's own schema comment for why this needs no special blending
-// once it reaches Central Stock). getBranchStockRowsForBranches already returns every product
-// (even at 0), so unlike getDeclarerStockOptions there's no "missing from the list entirely" edge
-// case to handle for an edited settlement's own referenced products — they're always present with
-// their true current figure.
+// product this branch currently holds any positive stock of. `unitCost`/`currency` stay
+// Product.baseCost/currency exactly as always (unchanged — see BranchStockRow's own comment).
+// `lastPurchasePrice`/`lastPurchaseCurrency` (2026-09-20) are passed through purely so
+// resolveBranchSettlementLineCosts (app/actions.ts) and the settlement form can PREFER the
+// branch's real most-recent Supplier Purchase price over the arbitrary catalog baseCost when one
+// exists, matching Branch Goods Dispatch's own "prefer the real purchase price, fall back to
+// baseCost" convention — every other unitCost/currency consumer of this type is untouched.
+// getBranchStockRowsForBranches already returns every product (even at 0), so unlike
+// getDeclarerStockOptions there's no "missing from the list entirely" edge case to handle for an
+// edited settlement's own referenced products — they're always present with their true current
+// figure.
 export async function getBranchStockOptions(branchId: string): Promise<BranchStockOption[]> {
   const rows = await getBranchStockRows(branchId);
-  return rows.filter((r) => r.quantity > 0).map((r) => ({ productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, unitCost: r.unitCost, currency: r.costCurrency }));
+  return rows.filter((r) => r.quantity > 0).map((r) => ({
+    productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, unitCost: r.unitCost, currency: r.costCurrency,
+    lastPurchasePrice: r.lastPurchasePrice, lastPurchaseCurrency: r.lastPurchaseCurrency,
+  }));
 }
 
 // The ONE gate a Branch Goods Settlement's requested lines must pass before they're allowed to
@@ -898,4 +911,78 @@ export async function getDistributionVsReceivedByBranch(from: Date, to: Date): P
       return { branchId: b.id, branchName: b.name, distributedQty: r?._sum.quantitySent ?? 0, receivedQty: r?._sum.quantityConfirmed ?? 0 };
     })
     .filter((r) => r.distributedQty > 0 || r.receivedQty > 0);
+}
+
+// ---- Branch Goods Dispatch — branch-manager receipt confirmation (2026-09-19 "Daily Report
+// Stock Receipt + Branch Payment Flow") ----
+// Deliberately NOT built on Distribution/DistributionLine above, despite that model's
+// quantitySent/quantityConfirmed shape looking like a natural fit — that whole feature was
+// removed (see this file's own header comment) and has no live create/confirm path or UI
+// anywhere; BranchGoodsDispatch is the actual, actively-used "Branch Goods Dispatch" feature
+// (app/(app)/branches/accounts/dispatch) this ticket is about. `receivedAt`/`receivedById` on
+// BranchGoodsDispatch mirror DistributionLine.confirmedAt/confirmedById's naming on purpose
+// (continuity with the one place this concept was already modeled), but are a NEW, separate
+// concept from BranchGoodsDispatch.status — that field is the ADMIN's own financial approval
+// lifecycle (draft/submitted/approved/rejected/cancelled), never the branch's physical receipt
+// acknowledgement.
+
+export type StockReceiptDispatchLine = { id: string; productName: string; quantity: number; unitPrice: number; lineTotal: number };
+export type StockReceiptDispatchRow = {
+  id: string; seq: number; date: string; warehouseName: string | null; currency: string; totalValue: number;
+  notes: string; lines: StockReceiptDispatchLine[];
+  receivedAt: string | null; receivedByName: string | null;
+};
+
+// Daily Report Step 2 ("Stock Receipts") — the ADMIN-dispatched products actually awaiting this
+// branch's confirmation. Only "approved" dispatches are shown (see approveBranchGoodsDispatch's
+// own comment in app/actions.ts — only an approved dispatch is a real financial commitment; a
+// draft/submitted one could still be edited or rejected by an admin, so surfacing it here as
+// "incoming stock" would be premature). Bounded, not "every dispatch this branch has ever
+// received": every NOT-YET-confirmed approved dispatch up to and including the report's own date
+// (so nothing dispatched earlier is ever silently lost), PLUS any dispatch — confirmed or not —
+// dated exactly on the report's own date (so an already-confirmed same-day dispatch still shows
+// its ✓ Received state for context), rather than every historical dispatch this branch has ever
+// confirmed piling up on every future report forever. No permission check here — the caller
+// (app/actions.ts's getPendingDispatchesForBranchDate) already applies requirePermission +
+// checkBranchAccess before calling this; kept as a plain function so it's directly testable and
+// reusable outside a "use server" request context.
+export async function getStockReceiptDispatchesForBranchDate(branchId: string, date: string): Promise<StockReceiptDispatchRow[]> {
+  const day = parseBusinessDate(date);
+  const rows = await prisma.branchGoodsDispatch.findMany({
+    where: {
+      branchId, status: "approved",
+      OR: [{ receivedAt: null, date: { lte: endOfBusinessDate(date) } }, { date: day }],
+    },
+    orderBy: { date: "asc" },
+    include: { lines: true, warehouse: { select: { name: true, type: true } }, receivedBy: { select: { name: true } } },
+  });
+  return rows.map((r) => ({
+    id: r.id, seq: r.seq, date: fmtDateInput(r.date), warehouseName: r.warehouse ? warehouseDisplayName(r.warehouse.name, r.warehouse.type) : null,
+    currency: r.currency, totalValue: r.totalValue, notes: r.notes,
+    lines: r.lines.map((l) => ({ id: l.id, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
+    receivedAt: r.receivedAt ? fmtDateInput(r.receivedAt) : null,
+    receivedByName: r.receivedBy?.name ?? null,
+  }));
+}
+
+export type ConfirmedDispatchInfo = { id: string; seq: number; branchId: string; branchName: string };
+
+// The Branch Manager's own receipt acknowledgement — DELIBERATELY separate from
+// approveBranchGoodsDispatch/rejectBranchGoodsDispatch (app/actions.ts), which gate the ADMIN's
+// financial approval lifecycle and are untouched by this. Only ever flips receivedAt/receivedById
+// on an already-"approved" dispatch that hasn't been confirmed yet — silently ignores any id that
+// isn't (already confirmed, not yet approved, or nonexistent) rather than erroring, since the
+// caller may pass a batch where some were already confirmed by someone else a moment earlier.
+// Never creates a StockReceipt or StockMovement: this is a pure acknowledgement flag, zero
+// inventory effect, since BranchGoodsDispatch's own stock effect is warehouse-side only and
+// already fully handled by approveBranchGoodsDispatch. No permission check here — the caller
+// (app/actions.ts's confirmBranchGoodsDispatchReceipt) already applies requirePermission +
+// checkBranchAccess (per dispatch's own branchId) before calling this.
+export async function confirmDispatchesReceived(ids: string[], userId: string): Promise<ConfirmedDispatchInfo[]> {
+  if (ids.length === 0) return [];
+  const dispatches = await prisma.branchGoodsDispatch.findMany({ where: { id: { in: ids } }, include: { branch: true } });
+  const toConfirm = dispatches.filter((d) => d.status === "approved" && !d.receivedAt);
+  if (toConfirm.length === 0) return [];
+  await prisma.branchGoodsDispatch.updateMany({ where: { id: { in: toConfirm.map((d) => d.id) } }, data: { receivedAt: new Date(), receivedById: userId } });
+  return toConfirm.map((d) => ({ id: d.id, seq: d.seq, branchId: d.branchId, branchName: d.branch.name }));
 }

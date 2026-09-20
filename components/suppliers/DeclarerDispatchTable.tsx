@@ -10,21 +10,23 @@ import { fmt, fmtDate, money } from "@/lib/format";
 import { approveDeclarerDispatch, unapproveDeclarerDispatch, deleteDeclarerDispatch } from "@/app/actions";
 import DeclarerDispatchForm from "./DeclarerDispatchForm";
 import DeclarerDispatchDetailModal from "./DeclarerDispatchDetailModal";
+import RecordTransportForm from "./RecordTransportForm";
+import type { ExistingTransport } from "./TransportSection";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export type DeclarerDispatchRow = {
   id: string; date: string; arrivalDate: string | null; reference: string;
   declarerId: string; declarerName: string; driverId: string | null; driverName: string; driverNo: string;
   advanceAmount: number; advanceCurrency: string;
-  status: string; locked: boolean; notes: string;
+  status: string; locked: boolean; notes: string; transports: ExistingTransport[];
   lines: { productId: string; productName: string; quantity: number; unitCost: number; currency: string }[];
 };
 
 type Declarer = { id: string; name: string };
 type Driver = { id: string; name: string; driverNo: string; status: string; notes: string };
 
-function RowActions({ row, declarers, drivers, canApprove, canEdit, canDelete, tz }: {
-  row: DeclarerDispatchRow; declarers: Declarer[]; drivers: Driver[]; canApprove: boolean; canEdit: boolean; canDelete: boolean; tz: string;
+function RowActions({ row, declarers, drivers, canApprove, canEdit, canDelete, canCreateTransport, tz }: {
+  row: DeclarerDispatchRow; declarers: Declarer[]; drivers: Driver[]; canApprove: boolean; canEdit: boolean; canDelete: boolean; canCreateTransport: boolean; tz: string;
 }) {
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -65,8 +67,16 @@ function RowActions({ row, declarers, drivers, canApprove, canEdit, canDelete, t
           declarers={declarers}
           drivers={drivers}
           tz={tz}
-          dispatch={{ id: row.id, declarerId: row.declarerId, driverId: row.driverId, date: row.date, arrivalDate: row.arrivalDate, advanceAmount: row.advanceAmount, advanceCurrency: row.advanceCurrency, reference: row.reference, notes: row.notes, lines: row.lines }}
+          dispatch={{ id: row.id, declarerId: row.declarerId, driverId: row.driverId, date: row.date, arrivalDate: row.arrivalDate, advanceAmount: row.advanceAmount, advanceCurrency: row.advanceCurrency, reference: row.reference, notes: row.notes, lines: row.lines, transports: row.transports }}
+          canRecordTransport={canCreateTransport}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
+        />
+      )}
+      {canCreateTransport && (
+        <RecordTransportForm
+          dispatchId={row.id} defaultCurrency="CDF" tz={tz}
+          lines={row.lines}
+          driver={{ driverName: row.driverName, driverNo: row.driverNo, advanceAmount: row.advanceAmount, advanceCurrency: row.advanceCurrency, dispatchDate: row.date, arrivalDate: row.arrivalDate }}
         />
       )}
       {row.status === "pending" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
@@ -97,8 +107,8 @@ function goodsValueOf(lines: { quantity: number; unitCost: number; currency: str
   return [...totalsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—";
 }
 
-export default function DeclarerDispatchTable({ rows, declarers, drivers, canApprove, canEdit, canDelete, tz }: {
-  rows: DeclarerDispatchRow[]; declarers: Declarer[]; drivers: Driver[]; canApprove: boolean; canEdit: boolean; canDelete: boolean; tz: string;
+export default function DeclarerDispatchTable({ rows, declarers, drivers, canApprove, canEdit, canDelete, canCreateTransport, tz }: {
+  rows: DeclarerDispatchRow[]; declarers: Declarer[]; drivers: Driver[]; canApprove: boolean; canEdit: boolean; canDelete: boolean; canCreateTransport: boolean; tz: string;
 }) {
   if (rows.length === 0) {
     return <EmptyState icon="transfer" title="No declarer dispatches yet" description="Move goods from Declarer Stock into Central Stock once they clear customs." />;
@@ -120,7 +130,7 @@ export default function DeclarerDispatchTable({ rows, declarers, drivers, canApp
               <td className="num" style={{ fontWeight: 600 }}>{goodsValueOf(r.lines)}</td>
               <td className="t-sub">Central Stock</td>
               <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
-              <td><RowActions row={r} declarers={declarers} drivers={drivers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} tz={tz} /></td>
+              <td><RowActions row={r} declarers={declarers} drivers={drivers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateTransport={canCreateTransport} tz={tz} /></td>
             </tr>
           ))}
         </tbody>

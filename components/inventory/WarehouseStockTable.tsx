@@ -12,7 +12,12 @@ import { fmt, unitMoney } from "@/lib/format";
 import { useSortableRows } from "@/lib/useSortableRows";
 
 type Option = { id: string; name: string };
-type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number };
+// stockValueCdf/stockValueUsd (2026-09-20 "all stocks must show prices in both currencies") — the
+// SAME real, historically-correct figures getWarehouseStockRowsForWarehouses already computes
+// (lib/distribution.ts — purchase-sourced quantity converts via each purchase's own historical
+// exchangeRate, never today's rate); this table simply wasn't reading them before. No new
+// calculation here, only a wider local type + rendering both values.
+type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number; stockValueCdf: number; stockValueUsd: number };
 
 // Module-level, not inline — useSortableRows depends on this staying stable across renders (same
 // convention SuppliersTable.tsx's own SORTERS constant uses for Outstanding Balance). `available`
@@ -99,7 +104,10 @@ export default function WarehouseStockTable({
                     <td><span className="prod-cat">{product?.categoryName ?? "—"}</span></td>
                     <td className="num">{fmt(r.available)} {r.unit}</td>
                     <td className="num t-sub">{unitMoney(r.unitCost, r.costCurrency as "CDF" | "USD")}</td>
-                    <td className="num" style={{ fontWeight: 640 }}>{fmt(r.stockValue)} {r.costCurrency}</td>
+                    <td className="num" style={{ fontWeight: 640 }}>
+                      <div>{fmt(r.stockValueCdf)} FC</div>
+                      <div className="t-sub">${fmt(r.stockValueUsd, 2)}</div>
+                    </td>
                     <td>{product && <StatusBadge status={product.status} tone={product.status === "Active" ? "approved" : product.status === "Low" ? "pending" : "missing"} />}</td>
                     <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                       {product && <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewing(product)}><Icon name="eye" size={15} /></button>}

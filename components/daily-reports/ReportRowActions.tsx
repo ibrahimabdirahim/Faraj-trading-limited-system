@@ -15,7 +15,9 @@ function singleDayQuery(row: DailyReportRow): string {
   return p.toString();
 }
 
-export default function ReportRowActions({ row, canEdit, canDelete, canExport }: { row: DailyReportRow; canEdit: boolean; canDelete: boolean; canExport: boolean }) {
+// `reviewOnly` (the approval side of the Daily Reports page): a single "Review" button that opens
+// the SAME read-only view modal — no edit/delete/export controls, no second detail view.
+export default function ReportRowActions({ row, canEdit, canDelete, canExport, reviewOnly = false }: { row: DailyReportRow; canEdit: boolean; canDelete: boolean; canExport: boolean; reviewOnly?: boolean }) {
   const router = useRouter();
   const [view, setView] = useState(false);
   const [edit, setEdit] = useState(false);
@@ -92,8 +94,10 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
   return (
     <>
       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-        <button className="icon-btn" title="View" aria-label="View" onClick={() => setView(true)}><Icon name="eye" size={15} /></button>
-        {row.locked ? (
+        {reviewOnly
+          ? <button className="mini-btn" onClick={() => setView(true)}>Review</button>
+          : <button className="icon-btn" title="View" aria-label="View" onClick={() => setView(true)}><Icon name="eye" size={15} /></button>}
+        {reviewOnly ? null : row.locked ? (
           canEdit && <button className="icon-btn" title="Unlock to edit/delete" aria-label="Unlock" disabled={busy} onClick={doUnlock}><Icon name="unlock" size={15} /></button>
         ) : (
           <>
@@ -101,7 +105,7 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
             {canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => { setError(null); setConfirmDelete(true); }}><Icon name="trash" size={15} /></button>}
           </>
         )}
-        {canExport && (
+        {canExport && !reviewOnly && (
           <>
             <button className="icon-btn" title="Print" aria-label="Print" onClick={() => window.open(`/print/custom?${qs}`, "_blank")}><Icon name="printer" size={15} /></button>
             <button className="icon-btn" title="Export Excel" aria-label="Export Excel" onClick={() => download("excel")}><Icon name="download" size={15} /></button>
@@ -159,10 +163,30 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport }:
               <button className="close" onClick={() => setEdit(false)}><Icon name="x" size={18} /></button></div>
             <div className="branch-badge">📍 Branch: <b>{row.branchName}</b></div>
             <div className="modal-body">
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Cash CDF</label><input className="field num" value={cashCdf} onChange={(e) => setCashCdf(e.target.value)} /></div>
-                <div className="fg"><label className="field-label">Cash USD</label><input className="field num" value={cashUsd} onChange={(e) => setCashUsd(e.target.value)} /></div>
-              </div>
+              {/* A report with a linked Branch Payment (row.linkedPaymentCount > 0) has its cash
+                  figures kept in sync with that payment by recomputeLinkedDailyReportTotals
+                  (lib/branchDailyLink.ts) — the canonical source. Read-only here, never a second,
+                  independently-editable number that could drift from the real payment; edit the
+                  amount from Branch Payments instead (2026-09-19 "Final Consistency Fix"). */}
+              {row.linkedPaymentCount > 0 ? (
+                <>
+                  <div className="field-row">
+                    <div className="fg"><label className="field-label">Cash CDF</label>
+                      <div className="field" style={{ color: "var(--muted)", background: "var(--surface-2)", cursor: "not-allowed" }}>{fmt(row.cashCdf)} FC</div></div>
+                    <div className="fg"><label className="field-label">Cash USD</label>
+                      <div className="field" style={{ color: "var(--muted)", background: "var(--surface-2)", cursor: "not-allowed" }}>${fmt(row.cashUsd)}</div></div>
+                  </div>
+                  <div className="notice" style={{ margin: "0 0 14px" }}>
+                    <Icon name="info" className="ico" size={18} />
+                    <div>This report&apos;s cash comes from its linked Branch Payment — edit the amount from <b>Branch Payments</b> instead.</div>
+                  </div>
+                </>
+              ) : (
+                <div className="field-row">
+                  <div className="fg"><label className="field-label">Cash CDF</label><input className="field num" value={cashCdf} onChange={(e) => setCashCdf(e.target.value)} /></div>
+                  <div className="fg"><label className="field-label">Cash USD</label><input className="field num" value={cashUsd} onChange={(e) => setCashUsd(e.target.value)} /></div>
+                </div>
+              )}
               <label className="field-label">Expenses</label>
               {expenses.map((ex, i) => (
                 <div className="exp-line" key={i}>

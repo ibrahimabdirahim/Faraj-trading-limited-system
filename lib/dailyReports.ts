@@ -8,7 +8,7 @@ import type { Prisma } from "@prisma/client";
 import { fmtDateInput } from "./format";
 
 export const DAILY_REPORT_INCLUDE = {
-  branch: true, expenses: true, createdBy: true,
+  branch: true, expenses: true, createdBy: true, approvedBy: { select: { name: true } },
   receipts: { include: { product: true } }, receiptLines: true, branchPayments: { select: { id: true } },
 } as const;
 
@@ -24,6 +24,9 @@ export function mapDailyReportRow(r: DailyReportWithRelations) {
     source: r.source, linkedPaymentCount: r.branchPayments.length,
     status: (r.status === "approved" ? "approved" : "pending") as "approved" | "pending",
     locked: r.locked, createdByName: r.createdBy?.name ?? "—", note: r.note,
+    // Read-only, for the approval side of the Daily Reports page — the existing approvedBy
+    // relation, never a second approval record.
+    approvedByName: r.approvedBy?.name ?? null,
     expenses: r.expenses.map((e) => ({ id: e.id, description: e.description, amount: e.amount, currency: e.currency })),
     // Older reports (before manual entry was split out of the inventory ledger) may still carry
     // real StockReceipt rows — shown alongside the free-text DailyReportReceiptLine rows every

@@ -15,6 +15,8 @@ import { deleteSupplierPurchase, voidSupplierPurchase, getSupplierPurchasesPage,
 import { fmt, fmtDate, todayInZone } from "@/lib/format";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import RecordPurchaseForm from "./RecordPurchaseForm";
+import RecordTransportForm from "./RecordTransportForm";
+import type { ExistingTransport } from "./TransportSection";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "" };
@@ -30,6 +32,7 @@ export type PurchaseRow = {
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number; declarationFee: number }[];
   supplierHasBalance: boolean;
   voided: boolean; voidReason: string;
+  transports: ExistingTransport[];
 };
 
 const PAGE_SIZE = 300;
@@ -74,8 +77,8 @@ async function unifiedDeletePurchase(row: PurchaseRow, password: string) {
   return voidSupplierPurchase(row.id, "Deleted via Purchases page", password);
 }
 
-function RowActions({ row, suppliers, declarers, goodsReceipts, canEdit, canDelete, products, canCreateProduct, onDeleted, tz }: {
-  row: PurchaseRow; suppliers: Supplier[]; declarers: Declarer[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean;
+function RowActions({ row, suppliers, declarers, goodsReceipts, canEdit, canDelete, canCreateTransport, products, canCreateProduct, onDeleted, tz }: {
+  row: PurchaseRow; suppliers: Supplier[]; declarers: Declarer[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean; canCreateTransport: boolean;
   products: ProductOption[]; canCreateProduct: boolean; tz: string;
   // Updates this table's own client-side row state directly instead of router.refresh() — see
   // PurchasesTable's own comment on why: a full route refresh re-suspends this page under
@@ -94,8 +97,15 @@ function RowActions({ row, suppliers, declarers, goodsReceipts, canEdit, canDele
             id: row.id, version: row.version, supplierId: row.supplierId, date: row.date, invoiceNumber: row.invoiceNumber,
             totalAmount: row.totalAmount, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes,
             dueDate: row.dueDate, attachment: row.attachment, goodsReceiptId: row.goodsReceiptId, declarerId: row.declarerId,
-            lines: row.lines,
+            lines: row.lines, transports: row.transports,
           }}
+          canRecordTransport={canCreateTransport}
+        />
+      )}
+      {!row.voided && canCreateTransport && (
+        <RecordTransportForm
+          purchaseId={row.id} defaultCurrency={row.currency as "CDF" | "USD"} tz={tz}
+          lines={row.lines} sourceCurrency={row.currency as "CDF" | "USD"} sourceExchangeRate={row.exchangeRate}
         />
       )}
       {canDelete && <button type="button" className="icon-btn" title="Delete purchase" aria-label="Delete purchase" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
@@ -113,8 +123,8 @@ function RowActions({ row, suppliers, declarers, goodsReceipts, canEdit, canDele
   );
 }
 
-export default function PurchasesTable({ rows: initialRows, suppliers, declarers = [], goodsReceipts, canEdit, canDelete, canExport, products, canCreateProduct, tz }: {
-  rows: PurchaseRow[]; suppliers: Supplier[]; declarers?: Declarer[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+export default function PurchasesTable({ rows: initialRows, suppliers, declarers = [], goodsReceipts, canEdit, canDelete, canExport, canCreateTransport = false, products, canCreateProduct, tz }: {
+  rows: PurchaseRow[]; suppliers: Supplier[]; declarers?: Declarer[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean; canExport?: boolean; canCreateTransport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
   const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<PurchaseRow>({
@@ -239,7 +249,7 @@ export default function PurchasesTable({ rows: initialRows, suppliers, declarers
                     <td className="num">{eff.cdf > 0 ? `${fmt(eff.cdf)} FC` : "—"}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                     <td className="t-sub">{r.createdByName}</td>
-                    <td><RowActions row={r} suppliers={suppliers} declarers={declarers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} tz={tz} /></td>
+                    <td><RowActions row={r} suppliers={suppliers} declarers={declarers} goodsReceipts={goodsReceipts} canEdit={canEdit} canDelete={canDelete} canCreateTransport={canCreateTransport} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} tz={tz} /></td>
                   </tr>
                 );
               })}

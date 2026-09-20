@@ -23,7 +23,7 @@ type Branch = { id: string; name: string };
 // created beyond that link. Optional (2026-09-08) — a settlement no longer needs any line items
 // at all; when present, they're purely a descriptive "what goods was this" record and no longer
 // determine the settlement's own financial effect (amountCdf/amountUsd below do that).
-type SettlementLine = { productId: string | null; productName: string; quantity: string; value: string };
+type SettlementLine = { productId: string | null; productName: string; quantity: string; value: string; autoFilled?: boolean };
 type Settlement = {
   id: string; version: number; supplierId: string; branchId: string; date: string; currency: string; notes: string;
   amountCdf: number; amountUsd: number; exchangeRate: number | null;
@@ -269,15 +269,46 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
                           <ProductQuickEntry
                             products={productList}
                             value={{ productId: l.productId, productName: l.productName }}
-                            onChange={(v) => { setLines(lines.map((x, j) => j === i ? { ...x, productId: v.productId, productName: v.productName } : x)); setError(null); }}
+                            onChange={(v) => {
+                              // Saved-price auto-fill (2026-09-20) — prefers the product's own
+                              // most recent, non-voided Supplier Purchase price
+                              // (lastPurchasePrice/lastPurchaseCurrency), falling back to
+                              // Product.baseCost only for a product that has genuinely never been
+                              // purchased — same convention Branch Goods Dispatch's own auto-fill
+                              // and Branch Goods Settlement's own Unit Value use. Only ever runs
+                              // when the product SELECTION changes, never on every keystroke — the
+                              // user can always override the price afterward by typing over it.
+                              const product = v.productId ? productList.find((p) => p.id === v.productId) : undefined;
+                              const savedPrice = product?.lastPurchasePrice ?? product?.baseCost;
+                              const savedCurrency = product?.lastPurchasePrice != null ? product.lastPurchaseCurrency : product?.currency;
+                              // Goods Currency is auto-populated too, but ONLY the first time a
+                              // product is picked in a brand-new, otherwise still-blank settlement
+                              // — once any other line has real content, the settlement's own
+                              // goods currency is already established and must never be silently
+                              // changed out from under it (mirrors RecordBranchDispatchForm's
+                              // identical rule for its own dispatch currency).
+                              const otherRowsBlank = lines.every((x, j) => j === i || (!x.productName.trim() && !x.quantity.trim() && !x.value.trim()));
+                              const effectiveCurrency = !editing && otherRowsBlank && savedCurrency ? savedCurrency : lineCurrency;
+                              if (effectiveCurrency !== lineCurrency) setLineCurrency(effectiveCurrency);
+                              const hasSavedPrice = !!savedPrice && savedPrice > 0 && savedCurrency === effectiveCurrency;
+                              setLines(lines.map((x, j) => j === i ? {
+                                ...x, productId: v.productId, productName: v.productName,
+                                value: hasSavedPrice ? String(savedPrice) : "",
+                                autoFilled: hasSavedPrice,
+                              } : x));
+                              setError(null);
+                            }}
                             onProductCreated={(p) => setProductList((prev) => [...prev, p])}
                             canCreateProduct={canCreateProduct}
                             placeholder="e.g. Bunga, Cement, Diesel…"
                           />
                           <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} />
-                          <div className="cur-input">
-                            <span className="pre">{lineCurrency === "USD" ? "$" : "FC"}</span>
-                            <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.value} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, value: e.target.value } : x)); setError(null); }} placeholder="0" />
+                          <div>
+                            <div className="cur-input">
+                              <span className="pre">{lineCurrency === "USD" ? "$" : "FC"}</span>
+                              <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.value} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, value: e.target.value, autoFilled: false } : x)); setError(null); }} placeholder="0" />
+                            </div>
+                            {l.autoFilled && <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>Auto-filled from product saved price</div>}
                           </div>
                           <div className="num gs-line-total" title="Quantity × Unit Value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
                           <button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button>

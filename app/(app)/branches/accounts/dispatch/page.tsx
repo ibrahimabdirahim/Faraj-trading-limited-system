@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
+import { getDispatchProductOptions } from "@/lib/distribution";
 import BranchAccountsTabs from "@/components/branches/accounts/BranchAccountsTabs";
 import RecordBranchDispatchForm from "@/components/branches/accounts/RecordBranchDispatchForm";
 import BranchDispatchesTable from "@/components/branches/accounts/BranchDispatchesTable";
@@ -26,41 +27,20 @@ export default async function BranchGoodsDispatchPage() {
     getConfiguredTimezone(),
     getBranchAccess(user.id, user.roleRef?.key),
   ]);
-  const [dispatches, branches, products, latestPurchaseLines] = await Promise.all([
-    prisma.branchGoodsDispatch.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true }, take: 300 }),
+  const [dispatches, branches, productsWithPurchasePrice] = await Promise.all([
+    prisma.branchGoodsDispatch.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true, receivedBy: { select: { name: true } } }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
-    // baseCost/currency feed RecordBranchDispatchForm's saved-price auto-fill (see that form's
-    // own comment) — the only one of this page's consumers that needs them.
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true, baseCost: true, currency: true } }),
-    // The REAL saved-price source for dispatch auto-fill (see RecordBranchDispatchForm's own
-    // comment on lastPurchasePrice/lastPurchaseCurrency) — every product's own most recent,
-    // non-voided Supplier Purchase line, one query, reduced in-memory to "latest per product"
-    // below (ordered by the purchase's own date, newest first — a product bought multiple times,
-    // possibly in different currencies, always resolves to its single most recent price, never an
-    // average or an arbitrary pick). A purchase line with no recorded unitCost (>0) is never a
-    // usable saved price, so those are excluded at the query level rather than surfacing a $0
-    // default.
-    prisma.supplierPurchaseLine.findMany({
-      where: { productId: { not: null }, unitCost: { gt: 0 }, purchase: { voidedAt: null } },
-      select: { productId: true, unitCost: true, purchase: { select: { currency: true, date: true } } },
-      orderBy: { purchase: { date: "desc" } },
-    }),
+    // Saved-price auto-fill data for RecordBranchDispatchForm — the one shared builder Daily
+    // Report Step 2 also uses.
+    getDispatchProductOptions(),
   ]);
-  const latestPurchasePriceByProduct = new Map<string, { unitCost: number; currency: string }>();
-  for (const l of latestPurchaseLines) {
-    if (!l.productId || latestPurchasePriceByProduct.has(l.productId)) continue;
-    latestPurchasePriceByProduct.set(l.productId, { unitCost: l.unitCost, currency: l.purchase.currency });
-  }
-  const productsWithPurchasePrice = products.map((p) => {
-    const lp = latestPurchasePriceByProduct.get(p.id);
-    return { ...p, lastPurchasePrice: lp?.unitCost, lastPurchaseCurrency: lp?.currency };
-  });
 
   const rows: BranchDispatchRow[] = dispatches.map((d) => ({
     id: d.id, version: d.version, seq: d.seq, branchId: d.branchId, branchName: d.branch.name,
     warehouseId: d.warehouseId, warehouseName: d.warehouse ? warehouseDisplayName(d.warehouse.name, d.warehouse.type) : null,
     date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status,
     lines: d.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
+    receivedAt: d.receivedAt ? fmtDateInput(d.receivedAt) : null, receivedByName: d.receivedBy?.name ?? null,
   }));
 
   return (

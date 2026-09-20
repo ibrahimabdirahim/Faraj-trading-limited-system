@@ -6,11 +6,15 @@ import { toast } from "@/lib/toast";
 import { createBranchGoodsSettlement, updateBranchGoodsSettlement, getBranchGoodsBalanceForSettlementForm, getBranchStockOptionsAction } from "@/app/actions";
 import { fmt, todayInZone, unitMoney } from "@/lib/format";
 import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
+import ProductQuickEntry from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
-type StockOption = { productId: string; productName: string; unit: string; available: number; unitCost: number; currency: string };
-type Line = { productId: string; quantity: string };
+type StockOption = {
+  productId: string; productName: string; unit: string; available: number; unitCost: number; currency: string;
+  lastPurchasePrice?: number; lastPurchaseCurrency?: string;
+};
+type Line = { productId: string | null; productName: string; quantity: string };
 type EditingSettlement = {
   id: string; version: number; branchId: string; date: string; currency: string; notes: string;
   amountCdf: number; amountUsd: number; exchangeRate: number | null;
@@ -18,7 +22,18 @@ type EditingSettlement = {
 };
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const EMPTY_LINE: Line = { productId: "", quantity: "" };
+const EMPTY_LINE: Line = { productId: null, productName: "", quantity: "" };
+
+// The SAME "prefer the real most-recent Supplier Purchase price, fall back to baseCost" rule the
+// server (resolveBranchSettlementLineCosts, app/actions.ts) and Branch Goods Dispatch's own
+// auto-fill both apply — this display can never disagree with what actually gets saved.
+function effectiveUnitCost(opt?: StockOption): number {
+  return opt?.lastPurchasePrice ?? opt?.unitCost ?? 0;
+}
+function effectiveCurrency(opt?: StockOption): "CDF" | "USD" {
+  const c = opt?.lastPurchasePrice != null ? opt.lastPurchaseCurrency : opt?.currency;
+  return (c ?? "CDF") as "CDF" | "USD";
+}
 
 // A branch settling what it owes with physical goods instead of cash (2026-09-14) — mirrors
 // RecordBranchPaymentForm/PaySupplierForm's exact "Current Outstanding Balance" + "Amount
@@ -45,7 +60,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
   const [notes, setNotes] = useState(settlement?.notes ?? "");
   const [linesOpen, setLinesOpen] = useState(!!settlement?.lines.length);
   const [lines, setLines] = useState<Line[]>(
-    settlement?.lines.length ? settlement.lines.map((l) => ({ productId: l.productId ?? "", quantity: String(l.quantity) })) : [{ ...EMPTY_LINE }]
+    settlement?.lines.length ? settlement.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity) })) : [{ ...EMPTY_LINE }]
   );
   const [balanceData, setBalanceData] = useState<{ branchId: string; balanceCdf: number; balanceUsd: number; currentRate: number | null } | null>(null);
   const [options, setOptions] = useState<{ branchId: string; rows: StockOption[] } | null>(null);
@@ -116,7 +131,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
   const validLines = lines.filter((l) => l.productId && parseNum(l.quantity) > 0);
   const linesTotal = validLines.reduce((a, l) => {
     const opt = rows?.find((r) => r.productId === l.productId);
-    return a + parseNum(l.quantity) * (opt?.unitCost ?? 0);
+    return a + parseNum(l.quantity) * effectiveUnitCost(opt);
   }, 0);
 
   function reset() {
@@ -141,7 +156,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
         amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal,
         lines: validLines.map((l) => {
           const opt = rows?.find((r) => r.productId === l.productId);
-          return { productId: l.productId, productName: opt?.productName ?? "", quantity: parseNum(l.quantity) };
+          return { productId: l.productId!, productName: opt?.productName ?? "", quantity: parseNum(l.quantity) };
         }),
       };
       const res = editing ? await updateBranchGoodsSettlement({ ...input, id: settlement.id, version: settlement.version }) : await createBranchGoodsSettlement(input);
@@ -238,34 +253,71 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
               {linesOpen && (
                 <div style={{ marginTop: 4 }}>
                   <label className="field-label">Products &amp; Quantity</label>
-                  {lines.map((l, i) => {
-                    const opt = rows?.find((r) => r.productId === l.productId);
-                    const over = exceedingLine(l);
-                    const rowTotal = opt ? parseNum(l.quantity) * opt.unitCost : 0;
-                    return (
-                      <div key={i} className="card" style={{ padding: 10, marginBottom: 8, background: "var(--surface-2)", ...(over ? { borderColor: "var(--crit)" } : {}) }}>
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 90px 30px", gap: 8, alignItems: "center" }}>
-                          <select className="field" value={l.productId} onChange={(e) => updateLine(i, { productId: e.target.value })} disabled={!rows}>
-                            <option value="">{rows ? "Select product…" : "Loading branch stock…"}</option>
-                            {(rows ?? []).filter((r) => r.available > 0 || r.productId === l.productId).map((r) => (
-                              <option key={r.productId} value={r.productId}>{r.productName} — {fmt(r.available)} {r.unit} available</option>
-                            ))}
-                          </select>
-                          <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} style={over ? { borderColor: "var(--crit)", color: "var(--crit)" } : undefined} />
-                          <button type="button" className="rm-line" onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
+                  {/* Same gs-line-row grid/columns as Supplier Goods Settlement's own "Goods
+                      Taken" table (PRODUCT/DESCRIPTION, QTY, UNIT VALUE, TOTAL) — visual parity
+                      with every other product-entry table in the app. Unit Value stays read-only
+                      here (unlike Supplier's, which is freely typed): a Branch Settlement's cost
+                      is a REAL, already-known figure from this branch's own stock — preferring the
+                      product's own most recent Supplier Purchase price, falling back to
+                      Product.baseCost (effectiveUnitCost, matching resolveBranchSettlementLineCosts
+                      server-side exactly) — never an arbitrary manual entry, so showing it editable
+                      would invite a number that disagrees with what actually gets saved. */}
+                  <div className="gs-line-row gs-line-head">
+                    <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>UNIT VALUE</div><div>TOTAL</div><div />
+                  </div>
+                  <div className="gs-line-rows-scroll">
+                    {lines.map((l, i) => {
+                      const opt = rows?.find((r) => r.productId === l.productId);
+                      const over = exceedingLine(l);
+                      const unitCost = effectiveUnitCost(opt);
+                      const rowTotal = opt ? parseNum(l.quantity) * unitCost : 0;
+                      const rowCurrency = effectiveCurrency(opt);
+                      return (
+                        <div key={i}>
+                          <div className="gs-line-row">
+                            {/* Same click-and-search product picker as Supplier Goods Settlement/
+                                Branch Goods Dispatch (ProductQuickEntry) — but constrained to THIS
+                                branch's own real available stock (never free text, never a
+                                quick-created product): requireSelection means a row can't resolve
+                                to anything but a real productId, and `products` below is filtered
+                                to the exact same "in stock, or already selected on this row" set
+                                the old <select> used, so the actual business rule (Branch Stock
+                                only, capped by real availability, checked again server-side by
+                                checkBranchGoodsSettlementStock) is unchanged — only the widget for
+                                picking among them changed from a dropdown to a search box. */}
+                            <ProductQuickEntry
+                              products={(rows ?? []).filter((r) => r.available > 0 || r.productId === l.productId).map((r) => ({ id: r.productId, name: r.productName, unit: r.unit, barcode: null }))}
+                              value={{ productId: l.productId, productName: l.productName }}
+                              onChange={(v) => updateLine(i, { productId: v.productId, productName: v.productName })}
+                              canCreateProduct={false}
+                              requireSelection
+                              placeholder="e.g. Bunga, Cement, Diesel…"
+                            />
+                            <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} style={over ? { borderColor: "var(--crit)", color: "var(--crit)" } : undefined} />
+                            <div className="cur-input" style={{ opacity: 0.7 }}>
+                              <span className="pre">{rowCurrency === "USD" ? "$" : "FC"}</span>
+                              <input className="num" style={{ textAlign: "right" }} value={opt ? fmt(unitCost, unitCost % 1 === 0 ? 0 : 2) : "0"} disabled />
+                            </div>
+                            <div className="num gs-line-total" title="Quantity × Unit Value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
+                            <button type="button" className="rm-line" onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
+                          </div>
+                          {/* 2026-09-20 "Branch Goods Settlement — remove stock balances and show
+                              prices" — the plain "Available: X unit" informational hint is removed
+                              (the user should not see stock-balance information in this form); the
+                              validation error below is kept exactly as before, since it's real
+                              feedback explaining why Save is blocked, not a balance summary. All
+                              backend validation (checkBranchGoodsSettlementStock, exceedingLine)
+                              is unchanged — quantities exceeding real availability are still
+                              rejected, just without a passive "Available: X" display otherwise. */}
+                          {over && (
+                            <div style={{ fontSize: 11.5, color: "var(--crit)", marginTop: 2, marginBottom: 6, fontWeight: 600 }}>
+                              Insufficient Branch Stock. Available: {fmt(over.available)} {over.unit} — requested {fmt(parseNum(l.quantity))} {over.unit}.
+                            </div>
+                          )}
                         </div>
-                        {over ? (
-                          <div style={{ fontSize: 11.5, color: "var(--crit)", marginTop: 6, fontWeight: 600 }}>
-                            Insufficient Branch Stock. Available: {fmt(over.available)} {over.unit} — requested {fmt(parseNum(l.quantity))} {over.unit}.
-                          </div>
-                        ) : opt && (
-                          <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 6 }}>
-                            Available: {fmt(opt.available)} {opt.unit} · Unit Cost: {unitMoney(opt.unitCost, opt.currency as "CDF" | "USD")} · Total: {unitMoney(rowTotal, opt.currency as "CDF" | "USD")}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                   <button type="button" className="add-line" onClick={() => setLines((p) => [...p, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add Product</button>
                   {linesTotal > 0 && (
                     <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "6px 0 0" }}>

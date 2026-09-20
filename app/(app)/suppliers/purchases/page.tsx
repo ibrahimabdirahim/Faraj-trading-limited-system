@@ -21,7 +21,7 @@ export default async function PurchasesPage() {
     hasPermission(user.id, "suppliers", "export"),
     hasPermission(user.id, "products", "create"),
     getConfiguredTimezone(),
-    prisma.supplierPurchase.findMany({ orderBy: { date: "desc" }, include: { supplier: true, declarer: true, createdBy: true, lines: true }, take: 300 }),
+    prisma.supplierPurchase.findMany({ orderBy: { date: "desc" }, include: { supplier: true, declarer: true, createdBy: true, lines: true, transports: { select: { id: true, transporterName: true, amount: true, currency: true } } }, take: 300 }),
     // Fetched unfiltered — a purchase already tied to a since-deactivated supplier still needs
     // that supplier to appear in its edit dropdown. Only the "record new" form below is narrowed
     // to Active suppliers (activeSuppliers); the table (and its per-row edit forms) gets every
@@ -42,7 +42,7 @@ export default async function PurchasesPage() {
     dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId, declarerId: p.declarerId, declarerName: p.declarer?.name ?? null,
     lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
-    voided: !!p.voidedAt, voidReason: p.voidReason,
+    voided: !!p.voidedAt, voidReason: p.voidReason, transports: p.transports,
   }));
 
   const goodsReceiptOptions = goodsReceipts.map((g) => ({ id: g.id, supplierId: g.supplierId, date: fmtDateInput(g.date), branchName: g.branch.name, declarerId: g.declarerId }));
@@ -55,10 +55,10 @@ export default async function PurchasesPage() {
     <div className="wide-page">
       <div className="page-head">
         <div><div className="page-title">Purchases</div><div className="page-sub">Supplier invoices &amp; outstanding balance</div></div>
-        <div className="head-actions">{canCreate && <RecordPurchaseForm suppliers={activeSuppliers} declarers={activeDeclarers} goodsReceipts={goodsReceiptOptions} products={products} canCreateProduct={canCreateProduct} tz={tz} />}</div>
+        <div className="head-actions">{canCreate && <RecordPurchaseForm suppliers={activeSuppliers} declarers={activeDeclarers} goodsReceipts={goodsReceiptOptions} products={products} canCreateProduct={canCreateProduct} canRecordTransport={canCreate} tz={tz} />}</div>
       </div>
       <SupplierTabs />
-      <PurchasesTable rows={rows} suppliers={allSuppliers} declarers={allDeclarers} goodsReceipts={goodsReceiptOptions} canEdit={canEdit} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} tz={tz} />
+      <PurchasesTable rows={rows} suppliers={allSuppliers} declarers={allDeclarers} goodsReceipts={goodsReceiptOptions} canEdit={canEdit} canDelete={canDelete} canExport={canExport} canCreateTransport={canCreate} products={products} canCreateProduct={canCreateProduct} tz={tz} />
     </div>
   );
 }

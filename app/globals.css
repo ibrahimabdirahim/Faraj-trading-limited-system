@@ -2330,3 +2330,12 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
   .lp-footer-inner{flex-direction:column}
   .lp-cta h2{font-size:21px}
 }
+
+/* Daily Reports — submission side | approval side (2026-09-20). One column unless the viewer can
+   approve; the approval panel sits beside the submission side on wide screens and stacks BELOW it
+   on narrow ones, so the two workflows never share a button area. */
+.dr-split{display:block}
+.dr-split.has-approval{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:20px;align-items:start}
+.dr-submission{min-width:0}
+.dr-approval{position:sticky;top:16px}
+@media (max-width:1280px){.dr-split.has-approval{grid-template-columns:minmax(0,1fr)}.dr-approval{position:static}}

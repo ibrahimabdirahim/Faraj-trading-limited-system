@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { startOfToday } from "@/lib/metrics";
-import { getConfiguredTimezone } from "@/lib/timezone";
+import { getConfiguredTimezone, formatLocalDateTime } from "@/lib/timezone";
 import { getEffectivePermissions, checkPageAccess } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
@@ -35,7 +35,9 @@ export default async function DailyReportsPage() {
   const pendingToday = reports.filter((r) => r.date.getTime() === today.getTime() && r.status === "pending").length;
   const missing = branchCount - reportedToday;
 
-  const rows = reports.map(mapDailyReportRow);
+  // approvedAtLabel is formatted here, server-side, in the configured business timezone — the
+  // approval panel only ever displays it.
+  const rows = reports.map((r) => ({ ...mapDailyReportRow(r), approvedAtLabel: r.approvedAt ? formatLocalDateTime(r.approvedAt, tz) : null, approvedAtMs: r.approvedAt ? r.approvedAt.getTime() : null }));
 
   return (
     <DailyReportsTable

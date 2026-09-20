@@ -10,6 +10,7 @@ import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
+import TransportSection, { EMPTY_TRANSPORT_DRAFT, type ExistingTransport, type TransportDraft } from "./TransportSection";
 import TransactionProductLines, { type TransactionLine, EMPTY_TRANSACTION_LINE } from "./TransactionProductLines";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -26,13 +27,14 @@ type Purchase = {
   id: string; version: number; supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
   dueDate: string | null; attachment: string | null; goodsReceiptId: string | null; exchangeRate: number | null; declarerId: string | null;
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number; declarationFee: number }[];
+  transports?: ExistingTransport[];
 };
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const EMPTY_LINE: PurchaseLine = EMPTY_TRANSACTION_LINE;
 
-export default function RecordPurchaseForm({ suppliers, declarers = [], goodsReceipts, purchase, products = [], canCreateProduct = false, tz }: {
-  suppliers: Supplier[]; declarers?: Declarer[]; goodsReceipts: GoodsReceiptOption[]; purchase?: Purchase; products?: ProductOption[]; canCreateProduct?: boolean; tz: string;
+export default function RecordPurchaseForm({ suppliers, declarers = [], goodsReceipts, purchase, products = [], canCreateProduct = false, canRecordTransport = false, tz }: {
+  suppliers: Supplier[]; declarers?: Declarer[]; goodsReceipts: GoodsReceiptOption[]; purchase?: Purchase; products?: ProductOption[]; canCreateProduct?: boolean; canRecordTransport?: boolean; tz: string;
 }) {
   const router = useRouter();
   const editing = !!purchase;
@@ -54,6 +56,8 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
   const [dueDate, setDueDate] = useState(purchase?.dueDate ?? "");
   const [attachment, setAttachment] = useState(purchase?.attachment ?? "");
   const [goodsReceiptId, setGoodsReceiptId] = useState(purchase?.goodsReceiptId ?? "");
+  // Saved as its own separate Transport obligation — never part of `amount` (see TransportSection).
+  const [transportDraft, setTransportDraft] = useState<TransportDraft>({ ...EMPTY_TRANSPORT_DRAFT, currency: (purchase?.currency ?? "CDF") as "CDF" | "USD" });
   const [lines, setLines] = useState<PurchaseLine[]>(
     purchase?.lines.length
       ? purchase.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitCost: String(l.unitCost), declarationFee: l.declarationFee ? String(l.declarationFee) : "" }))
@@ -78,6 +82,28 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
   const amountNum = parseNum(amount);
   const convertedAmount = amountNum > 0 ? convertOneWay(amountNum, currency as "CDF" | "USD", rateNum || null) : null;
   const hasDeclarer = !!declarerId;
+
+  // 2026-09-20 "Goods Dispatch and Supplier Purchases must show prices in selected currency" —
+  // switching currency now reconverts every already-typed amount (Amount, each line's Unit Cost)
+  // using the SAME exchange-rate utility (convertOneWay) the rest of this form already relies on,
+  // so the real value is preserved and just re-expressed in the new currency — never a new FX
+  // formula, and this only ever touches the live in-progress draft, never a saved purchase (which
+  // keeps its own stored currency/exchangeRate/totalAmount forever, exactly as before).
+  // Silently does nothing if no exchange rate is entered yet — there's nothing safe to convert by.
+  function handleCurrencyChange(newCurrency: string) {
+    if (newCurrency === currency) return;
+    if (rateNum > 0) {
+      const convert = (v: string) => {
+        const n = parseNum(v);
+        if (n <= 0) return v;
+        const converted = convertOneWay(n, currency as "CDF" | "USD", rateNum);
+        return converted != null ? String(converted) : v;
+      };
+      setAmount(convert(amount));
+      setLines(lines.map((l) => ({ ...l, unitCost: convert(l.unitCost) })));
+    }
+    setCurrency(newCurrency);
+  }
 
   function updateLines(next: PurchaseLine[]) {
     setLines(next);
@@ -113,7 +139,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
 
   function reset() {
     setSupplierId(suppliers[0]?.id ?? ""); setDeclarerId(""); setDate(todayInZone(tz)); setInvoiceNumber(""); setAmount(""); setCurrency("CDF"); setExchangeRate(""); setNotes("");
-    setDueDate(""); setAttachment(""); setGoodsReceiptId(""); setLines([{ ...EMPTY_LINE }]);
+    setDueDate(""); setAttachment(""); setGoodsReceiptId(""); setLines([{ ...EMPTY_LINE }]); setTransportDraft(EMPTY_TRANSPORT_DRAFT);
   }
 
   async function save() {
@@ -134,6 +160,8 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
         exchangeRate: rateNum > 0 ? rateNum : undefined,
         dueDate: dueDate || undefined, attachment: attachment || undefined, goodsReceiptId: hasDeclarer ? undefined : (goodsReceiptId || undefined),
         declarerId: declarerId || undefined,
+        transport: canRecordTransport && !(purchase?.transports?.length) && parseNum(transportDraft.amount) > 0
+          ? { transporterName: transportDraft.transporterName.trim(), amount: parseNum(transportDraft.amount), currency: transportDraft.currency } : undefined,
         lines: lines.filter((l) => l.productName.trim() && parseNum(l.quantity) > 0).map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost), declarationFee: hasDeclarer ? parseNum(l.declarationFee) : undefined })),
       };
       const res = editing ? await updateSupplierPurchase({ id: purchase.id, version: purchase.version, ...input }) : await createSupplierPurchase(input);
@@ -230,6 +258,13 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 priceMode="editable"
                 declarationMode={hasDeclarer ? "editable" : "hidden"}
                 addLabel="Add Product"
+                // 2026-09-20 "Redesign the Transport form" — Purchase-only opt-in (Goods
+                // Received/Sales never pass these, so their own tables render unchanged): each
+                // line's own Value is also shown converted into the other currency via the SAME
+                // canonical convertOneWay this form's own "Converted Value" preview below already
+                // uses, never a second FX formula.
+                showConvertedValue
+                exchangeRate={rateNum || null}
               />
               <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "8px 0 0" }}>
                 {hasDeclarer
@@ -241,8 +276,9 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 <div className="fg"><div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>AMOUNT (SUPPLIER)</div>
                   <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>
                 <div className="fg" style={{ maxWidth: 130 }}><label className="field-label">Currency</label>
-                  <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value)}><option>CDF</option><option>USD</option></select></div>
+                  <select className="field" value={currency} onChange={(e) => handleCurrencyChange(e.target.value)}><option>CDF</option><option>USD</option></select></div>
               </div>
+              {canRecordTransport && <TransportSection existing={purchase?.transports} draft={transportDraft} onChange={setTransportDraft} sourceLabel="purchase" />}
               {/* §6: three SEPARATE totals — never a single blended figure that reads as if it
                   all belongs to the Supplier. Declarer Total/Inventory Value shown only once a
                   Declarer is selected; with no declarer, Inventory = Supplier Amount exactly (§5),
@@ -284,7 +320,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 </div>
                 <div className="fg">
                   <label className="field-label">Notes</label>
-                  <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+                  <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Enter notes (optional)…" />
                 </div>
               </div>
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}

@@ -59,7 +59,7 @@ export default function SettingsForm({ initial }: { initial: { companyName: stri
       <div className="set-row"><div className="info"><h4>Base currencies</h4><p>Always recorded separately — no automatic mixing</p></div>
         <span className="prod-cat" style={{ color: "var(--cdf)", borderColor: "var(--cdf)", background: "var(--cdf-soft)" }}>CDF</span>
         <span className="prod-cat" style={{ color: "var(--usd)", borderColor: "var(--usd)", background: "var(--usd-soft)" }}>USD</span></div>
-      <div className="set-row"><div className="info"><h4>Exchange rate</h4><p>1 USD in Congolese Francs — for combined totals only</p></div>
+      <div className="set-row"><div className="info"><h4>Exchange rate (reference only)</h4><p>Not used in any calculation — balances, stock, cash and reports use each transaction&apos;s own rate and the dated exchange-rate history</p></div>
         <div className="cur-input" style={{ width: 190 }}><span className="pre">1 USD =</span><input className="num" value={f.fxRate} onChange={(e) => set("fxRate", e.target.value)} /></div></div>
       <div className="set-row"><div className="info"><h4>Primary display currency</h4><p>Shown first on cards; the other is always beside it</p></div>
         <select className="field" style={{ maxWidth: 220 }} value={f.primaryCurrency} onChange={(e) => set("primaryCurrency", e.target.value)}><option value="CDF">CDF (Congolese Franc)</option><option value="USD">USD (US Dollar)</option></select></div>

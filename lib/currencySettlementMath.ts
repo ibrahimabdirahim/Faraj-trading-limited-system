@@ -95,3 +95,17 @@ export function convertOneWay(amount: number, currency: "CDF" | "USD", rate: num
     ? applyCurrencySettlementDirection(amount, 0, "cdf_to_usd", rate).usd
     : applyCurrencySettlementDirection(0, amount, "usd_to_cdf", rate).cdf;
 }
+
+// Shared by Branch Payment and Supplier Payment (2026-09-06 "both" redesign — see
+// applyCurrencySettlementDirection's own comment above): every new/edited payment on either
+// surface uses the same "both" direction, so a rate is always required and the rule is identical
+// regardless of which amount is CDF vs USD. Also reused by createLinkedBranchPaymentForReport
+// (lib/branchDailyLink.ts) — the Daily Report wizard's own Branch Payment step must validate
+// identically to the standalone Branch Payment form, never a second, parallel rule.
+export function validateBothCurrencyPaymentAmounts(amount1: number, amount2: number, exchangeRate: number): string | null {
+  if (!Number.isFinite(amount1) || !Number.isFinite(amount2)) return "Enter valid amounts.";
+  if (amount1 < 0 || amount2 < 0) return "Amounts cannot be negative.";
+  if (amount1 <= 0 && amount2 <= 0) return "Enter a USD amount, a CDF amount, or both — at least one must be greater than zero.";
+  if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) return "Enter the exchange rate.";
+  return null;
+}

@@ -1,7 +1,6 @@
 "use client";
 import Link from "next/link";
 import { useMemo } from "react";
-import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import PageHeader from "@/components/shared/PageHeader";
 import SearchInput from "@/components/shared/SearchInput";
@@ -9,19 +8,14 @@ import EntityFilter from "@/components/shared/EntityFilter";
 import StatusBadge from "@/components/shared/StatusBadge";
 import EmptyState from "@/components/shared/EmptyState";
 import SortableHeader from "@/components/shared/SortableHeader";
-import RowCheckbox from "@/components/shared/RowCheckbox";
-import BulkActionsBar from "@/components/shared/BulkActionsBar";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import Pagination from "@/components/shared/Pagination";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
-import { useRowSelection } from "@/lib/useRowSelection";
 import { useLoadMore } from "@/lib/useLoadMore";
-import { approveReport, getDailyReportsPage, getDailyReportsExportData } from "@/app/actions";
-import { toast } from "@/lib/toast";
-import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import { getDailyReportsPage, getDailyReportsExportData } from "@/app/actions";
 import NewReportButton from "@/components/daily-reports/NewReportButton";
-import ApproveButton from "@/components/daily-reports/ApproveButton";
+import DailyReportApprovalPanel from "@/components/daily-reports/DailyReportApprovalPanel";
 import ReportRowActions from "@/components/daily-reports/ReportRowActions";
 import { fmt, fmtDate, reportNumber } from "@/lib/format";
 
@@ -45,6 +39,11 @@ export type DailyReportRow = {
   status: "approved" | "pending";
   locked: boolean;
   createdByName: string;
+  // Approval side only (read-only display). Optional: rows fetched later via "Load more" carry
+  // approvedByName but not the server-formatted label.
+  approvedByName?: string | null;
+  approvedAtLabel?: string | null;
+  approvedAtMs?: number | null;
   note: string;
   expenses: { id: string; description: string; amount: number; currency: string }[];
   receipts: { id: string; productName: string; unit: string; quantity: number; supplier: string; note: string }[];
@@ -63,7 +62,6 @@ const SORTERS = {
   expenses: (r: DailyReportRow) => r.expCdf,
   profit: (r: DailyReportRow) => r.cashCdf - r.expCdf,
 };
-const getId = (r: DailyReportRow) => r.id;
 const PAGE_SIZE = 300;
 
 // getDailyReportsPage's items are structurally identical to DailyReportRow (same
@@ -90,7 +88,6 @@ export default function DailyReportsTable({
   pendingToday: number;
   trashedCount: number;
 }) {
-  const router = useRouter();
   const [{ q, from, to, branchId, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<DailyReportRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: fetchDailyReportsPage,
@@ -108,24 +105,6 @@ export default function DailyReportsTable({
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<DailyReportRow, "date" | "cashCdf" | "cashUsd" | "expenses" | "profit">(filtered, SORTERS, { key: "date", dir: "desc" });
 
-  const { selectedIds, isSelected, toggle, toggleAll, allSelected, someSelected, clear } = useRowSelection(sorted, getId);
-
-  async function bulkApprove() {
-    const targets = sorted.filter((r) => selectedIds.has(r.id) && r.status === "pending");
-    if (targets.length === 0) { toast("Nothing to approve", "None of the selected reports are pending."); return; }
-    try {
-      const results = await Promise.all(targets.map((r) => approveReport(r.id)));
-      const failed = results.filter((res) => !res.ok).length;
-      toast(failed === 0 ? "Reports approved" : "Some reports could not be approved", failed === 0 ? `${targets.length} report(s) approved.` : `${targets.length - failed} succeeded, ${failed} failed.`, failed === 0 ? "ok" : "err");
-      clear();
-      router.refresh();
-    } catch (err) {
-      if (isNextRedirectError(err)) throw err;
-      if (isStaleActionError(err)) return reloadForStaleAction();
-      toast("Could not approve", "Something went wrong. Please try again.", "err");
-    }
-  }
-
   const active = !!(q || from || to || branchId !== "all" || status !== "all");
 
   const exportColumns = ["Report #", "Date", "Branch", "Manager", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Profit CDF", "Status", "Created By"];
@@ -140,8 +119,14 @@ export default function DailyReportsTable({
     from: from || undefined, to: to || undefined,
   }).then((data) => data.rows);
 
+  // Two separate sides (2026-09-20 "separate submission from approval"): everything in
+  // .dr-submission is about PREPARING and SUBMITTING a report (the launcher for the wizard — whose
+  // own bottom button is "Submit Daily Report" — plus the list of reports); every approval control
+  // lives in DailyReportApprovalPanel on the other side, rendered only for a user who already
+  // holds "daily-reports: approve". No Approve control exists anywhere on the submission side.
   return (
-    <>
+    <div className={`dr-split${canApprove ? " has-approval" : ""}`}>
+      <div className="dr-submission">
       <PageHeader
         title="Daily Reports"
         subtitle="Every evening's branch report — transcribed from WhatsApp into the system"
@@ -184,10 +169,6 @@ export default function DailyReportsTable({
         </div>
       </div>
 
-      <BulkActionsBar count={selectedIds.size} onClear={clear}>
-        {canApprove && <button className="btn btn-primary" onClick={bulkApprove}>Approve selected</button>}
-      </BulkActionsBar>
-
       {sorted.length === 0 ? (
         <EmptyState
           icon="report"
@@ -199,7 +180,6 @@ export default function DailyReportsTable({
         <div className="card table-wrap">
           <table>
             <thead><tr>
-              <th style={{ width: 32 }}><RowCheckbox checked={allSelected} indeterminate={someSelected} onChange={toggleAll} label="Select all" /></th>
               <th>Report #</th>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <th>Branch</th>
@@ -214,7 +194,6 @@ export default function DailyReportsTable({
                 const profit = r.cashCdf - r.expCdf;
                 return (
                   <tr key={r.id}>
-                    <td><RowCheckbox checked={isSelected(r.id)} onChange={() => toggle(r.id)} label={`Select ${r.branchName} report`} /></td>
                     <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{reportNumber(r.branchName, r.date)}</td>
                     <td className="num">{fmtDate(r.date)}</td>
                     <td>
@@ -236,7 +215,6 @@ export default function DailyReportsTable({
                     <td className="t-sub">{r.createdByName}</td>
                     <td>
                       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end", alignItems: "center" }}>
-                        {r.status === "pending" && canApprove && <ApproveButton id={r.id} name={r.branchName} receipts={r.receipts} />}
                         <ReportRowActions row={r} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />
                       </div>
                     </td>
@@ -248,6 +226,8 @@ export default function DailyReportsTable({
         </div>
       )}
       <Pagination hasMore={hasMore} loading={loading} onLoadMore={loadMore} />
-    </>
+      </div>
+      {canApprove && <DailyReportApprovalPanel rows={rows} />}
+    </div>
   );
 }

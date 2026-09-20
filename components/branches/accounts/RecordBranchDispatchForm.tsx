@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
@@ -35,6 +35,23 @@ type Dispatch = {
   lines: { productId: string | null; productName: string; quantity: number; unitPrice: number }[];
 };
 
+// Daily Report Step 2 ("Stock In") renders THIS SAME component with `embedded` set — same fields,
+// same validation, same totals/balance math, same createBranchGoodsDispatch/
+// updateBranchGoodsDispatch. The only differences are the ones the wizard forces: no own modal or
+// trigger, no own Cancel/Save buttons (the wizard's Continue calls submit() through the ref), and
+// Branch/Date are locked to the report's own Step 1 values so the two can never diverge.
+export type DispatchSummary = {
+  id: string; currency: string; totalValue: number; convertedTotal: number | null; notes: string;
+  balanceAfterCdf: number | null; balanceAfterUsd: number | null;
+  lines: { productName: string; quantity: number; unitPrice: number; total: number }[];
+};
+export type EmbeddedDispatch = {
+  branchId: string; date: string;
+  // null = nothing recorded (every row left blank) — a valid "no goods today".
+  onSaved: (summary: DispatchSummary | null) => void;
+};
+export type DispatchFormHandle = { submit: () => Promise<boolean> };
+
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // Preserves a leading "-" (unlike parseNum above, which strips signs — right for currency
 // amounts, wrong for quantity, which must fail validation rather than silently become positive).
@@ -48,16 +65,22 @@ const EMPTY_LINE: DispatchLine = { productId: null, productName: "", quantity: "
 // for display as the user types (pure local state, no request per keystroke) — the server
 // independently recalculates and stores the authoritative total on submit. Deliberately never
 // touches Branch Goods Outstanding — see BranchGoodsDispatchLine's schema comment.
-export default function RecordBranchDispatchForm({ branches, dispatch, products = [], canCreateProduct = false, tz }: {
-  branches: Branch[]; dispatch?: Dispatch; products?: ProductOption[]; canCreateProduct?: boolean; tz: string;
-}) {
+const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
+  branches: Branch[]; dispatch?: Dispatch | null; products?: ProductOption[]; canCreateProduct?: boolean; tz: string; embedded?: EmbeddedDispatch;
+}>(function RecordBranchDispatchForm({ branches, dispatch, products = [], canCreateProduct = false, tz, embedded }, ref) {
   const router = useRouter();
-  const editing = !!dispatch;
-  const [open, setOpen] = useState(false);
+  // Embedded: the dispatch this wizard session already saved (or reopened) — a second Continue
+  // updates THAT record, never creates another.
+  const [saved, setSaved] = useState<{ id: string; version: number; key: string } | null>(dispatch && embedded ? { id: dispatch.id, version: dispatch.version, key: "" } : null);
+  const editing = embedded ? !!saved : !!dispatch;
+  const [modalOpen, setOpen] = useState(false);
+  const open = embedded ? true : modalOpen;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [branchId, setBranchId] = useState(dispatch?.branchId ?? branches[0]?.id ?? "");
-  const [date, setDate] = useState(dispatch?.date ?? todayInZone(tz));
+  const [ownBranchId, setBranchId] = useState(dispatch?.branchId ?? branches[0]?.id ?? "");
+  const [ownDate, setDate] = useState(dispatch?.date ?? todayInZone(tz));
+  const branchId = embedded ? embedded.branchId : ownBranchId;
+  const date = embedded ? embedded.date : ownDate;
   const [currency, setCurrency] = useState(dispatch?.currency ?? "CDF");
   // Purely informational (2026-09-03) — never affects totalValue/currency or Branch Goods
   // Outstanding, which stay derived from those two exactly as before (see
@@ -127,6 +150,26 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
     setError(null);
   }
 
+  // 2026-09-20 "Goods Dispatch and Supplier Purchases must show prices in selected currency" —
+  // switching currency now reconverts every already-typed Unit Price using the SAME
+  // exchange-rate utility (convertOneWay) the rest of this form already relies on, so the real
+  // value is preserved and just re-expressed in the new currency — never a new FX formula. This
+  // only ever touches the live in-progress draft; a saved dispatch keeps its own stored currency/
+  // exchangeRate/unitPrice forever, exactly as before. Silently does nothing if no exchange rate
+  // is entered yet — there's nothing safe to convert by.
+  function handleCurrencyChange(newCurrency: string) {
+    if (newCurrency === currency) return;
+    if (rateNum > 0) {
+      setLines(lines.map((l) => {
+        const n = parseNum(l.unitPrice);
+        if (n <= 0) return l;
+        const converted = convertOneWay(n, currency as "CDF" | "USD", rateNum);
+        return converted != null ? { ...l, unitPrice: String(converted) } : l;
+      }));
+    }
+    setCurrency(newCurrency);
+  }
+
   // A row counts as "started" the moment either field has content — a fully blank trailing row
   // (the ever-present "type here to add another") is never an error. No product lookup here at
   // all — productName is free text, never checked against the Products table.
@@ -143,59 +186,77 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
     return null;
   }
 
-  async function save() {
+  // Returns true once the dispatch is safely recorded (or, embedded only, there was nothing to
+  // record). One code path for both the standalone "Save as draft" button and the wizard's Continue.
+  async function save(): Promise<boolean> {
     setError(null);
-    if (!branchId) { setError("Branch is required."); return; }
+    if (saving) return false;
+    const untouched = lines.every((l) => !l.productName.trim() && !l.quantity.trim() && !l.unitPrice.trim());
+    if (embedded && !saved && untouched) { embedded.onSaved(null); return true; }
+    if (!branchId) { setError("Branch is required."); return false; }
     const lineError = validateLines();
-    if (lineError) { setError(lineError); return; }
-    if (validLines.length === 0) { setError("Add at least one product."); return; }
+    if (lineError) { setError(lineError); return false; }
+    if (validLines.length === 0) { setError("Add at least one product."); return false; }
+    const input = {
+      branchId, date, currency, notes,
+      exchangeRate: rateNum > 0 ? rateNum : undefined,
+      lines: validLines.map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseQty(l.quantity), unitPrice: parseNum(l.unitPrice) })),
+    };
+    const summaryOf = (id: string): DispatchSummary => ({
+      id, currency, totalValue, convertedTotal, notes, balanceAfterCdf, balanceAfterUsd,
+      lines: input.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, total: calculateLineTotal(l.quantity, l.unitPrice) })),
+    });
+    const key = JSON.stringify(input);
+    // Back then Continue with nothing changed — already saved, no second write.
+    if (embedded && saved && saved.key === key) { embedded.onSaved(summaryOf(saved.id)); return true; }
+    const target = embedded ? saved : dispatch;
     setSaving(true);
     try {
-      const input = {
-        branchId, date, currency, notes,
-        exchangeRate: rateNum > 0 ? rateNum : undefined,
-        lines: validLines.map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseQty(l.quantity), unitPrice: parseNum(l.unitPrice) })),
-      };
-      const res = editing ? await updateBranchGoodsDispatch({ id: dispatch.id, version: dispatch.version, ...input }) : await createBranchGoodsDispatch(input);
+      const res = target ? await updateBranchGoodsDispatch({ id: target.id, version: target.version, ...input }) : await createBranchGoodsDispatch(input);
       if (res.ok) {
+        if (embedded) {
+          const id = "id" in res && res.id ? res.id : target!.id;
+          // updateBranchGoodsDispatch bumps version by exactly 1 per successful claim.
+          setSaved({ id, version: target ? target.version + 1 : 1, key });
+          embedded.onSaved(summaryOf(id));
+          router.refresh();
+          return true;
+        }
         setOpen(false);
         if (!editing) reset();
         toast(editing ? "Dispatch updated" : "Dispatch created as draft", "Submit it for approval when ready");
         router.refresh();
-      } else setError(res.error ?? "Could not save dispatch.");
+        return true;
+      }
+      setError(res.error ?? "Could not save dispatch.");
     } catch (err) {
       if (isNextRedirectError(err)) throw err;
-      if (isStaleActionError(err)) return reloadForStaleAction();
+      if (isStaleActionError(err)) { reloadForStaleAction(); return false; }
       setError("Something went wrong. Please try again.");
     } finally {
       setSaving(false);
     }
+    return false;
   }
 
-  return (
+  useImperativeHandle(ref, () => ({ submit: save }));
+
+  const title = <><Icon name="truck" size={20} stroke={2} /><h3>{editing && !embedded ? "Edit Goods Dispatch" : "Goods Dispatched"}</h3></>;
+
+  // The form itself — rendered unchanged in both places.
+  const body = (
     <>
-      {editing ? (
-        <button className="icon-btn" title="Edit dispatch" aria-label="Edit dispatch" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
-      ) : (
-        <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Goods Dispatch</button>
-      )}
-      {open && (
-        <div className="overlay overlay-lg" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal modal-lg">
-            <div className="modal-head"><Icon name="truck" size={20} stroke={2} /><h3>{editing ? "Edit Goods Dispatch" : "Goods Dispatched"}</h3>
-              <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
-            <div className="modal-body">
               <div className="field-row">
                 <div className="fg" style={{ flex: 1.4 }}><label className="field-label">Branch</label>
-                  <select className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+                  <select className="field" value={branchId} disabled={!!embedded} onChange={(e) => setBranchId(e.target.value)}>
                     {branches.length === 0 && <option value="">No branches available</option>}
                     {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                   </select>
                 </div>
                 <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Date</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} disabled={!!embedded} onChange={(e) => setDate(e.target.value)} /></div>
                 <div className="fg" style={{ maxWidth: 110 }}><label className="field-label">Currency</label>
-                  <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value)}><option>CDF</option><option>USD</option></select></div>
+                  <select className="field" value={currency} onChange={(e) => handleCurrencyChange(e.target.value)}><option>CDF</option><option>USD</option></select></div>
               </div>
 
               <div style={{ marginBottom: 16 }}>
@@ -317,6 +378,32 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
               <label className="field-label" style={{ marginTop: 14 }}>Notes</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="embedded-dispatch">
+        <div className="modal-head" style={{ padding: "0 0 12px", border: "none" }}>{title}</div>
+        {body}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {editing ? (
+        <button className="icon-btn" title="Edit dispatch" aria-label="Edit dispatch" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
+      ) : (
+        <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Goods Dispatch</button>
+      )}
+      {open && (
+        <div className="overlay overlay-lg" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-lg">
+            <div className="modal-head">{title}
+              <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
+            <div className="modal-body">
+              {body}
             </div>
             <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Save as draft"}</button></div>
           </div>
@@ -324,4 +411,6 @@ export default function RecordBranchDispatchForm({ branches, dispatch, products 
       )}
     </>
   );
-}
+});
+
+export default RecordBranchDispatchForm;

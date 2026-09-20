@@ -21,15 +21,20 @@ export const dynamic = "force-dynamic";
 export default async function DeclarerDispatchPage() {
   const { user, allowed } = await checkPageAccess("inventory", "view");
   if (!allowed) return <AccessDenied module="Inventory" />;
-  const [canApprove, canEdit, canDelete, declarers, drivers, dispatches, tz] = await Promise.all([
+  const [canApprove, canEdit, canDelete, canCreateTransport, declarers, drivers, dispatches, tz] = await Promise.all([
     hasPermission(user.id, "inventory", "approve"),
     hasPermission(user.id, "inventory", "edit"),
     hasPermission(user.id, "inventory", "edit"),
+    // Transport/TransportPayment actions are gated under "suppliers", not "inventory" (see
+    // createTransport's own comment in app/actions.ts — money actions live under suppliers,
+    // goods-movement actions live under inventory) — checked separately so the trigger only shows
+    // for a user who can actually record it.
+    hasPermission(user.id, "suppliers", "create"),
     prisma.declarer.findMany({ where: { status: "Active" }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
     getActiveDrivers(),
     prisma.declarerDispatch.findMany({
       orderBy: { date: "desc" }, take: 500,
-      include: { declarer: true, lines: { include: { product: true } } },
+      include: { declarer: true, lines: { include: { product: true } }, transports: { select: { id: true, transporterName: true, amount: true, currency: true } } },
     }),
     getConfiguredTimezone(),
   ]);
@@ -39,7 +44,7 @@ export default async function DeclarerDispatchPage() {
     reference: d.reference, declarerId: d.declarerId, declarerName: d.declarer.name,
     driverId: d.driverId, driverName: d.driverName, driverNo: d.driverNo,
     advanceAmount: d.advanceAmount, advanceCurrency: d.advanceCurrency,
-    status: d.status, locked: d.locked, notes: d.notes,
+    status: d.status, locked: d.locked, notes: d.notes, transports: d.transports,
     lines: d.lines.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency })),
   }));
 
@@ -49,12 +54,12 @@ export default async function DeclarerDispatchPage() {
         title="Declarer Dispatch"
         subtitle="Move goods from Declarer Stock into Central Stock"
         actions={<>
-          {canEdit && <DeclarerDispatchForm declarers={declarers} drivers={drivers} tz={tz} />}
+          {canEdit && <DeclarerDispatchForm declarers={declarers} drivers={drivers} canRecordTransport={canCreateTransport} tz={tz} />}
           {canEdit && <Link href="/inventory/drivers" className="btn"><Icon name="users" className="ico" size={15} />Manage Drivers</Link>}
           <Link href="/inventory" className="btn"><Icon name="history" className="ico" size={15} />Back to Inventory</Link>
         </>}
       />
-      <DeclarerDispatchTable rows={rows} declarers={declarers} drivers={drivers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} tz={tz} />
+      <DeclarerDispatchTable rows={rows} declarers={declarers} drivers={drivers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateTransport={canCreateTransport} tz={tz} />
     </>
   );
 }

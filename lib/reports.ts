@@ -11,6 +11,7 @@ import { applyCurrencySettlementDirection, type SettlementDirection } from "./cu
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 import { getCustomersWithBalances } from "./customers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
+import { getTransportPayableRows, transportNumber } from "./transport";
 import { getDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
 
 // Distinguishes "requested a branch you're not authorized for" from every other error inside
@@ -49,6 +50,7 @@ export const REPORTS: ReportMeta[] = [
   { slug: "profit-branch", title: "Branch Profit Report", subtitle: "One branch's profit history over time", color: "var(--brand)" },
   { slug: "profit-annual", title: "Annual Profit Summary", subtitle: "Every branch, every month, one year", color: "var(--cdf)" },
   { slug: "declaration", title: "Declaration Report", subtitle: "Declarer declarations, with Supplier & Purchase detail", color: "var(--warn)" },
+  { slug: "transport", title: "Transport Report", subtitle: "Transport obligations — cost, paid, outstanding and payment history", color: "var(--warn)" },
   { slug: "declarer-payment", title: "Declarer Payment Report", subtitle: "Declarer payment history, with Supplier & Products", color: "var(--good)" },
   { slug: "declarer-dispatch", title: "Declarer Dispatch Report", subtitle: "Goods dispatched, Declarer Stock → Central Stock", color: "var(--cdf)" },
   { slug: "customer-sales", title: "Customer Sales Report", subtitle: "Sales invoices, with product detail", color: "var(--warn)" },
@@ -63,7 +65,7 @@ export function reportMeta(slug: string): ReportMeta {
 // everything else lives behind /reports (gated on "reports" view). Shared here so the
 // PDF/Excel export routes can require the same permission as whichever page linked to them,
 // regardless of which page the request actually came from.
-export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "goods-settlement", "outstanding-balance"];
+export const SUPPLIER_REPORT_SLUGS = ["purchase", "payment", "goods-received", "goods-settlement", "outstanding-balance", "transport"];
 
 // "branch-settlement" lives behind /branches/accounts/report (gated on "branches" view) — same
 // carve-out pattern as SUPPLIER_REPORT_SLUGS above, just for the Branch Accounts module instead.
@@ -97,7 +99,7 @@ export const MONTHLY_PROFIT_REPORT_SLUGS = ["profit-monthly", "profit-branch", "
 // not a mistake. Real access to each slug is still enforced per-row by reportRequiredModule/
 // canAccessReportExport exactly as before; these lists only decide what's OFFERED on each tab.
 export const INVENTORY_REPORT_SLUGS = ["inventory", "purchase", "goods-received", "goods-settlement", "branch-goods-settlement", "declarer-dispatch", "central-stock", "declarer-stock"];
-export const OPERATIONAL_REPORT_SLUGS = ["purchase", "payment", "branch-settlement", "branch-goods-settlement", "declaration", "declarer-payment", "declarer-dispatch", "declarer-balance", "customer-sales", "customer-payment", "customer-balance", "company-expense", "cash", "outstanding-balance"];
+export const OPERATIONAL_REPORT_SLUGS = ["purchase", "payment", "transport", "branch-settlement", "branch-goods-settlement", "declaration", "declarer-payment", "declarer-dispatch", "declarer-balance", "customer-sales", "customer-payment", "customer-balance", "company-expense", "cash", "outstanding-balance", "daily"];
 
 export function reportRequiredModule(slug: string): "suppliers" | "reports" | "expense-management" | "monthly-branch-profit" | "branches" | "customers" {
   if (slug === "company-expense") return "expense-management";
@@ -1110,6 +1112,40 @@ async function declarationTable(filters: ReportFilters): Promise<ReportTableBase
 // exactly wherever the two features share shape (currency-affects-row filter, USD/CDF Paid,
 // Method/Reference/Status), plus Supplier/Purchase/Products (§3/§21) read from the payment's own
 // linked SupplierPurchase — never re-entered, never a second source of truth.
+// Transport Report — one row per Transport OBLIGATION, read from getTransportPayableRows
+// (lib/transport.ts), the same canonical source the Suppliers → Transport tab uses, so screen and
+// report can never disagree. A Transport Payment is never a row of its own here and never merged
+// into the obligation: each obligation shows its cost, what has been paid against it, what is
+// outstanding, and its payments listed separately (date · amount · method · reference). USD and
+// CDF are separate column pairs with separate totals — Transport is single-currency, so exactly
+// one side of each pair is filled. The date range narrows by the Transport's own date; Paid/
+// Outstanding are that obligation's current state (all its payments, whenever made).
+async function transportTable(filters: ReportFilters): Promise<ReportTableBase> {
+  const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
+  let transports = await getTransportPayableRows({ from, to });
+  if (filters.supplierId) transports = transports.filter((t) => t.sourceSupplierId === filters.supplierId);
+  if (filters.declarerId) transports = transports.filter((t) => t.sourceDeclarerId === filters.declarerId);
+  if (filters.currency) transports = transports.filter((t) => t.currency === filters.currency);
+
+  const STATUS_LABEL = { paid: "Paid", partial: "Partially Paid", unpaid: "Unpaid" } as const;
+  const side = (t: { currency: string }, amount: number, cur: "USD" | "CDF") => (t.currency === cur ? amount : 0);
+  const columns = ["Date", "Transport #", "Source", "Source Ref", "Transporter", "Cost USD", "Cost CDF", "Paid USD", "Paid CDF", "Outstanding USD", "Outstanding CDF", "Status", "Payments", "Payment History"];
+  const rows = transports.map((t) => [
+    fmtDate(t.date), transportNumber(t.seq), !t.sourceId ? "—" : t.sourceType === "purchase" ? "Purchase" : "Declarer Dispatch", t.sourceLabel, t.transporterName,
+    side(t, t.amount, "USD"), side(t, t.amount, "CDF"), side(t, t.paid, "USD"), side(t, t.paid, "CDF"), side(t, t.outstanding, "USD"), side(t, t.outstanding, "CDF"),
+    STATUS_LABEL[t.status], t.payments.length,
+    t.payments.map((p) => `${fmtDate(p.date)} · ${money(p.amount, p.currency as "CDF" | "USD")} · ${p.method}${p.referenceNumber ? ` · ${p.referenceNumber}` : ""}`).join("; ") || "—",
+  ]);
+  const sum = (pick: (t: (typeof transports)[number]) => number, cur: "USD" | "CDF") => transports.reduce((a, t) => a + side(t, pick(t), cur), 0);
+  return {
+    slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted),
+    generatedAt: new Date(), columns, rows, rowIds: transports.map((t) => t.id),
+    totals: ["Total", "", "", "", "", sum((t) => t.amount, "USD"), sum((t) => t.amount, "CDF"), sum((t) => t.paid, "USD"), sum((t) => t.paid, "CDF"), sum((t) => t.outstanding, "USD"), sum((t) => t.outstanding, "CDF"), "", transports.reduce((a, t) => a + t.payments.length, 0), ""],
+    numericCols: [5, 6, 7, 8, 9, 10, 12],
+    resolvedFrom: from, resolvedTo: to,
+  };
+}
+
 async function declarerPaymentTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   let payments = await prisma.declarerPayment.findMany({
@@ -2160,6 +2196,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     case "profit-annual": table = await profitAnnualTable(filters); break;
     case "declaration": table = await declarationTable(filters); break;
     case "declarer-payment": table = await declarerPaymentTable(filters); break;
+    case "transport": table = await transportTable(filters); break;
     case "declarer-dispatch": table = await declarerDispatchTable(filters); break;
     case "customer-sales": table = await customerSalesTable(filters); break;
     case "customer-payment": table = await customerPaymentTable(filters); break;
@@ -2219,6 +2256,6 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
   // currency itself too (see goodsSettlementTable's own filters.currency handling) and must keep
   // BOTH "Amount Paid USD"/"Amount Paid CDF" columns simultaneously regardless — stripping one
   // would recreate exactly the currency-toggle behavior this feature explicitly must not have.
-  if (slug === "purchase" || slug === "payment" || slug === "goods-settlement" || slug === "declaration" || slug === "declarer-payment" || slug === "customer-sales" || slug === "customer-payment" || MONTHLY_PROFIT_REPORT_SLUGS.includes(slug)) return full;
+  if (slug === "purchase" || slug === "payment" || slug === "transport" || slug === "goods-settlement" || slug === "declaration" || slug === "declarer-payment" || slug === "customer-sales" || slug === "customer-payment" || MONTHLY_PROFIT_REPORT_SLUGS.includes(slug)) return full;
   return applyCurrencyFilter(full, filters.currency);
 }

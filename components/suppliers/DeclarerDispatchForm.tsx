@@ -8,6 +8,7 @@ import { fmt, todayInZone, unitMoney, money } from "@/lib/format";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import DriverForm from "@/components/inventory/DriverForm";
 import DriverDetailModal from "@/components/inventory/DriverDetailModal";
+import TransportSection, { EMPTY_TRANSPORT_DRAFT, type ExistingTransport, type TransportDraft } from "./TransportSection";
 
 type Declarer = { id: string; name: string };
 type Driver = { id: string; name: string; driverNo: string; status: string; notes: string };
@@ -17,6 +18,7 @@ type EditingDispatch = {
   id: string; declarerId: string; driverId: string | null; date: string; arrivalDate: string | null;
   advanceAmount: number; advanceCurrency: string; reference: string; notes: string;
   lines: { productId: string; productName: string; quantity: number; unitCost: number; currency: string }[];
+  transports?: ExistingTransport[];
 };
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
@@ -32,8 +34,8 @@ const EMPTY_LINE: Line = { productId: "", quantity: "" };
 // accounting/inventory effect of its own (see resolveDeclarerDispatchDriver/
 // resolveDeclarerDispatchLineCosts in app/actions.ts, both server-derived and independent of each
 // other). Arrival Date is optional — no workflow gates on it, matching §7 of that spec.
-export default function DeclarerDispatchForm({ declarers, drivers, dispatch, trigger, tz }: {
-  declarers: Declarer[]; drivers: Driver[]; dispatch?: EditingDispatch; trigger?: React.ReactNode; tz: string;
+export default function DeclarerDispatchForm({ declarers, drivers, dispatch, trigger, canRecordTransport = false, tz }: {
+  declarers: Declarer[]; drivers: Driver[]; dispatch?: EditingDispatch; trigger?: React.ReactNode; canRecordTransport?: boolean; tz: string;
 }) {
   const router = useRouter();
   const editing = !!dispatch;
@@ -47,6 +49,8 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
   const [arrivalDate, setArrivalDate] = useState(dispatch?.arrivalDate ?? "");
   const [advanceAmount, setAdvanceAmount] = useState(dispatch?.advanceAmount ? String(dispatch.advanceAmount) : "");
   const [advanceCurrency, setAdvanceCurrency] = useState(dispatch?.advanceCurrency ?? "CDF");
+  // Saved as its own separate Transport obligation — never part of the goods value (see TransportSection).
+  const [transportDraft, setTransportDraft] = useState<TransportDraft>(EMPTY_TRANSPORT_DRAFT);
   const [reference, setReference] = useState(dispatch?.reference ?? "");
   const [notes, setNotes] = useState(dispatch?.notes ?? "");
   const [lines, setLines] = useState<Line[]>(
@@ -95,7 +99,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
 
   function reset() {
     setDeclarerId(declarers[0]?.id ?? ""); setDriverId(""); setDate(todayInZone(tz)); setArrivalDate("");
-    setAdvanceAmount(""); setAdvanceCurrency("CDF"); setReference(""); setNotes(""); setLines([{ ...EMPTY_LINE }]);
+    setAdvanceAmount(""); setAdvanceCurrency("CDF"); setReference(""); setNotes(""); setLines([{ ...EMPTY_LINE }]); setTransportDraft(EMPTY_TRANSPORT_DRAFT);
   }
 
   async function save() {
@@ -111,7 +115,10 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
     try {
       const input = {
         declarerId, driverId, date, arrivalDate: arrivalDate || undefined,
-        advanceAmount: parseNum(advanceAmount), advanceCurrency, reference, notes,
+        advanceAmount: parseNum(advanceAmount), advanceCurrency,
+        transport: canRecordTransport && !(dispatch?.transports?.length) && parseNum(transportDraft.amount) > 0
+          ? { transporterName: transportDraft.transporterName.trim(), amount: parseNum(transportDraft.amount), currency: transportDraft.currency } : undefined,
+        reference, notes,
         lines: validLines.map((l) => {
           const opt = rows?.find((r) => r.productId === l.productId);
           return { productId: l.productId, quantity: parseNum(l.quantity), unitCost: opt?.landedCost ?? 0, currency: opt?.currency ?? "USD" };
@@ -275,6 +282,8 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                   );
                 })()}
               </div>
+
+              {canRecordTransport && <TransportSection existing={dispatch?.transports} draft={transportDraft} onChange={setTransportDraft} sourceLabel="dispatch" />}
 
               <div className="field-row" style={{ marginTop: 14 }}>
                 <div className="fg"><label className="field-label">Reference (optional)</label><input className="field" value={reference} onChange={(e) => setReference(e.target.value)} /></div>

@@ -280,31 +280,6 @@ export async function checkDeclarerDispatchStock(
   return { ok: true };
 }
 
-export type DeclarerDispatchedValue = { quantity: number; valueByCurrency: Map<string, number> };
-
-// Every approved DeclarerDispatchLine, grouped by product — the REAL landed-cost value (§1/§2 of
-// the 2026-09-11 audit) that crossed from Declarer Stock into Central Stock, broken down by the
-// CURRENCY each line's own unitCost was snapshotted in (see DeclarerDispatchLine.currency's own
-// schema comment) rather than assumed to match Product.currency. getWarehouseStockRowsForWarehouses
-// (lib/distribution.ts) reads this to value the declarer-sourced portion of Central Stock at its
-// real historical cost instead of silently falling back to Product.baseCost — the ONE place this
-// blend happens; never a second valuation engine, and never used for quantity (getWarehouseStockMaps
-// already counts these lines for quantity — this is value only, read alongside it).
-export async function getDeclarerDispatchedValueByProduct(client: PrismaOrTx = prisma): Promise<Map<string, DeclarerDispatchedValue>> {
-  const lines = await client.declarerDispatchLine.findMany({
-    where: { dispatch: { status: "approved" } },
-    select: { productId: true, quantity: true, unitCost: true, currency: true },
-  });
-  const result = new Map<string, DeclarerDispatchedValue>();
-  for (const l of lines) {
-    const entry = result.get(l.productId) ?? { quantity: 0, valueByCurrency: new Map<string, number>() };
-    entry.quantity += l.quantity;
-    entry.valueByCurrency.set(l.currency, (entry.valueByCurrency.get(l.currency) ?? 0) + l.quantity * l.unitCost);
-    result.set(l.productId, entry);
-  }
-  return result;
-}
-
 export type DeclarerStockRow = {
   productId: string; productName: string; unit: string;
   quantity: number; supplierPrice: number; declarationFee: number; landedCost: number; currency: string;
@@ -317,7 +292,7 @@ export type DeclarerStockRow = {
   // native landed cost contributes directly to its own currency's total, and converts into the
   // OTHER currency using EACH PURCHASE LINE'S OWN historical exchangeRate (SupplierPurchase.
   // exchangeRate, snapshotted at purchase entry, never today's rate) — the exact "reuse the stored
-  // historical rate" requirement this ticket calls for, mirroring getPurchaseCostByProductBothCurrencies
+  // historical rate" requirement this ticket calls for, mirroring getCentralStockCostEvents
   // (lib/distribution.ts)'s identical per-line treatment for Central Stock. DeclarerOpeningStock
   // lines have no purchase/exchangeRate of their own (a one-time manual balance, not a purchase
   // transaction) — those convert at the CURRENT company rate, the same documented convention
@@ -415,6 +390,16 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     }
     byCurrency.set(o.currency, pool);
     poolsByProduct.set(o.productId, byCurrency);
+  }
+
+  // Label only: a product this declarer holds purely through dispatches (no purchase/opening-stock
+  // line of its own — i.e. over-dispatched) had no name source above and rendered as "—", making
+  // two different products look like one duplicated row. No quantity or value is read here.
+  const unnamed = [...stockMap.keys()].filter((id) => stockMap.get(id) && !metaByProduct.has(id));
+  if (unnamed.length > 0) {
+    for (const p of await prisma.product.findMany({ where: { id: { in: unnamed } }, select: { id: true, name: true, unit: true } })) {
+      metaByProduct.set(p.id, { productName: p.name, unit: p.unit });
+    }
   }
 
   const rows: DeclarerStockRow[] = [];

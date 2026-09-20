@@ -1823,6 +1823,23 @@ export const getCustomerPaymentsTotal = cache(async (): Promise<{ cdf: number; u
   return sumPayments(rows);
 });
 
+// Total Transport payments, all-time — SUBTRACTED from Available Cash below (2026-09-20 "Correct
+// Transport Workflow"): a Transport Payment is Faraj paying cash to a transporter, the same
+// outflow direction as a Supplier/Declarer Payment. Recording a Transport itself (the obligation)
+// has ZERO cash effect — only TransportPayment rows are read here, exactly matching the ticket's
+// own rule ("Recording transport creates an obligation. Paying transport creates the cash
+// transaction."). Unlike sumPayments' rows (dual amountCdf/amountUsd), each TransportPayment row
+// carries a SINGLE amount+currency (Transport is deliberately single-currency — see Transport's
+// own schema comment), so this buckets by that currency directly instead of reusing sumPayments.
+// TransportPayment has no pending/approved lifecycle (immediately effective on creation — see its
+// own schema comment), so every row counts, with no status filter.
+export const getTransportPaymentsTotal = cache(async (): Promise<{ cdf: number; usd: number }> => {
+  const rows = await prisma.transportPayment.findMany({ select: { amount: true, currency: true } });
+  let cdf = 0, usd = 0;
+  for (const r of rows) { if (r.currency === "USD") usd += r.amount; else cdf += r.amount; }
+  return { cdf, usd };
+});
+
 // All-time expenses on *approved* reports only — mirrors getOverallCashCollected's
 // approved-only boundary, so Overall Available Cash and Overall Total Cash Collected are
 // computed over the exact same set of reports.
@@ -2030,7 +2047,7 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
   // audit).
   const reportsNetFloor = opening && opening.effectiveDate <= startOfToday(await getConfiguredTimezone()) ? opening.effectiveDate : null;
 
-  const [allTimeExpenses, allTimePayments, allTimeBranchPayments, conversions, otherCompanyExpenses, declarerPayments, customerPayments] = await Promise.all([
+  const [allTimeExpenses, allTimePayments, allTimeBranchPayments, conversions, otherCompanyExpenses, declarerPayments, customerPayments, transportPayments] = await Promise.all([
     getAllTimeApprovedExpenses(),
     getSupplierPaymentsTotal("all"),
     getBranchPaymentsTotal(reportsNetFloor),
@@ -2038,6 +2055,7 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
     getApprovedCompanyExpensesTotal(),
     getDeclarerPaymentsTotal(),
     getCustomerPaymentsTotal(),
+    getTransportPaymentsTotal(),
   ]);
   const openingCdf = opening?.amountCdf ?? 0;
   const openingUsd = opening?.amountUsd ?? 0;
@@ -2069,11 +2087,14 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
   // were previously computed nowhere at all (approving either was a financial no-op). Declarer
   // Payment is an outflow (Faraj pays the Declarer, see getDeclarerPaymentsTotal's own comment);
   // Customer Payment is an inflow (the customer pays Faraj), same direction as Branch Payment.
+  // 2026-09-20 "Correct Transport Workflow" — transportPayments is the same kind of outflow as
+  // declarerPayments (see getTransportPaymentsTotal's own comment); recording a Transport
+  // obligation itself never reaches this function at all.
   return {
     cdf: openingCdf + reportsNet.cdf + allTimeBranchPayments.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf
-      - declarerPayments.cdf + customerPayments.cdf,
+      - declarerPayments.cdf + customerPayments.cdf - transportPayments.cdf,
     usd: openingUsd + reportsNet.usd + allTimeBranchPayments.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd
-      - declarerPayments.usd + customerPayments.usd,
+      - declarerPayments.usd + customerPayments.usd - transportPayments.usd,
   };
 }
 
@@ -2172,7 +2193,7 @@ export async function getBranchOpeningPositionForMonthlyProfit(branchId: string,
 // ---- Cash Ledger ----
 
 export type CashLedgerRow = {
-  date: Date; type: "Opening Balance" | "Revenue" | "Expense" | "Supplier Payment" | "Branch Payment" | "Company Expense" | "Currency Conversion" | "Declarer Payment" | "Customer Payment"; description: string;
+  date: Date; type: "Opening Balance" | "Revenue" | "Expense" | "Supplier Payment" | "Branch Payment" | "Company Expense" | "Currency Conversion" | "Declarer Payment" | "Customer Payment" | "Transport Payment"; description: string;
   inCdf: number; outCdf: number; inUsd: number; outUsd: number;
   balanceCdf: number; balanceUsd: number;
 };
@@ -2266,6 +2287,14 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     where: { status: "approved", ...dateWhere },
     include: { customer: true },
   });
+  // Transport Payments — the SAME rows getTransportPaymentsTotal sums for getAvailableCash (no
+  // approval lifecycle, every row counts), so this ledger keeps telescoping to Available Cash once
+  // a transport is paid. Party-wide like the two above: unfiltered view only. A Transport record
+  // itself (the obligation) is never a row here — it moves no cash.
+  const transportPayments = (filters.branchId || filters.supplierId) ? [] : await prisma.transportPayment.findMany({
+    where: { ...dateWhere },
+    include: { transport: { select: { transporterName: true } } },
+  });
 
   type RawEntry = Omit<CashLedgerRow, "balanceCdf" | "balanceUsd">;
   const entries: RawEntry[] = [];
@@ -2356,6 +2385,15 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     entries.push({
       date: cp.date, type: "Customer Payment", description: `Cash from Customer — ${cp.customer.name}`,
       inCdf: cp.amountCdf, outCdf: 0, inUsd: cp.amountUsd, outUsd: 0,
+    });
+  }
+
+  for (const tp of transportPayments) {
+    // Outflow — same direction as Supplier/Declarer Payment. Single-currency row (see
+    // TransportPayment.currency), so exactly one of outCdf/outUsd is set.
+    entries.push({
+      date: tp.date, type: "Transport Payment", description: `Cash to Transporter — ${tp.transport.transporterName || "Transport"}`,
+      inCdf: 0, outCdf: tp.currency === "CDF" ? tp.amount : 0, inUsd: 0, outUsd: tp.currency === "USD" ? tp.amount : 0,
     });
   }
 

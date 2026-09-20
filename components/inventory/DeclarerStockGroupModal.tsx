@@ -41,7 +41,10 @@ export default function DeclarerStockGroupModal({
                       <td><span className="prod-cat">{r.category ?? "—"}</span></td>
                       <td className="num" style={r.deficit ? { color: "var(--crit)", fontWeight: 700 } : undefined}>{fmt(r.quantity)} {r.unit}{r.deficit ? " (Deficit)" : ""}</td>
                       <td className="num t-sub">{unitMoney(r.landedCost, r.currency as "CDF" | "USD")}</td>
-                      <td className="num" style={{ fontWeight: 640 }}>{fmt(r.stockValue)} {r.currency}</td>
+                      <td className="num" style={{ fontWeight: 640 }}>
+                        <div>{fmt(r.stockValueCdf)} FC</div>
+                        <div className="t-sub">${fmt(r.stockValueUsd, 2)}</div>
+                      </td>
                       <td>{r.deficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} />}</td>
                       <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                         <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewingProductId(r.productId)}><Icon name="eye" size={15} /></button>

@@ -10,9 +10,14 @@ import { fmt } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Option = { id: string; name: string };
+// stockValueCdf/stockValueUsd (2026-09-20 "all stocks must show prices in both currencies") — a
+// live-rate conversion of stockValue (Branch Stock's unitCost is always Product.baseCost, a
+// current-catalog figure with no historical purchase snapshot — see BranchStockRow's own comment,
+// lib/distribution.ts), never a fabricated/hardcoded rate.
 type StockRow = {
   productId: string; productName: string; unit: string; quantity: number;
   unitCost: number; costCurrency: string; stockValue: number;
+  stockValueCdf: number; stockValueUsd: number;
   sellingPrice: number | null; priceCurrency: string | null;
 };
 
@@ -131,7 +136,10 @@ export default function BranchStockTable({
                   <td className="t-name">{r.productName}</td>
                   <td className="num">{fmt(r.quantity)} {r.unit}</td>
                   <td className="num t-sub">{fmt(r.unitCost)} {r.costCurrency}</td>
-                  <td className="num" style={{ fontWeight: 640 }}>{fmt(r.stockValue)} {r.costCurrency}</td>
+                  <td className="num" style={{ fontWeight: 640 }}>
+                    <div>{fmt(r.stockValueCdf)} FC</div>
+                    <div className="t-sub">${fmt(r.stockValueUsd, 2)}</div>
+                  </td>
                   {canViewPricing && <td className="num"><SellingPriceCell branchId={branchId} row={r} editable={editableHere} /></td>}
                 </tr>
               ))}
