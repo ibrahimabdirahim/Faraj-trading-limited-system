@@ -1904,7 +1904,11 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 @media (max-width:768px){
   :root{ --mobile-topbar-h:56px; --mobile-bottomnav-h:58px; }
 
-  html,body{height:100%; overflow:hidden}
+  /* The document is locked ONLY on pages that render the signed-in app shell (.app), where
+     .content below takes over as the scroll container. Unscoped, this rule also froze every page
+     that has no .content at all — the public landing page, /os, the print pages — at exactly one
+     viewport tall with nothing left that could scroll. */
+  html:has(.app), html:has(.app) body{height:100%; overflow:hidden}
 
   /* z-index:60 — matches the existing .search-results tier, deliberately BELOW every
      modal/drawer in the app (.overlay/.drawer-overlay at 100, .tasks-drawer at 70, the mobile
@@ -2143,7 +2147,12 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
    --border/--shadow/etc.) for visual consistency with the authenticated product, but every class
    here is scoped under its own "lp-" prefix and never reused by (nor reuses) any authenticated
    page's own CSS. */
-.lp-root{background:var(--bg); color:var(--text); font-family:var(--sans); overflow-x:hidden}
+/* No overflow rule here on purpose: `overflow-x:hidden` would make this box a scroll container
+   (overflow-y then computes to auto), and the sticky header below would stick to IT — a box that
+   never scrolls — instead of to the page. Nothing in this page is wider than the viewport. */
+.lp-root{background:var(--bg); color:var(--text); font-family:var(--sans)}
+/* Anchor targets land below the sticky header, not underneath it. */
+.lp-root section[id]{scroll-margin-top:64px}
 
 /* ---- Header ---- */
 .lp-header{position:sticky; top:0; z-index:40; background:color-mix(in srgb, var(--surface) 92%, transparent);
@@ -2162,16 +2171,28 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 .lp-mnav-toggle span{width:20px; height:2px; background:var(--text); border-radius:2px}
 .lp-mnav-backdrop{display:none}
 .lp-mnav-panel{display:none}
+.lp-mnav-close{display:none}
 @media (max-width:860px){
   .lp-nav{display:none}
   .lp-mnav-toggle{display:flex}
+  /* The checkbox, backdrop and panel are SIBLINGS of .lp-header, never children: the header's
+     backdrop-filter makes it the containing block for position:fixed descendants, which pinned
+     this "full-height" drawer inside the ~60px header bar. visibility:hidden while closed keeps
+     the off-screen drawer from being focusable or adding any sideways scroll width. Taller than
+     the screen -> the drawer scrolls on its own (overscroll contained), never the page lock. */
   .lp-mnav-panel{position:fixed; top:0; right:0; bottom:0; width:min(78vw,320px); background:var(--surface);
-    z-index:50; padding:80px 24px 24px; display:flex; flex-direction:column; gap:22px;
-    box-shadow:var(--shadow-lg); transform:translateX(100%); transition:transform .22s ease}
+    z-index:50; padding:72px 24px calc(24px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:22px;
+    box-shadow:var(--shadow-lg); transform:translateX(100%); visibility:hidden;
+    transition:transform .22s ease, visibility 0s linear .22s;
+    overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch}
+  .lp-mnav-close{position:absolute; top:16px; right:16px; width:36px; height:36px; display:flex; align-items:center;
+    justify-content:center; border-radius:10px; cursor:pointer; font-size:22px; line-height:1; color:var(--text)}
   .lp-mnav-panel nav{display:flex; flex-direction:column; gap:18px}
   .lp-mnav-panel a{font-size:15px; font-weight:600; color:var(--text); text-decoration:none}
-  .lp-mnav-check:checked ~ .lp-mnav-panel{transform:translateX(0)}
-  .lp-mnav-check:checked ~ .lp-mnav-backdrop{display:block; position:fixed; inset:0; background:rgba(10,17,32,.4); z-index:45}
+  .lp-mnav-check:checked ~ .lp-mnav-panel{transform:translateX(0); visibility:visible; transition:transform .22s ease, visibility 0s}
+  /* touch-action:none on the BACKDROP only — a swipe on the dimmed area must not scroll the page
+     behind an open menu. It exists only while the menu is open, so nothing is left over after. */
+  .lp-mnav-check:checked ~ .lp-mnav-backdrop{display:block; position:fixed; inset:0; background:rgba(10,17,32,.4); z-index:45; touch-action:none}
 }
 
 /* ---- Hero ---- */
