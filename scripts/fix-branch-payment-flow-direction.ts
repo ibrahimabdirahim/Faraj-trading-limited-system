@@ -1,6 +1,10 @@
-// Corrects BranchPayment.flowDirection rows written under a since-reversed business rule
-// (2026-09-17 "Reporting, Stock, Cash Flow & Balance Improvements" — see
-// lib/currencySettlementMath.ts's deriveBranchPaymentFlowDirection for the code-side fix).
+// Corrects BranchPayment.flowDirection rows written mechanically as 'us_to_branch' — a direction
+// that makes a payment INCREASE what the branch owes. The canonical rule (2026-09-21, see
+// lib/currencySettlementMath.ts's deriveBranchPaymentFlowDirection) is that a Branch Payment always
+// REDUCES the amount owed ('branch_to_us'). Rows got 'us_to_branch' mechanically twice: before the
+// 2026-09-17 fix, and again between the 2026-09-20 "always subtract" change and 2026-09-21. Both
+// fall inside Era C below, so this one script corrects both — run it again after deploying the
+// 2026-09-21 fix even if it was already applied once before.
 //
 // Three commits established three distinct, mechanically-confirmed eras (verified via `git log`/
 // `git show`, not assumed):

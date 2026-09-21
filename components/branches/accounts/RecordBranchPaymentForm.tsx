@@ -29,9 +29,9 @@ const METHODS = ["Cash", "Bank", "Mobile Money"];
 //
 // 2026-09-14 final correction: which way a payment moves the balance is no longer a user choice
 // (the earlier "Branch paying us" / "We're paying branch back" radio, removed) —
-// computeBranchPaymentEffect (lib/currencySettlementMath.ts) always subtracts the paid amount
-// from Outstanding, regardless of its sign — a negative ("branch owes us") balance is walked
-// FURTHER negative by a payment, never toward zero. This is the exact same function
+// computeBranchPaymentEffect (lib/currencySettlementMath.ts) always REDUCES what the branch owes
+// (2026-09-21): the balance is signed, negative = owes, so a payment walks it toward zero and,
+// if larger than the debt, through it into a credit. This is the exact same function
 // createBranchPayment/updateBranchPayment call server-side to decide and persist the real
 // flowDirection, so this preview can never disagree with what actually gets saved.
 export default function RecordBranchPaymentForm({ branches, payment, tz }: { branches: Branch[]; payment?: Payment; tz: string }) {

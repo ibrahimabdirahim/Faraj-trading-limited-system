@@ -6705,8 +6705,8 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       // updateBranchPayment/approveBranchPayment — see foldBranchGoodsBalance, which has no
       // floor either.
       const date = parseBusinessDate(input.date);
-      // flowDirection is a constant now (2026-09-20 correction — a payment always subtracts from
-      // Outstanding, regardless of the balance's sign; see deriveBranchPaymentFlowDirection's own
+      // flowDirection is a constant (2026-09-21 — a payment always reduces what the branch owes,
+      // regardless of the balance's sign; see deriveBranchPaymentFlowDirection's own
       // comment) — never client-supplied (the earlier "Branch paying us" / "We're paying branch
       // back" radio, removed 2026-09-14). Still computed via the shared function rather than the
       // literal string, so this and updateBranchPayment can never drift from

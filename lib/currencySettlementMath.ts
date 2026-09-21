@@ -36,35 +36,36 @@ export function applyCurrencySettlementDirection(
   return { cdf: amountCdf, usd: amountUsd };
 }
 
-// THE canonical Branch Payment sign-direction rule (2026-09-20 correction — supersedes the
-// 2026-09-17 rule this function used to implement, which added unconditionally, and the 2026-09-14
-// "FINAL CORRECTION" before that, which subtracted unconditionally — this restores that subtract
-// behavior as the deliberate, confirmed-correct final rule). A Branch Payment ALWAYS SUBTRACTS its
-// effect from the current outstanding balance — there is NO sign-based branching:
-//   newBalance = currentBalance - paymentEffect
-// e.g. 15,000,000 - 1,000,000 = 14,000,000 (positive balance shrinks); -15,000,000 - 1,000,000 =
-// -16,000,000 (negative balance gets MORE negative — a positive balance means Faraj owes the
-// branch, so a Branch Payment increases what's owed on the negative side). Never clamped — this is
-// a plain linear subtraction, same as every other balance fold in this app. This is the SAME
-// direction getAvailableCash/getBranchPaymentsTotal/getCashLedger already treat a Branch Payment as
-// (a cash inflow to Head Office, "never an outflow" — see getBranchPaymentsTotal's own comment) —
-// that treatment doesn't read flowDirection at all, so this correction changes zero real cash-flow
-// behavior, only the outstanding-balance fold. Existing rows created under an earlier, opposite
-// rule are corrected by scripts/fix-branch-payment-flow-direction.ts (run manually, dry-run first —
-// never auto-applied) — this function only controls NEW payments going forward.
+// THE canonical Branch Payment direction rule (2026-09-21 "fix Branch & Customer outstanding
+// balance direction"). The business rule, stated in OUTSTANDING terms (the amount the branch still
+// owes), is:
+//   new outstanding = previous outstanding + goods dispatched − payments
+// A branch's balance is stored SIGNED — NEGATIVE = the branch owes (see foldBranchGoodsBalance,
+// lib/metrics.ts) — so "a payment reduces what is owed" means the payment is ADDED to the signed
+// balance, moving it toward zero: −12,000,000 + 3,000,000 = −9,000,000, i.e. 12,000,000 owed
+// becomes 9,000,000 owed. A payment larger than the debt simply crosses zero into a credit —
+// never clamped, same as every other fold in this app.
 //
-// flowDirection is kept as a stored, per-payment FIXED FACT (same architecture as before — see
-// BranchPayment.flowDirection's own schema comment for why a payment's sign must never be
-// re-derived live from a running balance at fold/render time, which would make the branch's total
-// depend on transaction order) — it's a CONSTANT ("us_to_branch", i.e. "subtract") for every
-// payment going forward, since there is no conditional logic at all: every payment applies the
-// same way regardless of the balance's sign. foldBranchGoodsBalance itself is untouched — it
-// already reads flowDirection generically and applies the matching sign; historical rows keep
-// whatever direction they were actually created with, never rewritten.
+// History, because this has flipped before and must not flip again by misreading a sign: the
+// 2026-09-20 rule ("a Branch Payment always SUBTRACTS") was the same business intent — payments
+// reduce the outstanding amount — but it was applied to the SIGNED balance, where subtracting makes
+// a negative balance MORE negative, i.e. every payment INCREASED the debt (12,000,000 owed became
+// 15,000,000). The rule is about the amount owed, never about the raw sign.
+//
+// Cash flow is unaffected: getAvailableCash/getBranchPaymentsTotal/getCashLedger treat every Branch
+// Payment as a cash inflow and never read flowDirection.
+//
+// flowDirection stays a stored, per-payment FIXED FACT (see BranchPayment.flowDirection's own
+// schema comment for why a payment's sign must never be re-derived from a running balance at
+// fold/render time) and foldBranchGoodsBalance still honours whatever each row stores — a short
+// era of rows carries a genuine, staff-chosen "us_to_branch" (see
+// scripts/fix-branch-payment-flow-direction.ts's own Era B). This function only sets the constant
+// for NEW and EDITED payments. Rows written mechanically as "us_to_branch" under the 2026-09-20
+// rule are corrected by that same script (dry run by default, never auto-applied).
 export type BranchPaymentFlowDirection = "branch_to_us" | "us_to_branch";
 
 export function deriveBranchPaymentFlowDirection(): BranchPaymentFlowDirection {
-  return "us_to_branch";
+  return "branch_to_us";
 }
 
 // THE canonical "what will this payment do" calculation — the ONE function the Create/Edit form's

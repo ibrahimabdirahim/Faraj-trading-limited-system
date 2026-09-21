@@ -47,7 +47,7 @@ export default function BranchPaymentDetailModal({ row, onClose }: { row: Branch
                 "Added" only ever appears on a historical row created under an earlier, now-
                 superseded rule. Never a real-world payer/payee claim: every real Branch Payment is
                 physically the branch remitting cash to Head Office regardless of this value. */}
-            {!row.isReference && <div className="review-line"><span className="rl">Balance Effect</span><span className="rv">{row.flowDirection === "us_to_branch" ? "Subtracted from outstanding balance" : "Added to outstanding balance (historical)"}</span></div>}
+            {!row.isReference && <div className="review-line"><span className="rl">Balance Effect</span><span className="rv">{row.flowDirection === "us_to_branch" ? "Reversed — increases the amount owed (recorded under an earlier rule)" : "Reduces the amount owed"}</span></div>}
             <div className="review-line"><span className="rl">Method</span><span className="rv">{row.method}</span></div>
             <div className="review-line"><span className="rl">Reference</span><span className="rv">{row.referenceNumber || "—"}</span></div>
             <div className="review-line"><span className="rl">Status</span><span className="rv">{row.status === "approved" ? "Approved" : "Pending"}</span></div>

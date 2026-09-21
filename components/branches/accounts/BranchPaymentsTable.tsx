@@ -194,11 +194,10 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
   // Every export uses the exact same shared calculation as the UI (effectsOf ->
   // applyCurrencySettlementDirection) — never a separate export-side formula (§22).
   const exportColumns = ["Payment #", "Date", "Branch", "CDF Paid", "USD Paid", "Rate", "USD Effect", "CDF Effect", "Balance Effect", "Method", "Reference", "Status", "User"];
-  // "Balance Effect" (2026-09-20 — was "Direction"/"To Branch"/"From Branch") — every NEW payment
-  // is a constant "Subtracted" ("Added" only ever appears on a historical row from an earlier,
-  // superseded rule), never a real-world payer/payee claim — see
-  // deriveBranchPaymentFlowDirection's own comment (lib/currencySettlementMath.ts).
-  const directionLabel = (fd: string) => (fd === "us_to_branch" ? "Subtracted" : "Added");
+  // "Balance Effect", in OUTSTANDING terms (2026-09-21) — every NEW payment reduces what the branch
+  // owes; "Reversed" only ever appears on a row stored as us_to_branch under an earlier rule. Never
+  // a real-world payer/payee claim — see deriveBranchPaymentFlowDirection's own comment.
+  const directionLabel = (fd: string) => (fd === "us_to_branch" ? "Reversed (increases amount owed)" : "Reduces amount owed");
   const exportRows = sorted.map((r) => {
     const eff = effectsOf(r);
     return [branchPaymentNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, directionLabel(r.flowDirection), r.method, r.referenceNumber || "—", r.status, r.createdByName];
@@ -270,12 +269,10 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
                   <td className="num">{eff.cdf !== 0 ? `${fmt(eff.cdf)} CDF` : "—"}</td>
                   <td className="t-sub">
                     {r.isReference ? <span className="tag neutral">Daily Report</span> : r.method}
-                    {/* "Subtracted" (2026-09-20 — was "To Branch") — every NEW payment always
-                        subtracts from the outstanding balance, regardless of its sign; never a
-                        claim about which way cash physically moved (every real payment is the
-                        branch remitting cash to Head Office either way — see
-                        deriveBranchPaymentFlowDirection's own comment). */}
-                    {!r.isReference && r.flowDirection === "us_to_branch" && <span className="tag neutral" style={{ marginLeft: 6 }}>Subtracted</span>}
+                    {/* Only a row stored as us_to_branch under an earlier rule is flagged — it still
+                        INCREASES the amount owed until corrected (see
+                        scripts/fix-branch-payment-flow-direction.ts). A normal payment needs no tag. */}
+                    {!r.isReference && r.flowDirection === "us_to_branch" && <span className="tag neutral" style={{ marginLeft: 6 }} title="Recorded under an earlier rule: this payment increases the amount owed instead of reducing it">Reversed</span>}
                   </td>
                   <td className="t-sub">{r.isReference ? "—" : (r.referenceNumber || "—")}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
