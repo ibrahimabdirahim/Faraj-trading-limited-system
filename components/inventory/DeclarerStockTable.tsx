@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import Link from "next/link";
 import { fmt } from "@/lib/format";
@@ -20,6 +22,13 @@ type Option = { id: string; name: string };
 // per-declarer weighted-average calculation the Declarer Dispatch form and the Declarer Stock
 // Report already use; the summary row's own totals are a plain sum of that declarer's OWN rows —
 // never a second calculation, and never combined with any other declarer's figures.
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  declarer: (g: DeclarerStockGroup) => g.declarerName, products: (g: DeclarerStockGroup) => g.rows.length, quantity: (g: DeclarerStockGroup) => g.totalQuantity,
+  status: (g: DeclarerStockGroup) => (g.rows.some((r) => r.deficit) ? "deficit" : "active"),
+};
+
 export default function DeclarerStockTable({
   groups, productCatalog, categories, canEdit, tz,
 }: {
@@ -27,6 +36,9 @@ export default function DeclarerStockTable({
   tz: string;
   productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean;
 }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(groups, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const [openDeclarerId, setOpenDeclarerId] = useState<string | null>(null);
   const openGroup = groups.find((g) => g.declarerId === openDeclarerId) ?? null;
 
@@ -44,9 +56,9 @@ export default function DeclarerStockTable({
       ) : (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Declarer</th><th>Products</th><th className="num">Total Quantity</th><th className="num">Stock Value</th><th>Status</th><th></th></tr></thead>
+            <thead><tr>{h("Declarer", "declarer")}{h("Products", "products")}{h("Total Quantity", "quantity", "num")}<th className="num">Stock Value</th>{h("Status", "status")}<th></th></tr></thead>
             <tbody>
-              {groups.map((g) => {
+              {sorted.map((g) => {
                 // A declarer's OVERALL status is "Deficit" the moment any one of its own products
                 // is in deficit (never derived from another declarer's rows) — otherwise "Active",
                 // matching the two states this summary row is meant to surface at a glance; the

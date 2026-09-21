@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -45,16 +47,26 @@ function RowActions({ row, canEdit }: { row: DriverRow; canEdit: boolean }) {
 // Driver management (2026-09-14 "add driver to declarer dispatch") — the source list Declarer
 // Dispatch's own driver dropdown picks from. Deliberately simple (no opening balance, no
 // accounting) — see lib/drivers.ts's own header comment.
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  name: (r: DriverRow) => r.name, driverNo: (r: DriverRow) => r.driverNo, dispatches: (r: DriverRow) => r.dispatchCount,
+  status: (r: DriverRow) => r.status, added: (r: DriverRow) => new Date(r.createdAt).getTime(),
+};
+
 export default function DriversTable({ rows, canEdit, tz }: { rows: DriverRow[]; canEdit: boolean; tz: string }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   if (rows.length === 0) {
     return <EmptyState icon="users" title="No drivers yet" description="Add a driver to select them on a Declarer Dispatch." />;
   }
   return (
     <div className="card table-wrap">
       <table>
-        <thead><tr><th>Driver</th><th>Driver No.</th><th className="num">Dispatches</th><th>Status</th><th>Added</th><th></th></tr></thead>
+        <thead><tr>{h("Driver", "name")}{h("Driver No.", "driverNo")}{h("Dispatches", "dispatches", "num")}{h("Status", "status")}{h("Added", "added")}<th></th></tr></thead>
         <tbody>
-          {rows.map((r) => (
+          {sorted.map((r) => (
             <tr key={r.id}>
               <td className="t-name">{r.name}</td>
               <td className="t-sub">{r.driverNo || "—"}</td>

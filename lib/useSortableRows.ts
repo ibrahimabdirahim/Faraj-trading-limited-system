@@ -10,37 +10,45 @@ export type SortDir = "asc" | "desc";
 // thin wrapper: click state + calling this. Numeric fields compare as plain numbers (so negative
 // quantities sort correctly relative to positive ones, never as strings); string fields compare
 // via localeCompare. Never mutates `rows` — always returns a new array.
-export function sortRows<T>(rows: T[], valueOf: (row: T) => number | string, dir: SortDir): T[] {
+export type SortValue = number | string | null | undefined;
+
+// null / undefined / "" / NaN — "this row has no value for this column".
+function isEmptySortValue(v: SortValue): boolean {
+  return v == null || (typeof v === "string" ? v.trim() === "" : Number.isNaN(v));
+}
+
+// THE one comparator behind every sortable table. A sorter returns the row's UNDERLYING value —
+// a number for quantities/amounts, a "YYYY-MM-DD" business-date string for dates (lexical order is
+// chronological order, so no Date/timezone round-trip ever happens), plain text otherwise — never
+// the formatted display string. Text compares case-insensitively with numeric awareness ("REF-3"
+// before "REF-20"). Rows with no value always sort LAST, in both directions, so they never crowd
+// the top. Equal rows keep their incoming order (Array.prototype.sort is stable), which makes the
+// result deterministic. Pure: returns a new array and never touches the rows themselves.
+export function sortRows<T>(rows: T[], valueOf: (row: T) => SortValue, dir: SortDir): T[] {
   const sign = dir === "asc" ? 1 : -1;
   return [...rows].sort((a, b) => {
     const av = valueOf(a), bv = valueOf(b);
-    if (typeof av === "string" || typeof bv === "string") return sign * String(av).localeCompare(String(bv));
-    return sign * (av - bv);
+    const ae = isEmptySortValue(av), be = isEmptySortValue(bv);
+    if (ae || be) return ae && be ? 0 : ae ? 1 : -1;
+    if (typeof av === "number" && typeof bv === "number") return sign * (av - bv);
+    return sign * String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: "base" });
   });
 }
 
-// Generalizes the ad hoc sort-toggle state already hand-written in TopBranchesTable.tsx
-// (`sortBy`/button toggle) and PerformanceComparisonTable.tsx (`SORTERS` map/button row) into a
-// header-click sort usable by any table — click a column's SortableHeader to sort by it
-// ascending, click again for descending, click a different column to switch.
-//
-// `sorters` must be a stable reference (a module-level constant, not an inline object literal in
-// the calling component's render body) — it's a dependency of the memo below, and every column
-// accessor in this app is a pure field-read with no per-render closures, so there's never a
-// reason for it to be redefined on every render anyway. This project's lint rules (react-hooks/
-// refs) forbid the usual "stash it in a ref" escape hatch for this, since refs can't be read or
-// written during render here.
 export function useSortableRows<T, K extends string>(
   rows: T[],
-  sorters: Record<K, (row: T) => number | string>,
+  sorters: Record<K, (row: T) => SortValue>,
   initial?: { key: K; dir: SortDir },
+  // Direction a column takes the FIRST time it is clicked — ascending everywhere (2026-09-21
+  // system-wide sorting): click 1 ascending, click 2 descending, click 3 ascending again.
+  options?: { firstClickDir?: SortDir },
 ) {
   const [sortKey, setSortKey] = useState<K | null>(initial?.key ?? null);
   const [sortDir, setSortDir] = useState<SortDir>(initial?.dir ?? "desc");
 
   function toggleSort(key: K) {
     if (key === sortKey) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-    else { setSortKey(key); setSortDir("desc"); }
+    else { setSortKey(key); setSortDir(options?.firstClickDir ?? "asc"); }
   }
 
   const sorted = useMemo(() => {

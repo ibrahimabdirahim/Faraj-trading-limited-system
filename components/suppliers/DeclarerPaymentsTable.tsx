@@ -7,7 +7,7 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import StatusBadge from "@/components/shared/StatusBadge";
 import Pagination from "@/components/shared/Pagination";
 import ExportToolbar from "@/components/shared/ExportToolbar";
@@ -118,7 +118,14 @@ function RowActions({ row, declarers, branches, canApprove, canEdit, canDelete, 
 }
 
 const PAGE_SIZE = 300;
-const SORTERS = { date: (r: DeclarerPaymentRow) => r.date, usd: (r: DeclarerPaymentRow) => r.amountUsd, cdf: (r: DeclarerPaymentRow) => r.amountCdf };
+const SORTERS = {
+  seq: (r: DeclarerPaymentRow) => r.seq, date: (r: DeclarerPaymentRow) => r.date, declarer: (r: DeclarerPaymentRow) => r.declarerName,
+  supplier: (r: DeclarerPaymentRow) => r.supplierName, products: (r: DeclarerPaymentRow) => r.products,
+  usd: (r: DeclarerPaymentRow) => r.amountUsd, cdf: (r: DeclarerPaymentRow) => r.amountCdf, rate: (r: DeclarerPaymentRow) => r.exchangeRate,
+  usdEffect: (r: DeclarerPaymentRow) => effectsOf(r).usd, cdfEffect: (r: DeclarerPaymentRow) => effectsOf(r).cdf,
+  method: (r: DeclarerPaymentRow) => r.method, reference: (r: DeclarerPaymentRow) => r.referenceNumber,
+  status: (r: DeclarerPaymentRow) => r.status, user: (r: DeclarerPaymentRow) => r.createdByName,
+};
 const getId = (r: DeclarerPaymentRow) => r.id;
 
 export default function DeclarerPaymentsTable({ rows: initialRows, declarers, branches, canApprove, canEdit, canDelete, canExport, tz }: {
@@ -145,7 +152,9 @@ export default function DeclarerPaymentsTable({ rows: initialRows, declarers, br
     return true;
   }), [rows, q, status, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<DeclarerPaymentRow, "date" | "usd" | "cdf">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   const { selectedIds, isSelected, toggle, toggleAll, allSelected, someSelected, clear } = useRowSelection(sorted, getId);
 
@@ -238,15 +247,15 @@ export default function DeclarerPaymentsTable({ rows: initialRows, declarers, br
           <table>
             <thead><tr>
               <th style={{ width: 32 }}><RowCheckbox checked={allSelected} indeterminate={someSelected} onChange={toggleAll} label="Select all" /></th>
-              <th>Payment #</th>
+              {h("Payment #", "seq")}
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Declarer</th>
-              <th>Supplier</th>
-              <th>Products</th>
+              {h("Declarer", "declarer")}
+              {h("Supplier", "supplier")}
+              {h("Products", "products")}
               <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Rate</th><th>USD Effect</th><th>CDF Effect</th>
-              <th>Method</th><th>Reference</th><th>Status</th><th>User</th><th></th>
+              {h("Rate", "rate")}{h("USD Effect", "usdEffect")}{h("CDF Effect", "cdfEffect")}
+              {h("Method", "method")}{h("Reference", "reference")}{h("Status", "status")}{h("User", "user")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {

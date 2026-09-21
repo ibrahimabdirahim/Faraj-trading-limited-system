@@ -3,9 +3,9 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createBranchPayment, updateBranchPayment, getBranchGoodsBalanceForForm } from "@/app/actions";
+import { createBranchPayment, updateBranchPayment, createBranchCashGiven, getBranchGoodsBalanceForForm } from "@/app/actions";
 import { fmt, todayInZone } from "@/lib/format";
-import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
+import { computeBranchPaymentEffect, computeBranchCashGivenEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Branch = { id: string; name: string };
@@ -34,9 +34,14 @@ const METHODS = ["Cash", "Bank", "Mobile Money"];
 // if larger than the debt, through it into a credit. This is the exact same function
 // createBranchPayment/updateBranchPayment call server-side to decide and persist the real
 // flowDirection, so this preview can never disagree with what actually gets saved.
-export default function RecordBranchPaymentForm({ branches, payment, tz }: { branches: Branch[]; payment?: Payment; tz: string }) {
+// `mode="give-cash"` (2026-09-21) reuses this exact form for the OPPOSITE transaction — Faraj
+// handing cash to the branch (createBranchCashGiven): same fields, same validation, same balance
+// lookup, but the preview INCREASES what the branch owes (computeBranchCashGivenEffect) and every
+// label says "Give Cash", never "Payment". Create-only: a Give Cash record is never edited here.
+export default function RecordBranchPaymentForm({ branches, payment, tz, mode = "payment" }: { branches: Branch[]; payment?: Payment; tz: string; mode?: "payment" | "give-cash" }) {
   const router = useRouter();
-  const editing = !!payment;
+  const giveCash = mode === "give-cash";
+  const editing = !!payment && !giveCash;
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +81,9 @@ export default function RecordBranchPaymentForm({ branches, payment, tz }: { bra
   // gets saved. The current outstanding balance is informational only; a payment is never capped
   // by it, so overshooting simply crosses zero into the opposite sign — never clamped, never
   // Math.abs()'d. See computeBranchPaymentEffect's own comment for the full sign rule.
-  const effect = balance ? computeBranchPaymentEffect(balance.balanceCdf, balance.balanceUsd, cdfVal, usdVal, rateVal || null) : null;
+  const effect = !balance ? null
+    : giveCash ? computeBranchCashGivenEffect(balance.balanceCdf, balance.balanceUsd, cdfVal, usdVal, rateVal || null)
+    : computeBranchPaymentEffect(balance.balanceCdf, balance.balanceUsd, cdfVal, usdVal, rateVal || null);
   const afterCdf = effect?.afterCdf ?? null;
   const afterUsd = effect?.afterUsd ?? null;
 
@@ -93,7 +100,8 @@ export default function RecordBranchPaymentForm({ branches, payment, tz }: { bra
     setSaving(true);
     try {
       const input = { branchId, date, amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes };
-      const res = editing ? await updateBranchPayment({ id: payment.id, version: payment.version, ...input }) : await createBranchPayment(input);
+      const res: { ok: boolean; error?: string; note?: string | null } = giveCash ? await createBranchCashGiven(input)
+        : editing ? await updateBranchPayment({ id: payment.id, version: payment.version, ...input }) : await createBranchPayment(input);
       if (res.ok) {
         setOpen(false);
         if (!editing) reset();
@@ -101,7 +109,8 @@ export default function RecordBranchPaymentForm({ branches, payment, tz }: { bra
         // did NOT roll into that day's Daily Report reporting — e.g. a manually-typed or already
         // -approved report already exists for this branch/date. Surfaced instead of the default
         // message so that's never a silent, confusing gap between Branch Payment and Daily Reports.
-        toast(editing ? "Payment updated" : "Payment recorded", res.note ?? "Approve it to reduce the outstanding balance");
+        if (giveCash) toast("Cash given", "The branch's outstanding balance increased and Available Cash decreased");
+        else toast(editing ? "Payment updated" : "Payment recorded", res.note ?? "Approve it to reduce the outstanding balance");
         router.refresh();
       } else setError(res.error ?? "Could not save payment.");
     } catch (err) {
@@ -118,12 +127,12 @@ export default function RecordBranchPaymentForm({ branches, payment, tz }: { bra
       {editing ? (
         <button className="icon-btn" title="Edit payment" aria-label="Edit payment" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
       ) : (
-        <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Branch Payment</button>
+        <button className={giveCash ? "btn" : "btn btn-primary"} onClick={() => setOpen(true)}><Icon name={giveCash ? "upload" : "plus"} className="ico" size={16} />{giveCash ? "Give Cash" : "Branch Payment"}</button>
       )}
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal" style={{ maxWidth: 480 }}>
-            <div className="modal-head"><Icon name="download" size={20} stroke={2} /><h3>{editing ? "Edit Payment" : "Receive Payment"}</h3>
+            <div className="modal-head"><Icon name={giveCash ? "upload" : "download"} size={20} stroke={2} /><h3>{giveCash ? "Give Cash" : editing ? "Edit Payment" : "Receive Payment"}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div className="field-row">
@@ -132,7 +141,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz }: { bra
                     {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                   </select>
                 </div>
-                <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Payment date</label>
+                <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">{giveCash ? "Give Cash date" : "Payment date"}</label>
                   <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
               </div>
 
@@ -147,9 +156,9 @@ export default function RecordBranchPaymentForm({ branches, payment, tz }: { bra
                 AMOUNT RECEIVED — enter CDF, USD, or both in the same payment
               </div>
               <div className="field-row" style={{ marginBottom: 10 }}>
-                <div className="fg"><label className="field-label">Amount Received (CDF)</label>
+                <div className="fg"><label className="field-label">{giveCash ? "Amount Given (CDF)" : "Amount Received (CDF)"}</label>
                   <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
-                <div className="fg"><label className="field-label">Amount Received (USD)</label>
+                <div className="fg"><label className="field-label">{giveCash ? "Amount Given (USD)" : "Amount Received (USD)"}</label>
                   <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
               </div>
               <div className="field-row" style={{ marginBottom: 16 }}>
@@ -164,8 +173,8 @@ export default function RecordBranchPaymentForm({ branches, payment, tz }: { bra
                   the projected balance can and should go negative to show that clearly. */}
               {balance && (cdfVal > 0 || usdVal > 0) && rateVal > 0 && (
                 <div className="review-block" style={{ margin: "0 0 16px" }}>
-                  <div className="review-line"><span className="rl">Balance After Payment (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
-                  <div className="review-line"><span className="rl">Balance After Payment (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
+                  <div className="review-line"><span className="rl">{giveCash ? "Balance After Give Cash (CDF)" : "Balance After Payment (CDF)"}</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
+                  <div className="review-line"><span className="rl">{giveCash ? "Balance After Give Cash (USD)" : "Balance After Payment (USD)"}</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
                 </div>
               )}
 
@@ -178,7 +187,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz }: { bra
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Receive Payment"}</button></div>
+            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : giveCash ? "Give Cash" : editing ? "Save changes" : "Receive Payment"}</button></div>
           </div>
         </div>
       )}

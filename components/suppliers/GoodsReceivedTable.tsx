@@ -6,7 +6,7 @@ import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import StatusBadge from "@/components/shared/StatusBadge";
 import Pagination from "@/components/shared/Pagination";
 import ExportToolbar from "@/components/shared/ExportToolbar";
@@ -37,7 +37,13 @@ const PAGE_SIZE = 300;
 // zero-padded ISO dates is chronological order), never via a Date object (see lib/format.ts's
 // fmtDate comment for why that shifts by a day for some browser timezones). Module-level, not
 // inline — useSortableRows/useRowSelection depend on these staying stable.
-const SORTERS = { date: (r: GoodsReceiptRow) => r.date };
+const SORTERS = {
+  date: (r: GoodsReceiptRow) => r.date, supplier: (r: GoodsReceiptRow) => r.supplierName, declarer: (r: GoodsReceiptRow) => r.declarerName,
+  branch: (r: GoodsReceiptRow) => r.branchName,
+  // Underlying product names (alphabetised, so line-entry order is irrelevant) — not "name ×qty".
+  goods: (r: GoodsReceiptRow) => r.lines.map((l) => l.productName.trim().toLowerCase()).sort().join(", "),
+  status: (r: GoodsReceiptRow) => r.status, user: (r: GoodsReceiptRow) => r.createdByName,
+};
 const getId = (r: GoodsReceiptRow) => r.id;
 
 function RowActions({ row, suppliers, declarers, branches, products, purchases, canApprove, canEdit, canDelete, canCreateProduct, onDeleted, tz }: {
@@ -128,7 +134,9 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, decla
     !q || `${r.supplierName} ${r.branchName}`.toLowerCase().includes(q.toLowerCase())
   )), [rows, q]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<GoodsReceiptRow, "date">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   const { selectedIds, isSelected, toggle, toggleAll, allSelected, someSelected, clear } = useRowSelection(sorted, getId);
 
@@ -194,7 +202,7 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, decla
             <thead><tr>
               <th style={{ width: 32 }}><RowCheckbox checked={allSelected} indeterminate={someSelected} onChange={toggleAll} label="Select all" /></th>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Supplier</th><th>Declarer</th><th>Branch</th><th>Goods</th><th>Status</th><th>Recorded By</th><th></th>
+              {h("Supplier", "supplier")}{h("Declarer", "declarer")}{h("Branch", "branch")}{h("Goods", "goods")}{h("Status", "status")}{h("Recorded By", "user")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => (

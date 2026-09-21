@@ -6,7 +6,7 @@ import PageHeader from "@/components/shared/PageHeader";
 import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
 import StatusBadge from "@/components/shared/StatusBadge";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
@@ -25,7 +25,13 @@ export type UserRow = {
 
 const FILTER_DEFAULTS = { q: "", role: "all", status: "all", branch: "all" };
 // Module-level, not inline — useSortableRows depends on this staying stable across renders.
-const SORTERS = { name: (u: UserRow) => u.name, lastLogin: (u: UserRow) => u.lastLoginAt?.getTime() ?? 0 };
+const SORTERS = {
+  name: (u: UserRow) => u.name, email: (u: UserRow) => u.email, role: (u: UserRow) => u.roleName,
+  branch: (u: UserRow) => (u.allBranches ? "All Branches" : u.branchNames.join(", ")),
+  status: (u: UserRow) => (u.locked ? "locked" : u.active ? "active" : "inactive"),
+  // "Never" logged in = no value, so those users sort last in both directions.
+  lastLogin: (u: UserRow) => (u.lastLoginAt ? new Date(u.lastLoginAt).getTime() : null),
+};
 
 export default function UsersTable({ users, roles, branches, currentUserId, canCreate, canEdit, canDelete, canExport, tz }: {
   users: UserRow[]; roles: { id: string; key: string; name: string }[]; branches: { id: string; name: string }[]; currentUserId: string;
@@ -43,7 +49,9 @@ export default function UsersTable({ users, roles, branches, currentUserId, canC
     return true;
   }), [users, q, roleFilter, statusFilter, branchFilter]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<UserRow, "name" | "lastLogin">(filtered, SORTERS);
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS);
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   const exportColumns = ["Name", "Email", "Username", "Role", "Branch", "Status", "Last Login"];
   const exportRows = sorted.map((u) => [
@@ -73,7 +81,7 @@ export default function UsersTable({ users, roles, branches, currentUserId, canC
         <div className="table-wrap"><table>
           <thead><tr>
             <SortableHeader label="Name" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-            <th>Email</th><th>Role</th><th>Branch</th><th>Status</th>
+            {h("Email", "email")}{h("Role", "role")}{h("Branch", "branch")}{h("Status", "status")}
             <SortableHeader label="Last login" sortKey="lastLogin" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
             <th></th>
           </tr></thead>

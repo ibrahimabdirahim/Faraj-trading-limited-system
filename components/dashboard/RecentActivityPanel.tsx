@@ -1,3 +1,6 @@
+"use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { formatLocalDateTime } from "@/lib/timezone";
@@ -13,6 +16,7 @@ const ENTITY_LABEL: Record<string, string> = {
   DeclarerPayment: "Declarer Payment", SupplierPurchase: "Purchase", CustomerSale: "Customer Sale",
   DeclarerDispatch: "Declarer Dispatch", BranchGoodsDispatch: "Branch Goods Dispatch",
   DailyReport: "Daily Report", CompanyExpense: "Expense",
+  BranchCashGiven: "Give Cash", SupplierReceiveCash: "Receive Cash",
 };
 
 // Recent Activity (§11) — reads AuditLog rows every one of the 9 real business mutations already
@@ -27,7 +31,17 @@ const ENTITY_LABEL: Record<string, string> = {
 // string already embeds the formatted amount (see app/actions.ts's own audit()/auditChange()
 // call sites, e.g. describePaymentAmounts(...)/money(...)), so Description already carries it
 // rather than duplicating it into a parsed-out column.
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  time: (r: RecentActivityRow) => new Date(r.createdAt).getTime(), type: (r: RecentActivityRow) => r.action,
+  description: (r: RecentActivityRow) => r.detail, entity: (r: RecentActivityRow) => r.entity, user: (r: RecentActivityRow) => r.actorName,
+};
+
 export default function RecentActivityPanel({ rows, tz }: { rows: RecentActivityRow[]; tz: string }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   return (
     <div className="report-chart-card compact">
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
@@ -54,11 +68,11 @@ export default function RecentActivityPanel({ rows, tz }: { rows: RecentActivity
               </colgroup>
               <thead>
                 <tr>
-                  <th>Time</th><th>Type</th><th>Description</th><th>Entity</th><th>User</th>
+                  {h("Time", "time")}{h("Type", "type")}{h("Description", "description")}{h("Entity", "entity")}{h("User", "user")}
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => (
+                {sorted.map((r) => (
                   <tr key={r.id}>
                     <td style={{ color: "var(--muted)", whiteSpace: "nowrap" }}>{formatLocalDateTime(r.createdAt, tz)}</td>
                     <td style={{ whiteSpace: "nowrap" }}>{ACTION_LABEL[r.action] ?? r.action}</td>

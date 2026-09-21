@@ -31,14 +31,14 @@ export default function SupplierPaymentDetailModal({ row, onClose }: { row: Paym
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" style={{ maxWidth: 480 }}>
-        <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{paymentNumber(row.seq)}</h3>
+        <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{row.kind === "receive_cash" ? "Receive Cash · " : ""}{paymentNumber(row.seq)}</h3>
           <button className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
         <div className="modal-body">
           <div className="review-block">
             <div className="review-line"><span className="rl">Supplier</span><span className="rv">{row.supplierName}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
-            <div className="review-line"><span className="rl">Amount Paid (CDF)</span><span className="rv num">{row.amountCdf > 0 ? `${fmt(row.amountCdf)} CDF` : "—"}</span></div>
-            <div className="review-line"><span className="rl">Amount Paid (USD)</span><span className="rv num">{row.amountUsd > 0 ? `$${fmt(row.amountUsd, 2)}` : "—"}</span></div>
+            <div className="review-line"><span className="rl">{row.kind === "receive_cash" ? "Amount Received (CDF)" : "Amount Paid (CDF)"}</span><span className="rv num">{row.amountCdf > 0 ? `${fmt(row.amountCdf)} CDF` : "—"}</span></div>
+            <div className="review-line"><span className="rl">{row.kind === "receive_cash" ? "Amount Received (USD)" : "Amount Paid (USD)"}</span><span className="rv num">{row.amountUsd > 0 ? `$${fmt(row.amountUsd, 2)}` : "—"}</span></div>
             <div className="review-line"><span className="rl">Rate</span><span className="rv num">{row.exchangeRate ?? "—"}</span></div>
             <div className="review-line"><span className="rl">Method</span><span className="rv">{row.method}</span></div>
             <div className="review-line"><span className="rl">Reference</span><span className="rv">{row.referenceNumber || "—"}</span></div>

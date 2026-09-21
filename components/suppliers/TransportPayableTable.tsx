@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useMemo, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
@@ -18,6 +20,14 @@ const STATUS_LABEL: Record<TransportPaymentStatus, string> = { paid: "Paid", par
 // its transporter, cost, paid, and outstanding, with a button to record a payment against it and
 // its own payment history. Outstanding/status are already computed server-side
 // (getTransportPayableRows, lib/transport.ts) — never recomputed here with a second formula.
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  date: (r: TransportPayableRow) => r.date, transporter: (r: TransportPayableRow) => r.transporterName, source: (r: TransportPayableRow) => r.sourceLabel,
+  amount: (r: TransportPayableRow) => r.amount, paid: (r: TransportPayableRow) => r.paid, outstanding: (r: TransportPayableRow) => r.outstanding,
+  status: (r: TransportPayableRow) => r.status,
+};
+
 export default function TransportPayableTable({ rows, tz }: { rows: TransportPayableRow[]; tz: string }) {
   const [{ q }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -31,6 +41,9 @@ export default function TransportPayableTable({ rows, tz }: { rows: TransportPay
   const totalCdf = filtered.reduce((a, r) => a + (r.currency === "CDF" ? r.outstanding : 0), 0);
   const totalUsd = filtered.reduce((a, r) => a + (r.currency === "USD" ? r.outstanding : 0), 0);
 
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   if (rows.length === 0) {
     return <EmptyState icon="finance" title="No transport recorded yet" description="Record transport from a Purchase or Declarer Dispatch row to track it here." />;
   }
@@ -52,12 +65,12 @@ export default function TransportPayableTable({ rows, tz }: { rows: TransportPay
         <div className="card table-wrap">
           <table>
             <thead><tr>
-              <th>Date</th><th>Transporter</th><th>Source</th>
-              <th className="num">Transport Cost</th><th className="num">Paid</th><th className="num">Outstanding</th>
-              <th>Status</th><th></th><th></th>
+              {h("Date", "date")}{h("Transporter", "transporter")}{h("Source", "source")}
+              {h("Transport Cost", "amount", "num")}{h("Paid", "paid", "num")}{h("Outstanding", "outstanding", "num")}
+              {h("Status", "status")}<th></th><th></th>
             </tr></thead>
             <tbody>
-              {filtered.map((r) => (
+              {sorted.map((r) => (
                 <>
                   <tr key={r.id}>
                     <td className="num">{fmtDate(r.date)}</td>

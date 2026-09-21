@@ -2,7 +2,7 @@
 import { useMemo } from "react";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
@@ -18,7 +18,14 @@ const FILTER_DEFAULTS = { q: "", from: "", to: "" };
 // r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
 // zero-padded ISO dates is chronological order), never via `new Date(r.date)` (see
 // lib/format.ts's fmtDate comment for why that shifts by a day for some browser timezones).
-const SORTERS = { date: (r: StockAdjustmentRow) => r.date, qty: (r: StockAdjustmentRow) => r.quantity };
+const SORTERS = {
+  date: (r: StockAdjustmentRow) => r.date, branch: (r: StockAdjustmentRow) => r.branchName, product: (r: StockAdjustmentRow) => r.productName,
+  type: (r: StockAdjustmentRow) => (r.quantity >= 0 ? "increase" : "decrease"), qty: (r: StockAdjustmentRow) => r.quantity,
+  value: (r: StockAdjustmentRow) => r.value, rate: (r: StockAdjustmentRow) => r.exchangeRate,
+  // Same figure the Equivalent cell shows — the value at the adjustment's OWN stored rate.
+  equivalent: (r: StockAdjustmentRow) => (r.value != null && r.currency && r.exchangeRate ? convertOneWay(r.value, r.currency as "CDF" | "USD", r.exchangeRate) : null),
+  note: (r: StockAdjustmentRow) => r.note,
+};
 
 // Read-only history of every Stock Adjustment (StockMovement type="adjustment") — this feature
 // had no list/report view anywhere before this page; StockAdjustmentForm is create-only. Mirrors
@@ -35,7 +42,9 @@ export default function StockAdjustmentsTable({ rows, canExport }: { rows: Stock
     return true;
   }), [rows, q, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<StockAdjustmentRow, "date" | "qty">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   // Exchange Rate/Equivalent are purely informational — the transaction's own snapshotted rate,
   // "—" when none was recorded (most rows, since Value/Currency are optional on Stock
@@ -71,9 +80,9 @@ export default function StockAdjustmentsTable({ rows, canExport }: { rows: Stock
           <table>
             <thead><tr>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Branch</th><th>Product</th><th>Type</th>
+              {h("Branch", "branch")}{h("Product", "product")}{h("Type", "type")}
               <SortableHeader label="Quantity" sortKey="qty" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Value</th><th>Exchange Rate</th><th>Equivalent</th><th>Note</th>
+              {h("Value", "value")}{h("Exchange Rate", "rate")}{h("Equivalent", "equivalent")}{h("Note", "note")}
             </tr></thead>
             <tbody>
               {sorted.map((r) => {

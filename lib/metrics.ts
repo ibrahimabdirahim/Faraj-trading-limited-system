@@ -723,8 +723,8 @@ export async function getCashCollectedInRange(from: Date, to: Date): Promise<{ c
 // duplicates getSupplierPaymentSummary's all-time totals, this is a distinct, narrower window.
 export async function getPaymentsMadeInRange(from: Date, to: Date): Promise<{ cdf: number; usd: number; count: number }> {
   const [agg, count] = await Promise.all([
-    prisma.supplierPayment.aggregate({ where: { status: "approved", date: { gte: from, lt: to } }, _sum: { amountCdf: true, amountUsd: true } }),
-    prisma.supplierPayment.count({ where: { status: "approved", date: { gte: from, lt: to } } }),
+    prisma.supplierPayment.aggregate({ where: { status: "approved", kind: "payment", date: { gte: from, lt: to } }, _sum: { amountCdf: true, amountUsd: true } }),
+    prisma.supplierPayment.count({ where: { status: "approved", kind: "payment", date: { gte: from, lt: to } } }),
   ]);
   return { cdf: agg._sum.amountCdf ?? 0, usd: agg._sum.amountUsd ?? 0, count };
 }
@@ -1429,7 +1429,11 @@ export function foldBranchGoodsBalance(
   // populated), in which case a genuinely legacy zero-amount row simply contributes 0, same as
   // before this fallback existed.
   settlements: { amountCdf: number; amountUsd: number; date: Date; exchangeRate?: number | null; totalValue?: number; currency?: string }[] = [],
-): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number; settledCdf: number; settledUsd: number } {
+  // "Give Cash" (2026-09-21, BranchCashGiven) — Faraj handing cash TO the branch. It INCREASES what
+  // the branch owes, exactly like goods dispatched: outstanding = opening + dispatched + cash given
+  // − payments − settlements. Optional/defaulted to `[]` for the same reason `settlements` is.
+  cashGiven: { amountCdf: number; amountUsd: number; date: Date; exchangeRate?: number | null }[] = [],
+): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number; settledCdf: number; settledUsd: number; givenCdf: number; givenUsd: number } {
   const relevantDispatches = opening ? dispatches.filter((d) => d.date >= opening.effectiveDate) : dispatches;
   const relevantPayments = opening ? payments.filter((p) => p.date >= opening.effectiveDate) : payments;
   const relevantSettlements = opening ? settlements.filter((s) => s.date >= opening.effectiveDate) : settlements;
@@ -1490,10 +1494,19 @@ export function foldBranchGoodsBalance(
     settledCdf += applied.cdf;
     settledUsd += applied.usd;
   }
+  // Cash given — same "both" cross-conversion (each currency's real amount also converts into the
+  // other via THIS record's own stored rate) a Branch Payment uses, applied in the dispatch
+  // direction: subtracted from the signed balance (negative = owes), i.e. the debt grows.
+  let givenCdf = 0, givenUsd = 0;
+  for (const g of opening ? cashGiven.filter((c) => c.date >= opening.effectiveDate) : cashGiven) {
+    const applied = applyCurrencySettlementDirection(g.amountCdf, g.amountUsd, "both", g.exchangeRate ?? null);
+    givenCdf += applied.cdf;
+    givenUsd += applied.usd;
+  }
   return {
-    balanceCdf: (opening?.amountCdf ?? 0) - dispatchedCdf + paidCdf + settledCdf,
-    balanceUsd: (opening?.amountUsd ?? 0) - dispatchedUsd + paidUsd + settledUsd,
-    dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, settledCdf, settledUsd,
+    balanceCdf: (opening?.amountCdf ?? 0) - dispatchedCdf - givenCdf + paidCdf + settledCdf,
+    balanceUsd: (opening?.amountUsd ?? 0) - dispatchedUsd - givenUsd + paidUsd + settledUsd,
+    dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, settledCdf, settledUsd, givenCdf, givenUsd,
   };
 }
 
@@ -1505,6 +1518,8 @@ export type BranchGoodsBalance = {
   id: string; name: string; manager: string;
   balanceCdf: number; balanceUsd: number;
   dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number;
+  // Cash given to the branch ("Give Cash") — increases outstanding, like dispatchedCdf/Usd.
+  givenCdf: number; givenUsd: number;
   openingCdf: number; openingUsd: number; openingEffectiveDate: string | null; openingNote: string;
 };
 
@@ -1529,6 +1544,7 @@ export type BranchGoodsBalance = {
 const BRANCH_GOODS_DISPATCH_FOLD_SELECT = { totalValue: true, currency: true, date: true, exchangeRate: true } as const;
 const BRANCH_PAYMENT_FOLD_SELECT = { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } as const;
 const BRANCH_GOODS_SETTLEMENT_FOLD_SELECT = { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } as const;
+const BRANCH_CASH_GIVEN_FOLD_SELECT = { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } as const;
 
 // transactions foldBranchGoodsBalance itself is never touched or re-derived differently — is
 // still included, so a closed branch that still owes money doesn't silently vanish from the
@@ -1541,15 +1557,16 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
       goodsDispatches: { where: { status: "approved" }, select: BRANCH_GOODS_DISPATCH_FOLD_SELECT },
       payments: { where: { status: "approved" }, select: BRANCH_PAYMENT_FOLD_SELECT },
       branchGoodsSettlements: { where: { status: "approved" }, select: BRANCH_GOODS_SETTLEMENT_FOLD_SELECT },
+      cashGiven: { select: BRANCH_CASH_GIVEN_FOLD_SELECT },
       goodsOpeningBalance: true,
     },
   });
   return branches.map((b) => {
     if (!range) {
-      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance, b.branchGoodsSettlements);
+      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance, b.branchGoodsSettlements, b.cashGiven);
       return {
         id: b.id, name: b.name, manager: b.manager,
-        balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd,
+        balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd,
         openingCdf: b.goodsOpeningBalance?.amountCdf ?? 0, openingUsd: b.goodsOpeningBalance?.amountUsd ?? 0,
         openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ? fmtDateInput(b.goodsOpeningBalance.effectiveDate) : null, openingNote: b.goodsOpeningBalance?.notes ?? "",
       };
@@ -1559,18 +1576,20 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
       b.payments.filter((p) => p.date < range.from),
       b.goodsOpeningBalance,
       b.branchGoodsSettlements.filter((s) => s.date < range.from),
+      b.cashGiven.filter((c) => c.date < range.from),
     );
     const closing = foldBranchGoodsBalance(
       b.goodsDispatches.filter((d) => d.date >= range.from && d.date < range.to),
       b.payments.filter((p) => p.date >= range.from && p.date < range.to),
       { amountCdf: opening.balanceCdf, amountUsd: opening.balanceUsd, effectiveDate: range.from },
       b.branchGoodsSettlements.filter((s) => s.date >= range.from && s.date < range.to),
+      b.cashGiven.filter((c) => c.date >= range.from && c.date < range.to),
     );
     return {
       id: b.id, name: b.name, manager: b.manager,
       balanceCdf: closing.balanceCdf, balanceUsd: closing.balanceUsd,
       dispatchedCdf: closing.dispatchedCdf, dispatchedUsd: closing.dispatchedUsd,
-      paidCdf: closing.paidCdf, paidUsd: closing.paidUsd,
+      paidCdf: closing.paidCdf, paidUsd: closing.paidUsd, givenCdf: closing.givenCdf, givenUsd: closing.givenUsd,
       openingCdf: opening.balanceCdf, openingUsd: opening.balanceUsd,
       openingEffectiveDate: fmtDateInput(range.from), openingNote: b.goodsOpeningBalance?.notes ?? "",
     };
@@ -1581,13 +1600,14 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
 // re-check inside approveBranchPayment's advisory lock (re-read via the `client` param — see
 // LOCK.BRANCH_GOODS_BALANCE in lib/txRetry.ts).
 export async function getBranchGoodsBalanceOnly(branchId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
-  const [dispatches, payments, opening, settlements] = await Promise.all([
+  const [dispatches, payments, opening, settlements, cashGiven] = await Promise.all([
     client.branchGoodsDispatch.findMany({ where: { branchId, status: "approved" }, select: BRANCH_GOODS_DISPATCH_FOLD_SELECT }),
     client.branchPayment.findMany({ where: { branchId, status: "approved" }, select: BRANCH_PAYMENT_FOLD_SELECT }),
     client.branchGoodsOpeningBalance.findUnique({ where: { branchId } }),
     client.branchGoodsSettlement.findMany({ where: { branchId, status: "approved" }, select: BRANCH_GOODS_SETTLEMENT_FOLD_SELECT }),
+    client.branchCashGiven.findMany({ where: { branchId }, select: BRANCH_CASH_GIVEN_FOLD_SELECT }),
   ]);
-  const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(dispatches, payments, opening, settlements);
+  const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(dispatches, payments, opening, settlements, cashGiven);
   return { balanceCdf, balanceUsd };
 }
 
@@ -1619,6 +1639,11 @@ export type BranchGoodsDetail = {
     notes: string; status: string;
     lines: { productName: string; quantity: number; unitCost: number; lineTotal: number }[];
   }[];
+  // "Give Cash" records — cash Faraj handed to this branch (increases what it owes).
+  cashGiven: {
+    id: string; seq: number; date: string; amountCdf: number; amountUsd: number; exchangeRate: number | null;
+    method: string; referenceNumber: string; notes: string; createdByName: string;
+  }[];
 };
 
 export async function getBranchGoodsDetail(branchId: string): Promise<BranchGoodsDetail | null> {
@@ -1628,13 +1653,14 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
       goodsDispatches: { orderBy: { date: "desc" }, include: { lines: true } },
       payments: { orderBy: { date: "desc" }, include: { createdBy: true } },
       branchGoodsSettlements: { orderBy: { date: "desc" }, include: { lines: true } },
+      cashGiven: { orderBy: { date: "desc" }, include: { createdBy: true } },
       goodsOpeningBalance: true,
     },
   });
   if (!b) return null;
   const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(
     b.goodsDispatches.filter((d) => d.status === "approved"), b.payments.filter((p) => p.status === "approved"), b.goodsOpeningBalance,
-    b.branchGoodsSettlements.filter((s) => s.status === "approved"),
+    b.branchGoodsSettlements.filter((s) => s.status === "approved"), b.cashGiven,
   );
   return {
     id: b.id, name: b.name, manager: b.manager,
@@ -1656,6 +1682,10 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
       method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
       status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
     })),
+    cashGiven: b.cashGiven.map((g) => ({
+      id: g.id, seq: g.seq, date: fmtDateInput(g.date), amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate,
+      method: g.method, referenceNumber: g.referenceNumber, notes: g.notes, createdByName: g.createdBy?.name ?? "—",
+    })),
   };
 }
 
@@ -1671,11 +1701,12 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
   const ids = branches.map((b) => b.id);
   if (ids.length === 0) return { today: [0, 0], week: Array(7).fill(0), month: Array(30).fill(0) };
 
-  const [dispatches, payments, settlements, openings] = await Promise.all([
+  const [dispatches, payments, settlements, openings, cashGivenRows] = await Promise.all([
     prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_GOODS_DISPATCH_FOLD_SELECT } }),
     prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_PAYMENT_FOLD_SELECT } }),
     prisma.branchGoodsSettlement.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_GOODS_SETTLEMENT_FOLD_SELECT } }),
     prisma.branchGoodsOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
+    prisma.branchCashGiven.findMany({ where: { branchId: { in: ids } }, select: { branchId: true, ...BRANCH_CASH_GIVEN_FOLD_SELECT } }),
   ]);
   const openingByBranch = new Map(openings.map((o) => [o.branchId, o]));
   const dispatchesByBranch = new Map<string, typeof dispatches>();
@@ -1692,7 +1723,8 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
       const bDispatches = dispatchesByBranch.get(id)!.filter((d) => d.date <= cutoff);
       const bPayments = paymentsByBranch.get(id)!.filter((p) => p.date <= cutoff);
       const bSettlements = settlementsByBranch.get(id)!.filter((s) => s.date <= cutoff);
-      total += foldBranchGoodsBalance(bDispatches, bPayments, openingByBranch.get(id) ?? null, bSettlements).balanceCdf;
+      const bCashGiven = cashGivenRows.filter((c) => c.branchId === id && c.date <= cutoff);
+      total += foldBranchGoodsBalance(bDispatches, bPayments, openingByBranch.get(id) ?? null, bSettlements, bCashGiven).balanceCdf;
     }
     return total;
   }
@@ -1713,13 +1745,22 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
   };
 }
 
+// SupplierPayment.kind value for "Receive Cash" — see that column's own schema comment.
+export const SUPPLIER_RECEIVE_CASH = "receive_cash";
+
 // Total supplier payments in a scope — "today" for the dashboard's Today figure, "all" for
 // Overall. Used to deduct from Total Cash Collected when computing Available Cash. Only
 // *approved* payments count — a pending payment hasn't actually left the till yet.
 export const getSupplierPaymentsTotal = cache(async (scope: "today" | "all"): Promise<{ cdf: number; usd: number }> => {
   const where = { status: "approved", ...(scope === "today" ? { date: startOfToday(await getConfiguredTimezone()) } : {}) };
-  const rows = await prisma.supplierPayment.findMany({ where, select: { amountCdf: true, amountUsd: true } });
-  return sumPayments(rows);
+  // NET cash out to suppliers: Pay Supplier rows minus Receive Cash rows (kind "receive_cash",
+  // 2026-09-21 — the supplier handing cash TO Faraj, a real inflow). getAvailableCash subtracts this
+  // figure, so a Receive Cash raises Available Cash by exactly its own amounts and its formula
+  // needed no change. The BALANCE side never looks at `kind` — both kinds reduce what is owed.
+  const rows = await prisma.supplierPayment.findMany({ where, select: { amountCdf: true, amountUsd: true, kind: true } });
+  const paid = sumPayments(rows.filter((r) => r.kind !== SUPPLIER_RECEIVE_CASH));
+  const received = sumPayments(rows.filter((r) => r.kind === SUPPLIER_RECEIVE_CASH));
+  return { cdf: paid.cdf - received.cdf, usd: paid.usd - received.usd };
 });
 
 // Total branch payments, all-time, approved only — ADDED to Available Cash (getAvailableCash
@@ -1838,6 +1879,16 @@ export const getTransportPaymentsTotal = cache(async (): Promise<{ cdf: number; 
   let cdf = 0, usd = 0;
   for (const r of rows) { if (r.currency === "USD") usd += r.amount; else cdf += r.amount; }
   return { cdf, usd };
+});
+
+// Total cash GIVEN to branches ("Give Cash", BranchCashGiven), all-time — SUBTRACTED from
+// Available Cash below: Faraj handing cash to a branch is a real outflow, the opposite direction
+// of a Branch Payment. The CASH effect is always the real amounts paid out (amountCdf/amountUsd) —
+// never the cross-converted "both" figure, which exists only for the branch's OUTSTANDING balance.
+// No pending/approved lifecycle (effective on creation, like TransportPayment), so every row counts.
+export const getBranchCashGivenTotal = cache(async (): Promise<{ cdf: number; usd: number }> => {
+  const sum = await prisma.branchCashGiven.aggregate({ _sum: { amountCdf: true, amountUsd: true } });
+  return { cdf: sum._sum.amountCdf ?? 0, usd: sum._sum.amountUsd ?? 0 };
 });
 
 // All-time expenses on *approved* reports only — mirrors getOverallCashCollected's
@@ -2047,7 +2098,7 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
   // audit).
   const reportsNetFloor = opening && opening.effectiveDate <= startOfToday(await getConfiguredTimezone()) ? opening.effectiveDate : null;
 
-  const [allTimeExpenses, allTimePayments, allTimeBranchPayments, conversions, otherCompanyExpenses, declarerPayments, customerPayments, transportPayments] = await Promise.all([
+  const [allTimeExpenses, allTimePayments, allTimeBranchPayments, conversions, otherCompanyExpenses, declarerPayments, customerPayments, transportPayments, branchCashGiven] = await Promise.all([
     getAllTimeApprovedExpenses(),
     getSupplierPaymentsTotal("all"),
     getBranchPaymentsTotal(reportsNetFloor),
@@ -2056,6 +2107,7 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
     getDeclarerPaymentsTotal(),
     getCustomerPaymentsTotal(),
     getTransportPaymentsTotal(),
+    getBranchCashGivenTotal(),
   ]);
   const openingCdf = opening?.amountCdf ?? 0;
   const openingUsd = opening?.amountUsd ?? 0;
@@ -2090,11 +2142,13 @@ export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: 
   // 2026-09-20 "Correct Transport Workflow" — transportPayments is the same kind of outflow as
   // declarerPayments (see getTransportPaymentsTotal's own comment); recording a Transport
   // obligation itself never reaches this function at all.
+  // 2026-09-21 "Give Cash" — branchCashGiven is cash Faraj handed to a branch: an outflow (see
+  // getBranchCashGivenTotal's own comment).
   return {
     cdf: openingCdf + reportsNet.cdf + allTimeBranchPayments.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf
-      - declarerPayments.cdf + customerPayments.cdf - transportPayments.cdf,
+      - declarerPayments.cdf + customerPayments.cdf - transportPayments.cdf - branchCashGiven.cdf,
     usd: openingUsd + reportsNet.usd + allTimeBranchPayments.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd
-      - declarerPayments.usd + customerPayments.usd - transportPayments.usd,
+      - declarerPayments.usd + customerPayments.usd - transportPayments.usd - branchCashGiven.usd,
   };
 }
 
@@ -2193,7 +2247,7 @@ export async function getBranchOpeningPositionForMonthlyProfit(branchId: string,
 // ---- Cash Ledger ----
 
 export type CashLedgerRow = {
-  date: Date; type: "Opening Balance" | "Revenue" | "Expense" | "Supplier Payment" | "Branch Payment" | "Company Expense" | "Currency Conversion" | "Declarer Payment" | "Customer Payment" | "Transport Payment"; description: string;
+  date: Date; type: "Opening Balance" | "Revenue" | "Expense" | "Supplier Payment" | "Branch Payment" | "Company Expense" | "Currency Conversion" | "Declarer Payment" | "Customer Payment" | "Transport Payment" | "Give Cash" | "Receive Cash"; description: string;
   inCdf: number; outCdf: number; inUsd: number; outUsd: number;
   balanceCdf: number; balanceUsd: number;
 };
@@ -2296,6 +2350,14 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     include: { transport: { select: { transporterName: true } } },
   });
 
+  // Give Cash — the SAME rows getBranchCashGivenTotal sums for getAvailableCash, so this ledger
+  // keeps telescoping to Available Cash. Belongs to one branch, so it appears in the unfiltered
+  // view and in that branch's own view; never in a supplier-filtered view.
+  const branchCashGiven = filters.supplierId ? [] : await prisma.branchCashGiven.findMany({
+    where: { ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },
+    include: { branch: { select: { name: true } } },
+  });
+
   type RawEntry = Omit<CashLedgerRow, "balanceCdf" | "balanceUsd">;
   const entries: RawEntry[] = [];
 
@@ -2330,6 +2392,15 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
   for (const p of payments) {
     // One payment can move both currencies at once — a single ledger row with both outCdf
     // and outUsd set (rather than splitting into two rows) mirrors it being one transaction.
+    // Receive Cash (kind "receive_cash") is the same table read the other way: cash IN from the
+    // supplier — the SAME rows getSupplierPaymentsTotal nets off, so the ledger still telescopes.
+    if (p.kind === SUPPLIER_RECEIVE_CASH) {
+      entries.push({
+        date: p.date, type: "Receive Cash", description: `Cash from Supplier — ${p.supplier.name}`,
+        inCdf: p.amountCdf, outCdf: 0, inUsd: p.amountUsd, outUsd: 0,
+      });
+      continue;
+    }
     entries.push({
       date: p.date, type: "Supplier Payment", description: `Cash to Supplier — ${p.supplier.name}`,
       inCdf: 0, outCdf: p.amountCdf, inUsd: 0, outUsd: p.amountUsd,
@@ -2385,6 +2456,14 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     entries.push({
       date: cp.date, type: "Customer Payment", description: `Cash from Customer — ${cp.customer.name}`,
       inCdf: cp.amountCdf, outCdf: 0, inUsd: cp.amountUsd, outUsd: 0,
+    });
+  }
+
+  for (const g of branchCashGiven) {
+    // Outflow — the real amounts handed over, in each currency (never a converted figure).
+    entries.push({
+      date: g.date, type: "Give Cash", description: `Cash Given to Branch — ${g.branch.name}`,
+      inCdf: 0, outCdf: g.amountCdf, inUsd: 0, outUsd: g.amountUsd,
     });
   }
 

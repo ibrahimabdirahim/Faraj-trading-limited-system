@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { getBranchGoodsDetailAction } from "@/app/actions";
-import { fmt, fmtDate, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber } from "@/lib/format";
+import { fmt, fmtDate, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchGoodsSettlementNumber } from "@/lib/format";
 import type { BranchGoodsDetail } from "@/lib/metrics";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
 
@@ -32,6 +32,14 @@ export function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") 
     // further negative), same direction as foldBranchGoodsBalance/buildBranchStatement's
     // deltaSign: -1.
     txns.push({ date: d.date, type: "Goods Dispatched", reference: branchDispatchNumber(d.seq), description: `${d.lines.length} product${d.lines.length === 1 ? "" : "s"}`, amount: -d.totalValue, status: d.status });
+  }
+  for (const g of detail.cashGiven) {
+    // Give Cash — Faraj handed cash TO the branch, so it SUBTRACTS (the branch owes more), the same
+    // direction as Goods Dispatched and the same "both" conversion foldBranchGoodsBalance applies.
+    const applied = applyCurrencySettlementDirection(g.amountCdf, g.amountUsd, "both", g.exchangeRate);
+    const amt = currency === "CDF" ? applied.cdf : applied.usd;
+    if (!amt) continue;
+    txns.push({ date: g.date, type: "Give Cash", reference: branchCashGivenNumber(g.seq), description: g.method, amount: -amt, status: "—" });
   }
   for (const p of detail.payments) {
     if (p.status !== "approved") continue;

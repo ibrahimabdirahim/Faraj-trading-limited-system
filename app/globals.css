@@ -327,6 +327,11 @@ input,select,textarea{font-family:inherit}
 .declarer-stock-group-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;
   color:var(--muted);padding:0 18px 10px}
 table{width:100%;border-collapse:collapse;font-size:13px}
+/* SortableHeader's button — hover/focus only; its layout stays inline in the component. */
+/* min-height gives a comfortable tap target on touch screens without changing the row's look. */
+.sort-header-btn{min-height:28px}
+.sort-header-btn:hover{color:var(--text)}
+.sort-header-btn:focus-visible{outline:2px solid var(--brand);outline-offset:3px;border-radius:4px}
 thead th{text-align:left;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;
   color:var(--muted);padding:11px 16px;border-bottom:1px solid var(--border);white-space:nowrap;background:var(--surface-2)}
 tbody td{padding:13px 16px;border-bottom:1px solid var(--border);white-space:nowrap}

@@ -17,7 +17,12 @@ export default function PaymentsTypeSwitch({ supplierAction, declarerAction, sup
           <button type="button" className={tab === "supplier" ? "on" : ""} onClick={() => setTab("supplier")}>Supplier Payments</button>
           <button type="button" className={tab === "declarer" ? "on" : ""} onClick={() => setTab("declarer")}>Declarer Payments</button>
         </div>
-        {tab === "supplier" ? supplierAction : declarerAction}
+        {/* ONE group, so however many buttons an action slot holds they sit together on the right
+            (gap 9px, same as .head-actions) — never spread apart as separate children of the
+            space-between row above. Wraps as a unit on a narrow screen. */}
+        <div style={{ display: "flex", alignItems: "center", gap: 9, flexWrap: "wrap" }}>
+          {tab === "supplier" ? supplierAction : declarerAction}
+        </div>
       </div>
       <div hidden={tab !== "supplier"}>{supplierPanel}</div>
       <div hidden={tab !== "declarer"}>{declarerPanel}</div>

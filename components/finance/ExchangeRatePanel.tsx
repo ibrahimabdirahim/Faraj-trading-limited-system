@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -12,9 +14,19 @@ import type { ExchangeRateRow } from "@/lib/currencySettlement";
 // lib/currencySettlement.ts) — append-only by design: "Update Rate" always adds a new current
 // row, never edits an old one, so an already-approved settlement's own snapshotted rate can
 // never be rewritten by a later change here (see ExchangeRate's own schema comment).
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  date: (r: ExchangeRateRow) => new Date(r.effectiveAt).getTime(), rate: (r: ExchangeRateRow) => r.rate,
+  user: (r: ExchangeRateRow) => r.createdByName, notes: (r: ExchangeRateRow) => r.notes,
+};
+
 export default function ExchangeRatePanel({ current, history, canEdit }: {
   current: ExchangeRateRow | null; history: ExchangeRateRow[]; canEdit: boolean;
 }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(history, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [rate, setRate] = useState(current ? String(current.rate) : "");
@@ -85,14 +97,14 @@ export default function ExchangeRatePanel({ current, history, canEdit }: {
           {showHistory && (
             <div className="table-wrap" style={{ marginTop: 10, border: "1px solid var(--border)", borderRadius: 10 }}>
               <table>
-                <thead><tr><th>Date</th><th>Rate (1 USD = ? CDF)</th><th>By</th><th>Notes</th></tr></thead>
+                <thead><tr>{h("Date", "date")}{h("Rate (1 USD = ? CDF)", "rate")}{h("By", "user")}{h("Notes", "notes")}</tr></thead>
                 <tbody>
-                  {history.map((h) => (
-                    <tr key={h.id}>
-                      <td className="num">{fmtDate(h.effectiveAt)}</td>
-                      <td className="num">{fmt(h.rate)}</td>
-                      <td className="t-sub">{h.createdByName}</td>
-                      <td className="t-sub">{h.notes || "—"}</td>
+                  {sorted.map((row) => (
+                    <tr key={row.id}>
+                      <td className="num">{fmtDate(row.effectiveAt)}</td>
+                      <td className="num">{fmt(row.rate)}</td>
+                      <td className="t-sub">{row.createdByName}</td>
+                      <td className="t-sub">{row.notes || "—"}</td>
                     </tr>
                   ))}
                 </tbody>

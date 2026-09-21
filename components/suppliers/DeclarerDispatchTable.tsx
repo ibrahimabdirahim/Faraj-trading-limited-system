@@ -1,5 +1,8 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import SortableHeader from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
+import { declarerDispatchSorters } from "@/lib/declarerDispatchSort";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
@@ -111,6 +114,14 @@ function goodsValueOf(lines: { quantity: number; unitCost: number; currency: str
 export default function DeclarerDispatchTable({ rows, declarers, drivers, canApprove, canEdit, canDelete, canCreateTransport, currentRate, tz }: {
   rows: DeclarerDispatchRow[]; declarers: Declarer[]; drivers: Driver[]; canApprove: boolean; canEdit: boolean; canDelete: boolean; canCreateTransport: boolean; currentRate?: number | null; tz: string;
 }) {
+  // Display order only — the same canonical hook + header every other sortable table uses. No
+  // initial sort: the page keeps the server's own order (date, newest first) until a header is
+  // clicked; the first click on a column is ascending, the next descending. Ties keep their
+  // existing order and empty values sort last in both directions (see sortRows).
+  const sorters = useMemo(() => declarerDispatchSorters(currentRate ?? null), [currentRate]);
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, sorters);
+  const onSort = (k: string) => toggleSort(k as keyof typeof sorters);
+
   if (rows.length === 0) {
     return <EmptyState icon="transfer" title="No declarer dispatches yet" description="Move goods from Declarer Stock into Central Stock once they clear customs." />;
   }
@@ -118,10 +129,18 @@ export default function DeclarerDispatchTable({ rows, declarers, drivers, canApp
     <div className="card table-wrap">
       <table>
         <thead><tr>
-          <th>Date</th><th>Reference</th><th>Declarer</th><th>Driver</th><th>Products</th><th className="num">Goods Value</th><th>Destination</th><th>Status</th><th></th>
+          <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={onSort} />
+          <SortableHeader label="Reference" sortKey="reference" activeKey={sortKey} dir={sortDir} onSort={onSort} />
+          <SortableHeader label="Declarer" sortKey="declarer" activeKey={sortKey} dir={sortDir} onSort={onSort} />
+          <SortableHeader label="Driver" sortKey="driver" activeKey={sortKey} dir={sortDir} onSort={onSort} />
+          <SortableHeader label="Products" sortKey="products" activeKey={sortKey} dir={sortDir} onSort={onSort} />
+          <SortableHeader label="Goods Value" sortKey="goodsValue" activeKey={sortKey} dir={sortDir} onSort={onSort} className="num" />
+          <SortableHeader label="Destination" sortKey="destination" activeKey={sortKey} dir={sortDir} onSort={onSort} />
+          <SortableHeader label="Status" sortKey="status" activeKey={sortKey} dir={sortDir} onSort={onSort} />
+          <th></th>
         </tr></thead>
         <tbody>
-          {rows.map((r) => (
+          {sorted.map((r) => (
             <tr key={r.id}>
               <td className="num">{fmtDate(r.date)}</td>
               <td className="t-sub">{r.reference || "—"}</td>

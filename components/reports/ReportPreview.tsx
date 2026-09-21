@@ -1,5 +1,8 @@
 "use client";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import SortableHeader from "@/components/shared/SortableHeader";
+import { sortRows, type SortDir } from "@/lib/useSortableRows";
+import { reportCellSortValue, hasRunningBalanceColumn } from "@/lib/reportCellSort";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { fmtDate, fmtReportCell, fmtUsdCell, fmtCdfCell, money, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
@@ -22,11 +25,21 @@ function StatusPill({ value }: { value: string }) {
   return <span className={`status ${cls}`}><i />{value.charAt(0).toUpperCase() + value.slice(1)}</span>;
 }
 
-function DataTable({ columns, rows, totals, numericCols }: { columns: string[]; rows: (string | number)[][]; totals?: (string | number)[]; numericCols: number[] }) {
+function DataTable({ columns, rows: unsortedRows, totals, numericCols }: { columns: string[]; rows: (string | number)[][]; totals?: (string | number)[]; numericCols: number[] }) {
+  // Header-click sorting through the app's one comparator (sortRows). Only the record rows are
+  // reordered — `totals` is a separate <tfoot> and is never touched, so every report figure stays
+  // exactly what the builder computed. No initial sort: a report opens in its own order. A ledger
+  // with a running balance is never sortable (see hasRunningBalanceColumn).
+  const sortable = !hasRunningBalanceColumn(columns);
+  const [sort, setSort] = useState<{ col: number; dir: SortDir } | null>(null);
+  const rows = useMemo(() => (sort && sortable ? sortRows(unsortedRows, (row) => reportCellSortValue(row[sort.col]), sort.dir) : unsortedRows), [unsortedRows, sort, sortable]);
+  const onSort = (key: string) => setSort((prev) => (prev?.col === Number(key) ? { col: prev.col, dir: prev.dir === "asc" ? "desc" : "asc" } : { col: Number(key), dir: "asc" }));
   return (
     <div className="table-wrap">
       <table>
-        <thead><tr>{columns.map((c, i) => <th key={c} style={{ textAlign: numericCols.includes(i) ? "right" : "left" }}>{c}</th>)}</tr></thead>
+        <thead><tr>{columns.map((c, i) => (sortable
+          ? <SortableHeader key={c} label={c} sortKey={String(i)} activeKey={sort ? String(sort.col) : null} dir={sort?.dir ?? "asc"} onSort={onSort} className={numericCols.includes(i) ? "num" : undefined} />
+          : <th key={c} style={{ textAlign: numericCols.includes(i) ? "right" : "left" }}>{c}</th>))}</tr></thead>
         <tbody>
           {rows.length === 0 ? (
             <tr><td colSpan={columns.length} className="t-sub" style={{ textAlign: "center", padding: "20px 0" }}>No data for this selection.</td></tr>
@@ -188,26 +201,33 @@ function BranchRankedTable({ table }: { table: ReportTable }) {
 // column from a table builder is the ONE place that ever needs to change for every export to agree.
 function SimplifiedEntityTable({ table, viewHref, viewLabel = "View" }: { table: ReportTable; viewHref?: (id: string) => string; viewLabel?: string }) {
   const totals = table.totals;
-  const rowIds = table.rowIds ?? [];
   const usdIdx = table.columns.findIndex((c) => c.includes("USD"));
   const cdfIdx = table.columns.findIndex((c) => c.includes("CDF"));
   const colCount = 1 + (usdIdx >= 0 ? 1 : 0) + (cdfIdx >= 0 ? 1 : 0) + (viewHref ? 1 : 0);
+  // Same header sorting as DataTable. Each row travels WITH its own id (rowIds is a parallel
+  // array), so a "View" link can never end up pointing at a different record after sorting.
+  const [sort, setSort] = useState<{ col: number; dir: SortDir } | null>(null);
+  const paired = useMemo(() => {
+    const pairs = table.rows.map((row, i) => ({ row, id: (table.rowIds ?? [])[i] }));
+    return sort ? sortRows(pairs, (p) => reportCellSortValue(p.row[sort.col]), sort.dir) : pairs;
+  }, [table.rows, table.rowIds, sort]);
+  const onSort = (key: string) => setSort((prev) => (prev?.col === Number(key) ? { col: prev.col, dir: prev.dir === "asc" ? "desc" : "asc" } : { col: Number(key), dir: "asc" }));
+  const th = (idx: number, numeric: boolean) => <SortableHeader label={table.columns[idx]} sortKey={String(idx)} activeKey={sort ? String(sort.col) : null} dir={sort?.dir ?? "asc"} onSort={onSort} className={numeric ? "num" : undefined} />;
   return (
     <div className="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>{table.columns[0]}</th>
-            {usdIdx >= 0 && <th style={{ textAlign: "right" }}>{table.columns[usdIdx]}</th>}
-            {cdfIdx >= 0 && <th style={{ textAlign: "right" }}>{table.columns[cdfIdx]}</th>}
+            {th(0, false)}
+            {usdIdx >= 0 && th(usdIdx, true)}
+            {cdfIdx >= 0 && th(cdfIdx, true)}
             {viewHref && <th></th>}
           </tr>
         </thead>
         <tbody>
           {table.rows.length === 0 ? (
             <tr><td colSpan={colCount} className="t-sub" style={{ textAlign: "center", padding: "20px 0" }}>No data for this selection.</td></tr>
-          ) : table.rows.map((row, i) => {
-            const id = rowIds[i];
+          ) : paired.map(({ row, id }, i) => {
             return (
               <tr key={i}>
                 <td className="t-name">{String(row[0])}</td>

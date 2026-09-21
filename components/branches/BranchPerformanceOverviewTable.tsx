@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
@@ -18,7 +20,21 @@ export type BranchOverviewRow = {
 
 const RISK_TONE = { High: "blocked", Medium: "pending", Low: "approved" } as const;
 
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  rank: (r: BranchOverviewRow) => r.rank, name: (r: BranchOverviewRow) => r.name, cash: (r: BranchOverviewRow) => r.cashCdf,
+  balanceCdf: (r: BranchOverviewRow) => r.balanceCdf, balanceUsd: (r: BranchOverviewRow) => r.balanceUsd,
+  lastReport: (r: BranchOverviewRow) => (r.lastReport ? new Date(r.lastReport).getTime() : null),
+  performance: (r: BranchOverviewRow) => r.trendPct,
+  // Risk is an ordinal level, so it sorts Low < Medium < High rather than alphabetically.
+  risk: (r: BranchOverviewRow) => ({ Low: 1, Medium: 2, High: 3 })[r.riskLevel],
+};
+
 export default function BranchPerformanceOverviewTable({ rows, canViewDetail }: { rows: BranchOverviewRow[]; canViewDetail: boolean }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const [viewing, setViewing] = useState<string | null>(null);
 
   return (
@@ -33,19 +49,19 @@ export default function BranchPerformanceOverviewTable({ rows, canViewDetail }: 
         <table className="ov-perf-table branch-ov-table">
           <thead>
             <tr>
-              <th style={{ width: 40 }}>Rank</th>
-              <th>Branch</th>
-              <th>Today&apos;s Cash</th>
-              <th>Outstanding CDF</th>
-              <th>Outstanding USD</th>
-              <th>Last Report</th>
-              <th>Performance</th>
-              <th>Risk</th>
+              {h("Rank", "rank")}
+              {h("Branch", "name")}
+              {h("Today&apos;s Cash", "cash")}
+              {h("Outstanding CDF", "balanceCdf")}
+              {h("Outstanding USD", "balanceUsd")}
+              {h("Last Report", "lastReport")}
+              {h("Performance", "performance")}
+              {h("Risk", "risk")}
               <th></th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => {
+            {sorted.map((r) => {
               const trendUp = r.trendPct >= 0;
               return (
                 <tr key={r.id}>

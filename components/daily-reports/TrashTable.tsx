@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -61,7 +63,18 @@ function RowActions({ row }: { row: TrashedReportRow }) {
   );
 }
 
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  number: (r: TrashedReportRow) => reportNumber(r.branchName, r.date), date: (r: TrashedReportRow) => r.date, branch: (r: TrashedReportRow) => r.branchName,
+  cashCdf: (r: TrashedReportRow) => r.cashCdf, cashUsd: (r: TrashedReportRow) => r.cashUsd,
+  deleted: (r: TrashedReportRow) => new Date(r.deletedAt).getTime(), deletedBy: (r: TrashedReportRow) => r.deletedByName,
+};
+
 export default function TrashTable({ rows }: { rows: TrashedReportRow[] }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   if (rows.length === 0) {
     return (
       <div className="card"><div className="empty">
@@ -75,9 +88,9 @@ export default function TrashTable({ rows }: { rows: TrashedReportRow[] }) {
   return (
     <div className="card table-wrap">
       <table>
-        <thead><tr><th>Report #</th><th>Date</th><th>Branch</th><th>Cash CDF</th><th>Cash USD</th><th>Deleted</th><th>Deleted By</th><th></th></tr></thead>
+        <thead><tr>{h("Report #", "number")}{h("Date", "date")}{h("Branch", "branch")}{h("Cash CDF", "cashCdf")}{h("Cash USD", "cashUsd")}{h("Deleted", "deleted")}{h("Deleted By", "deletedBy")}<th></th></tr></thead>
         <tbody>
-          {rows.map((r) => (
+          {sorted.map((r) => (
             <tr key={r.id}>
               <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{reportNumber(r.branchName, r.date)}</td>
               <td className="num">{fmtDate(r.date)}</td>

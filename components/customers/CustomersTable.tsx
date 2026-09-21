@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -62,7 +64,18 @@ function RowActions({ row, canEdit, canDelete, canPay, tz }: { row: CustomerRow;
 // CDF/USD columns (this app's dual-currency convention — see DeclarersTable/SuppliersTable's own
 // identical split), never a single blended figure. Every figure here comes from
 // getCustomersWithBalances (lib/customers.ts), the one canonical Customer balance source.
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  name: (r: CustomerRow) => r.name, phone: (r: CustomerRow) => r.phone, email: (r: CustomerRow) => r.email, address: (r: CustomerRow) => r.address,
+  soldCdf: (r: CustomerRow) => r.soldCdf, soldUsd: (r: CustomerRow) => r.soldUsd, paidCdf: (r: CustomerRow) => r.paidCdf, paidUsd: (r: CustomerRow) => r.paidUsd,
+  balanceCdf: (r: CustomerRow) => r.balanceCdf, balanceUsd: (r: CustomerRow) => r.balanceUsd, status: (r: CustomerRow) => r.status,
+};
+
 export default function CustomersTable({ rows, canEdit, canDelete, canPay, tz }: { rows: CustomerRow[]; canEdit: boolean; canDelete: boolean; canPay: boolean; tz: string }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   if (rows.length === 0) {
     return <EmptyState icon="users" title="No customers yet" description="Add a customer to start recording sales and payments." />;
   }
@@ -70,14 +83,14 @@ export default function CustomersTable({ rows, canEdit, canDelete, canPay, tz }:
     <div className="card table-wrap">
       <table>
         <thead><tr>
-          <th>Customer</th><th>Phone</th><th>Email</th><th>Address</th>
-          <th className="num">Sales CDF</th><th className="num">Sales USD</th>
-          <th className="num">Payments CDF</th><th className="num">Payments USD</th>
-          <th className="num">Outstanding CDF</th><th className="num">Outstanding USD</th>
-          <th>Status</th><th></th>
+          {h("Customer", "name")}{h("Phone", "phone")}{h("Email", "email")}{h("Address", "address")}
+          {h("Sales CDF", "soldCdf", "num")}{h("Sales USD", "soldUsd", "num")}
+          {h("Payments CDF", "paidCdf", "num")}{h("Payments USD", "paidUsd", "num")}
+          {h("Outstanding CDF", "balanceCdf", "num")}{h("Outstanding USD", "balanceUsd", "num")}
+          {h("Status", "status")}<th></th>
         </tr></thead>
         <tbody>
-          {rows.map((r) => (
+          {sorted.map((r) => (
             <tr key={r.id}>
               <td>
                 <div className="t-name">{r.name}</div>

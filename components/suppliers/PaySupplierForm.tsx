@@ -15,6 +15,7 @@ type Payment = {
   id: string; version: number; supplierId: string; date: string; amountUsd: number; amountCdf: number;
   exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; branchId: string | null;
+  kind?: string; // "receive_cash" when the row being edited is a Receive Cash
 };
 
 // Strips anything that isn't a digit or a decimal point — a "-" typed by the user is silently
@@ -29,9 +30,15 @@ const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 // see applyCurrencySettlementDirection's own comment for the shared formula this form's live
 // preview and the server both call, so they can never disagree. Mirrors RecordBranchPaymentForm
 // exactly (§16 — no different logic between Branch and Supplier Payment).
-export default function PaySupplierForm({ suppliers, branches, payment, tz }: { suppliers: SupplierOption[]; branches: BranchOption[]; payment?: Payment; tz: string }) {
+// `mode="receive-cash"` (2026-09-21) reuses this exact form for Receive Cash — the supplier
+// handing cash TO Faraj (SupplierPayment.kind "receive_cash"). Same fields, validation, balance
+// lookup and preview: it reduces the supplier's outstanding balance exactly like a payment. What
+// differs is the cash direction (server-side: Available Cash goes UP, not down) and every label,
+// so it is never presented as a payment made. Editing an existing Receive Cash row keeps its kind.
+export default function PaySupplierForm({ suppliers, branches, payment, tz, mode = "pay" }: { suppliers: SupplierOption[]; branches: BranchOption[]; payment?: Payment; tz: string; mode?: "pay" | "receive-cash" }) {
   const router = useRouter();
   const editing = !!payment;
+  const receiveCash = mode === "receive-cash" || payment?.kind === "receive_cash";
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,12 +93,12 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz }: { 
     if (rateVal <= 0) { setError("Enter the exchange rate."); return; }
     setSaving(true);
     try {
-      const input = { supplierId, date, amountUsd: usd, amountCdf: cdf, exchangeRate: rateVal, method, referenceNumber, notes, branchId: branchId || undefined };
+      const input = { supplierId, date, amountUsd: usd, amountCdf: cdf, exchangeRate: rateVal, method, referenceNumber, notes, branchId: branchId || undefined, kind: receiveCash ? ("receive_cash" as const) : ("payment" as const) };
       const res = editing ? await updateSupplierPayment({ id: payment.id, version: payment.version, ...input }) : await createSupplierPayment(input);
       if (res.ok) {
         setOpen(false);
         if (!editing) reset();
-        toast(editing ? "Payment updated" : "Payment recorded", selectedSupplier?.name);
+        toast(receiveCash ? (editing ? "Receive Cash updated" : "Cash received") : editing ? "Payment updated" : "Payment recorded", selectedSupplier?.name);
         router.refresh();
       } else setError(res.error ?? "Could not save payment.");
     } catch (err) {
@@ -108,19 +115,19 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz }: { 
       {editing ? (
         <button className="icon-btn" title="Edit payment" aria-label="Edit payment" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
       ) : (
-        <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Pay supplier</button>
+        <button className={receiveCash ? "btn" : "btn btn-primary"} onClick={() => setOpen(true)}><Icon name={receiveCash ? "download" : "plus"} className="ico" size={16} />{receiveCash ? "Receive Cash" : "Pay supplier"}</button>
       )}
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal" style={{ maxWidth: 480 }}>
-            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{editing ? "Edit Payment" : "Pay Supplier"}</h3>
+            <div className="modal-head"><Icon name={receiveCash ? "download" : "coins"} size={20} stroke={2} /><h3>{receiveCash ? (editing ? "Edit Receive Cash" : "Receive Cash") : editing ? "Edit Payment" : "Pay Supplier"}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div className="field-row">
                 <div className="fg"><label className="field-label">Supplier</label>
                   <SupplierSelect suppliers={suppliers} value={supplierId} onChange={setSupplierId} placeholder="No suppliers yet" />
                 </div>
-                <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Payment date</label>
+                <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">{receiveCash ? "Receive Cash date" : "Payment date"}</label>
                   <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
               </div>
               {selectedSupplier && (
@@ -133,9 +140,9 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz }: { 
                 AMOUNT PAID — enter USD, CDF, or both in the same payment
               </div>
               <div className="field-row" style={{ marginBottom: 10 }}>
-                <div className="fg"><label className="field-label">Amount Paid (CDF)</label>
+                <div className="fg"><label className="field-label">{receiveCash ? "Amount Received (CDF)" : "Amount Paid (CDF)"}</label>
                   <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
-                <div className="fg"><label className="field-label">Amount Paid (USD)</label>
+                <div className="fg"><label className="field-label">{receiveCash ? "Amount Received (USD)" : "Amount Paid (USD)"}</label>
                   <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
               </div>
               <div className="field-row" style={{ marginBottom: 16 }}>
@@ -149,8 +156,8 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz }: { 
                   should go negative to show that clearly, never clamped/absolute-valued. */}
               {selectedSupplier && (cdfVal > 0 || usdVal > 0) && rateVal > 0 && (
                 <div className="review-block" style={{ margin: "0 0 16px" }}>
-                  <div className="review-line"><span className="rl">Balance After Payment (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
-                  <div className="review-line"><span className="rl">Balance After Payment (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
+                  <div className="review-line"><span className="rl">{receiveCash ? "Balance After Receive Cash (CDF)" : "Balance After Payment (CDF)"}</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
+                  <div className="review-line"><span className="rl">{receiveCash ? "Balance After Receive Cash (USD)" : "Balance After Payment (USD)"}</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
                 </div>
               )}
 
@@ -169,7 +176,7 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz }: { 
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Pay supplier"}</button></div>
+            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : receiveCash ? "Receive Cash" : "Pay supplier"}</button></div>
           </div>
         </div>
       )}

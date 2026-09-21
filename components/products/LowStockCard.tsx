@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
@@ -17,7 +19,17 @@ const STOCK_STATUS_TONE = { Normal: "approved", "Low Stock": "pending", "Out of 
 // support. `rows` is already fully computed server-side (see getProductStockLevels in
 // lib/distribution.ts, the one canonical Central Stock engine) and pre-filtered to non-Normal
 // products — this component only renders what it's given, never recomputes stock itself.
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  product: (r: LowStockRow) => r.productName, stock: (r: LowStockRow) => r.centralStock, minimum: (r: LowStockRow) => r.minimumStock,
+  difference: (r: LowStockRow) => r.difference, status: (r: LowStockRow) => r.status,
+};
+
 export default function LowStockCard({ rows, anyThresholdConfigured }: { rows: LowStockRow[]; anyThresholdConfigured: boolean }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const [open, setOpen] = useState(false);
   const count = rows.length;
   // "0 · nothing to reorder" is only a meaningful claim once at least one product actually has a
@@ -55,10 +67,10 @@ export default function LowStockCard({ rows, anyThresholdConfigured }: { rows: L
                 <div className="table-wrap">
                   <table>
                     <thead><tr>
-                      <th>Product</th><th className="num">Central Stock</th><th className="num">Minimum Stock</th><th className="num">Difference</th><th>Status</th>
+                      {h("Product", "product")}{h("Central Stock", "stock", "num")}{h("Minimum Stock", "minimum", "num")}{h("Difference", "difference", "num")}{h("Status", "status")}
                     </tr></thead>
                     <tbody>
-                      {rows.map((r) => (
+                      {sorted.map((r) => (
                         <tr key={r.productId}>
                           <td className="t-name">{r.productName}</td>
                           <td className="num">{fmt(r.centralStock)} {r.unit}</td>

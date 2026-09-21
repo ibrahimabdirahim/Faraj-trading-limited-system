@@ -7,7 +7,7 @@ import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
 import StatusBadge from "@/components/shared/StatusBadge";
 import EmptyState from "@/components/shared/EmptyState";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import Pagination from "@/components/shared/Pagination";
 import { useUrlFilters } from "@/lib/useUrlFilters";
@@ -61,6 +61,8 @@ const SORTERS = {
   cashUsd: (r: DailyReportRow) => r.cashUsd,
   expenses: (r: DailyReportRow) => r.expCdf,
   profit: (r: DailyReportRow) => r.cashCdf - r.expCdf,
+  number: (r: DailyReportRow) => reportNumber(r.branchName, r.date), branch: (r: DailyReportRow) => r.branchName,
+  status: (r: DailyReportRow) => r.status, user: (r: DailyReportRow) => r.createdByName,
 };
 const PAGE_SIZE = 300;
 
@@ -105,7 +107,9 @@ export default function DailyReportsTable({
     return true;
   }), [rows, q, branchId, status, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<DailyReportRow, "date" | "cashCdf" | "cashUsd" | "expenses" | "profit">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   const active = !!(q || from || to || branchId !== "all" || status !== "all");
 
@@ -182,14 +186,14 @@ export default function DailyReportsTable({
         <div className="card table-wrap">
           <table>
             <thead><tr>
-              <th>Report #</th>
+              {h("Report #", "number")}
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Branch</th>
+              {h("Branch", "branch")}
               <SortableHeader label="Cash CDF" sortKey="cashCdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="Cash USD" sortKey="cashUsd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="Expenses" sortKey="expenses" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="Profit" sortKey="profit" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Status</th><th>Created By</th><th></th>
+              {h("Status", "status")}{h("Created By", "user")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {

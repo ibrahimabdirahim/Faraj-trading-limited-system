@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -75,6 +77,13 @@ function RowActions({ row, canEdit, canDelete }: { row: CategoryRow; canEdit: bo
   );
 }
 
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  name: (c: CategoryRow) => c.name, code: (c: CategoryRow) => c.code, description: (c: CategoryRow) => c.description, status: (c: CategoryRow) => c.status,
+  expenses: (c: CategoryRow) => c.expenseCount, user: (c: CategoryRow) => c.createdByName, created: (c: CategoryRow) => new Date(c.createdAt).getTime(),
+};
+
 export default function CategoriesTable({ categories, canEdit, canDelete, tz }: { categories: CategoryRow[]; canEdit: boolean; canDelete: boolean; tz: string }) {
   const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
@@ -84,6 +93,9 @@ export default function CategoriesTable({ categories, canEdit, canDelete, tz }: 
     return true;
   }), [categories, q, status]);
 
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   if (categories.length === 0) {
     return <EmptyState icon="coins" title="No categories yet" description="Create categories like Rent, Salaries, and Utilities to organize Head Office expenses." />;
   }
@@ -104,9 +116,9 @@ export default function CategoriesTable({ categories, canEdit, canDelete, tz }: 
       </div>
       <div className="card table-wrap">
         <table>
-          <thead><tr><th>Category</th><th>Code</th><th>Description</th><th>Status</th><th>Expenses</th><th>Created By</th><th>Created</th><th></th></tr></thead>
+          <thead><tr>{h("Category", "name")}{h("Code", "code")}{h("Description", "description")}{h("Status", "status")}{h("Expenses", "expenses")}{h("Created By", "user")}{h("Created", "created")}<th></th></tr></thead>
           <tbody>
-            {filtered.map((c) => (
+            {sorted.map((c) => (
               <tr key={c.id}>
                 <td>
                   <div className="t-name" style={{ display: "flex", alignItems: "center", gap: 6 }}>

@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -38,7 +40,18 @@ function RowActions({ row }: { row: DeletedMonthlyBranchProfitRow }) {
 // Restore-only — a submitted Monthly Branch Profit entry feeds the running Balance After chain
 // for every later month, so it's only ever soft-deleted (see deleteMonthlyBranchProfit's own
 // comment). No permanent-delete action here.
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  branch: (r: DeletedMonthlyBranchProfitRow) => r.branchName, period: (r: DeletedMonthlyBranchProfitRow) => r.year * 100 + r.month,
+  amount: (r: DeletedMonthlyBranchProfitRow) => r.amount, notes: (r: DeletedMonthlyBranchProfitRow) => r.notes,
+  deleted: (r: DeletedMonthlyBranchProfitRow) => new Date(r.deletedAt).getTime(), deletedBy: (r: DeletedMonthlyBranchProfitRow) => r.deletedByName,
+};
+
 export default function MonthlyBranchProfitTrashTable({ rows }: { rows: DeletedMonthlyBranchProfitRow[] }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   if (rows.length === 0) {
     return (
       <div className="card"><div className="empty">
@@ -52,9 +65,9 @@ export default function MonthlyBranchProfitTrashTable({ rows }: { rows: DeletedM
   return (
     <div className="card table-wrap">
       <table>
-        <thead><tr><th>Branch</th><th>Period</th><th>Net Profit</th><th>Notes</th><th>Deleted</th><th>Deleted By</th><th></th></tr></thead>
+        <thead><tr>{h("Branch", "branch")}{h("Period", "period")}{h("Net Profit", "amount")}{h("Notes", "notes")}{h("Deleted", "deleted")}{h("Deleted By", "deletedBy")}<th></th></tr></thead>
         <tbody>
-          {rows.map((r) => (
+          {sorted.map((r) => (
             <tr key={r.id}>
               <td className="t-name">{r.branchName}</td>
               <td className="t-sub">{MONTH_NAMES[r.month - 1]} {r.year}</td>

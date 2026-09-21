@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -42,6 +44,15 @@ function RowActions({ row, canEdit, canDelete, branches, tz }: { row: ProfitList
   );
 }
 
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  branch: (r: ProfitListRow) => r.branchName,
+  period: (r: ProfitListRow) => r.year * 100 + r.month, // chronological, not "April" before "January"
+  amount: (r: ProfitListRow) => r.amount, notes: (r: ProfitListRow) => r.notes, user: (r: ProfitListRow) => r.createdByName,
+  updated: (r: ProfitListRow) => (r.updatedAt ? new Date(r.updatedAt).getTime() : null),
+};
+
 export default function ProfitTable({ rows, branches, canEdit, canDelete, canExport, tz }: {
   rows: ProfitListRow[]; branches: { id: string; name: string }[]; canEdit: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
@@ -54,6 +65,9 @@ export default function ProfitTable({ rows, branches, canEdit, canDelete, canExp
     return true;
   }), [rows, branchFilter, yearFilter]);
 
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const exportColumns = ["Branch", "Period", "Net Profit", "Currency", "Notes", "Recorded By"];
   const exportRows = filtered.map((r) => [r.branchName, `${MONTH_NAMES[r.month - 1]} ${r.year}`, r.amount, r.currency, r.notes || "—", r.createdByName]);
 
@@ -70,9 +84,9 @@ export default function ProfitTable({ rows, branches, canEdit, canDelete, canExp
       </div>
       <div className="card table-wrap">
         <table>
-          <thead><tr><th>Branch</th><th>Period</th><th>Net Profit</th><th>Notes</th><th>Recorded By</th><th>Last Updated</th><th></th></tr></thead>
+          <thead><tr>{h("Branch", "branch")}{h("Period", "period")}{h("Net Profit", "amount")}{h("Notes", "notes")}{h("Recorded By", "user")}{h("Last Updated", "updated")}<th></th></tr></thead>
           <tbody>
-            {filtered.map((r) => (
+            {sorted.map((r) => (
               <tr key={r.id}>
                 <td className="t-name"><span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 7, height: 7, borderRadius: 2, background: r.branchColor, display: "inline-block", flexShrink: 0 }} />{r.branchName}</span></td>
                 <td className="t-sub">{MONTH_NAMES[r.month - 1]} {r.year}</td>

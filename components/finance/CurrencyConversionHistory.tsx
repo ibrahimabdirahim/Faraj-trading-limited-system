@@ -1,3 +1,6 @@
+"use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { fmt, fmtDate, money } from "@/lib/format";
 import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import type { CurrencyConversionRow } from "@/lib/metrics";
@@ -28,7 +31,18 @@ function DirectionBadge({ type }: { type: CurrencyConversionRow["type"] }) {
   return <span className="tag neutral" style={{ fontSize: 11, whiteSpace: "nowrap" }}>{type === "USD_TO_CDF" ? "USD → CDF" : "CDF → USD"}</span>;
 }
 
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  date: (r: CurrencyConversionRow) => r.date, direction: (r: CurrencyConversionRow) => r.type, status: (r: CurrencyConversionRow) => r.status,
+  amount: (r: CurrencyConversionRow) => r.amount, rate: (r: CurrencyConversionRow) => r.exchangeRate, converted: (r: CurrencyConversionRow) => r.convertedAmount,
+  notes: (r: CurrencyConversionRow) => r.notes, user: (r: CurrencyConversionRow) => r.createdByName,
+};
+
 export default function CurrencyConversionHistory({ rows, canEdit, canDelete, canApprove, tz }: { rows: CurrencyConversionRow[]; canEdit: boolean; canDelete: boolean; canApprove: boolean; tz: string }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const showActions = canEdit || canDelete || canApprove;
   return (
     <div className="card">
@@ -41,9 +55,9 @@ export default function CurrencyConversionHistory({ rows, canEdit, canDelete, ca
         </div>
       ) : (
         <div className="table-wrap"><table>
-          <thead><tr><th>Date</th><th>Direction</th><th>Status</th><th>Amount</th><th>Rate</th><th>Converted</th><th>Notes</th><th>Recorded By</th>{showActions && <th></th>}</tr></thead>
+          <thead><tr>{h("Date", "date")}{h("Direction", "direction")}{h("Status", "status")}{h("Amount", "amount")}{h("Rate", "rate")}{h("Converted", "converted")}{h("Notes", "notes")}{h("Recorded By", "user")}{showActions && <th></th>}</tr></thead>
           <tbody>
-            {rows.map((r) => {
+            {sorted.map((r) => {
               const sourceCcy = r.type === "USD_TO_CDF" ? "USD" : "CDF";
               const destCcy = r.type === "USD_TO_CDF" ? "CDF" : "USD";
               return (

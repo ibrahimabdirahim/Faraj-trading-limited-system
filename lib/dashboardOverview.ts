@@ -142,6 +142,9 @@ export type RecentActivityRow = {
 // a Purchase is for Suppliers.
 const ACTIVITY_ENTITIES = [
   "BranchPayment", "SupplierPayment", "CustomerPayment", "DeclarerPayment",
+  // Give Cash (Faraj -> Branch) and Receive Cash (Supplier -> Faraj) — their own audit entities, so
+  // the feed never shows either as a payment of the opposite kind.
+  "BranchCashGiven", "SupplierReceiveCash",
   "SupplierPurchase", "CustomerSale", "DeclarerDispatch", "BranchGoodsDispatch",
   "DailyReport", "CompanyExpense",
 ];

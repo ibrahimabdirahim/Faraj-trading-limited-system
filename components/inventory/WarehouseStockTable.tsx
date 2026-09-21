@@ -4,7 +4,7 @@ import Icon from "@/components/shared/Icon";
 import SearchInput from "@/components/shared/SearchInput";
 import EmptyState from "@/components/shared/EmptyState";
 import StatusBadge from "@/components/shared/StatusBadge";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import EditProductForm from "@/components/products/EditProductForm";
 import ProductDetailModal from "@/components/products/ProductDetailModal";
 import type { ProductRow } from "@/components/products/ProductsTable";
@@ -60,7 +60,14 @@ export default function WarehouseStockTable({
   // Outstanding Balance column, StockAdjustmentsTable's own Quantity column) — no default sort
   // (sortKey null), first click on Quantity sorts descending (highest first), a second click
   // reverses to ascending (lowest first) — see useSortableRows' own toggleSort.
-  const { sorted: rows_, sortKey, sortDir, toggleSort } = useSortableRows<StockRow, "quantity">(rows, SORTERS);
+  const sorters = useMemo(() => ({
+    ...SORTERS,
+    product: (r: StockRow) => r.productName, category: (r: StockRow) => productById.get(r.productId)?.categoryName,
+    unitCost: (r: StockRow) => r.unitCost, stockValue: (r: StockRow) => r.stockValueCdf,
+    status: (r: StockRow) => productById.get(r.productId)?.status,
+  }), [productById]);
+  const { sorted: rows_, sortKey, sortDir, toggleSort } = useSortableRows(rows, sorters);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   const totalValueByCurrency = useMemo(() => {
     const totals = new Map<string, number>();
@@ -91,9 +98,9 @@ export default function WarehouseStockTable({
         <div className="table-wrap">
           <table>
             <thead><tr>
-              <th>Product</th><th>Category</th>
+              {h("Product", "product")}{h("Category", "category")}
               <SortableHeader label="Quantity" sortKey="quantity" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th className="num">Unit Cost</th><th className="num">Stock Value</th><th>Status</th><th></th>
+              {h("Unit Cost", "unitCost", "num")}{h("Stock Value", "stockValue", "num")}{h("Status", "status")}<th></th>
             </tr></thead>
             <tbody>
               {rows_.map((r) => {

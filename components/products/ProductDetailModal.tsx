@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import Pagination from "@/components/shared/Pagination";
@@ -15,9 +17,20 @@ const STOCK_STATUS_TONE = { Normal: "approved", "Low Stock": "pending", "Out of 
 // whichever product was clicked, with no server component of its own to seed an initial page from.
 // So it manages its own load-more state directly rather than via lib/useLoadMore.ts, whose
 // `initialItems` contract assumes that first page already exists when the component mounts.
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  date: (r: ProductTransactionRow) => new Date(r.date).getTime(), type: (r: ProductTransactionRow) => r.label, branch: (r: ProductTransactionRow) => r.branchName,
+  quantity: (r: ProductTransactionRow) => r.quantity, value: (r: ProductTransactionRow) => r.value, reference: (r: ProductTransactionRow) => r.reference,
+  notes: (r: ProductTransactionRow) => r.notes, user: (r: ProductTransactionRow) => r.recordedByName,
+};
+
 export default function ProductDetailModal({ productId, productName, onClose }: { productId: string; productName: string; onClose: () => void }) {
   const [detail, setDetail] = useState<ProductStockStats | null>(null);
   const [history, setHistory] = useState<ProductTransactionRow[]>([]);
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(history, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
   const [historyHasMore, setHistoryHasMore] = useState(false);
@@ -101,18 +114,18 @@ export default function ProductDetailModal({ productId, productName, onClose }: 
                 <>
                   <div className="table-wrap" style={{ border: "1px solid var(--border)", borderRadius: 10 }}>
                     <table>
-                      <thead><tr><th>Date</th><th>Type</th><th>Branch</th><th>Qty</th><th>Value</th><th>Reference</th><th>Notes</th><th>Recorded by</th></tr></thead>
+                      <thead><tr>{h("Date", "date")}{h("Type", "type")}{h("Branch", "branch")}{h("Qty", "quantity")}{h("Value", "value")}{h("Reference", "reference")}{h("Notes", "notes")}{h("Recorded by", "user")}</tr></thead>
                       <tbody>
-                        {history.map((h) => (
-                          <tr key={h.id}>
-                            <td className="t-sub">{fmtDate(h.date)}</td>
-                            <td className="t-name">{h.label}</td>
-                            <td className="dot-unit">{h.branchName ?? "—"}</td>
-                            <td className="num">{fmt(h.quantity)}</td>
-                            <td className="num">{h.value != null && h.currency ? `${money(h.value, h.currency as "CDF" | "USD")}${h.exchangeRate ? ` @ ${h.exchangeRate}` : ""}` : "—"}</td>
-                            <td className="dot-unit">{h.reference}</td>
-                            <td className="dot-unit">{h.notes || "—"}</td>
-                            <td className="dot-unit">{h.recordedByName ?? "—"}</td>
+                        {sorted.map((row) => (
+                          <tr key={row.id}>
+                            <td className="t-sub">{fmtDate(row.date)}</td>
+                            <td className="t-name">{row.label}</td>
+                            <td className="dot-unit">{row.branchName ?? "—"}</td>
+                            <td className="num">{fmt(row.quantity)}</td>
+                            <td className="num">{row.value != null && row.currency ? `${money(row.value, row.currency as "CDF" | "USD")}${row.exchangeRate ? ` @ ${row.exchangeRate}` : ""}` : "—"}</td>
+                            <td className="dot-unit">{row.reference}</td>
+                            <td className="dot-unit">{row.notes || "—"}</td>
+                            <td className="dot-unit">{row.recordedByName ?? "—"}</td>
                           </tr>
                         ))}
                       </tbody>

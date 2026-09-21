@@ -50,7 +50,7 @@ export default async function PaymentsPage() {
     id: p.id, version: p.version, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: fmtDateInput(p.date),
     amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate,
     method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
-    status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,
+    status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null, kind: p.kind,
   }));
   const activeSuppliers = suppliers.filter((s) => s.status === "Active");
 
@@ -74,7 +74,7 @@ export default async function PaymentsPage() {
           — a payment already tied to a since-deactivated supplier/declarer still needs it in its
           own edit dropdown, same convention as GoodsReceivedTable. */}
       <PaymentsTypeSwitch
-        supplierAction={canCreate ? <PaySupplierForm suppliers={activeSuppliers} branches={branches} tz={tz} /> : null}
+        supplierAction={canCreate ? <><PaySupplierForm suppliers={activeSuppliers} branches={branches} tz={tz} /><PaySupplierForm suppliers={activeSuppliers} branches={branches} tz={tz} mode="receive-cash" /></> : null}
         declarerAction={canCreate ? <PayDeclarerForm declarers={activeDeclarers} branches={branches} tz={tz} /> : null}
         supplierPanel={<PaymentsTable rows={rows} suppliers={suppliers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} tz={tz} />}
         declarerPanel={<DeclarerPaymentsTable rows={declarerRows} declarers={declarers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} tz={tz} />}

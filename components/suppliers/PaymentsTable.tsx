@@ -7,7 +7,7 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import StatusBadge from "@/components/shared/StatusBadge";
 import Pagination from "@/components/shared/Pagination";
 import ExportToolbar from "@/components/shared/ExportToolbar";
@@ -31,6 +31,7 @@ export type PaymentRow = {
   usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; createdByName: string; status: string; locked: boolean;
   branchId: string | null; branchName: string | null;
+  kind?: string; // "receive_cash" = Receive Cash (cash IN from the supplier); otherwise a payment
 };
 
 // usdSettlesCdf/cdfSettlesUsd are the on-disk representation of the settlement direction — both
@@ -99,7 +100,7 @@ function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete, 
           payment={{
             id: row.id, version: row.version, supplierId: row.supplierId, date: row.date,
             amountUsd: row.amountUsd, amountCdf: row.amountCdf, exchangeRate: row.exchangeRate,
-            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId,
+            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId, kind: row.kind,
           }}
         />
       )}
@@ -128,7 +129,14 @@ const PAGE_SIZE = 300;
 // r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
 // zero-padded ISO dates is chronological order), never via a Date object (see lib/format.ts's
 // fmtDate comment for why that shifts by a day for some browser timezones).
-const SORTERS = { date: (r: PaymentRow) => r.date, usd: (r: PaymentRow) => r.amountUsd, cdf: (r: PaymentRow) => r.amountCdf };
+const SORTERS = {
+  type: (r: PaymentRow) => (r.kind === "receive_cash" ? "receive cash" : "pay supplier"),
+  seq: (r: PaymentRow) => r.seq, date: (r: PaymentRow) => r.date, supplier: (r: PaymentRow) => r.supplierName,
+  usd: (r: PaymentRow) => r.amountUsd, cdf: (r: PaymentRow) => r.amountCdf, rate: (r: PaymentRow) => r.exchangeRate,
+  usdEffect: (r: PaymentRow) => effectsOf(r).usd, cdfEffect: (r: PaymentRow) => effectsOf(r).cdf,
+  method: (r: PaymentRow) => r.method, reference: (r: PaymentRow) => r.referenceNumber, branch: (r: PaymentRow) => r.branchName,
+  status: (r: PaymentRow) => r.status, user: (r: PaymentRow) => r.createdByName,
+};
 const getId = (r: PaymentRow) => r.id;
 
 export default function PaymentsTable({ rows: initialRows, suppliers, branches, canApprove, canEdit, canDelete, canExport, tz }: {
@@ -156,7 +164,9 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
     return true;
   }), [rows, q, status, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<PaymentRow, "date" | "usd" | "cdf">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   const { selectedIds, isSelected, toggle, toggleAll, allSelected, someSelected, clear } = useRowSelection(sorted, getId);
 
@@ -196,13 +206,14 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
 
   // Every export uses the exact same shared calculation as the UI (effectsOf ->
   // applyCurrencySettlementDirection) — never a separate export-side formula (§22).
-  const exportColumns = ["Payment #", "Date", "Supplier", "CDF Paid", "USD Paid", "Rate", "USD Effect", "CDF Effect", "Method", "Reference", "Branch", "Status", "User"];
+  const exportColumns = ["Payment #", "Date", "Supplier", "CDF Paid", "USD Paid", "Rate", "USD Effect", "CDF Effect", "Method", "Reference", "Branch", "Status", "User", "Type"];
+  const typeLabel = (kind?: string) => (kind === "receive_cash" ? "Receive Cash" : "Pay Supplier");
   const exportRows = sorted.map((r) => {
     const eff = effectsOf(r);
     return [
       paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountCdf, r.amountUsd,
       r.exchangeRate ?? "—", eff.usd, eff.cdf,
-      r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName,
+      r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName, typeLabel(r.kind),
     ];
   });
   // Never exports just `sorted` (whatever's currently loaded) — fetches the complete filtered
@@ -214,7 +225,7 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
       return [
         paymentNumber(r.seq), fmtDate(r.date), r.supplierName, r.amountCdf, r.amountUsd,
         r.exchangeRate ?? "—", eff.usd, eff.cdf,
-        r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName,
+        r.method, r.referenceNumber || "—", r.branchName || "—", r.status, r.createdByName, typeLabel(r.kind),
       ];
     });
   };
@@ -257,13 +268,13 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
           <table>
             <thead><tr>
               <th style={{ width: 32 }}><RowCheckbox checked={allSelected} indeterminate={someSelected} onChange={toggleAll} label="Select all" /></th>
-              <th>Payment #</th>
+              {h("Payment #", "seq")}
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Supplier</th>
+              {h("Supplier", "supplier")}
               <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Rate</th><th>USD Effect</th><th>CDF Effect</th>
-              <th>Method</th><th>Reference</th><th>Branch</th><th>Status</th><th>User</th><th></th>
+              {h("Rate", "rate")}{h("USD Effect", "usdEffect")}{h("CDF Effect", "cdfEffect")}
+              {h("Method", "method")}{h("Reference", "reference")}{h("Branch", "branch")}{h("Status", "status")}{h("User", "user")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {
@@ -271,7 +282,8 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
                 return (
                 <tr key={r.id}>
                   <td><RowCheckbox checked={isSelected(r.id)} onChange={() => toggle(r.id)} label={`Select payment ${paymentNumber(r.seq)}`} /></td>
-                  <td className="t-sub">{paymentNumber(r.seq)}</td>
+                  {/* A Receive Cash is cash IN from the supplier — tagged so it is never read as a payment made. */}
+                  <td className="t-sub">{paymentNumber(r.seq)}{r.kind === "receive_cash" && <span className="tag neutral" style={{ marginLeft: 6 }} title="Cash received FROM the supplier — reduces the outstanding balance and increases Available Cash">Receive Cash</span>}</td>
                   <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-name">{r.supplierName}</td>
                   <td className="num">{r.amountCdf > 0 ? `${fmt(r.amountCdf)} CDF` : "—"}</td>

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import StatusBadge from "@/components/shared/StatusBadge";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import Pagination from "@/components/shared/Pagination";
 import { useUrlFilters } from "@/lib/useUrlFilters";
@@ -26,7 +26,13 @@ const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
 // r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
 // zero-padded ISO dates is chronological order), never via `new Date(r.date)` (see
 // lib/format.ts's fmtDate comment for why that shifts by a day for some browser timezones).
-const SORTERS = { date: (r: BranchDispatchRow) => r.date, cdf: (r: BranchDispatchRow) => dispatchEffectOf(r).cdf, usd: (r: BranchDispatchRow) => dispatchEffectOf(r).usd };
+const SORTERS = {
+  seq: (r: BranchDispatchRow) => r.seq, date: (r: BranchDispatchRow) => r.date, warehouse: (r: BranchDispatchRow) => r.warehouseName, branch: (r: BranchDispatchRow) => r.branchName,
+  cdf: (r: BranchDispatchRow) => dispatchEffectOf(r).cdf, usd: (r: BranchDispatchRow) => dispatchEffectOf(r).usd, rate: (r: BranchDispatchRow) => r.exchangeRate,
+  status: (r: BranchDispatchRow) => r.status,
+  // The receipt's underlying state, not the badge: when it was received (empty = not yet).
+  receipt: (r: BranchDispatchRow) => r.receivedAt,
+};
 
 // A dispatch's REAL dual-currency effect (2026-09-09) — via its own stored exchangeRate (never
 // today's), the exact same shared applyCurrencySettlementDirection "both" formula
@@ -70,7 +76,9 @@ export default function BranchDispatchesTable({
     return true;
   }), [rows, status, q, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<BranchDispatchRow, "date" | "cdf" | "usd">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   // Totals over the currently visible (filtered/sorted) rows — an instant fallback while the
   // accurate server-verified total (below) is in flight. Now that this table paginates
@@ -128,14 +136,14 @@ export default function BranchDispatchesTable({
         <div className="card table-wrap">
           <table>
             <thead><tr>
-              <th>Reference</th>
+              {h("Reference", "seq")}
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Warehouse</th>
-              <th>Branch</th>
+              {h("Warehouse", "warehouse")}
+              {h("Branch", "branch")}
               <SortableHeader label="USD Amount" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="CDF Amount" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Rate</th>
-              <th>Status</th><th>Receipt</th><th></th>
+              {h("Rate", "rate")}
+              {h("Status", "status")}{h("Receipt", "receipt")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {

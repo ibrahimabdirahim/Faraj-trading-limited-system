@@ -5,7 +5,7 @@ import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import Pagination from "@/components/shared/Pagination";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useLoadMore } from "@/lib/useLoadMore";
@@ -30,7 +30,14 @@ export type SaleRow = {
 };
 
 const PAGE_SIZE = 300;
-const SORTERS = { date: (r: SaleRow) => r.date, usd: (r: SaleRow) => r.amountUsd, cdf: (r: SaleRow) => r.amountCdf };
+const SORTERS = {
+  seq: (r: SaleRow) => r.seq, date: (r: SaleRow) => r.date, customer: (r: SaleRow) => r.customerName,
+  products: (r: SaleRow) => r.lines.map((l) => l.productName.trim().toLowerCase()).sort().join(", "),
+  quantity: (r: SaleRow) => r.lines.reduce((a, l) => a + l.quantity, 0),
+  // The same real dual-currency effect the USD / CDF cells display (saleEffectOf).
+  usd: (r: SaleRow) => saleEffectOf(r).usd, cdf: (r: SaleRow) => saleEffectOf(r).cdf, rate: (r: SaleRow) => r.exchangeRate,
+  status: (r: SaleRow) => (r.voided ? "voided" : "recorded"),
+};
 
 // A sale's REAL dual-currency effect via its own stored exchangeRate — same shared
 // applyCurrencySettlementDirection "both" formula settleSales (lib/customers.ts) uses, never a
@@ -105,7 +112,9 @@ export default function SalesTable({ rows: initialRows, customers, canEdit, canD
     return true;
   }), [rows, q, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<SaleRow, "date" | "usd" | "cdf">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   const [serverTotals, setServerTotals] = useState<{ totalCdf: number; totalUsd: number } | null>(null);
   useEffect(() => {
@@ -162,12 +171,12 @@ export default function SalesTable({ rows: initialRows, customers, canEdit, canD
         <div className="card table-wrap">
           <table>
             <thead><tr>
-              <th>Sale #</th>
+              {h("Sale #", "seq")}
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Customer</th><th>Products</th><th className="num">Quantity</th>
+              {h("Customer", "customer")}{h("Products", "products")}{h("Quantity", "quantity", "num")}
               <SortableHeader label="USD Amount" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="CDF Amount" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Rate</th><th>Status</th><th></th>
+              {h("Rate", "rate")}{h("Status", "status")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {

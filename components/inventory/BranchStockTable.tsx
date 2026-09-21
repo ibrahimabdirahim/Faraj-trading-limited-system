@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -78,6 +80,13 @@ function SellingPriceCell({ branchId, row, editable }: { branchId: string; row: 
 // (the one stock view in the app that shows it — see getBranchStockRows in lib/distribution.ts).
 // canViewPricing/canEditForBranch are resolved server-side (branch-pricing permission + own-branch
 // scoping) and passed in, not re-derived here.
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  product: (r: StockRow) => r.productName, quantity: (r: StockRow) => r.quantity, unitCost: (r: StockRow) => r.unitCost,
+  stockValue: (r: StockRow) => r.stockValueCdf, sellingPrice: (r: StockRow) => r.sellingPrice,
+};
+
 export default function BranchStockTable({
   branches, stockByBranch, canViewPricing, editableBranchIds,
 }: {
@@ -91,6 +100,9 @@ export default function BranchStockTable({
     return q ? all.filter((r) => r.productName.toLowerCase().includes(q.toLowerCase())) : all;
   }, [stockByBranch, branchId, q]);
 
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const totalValueByCurrency = useMemo(() => {
     const totals = new Map<string, number>();
     for (const r of rows) totals.set(r.costCurrency, (totals.get(r.costCurrency) ?? 0) + r.stockValue);
@@ -126,12 +138,12 @@ export default function BranchStockTable({
           <table>
             <thead>
               <tr>
-                <th>Product</th><th className="num">Quantity</th><th className="num">Unit Cost</th><th className="num">Stock Value</th>
-                {canViewPricing && <th className="num">Selling Price</th>}
+                {h("Product", "product")}{h("Quantity", "quantity", "num")}{h("Unit Cost", "unitCost", "num")}{h("Stock Value", "stockValue", "num")}
+                {canViewPricing && h("Selling Price", "sellingPrice", "num")}
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
+              {sorted.map((r) => (
                 <tr key={r.productId}>
                   <td className="t-name">{r.productName}</td>
                   <td className="num">{fmt(r.quantity)} {r.unit}</td>

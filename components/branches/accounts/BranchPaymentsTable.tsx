@@ -7,7 +7,7 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import StatusBadge from "@/components/shared/StatusBadge";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import Pagination from "@/components/shared/Pagination";
@@ -137,7 +137,14 @@ function RowActions({ row, branches, canEdit, canApprove, canDelete, tz }: { row
 // string parses as UTC midnight; re-deriving order/bounds from that in the browser's own
 // timezone is exactly the class of bug this file must never reintroduce (see lib/format.ts's
 // fmtDate comment).
-const SORTERS = { date: (r: BranchPaymentRow) => r.date, cdf: (r: BranchPaymentRow) => r.amountCdf, usd: (r: BranchPaymentRow) => r.amountUsd };
+const SORTERS = {
+  // A Daily Report reference row has no payment number / method / reference of its own (shown "—").
+  seq: (r: BranchPaymentRow) => (r.isReference ? null : r.seq), date: (r: BranchPaymentRow) => r.date, branch: (r: BranchPaymentRow) => r.branchName,
+  cdf: (r: BranchPaymentRow) => r.amountCdf, usd: (r: BranchPaymentRow) => r.amountUsd, rate: (r: BranchPaymentRow) => r.exchangeRate,
+  usdEffect: (r: BranchPaymentRow) => effectsOf(r).usd, cdfEffect: (r: BranchPaymentRow) => effectsOf(r).cdf,
+  method: (r: BranchPaymentRow) => (r.isReference ? "daily report" : r.method), reference: (r: BranchPaymentRow) => (r.isReference ? null : r.referenceNumber),
+  status: (r: BranchPaymentRow) => r.status, reporting: (r: BranchPaymentRow) => r.reportingStatus, user: (r: BranchPaymentRow) => r.createdByName,
+};
 
 // getBranchPaymentsPage returns settlementDirection as a plain string (the raw Prisma column) —
 // this table's own BranchPaymentRow type narrows it to the SettlementDirection union, same cast
@@ -168,7 +175,8 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
     if (to && r.date > to) return false;
     return true;
   }), [rows, q, status, from, to]);
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<BranchPaymentRow, "date" | "cdf" | "usd">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   // Totals over the currently visible (filtered/sorted) rows — an instant fallback while the
   // accurate server-verified total (below) is in flight. Now that this table paginates
@@ -246,13 +254,13 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
         <div className="card table-wrap">
           <table>
             <thead><tr>
-              <th>Payment #</th>
+              {h("Payment #", "seq")}
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Branch</th>
+              {h("Branch", "branch")}
               <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Rate</th><th>USD Effect</th><th>CDF Effect</th>
-              <th>Method</th><th>Reference</th><th>Status</th><th>Reporting</th><th>User</th><th></th>
+              {h("Rate", "rate")}{h("USD Effect", "usdEffect")}{h("CDF Effect", "cdfEffect")}
+              {h("Method", "method")}{h("Reference", "reference")}{h("Status", "status")}{h("Reporting", "reporting")}{h("User", "user")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {

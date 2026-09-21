@@ -339,8 +339,10 @@ async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSu
       where: { status: "approved", deletedAt: null, ...dateWhere, ...branchWhere },
       include: { expenses: true },
     }),
+    // kind "payment" only — this figure is "paid OUT to suppliers"; a Receive Cash (cash IN from a
+    // supplier) is never a payment made. Available Cash below already nets it (getAvailableCash).
     prisma.supplierPayment.findMany({
-      where: { status: "approved", ...dateWhere, ...branchWhere, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
+      where: { status: "approved", kind: "payment", ...dateWhere, ...branchWhere, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
     }),
     // Same approved-only + orphaned-Branch-Payment rule getCashCollectedInRange/
     // getBranchComparison use everywhere else — without this, this Summary block's own "Total
@@ -1021,7 +1023,7 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
   // settlement feature (see schema comment on SupplierPayment.usdSettlesCdf/cdfSettlesUsd).
   // Blank ("—") when neither applies, matching how every other unused figure in this app's
   // reports is shown rather than a misleading 0.
-  const columns = ["Date", "Supplier", "Branch", "Paid CDF", "Paid USD", "Exchange Rate", "USD Converted to CDF", "Total Settled CDF", "CDF Converted to USD", "Total Settled USD", "Method", "Reference", "Status", "Recorded By"];
+  const columns = ["Date", "Supplier", "Branch", "Paid CDF", "Paid USD", "Exchange Rate", "USD Converted to CDF", "Total Settled CDF", "CDF Converted to USD", "Total Settled USD", "Method", "Reference", "Status", "Recorded By", "Type"];
   const rows = payments.map((p) => {
     const convertedCdf = p.usdSettlesCdf ? applyCurrencySettlementDirection(0, p.amountUsd, "usd_to_cdf", p.exchangeRate).cdf : 0;
     const convertedUsd = p.cdfSettlesUsd ? applyCurrencySettlementDirection(p.amountCdf, 0, "cdf_to_usd", p.exchangeRate).usd : 0;
@@ -1031,6 +1033,8 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
       p.usdSettlesCdf ? convertedCdf : "—", p.usdSettlesCdf ? p.amountCdf + convertedCdf : "—",
       p.cdfSettlesUsd ? convertedUsd : "—", p.cdfSettlesUsd ? p.amountUsd + convertedUsd : "—",
       p.method, p.referenceNumber || "—", p.status, p.createdBy?.name ?? "—",
+      // Last column on purpose — appended, so no numeric column index above moves.
+      p.kind === "receive_cash" ? "Receive Cash" : "Pay Supplier",
     ];
   });
   const approved = payments.filter((p) => p.status === "approved");
@@ -1041,7 +1045,7 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
   return {
     slug: "payment", title: "Payment Report", subtitle: unboundedSubtitle("Supplier payments", from, to, defaulted),
     generatedAt: new Date(), columns, rows,
-    totals: ["Total (approved)", "", "", totalCdf, totalUsd, "", totalConvertedCdf, totalCdf + totalConvertedCdf, totalConvertedUsd, totalUsd + totalConvertedUsd, "", "", "", ""],
+    totals: ["Total (approved)", "", "", totalCdf, totalUsd, "", totalConvertedCdf, totalCdf + totalConvertedCdf, totalConvertedUsd, totalUsd + totalConvertedUsd, "", "", "", "", ""],
     numericCols: [3, 4, 5, 6, 7, 8, 9],
     resolvedFrom: from, resolvedTo: to,
   };
@@ -1972,7 +1976,7 @@ async function buildDailyBranchStatement(branchId: string, from: Date, to: Date)
     // createdBy/approvedBy only ever need .name below.
     prisma.dailyReport.findFirst({ where: { branchId, date: from, deletedAt: null }, include: { expenses: true, createdBy: { select: { name: true } }, approvedBy: { select: { name: true } } } }),
     branchRunningBalanceBefore(branchId, from),
-    prisma.supplierPayment.findMany({ where: { branchId, date: from, status: "approved" }, include: { supplier: { select: { name: true } } } }),
+    prisma.supplierPayment.findMany({ where: { branchId, date: from, status: "approved", kind: "payment" }, include: { supplier: { select: { name: true } } } }),
     prisma.stockReceipt.findMany({ where: { branchId, date: { gte: from, lt: to } }, include: { product: { select: { name: true } }, goodsReceipt: { select: { supplier: { select: { name: true } } } } }, orderBy: { id: "asc" } }),
     // Company-wide (not branch-scoped — see BranchStatement) conversions approved on this date.
     prisma.currencyConversion.findMany({ where: { date: { gte: from, lt: to }, status: "approved", deletedAt: null }, include: { createdBy: { select: { name: true } } }, orderBy: { date: "asc" } }),

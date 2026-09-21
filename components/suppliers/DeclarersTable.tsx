@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -65,9 +67,21 @@ function RowActions({ row, canEdit, canDelete, canPay, products, canCreateProduc
 // Current (Outstanding) USD/CDF, Stock, Status, Actions. Never mixes in a Supplier balance — every
 // figure here comes from getDeclarersWithBalances (lib/declarers.ts), the one canonical Declarer
 // balance/stock source, same as every other Declarer surface in this app.
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  name: (r: DeclarerRow) => r.name, contact: (r: DeclarerRow) => r.contactPerson,
+  openingCdf: (r: DeclarerRow) => r.openingCdf, openingUsd: (r: DeclarerRow) => r.openingUsd,
+  balanceCdf: (r: DeclarerRow) => r.balanceCdf, balanceUsd: (r: DeclarerRow) => r.balanceUsd,
+  stock: (r: DeclarerRow) => r.stockQuantity, status: (r: DeclarerRow) => r.status,
+};
+
 export default function DeclarersTable({ rows, canEdit, canDelete, canPay, products, canCreateProduct, tz }: {
   rows: DeclarerRow[]; canEdit: boolean; canDelete: boolean; canPay: boolean; products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   if (rows.length === 0) {
     return <EmptyState icon="file" title="No declarers yet" description="Add a customs/import declaration agent to route purchases through Declarer Stock." />;
   }
@@ -75,13 +89,13 @@ export default function DeclarersTable({ rows, canEdit, canDelete, canPay, produ
     <div className="card table-wrap">
       <table>
         <thead><tr>
-          <th>Declarer</th><th>Contact</th>
-          <th className="num">Opening CDF</th><th className="num">Opening USD</th>
-          <th className="num">Current CDF</th><th className="num">Current USD</th>
-          <th className="num">Stock</th><th>Status</th><th></th>
+          {h("Declarer", "name")}{h("Contact", "contact")}
+          {h("Opening CDF", "openingCdf", "num")}{h("Opening USD", "openingUsd", "num")}
+          {h("Current CDF", "balanceCdf", "num")}{h("Current USD", "balanceUsd", "num")}
+          {h("Stock", "stock", "num")}{h("Status", "status")}<th></th>
         </tr></thead>
         <tbody>
-          {rows.map((r) => (
+          {sorted.map((r) => (
             <tr key={r.id}>
               <td>
                 <div className="t-name">{r.name}</div>

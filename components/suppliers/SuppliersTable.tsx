@@ -5,7 +5,7 @@ import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
 import StatusBadge from "@/components/shared/StatusBadge";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
@@ -15,7 +15,11 @@ import { supplierPaymentStatus, type SupplierBalance, type SupplierPaymentStatus
 
 const FILTER_DEFAULTS = { q: "", status: "all", paymentStatus: "all" };
 // Module-level, not inline — useSortableRows depends on this staying stable across renders.
-const SORTERS = { name: (s: SupplierBalance) => s.name, balance: (s: SupplierBalance) => s.balanceCdf };
+const SORTERS = {
+  name: (s: SupplierBalance) => s.name, company: (s: SupplierBalance) => s.company, contact: (s: SupplierBalance) => s.contactPerson,
+  phone: (s: SupplierBalance) => s.phone, status: (s: SupplierBalance) => s.status, payment: (s: SupplierBalance) => supplierPaymentStatus(s),
+  balance: (s: SupplierBalance) => s.balanceCdf, lastPurchase: (s: SupplierBalance) => s.lastPurchaseAt,
+};
 // Same tone vocabulary the Dashboard's Supplier Overview chart uses for its slice colors
 // (approved=--good, pending=--warn, blocked=--crit) — clicking a slice links here with a
 // matching paymentStatus, so the badge a supplier gets in this table is the same color as the
@@ -51,7 +55,9 @@ export default function SuppliersTable({ suppliers: initialSuppliers, canCreate,
     return true;
   }), [suppliers, q, status, paymentStatus]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<SupplierBalance, "name" | "balance">(filtered, SORTERS);
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS);
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   const exportColumns = ["Supplier", "Company", "Contact", "Phone", "Status", "Payment Status", "Outstanding CDF", "Outstanding USD", "Last Purchase"];
   const exportRows = sorted.map((s) => [s.name, s.company || "—", s.contactPerson || "—", s.phone || "—", s.status, PAYMENT_LABEL[supplierPaymentStatus(s)], s.balanceCdf, s.balanceUsd, s.lastPurchaseAt ? fmtDate(s.lastPurchaseAt) : "—"]);
@@ -88,9 +94,9 @@ export default function SuppliersTable({ suppliers: initialSuppliers, canCreate,
           <table>
             <thead><tr>
               <SortableHeader label="Supplier" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Company</th><th>Contact</th><th>Phone</th><th>Status</th><th>Payment</th>
+              {h("Company", "company")}{h("Contact", "contact")}{h("Phone", "phone")}{h("Status", "status")}{h("Payment", "payment")}
               <SortableHeader label="Outstanding Balance" sortKey="balance" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Last Purchase</th><th></th>
+              {h("Last Purchase", "lastPurchase")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((s) => {

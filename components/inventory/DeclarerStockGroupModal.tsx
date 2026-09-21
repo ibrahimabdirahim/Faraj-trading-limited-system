@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import { fmt, unitMoney } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
@@ -15,12 +17,24 @@ type Option = { id: string; name: string };
 // instead of every declarer's products being expanded on the main Inventory page at once. Same
 // data, same columns, same canonical `group` (getDeclarerStockByDeclarer, lib/declarers.ts) this
 // table already rendered inline before — only WHERE it renders moved, never a second calculation.
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  product: (r: DeclarerStockGroup["rows"][number]) => r.productName, category: (r: DeclarerStockGroup["rows"][number]) => r.category,
+  quantity: (r: DeclarerStockGroup["rows"][number]) => r.quantity, unitCost: (r: DeclarerStockGroup["rows"][number]) => r.landedCost,
+  stockValue: (r: DeclarerStockGroup["rows"][number]) => r.stockValueCdf,
+  status: (r: DeclarerStockGroup["rows"][number]) => (r.deficit ? "deficit" : r.status),
+};
+
 export default function DeclarerStockGroupModal({
   group, productCatalog, categories, canEdit, onClose, tz,
 }: {
   group: DeclarerStockGroup; productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean; onClose: () => void; tz: string;
 }) {
   const [viewingProductId, setViewingProductId] = useState<string | null>(null);
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(group.rows, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const productById = new Map(productCatalog.map((p) => [p.id, p]));
 
   return (
@@ -31,9 +45,9 @@ export default function DeclarerStockGroupModal({
         <div className="modal-body" style={{ maxHeight: "70vh", overflowY: "auto" }}>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Product</th><th>Category</th><th className="num">Quantity</th><th className="num">Unit Cost</th><th className="num">Stock Value</th><th>Status</th><th></th></tr></thead>
+              <thead><tr>{h("Product", "product")}{h("Category", "category")}{h("Quantity", "quantity", "num")}{h("Unit Cost", "unitCost", "num")}{h("Stock Value", "stockValue", "num")}{h("Status", "status")}<th></th></tr></thead>
               <tbody>
-                {group.rows.map((r) => {
+                {sorted.map((r) => {
                   const product = productById.get(r.productId);
                   return (
                     <tr key={r.productId}>

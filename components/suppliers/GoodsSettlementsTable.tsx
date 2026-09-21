@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import StatusBadge from "@/components/shared/StatusBadge";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import Pagination from "@/components/shared/Pagination";
 import { useUrlFilters } from "@/lib/useUrlFilters";
@@ -26,7 +26,7 @@ const FILTER_DEFAULTS = { q: "", status: "", from: "", to: "" };
 // r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
 // zero-padded ISO dates is chronological order), never via `new Date(r.date)` (see
 // lib/format.ts's fmtDate comment for why that shifts by a day for some browser timezones).
-const SORTERS = { date: (r: GoodsSettlementRow) => r.date, cdf: (r: GoodsSettlementRow) => r.amountCdf, usd: (r: GoodsSettlementRow) => r.amountUsd };
+const SORTERS = { date: (r: GoodsSettlementRow) => r.date, cdf: (r: GoodsSettlementRow) => settledAmountsOf(r).cdf, usd: (r: GoodsSettlementRow) => settledAmountsOf(r).usd };
 
 // A settlement's REAL actual paid amounts (2026-09-08 dual-currency redesign — mirrors
 // PaymentsTable's own r.amountCdf/r.amountUsd exactly, never a converted equivalent). Legacy rows
@@ -81,7 +81,15 @@ export default function GoodsSettlementsTable({
     return true;
   }), [rows, status, q, branchNames, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<GoodsSettlementRow, "date" | "cdf" | "usd">(filtered, SORTERS, { key: "date", dir: "desc" });
+  // Branch is looked up from branchNames (a prop), so these sorters live in component scope.
+  const sorters = useMemo(() => ({
+    ...SORTERS,
+    seq: (r: GoodsSettlementRow) => r.seq, supplier: (r: GoodsSettlementRow) => r.supplierName,
+    branch: (r: GoodsSettlementRow) => branchNames[r.branchId], rate: (r: GoodsSettlementRow) => r.exchangeRate,
+    status: (r: GoodsSettlementRow) => r.status,
+  }), [branchNames]);
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, sorters, { key: "date", dir: "desc" });
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   // Totals over the currently visible (filtered/sorted) rows — an instant fallback while the
   // accurate server-verified total (below) is in flight. Now that this table paginates
@@ -137,13 +145,13 @@ export default function GoodsSettlementsTable({
         <div className="card table-wrap">
           <table>
             <thead><tr>
-              <th>Reference</th>
+              {h("Reference", "seq")}
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Supplier</th><th>Branch</th>
+              {h("Supplier", "supplier")}{h("Branch", "branch")}
               <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Rate</th>
-              <th>Status</th><th></th>
+              {h("Rate", "rate")}
+              {h("Status", "status")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {

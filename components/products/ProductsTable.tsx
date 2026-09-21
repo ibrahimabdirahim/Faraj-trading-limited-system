@@ -6,7 +6,7 @@ import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
 import StatusBadge from "@/components/shared/StatusBadge";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
@@ -26,7 +26,10 @@ export type ProductRow = {
 const FILTER_DEFAULTS = { q: "", category: "all", status: "all" };
 // Module-level, not inline in the component — useSortableRows depends on this reference staying
 // stable across renders (see its own comment for why).
-const SORTERS = { name: (p: ProductRow) => p.name, baseCost: (p: ProductRow) => p.baseCost };
+const SORTERS = {
+  name: (p: ProductRow) => p.name, category: (p: ProductRow) => p.categoryName, baseCost: (p: ProductRow) => p.baseCost,
+  unit: (p: ProductRow) => p.unit, barcode: (p: ProductRow) => p.barcode, status: (p: ProductRow) => p.status,
+};
 
 export default function ProductsTable({
   products, categories, canEdit, canExport, tz,
@@ -47,7 +50,9 @@ export default function ProductsTable({
     return true;
   }), [products, q, category, status]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<ProductRow, "name" | "baseCost">(filtered, SORTERS);
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS);
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   const active = !!(q || category !== "all" || status !== "all");
   const exportColumns = ["Product", "Category", "Base Cost", "Currency", "Unit", "Barcode", "Status"];
@@ -87,9 +92,9 @@ export default function ProductsTable({
           <table>
             <thead><tr>
               <SortableHeader label="Product" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Category</th>
+              {h("Category", "category")}
               <SortableHeader label="Base cost" sortKey="baseCost" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Unit</th><th>Barcode</th><th>Status</th><th></th>
+              {h("Unit", "unit")}{h("Barcode", "barcode")}{h("Status", "status")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((p) => (

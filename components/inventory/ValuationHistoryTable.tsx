@@ -2,7 +2,7 @@
 import { useMemo } from "react";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
@@ -20,7 +20,11 @@ const FILTER_DEFAULTS = { q: "", from: "", to: "" };
 // r.periodEnding is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
 // zero-padded ISO dates is chronological order), never via `new Date(r.periodEnding)` (see
 // lib/format.ts's fmtDate comment for why that shifts by a day for some browser timezones).
-const SORTERS = { date: (r: ValuationRow) => r.periodEnding, valueUsd: (r: ValuationRow) => r.valueUsd };
+const SORTERS = {
+  date: (r: ValuationRow) => r.periodEnding, period: (r: ValuationRow) => r.periodType, branch: (r: ValuationRow) => r.branchName,
+  valueUsd: (r: ValuationRow) => r.valueUsd, valueCdf: (r: ValuationRow) => r.valueCdf, remarks: (r: ValuationRow) => r.remarks,
+  recorded: (r: ValuationRow) => new Date(r.createdAt).getTime(), // a real timestamp, compared as a number
+};
 
 // Read-only history of every InventoryValuation record — this feature had no list view before
 // (only the single latest-per-branch+periodType figure the Inventory page's own KPI reads), and
@@ -37,7 +41,9 @@ export default function ValuationHistoryTable({ rows, canExport, tz }: { rows: V
     return true;
   }), [rows, q, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<ValuationRow, "date" | "valueUsd">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   const exportColumns = ["Period Ending", "Period Type", "Branch", "Value CDF", "Value USD", "Cash CDF", "Cash USD", "Warehouse Value", "Branch Value", "Remarks", "Recorded"];
   const exportRows = sorted.map((r) => [
@@ -66,9 +72,9 @@ export default function ValuationHistoryTable({ rows, canExport, tz }: { rows: V
           <table>
             <thead><tr>
               <SortableHeader label="Period Ending" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Period</th><th>Branch</th>
+              {h("Period", "period")}{h("Branch", "branch")}
               <SortableHeader label="Value USD" sortKey="valueUsd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Value CDF</th><th>Remarks</th><th>Recorded</th>
+              {h("Value CDF", "valueCdf")}{h("Remarks", "remarks")}{h("Recorded", "recorded")}
             </tr></thead>
             <tbody>
               {sorted.map((r) => (

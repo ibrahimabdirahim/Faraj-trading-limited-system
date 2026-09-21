@@ -4,7 +4,7 @@ import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
 import StatusBadge from "@/components/shared/StatusBadge";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
@@ -29,7 +29,12 @@ const FILTER_DEFAULTS = { q: "", status: "", branch: "all", category: "all", met
 // zero-padded ISO dates is chronological order), never via a Date object (see lib/format.ts's
 // fmtDate comment for why that shifts by a day for some browser timezones). Module-level, not
 // inline — useSortableRows depends on this staying stable across renders.
-const SORTERS = { date: (r: ExpenseListRow) => r.date, amount: (r: ExpenseListRow) => r.amount };
+const SORTERS = {
+  seq: (r: ExpenseListRow) => r.seq, date: (r: ExpenseListRow) => r.date, category: (r: ExpenseListRow) => r.categoryName,
+  description: (r: ExpenseListRow) => r.description, vendor: (r: ExpenseListRow) => r.vendorName,
+  branch: (r: ExpenseListRow) => r.branchName || "Head Office", amount: (r: ExpenseListRow) => r.amount,
+  method: (r: ExpenseListRow) => r.paymentMethod, status: (r: ExpenseListRow) => r.status, user: (r: ExpenseListRow) => r.createdByName,
+};
 const PAGE_SIZE_OPTIONS = [15, 30, 50];
 
 export default function ExpensesTable({
@@ -59,7 +64,9 @@ export default function ExpensesTable({
     return true;
   }), [rows, status, branch, category, method, q, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<ExpenseListRow, "date" | "amount">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   // Totals over the currently visible (filtered/sorted) rows, CDF/USD summed independently — an
   // expense is single-currency per row, so this is just a per-currency bucket sum.
@@ -126,11 +133,11 @@ export default function ExpensesTable({
           <div className="card table-wrap expenses-table-desktop">
             <table>
               <thead><tr>
-                <th>Reference</th>
+                {h("Reference", "seq")}
                 <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-                <th>Category</th><th>Description</th><th>Vendor</th><th>Branch</th>
+                {h("Category", "category")}{h("Description", "description")}{h("Vendor", "vendor")}{h("Branch", "branch")}
                 <SortableHeader label="Amount" sortKey="amount" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-                <th>Method</th><th>Status</th><th>Recorded By</th><th></th>
+                {h("Method", "method")}{h("Status", "status")}{h("Recorded By", "user")}<th></th>
               </tr></thead>
               <tbody>
                 {pageRows.map((r) => (

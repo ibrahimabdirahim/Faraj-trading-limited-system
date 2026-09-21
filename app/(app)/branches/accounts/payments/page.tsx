@@ -7,6 +7,7 @@ import { getConfiguredTimezone } from "@/lib/timezone";
 import BranchAccountsTabs from "@/components/branches/accounts/BranchAccountsTabs";
 import RecordBranchPaymentForm from "@/components/branches/accounts/RecordBranchPaymentForm";
 import BranchPaymentsTable, { type BranchPaymentRow } from "@/components/branches/accounts/BranchPaymentsTable";
+import BranchCashGivenTable, { type BranchCashGivenRow } from "@/components/branches/accounts/BranchCashGivenTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 
 export const dynamic = "force-dynamic";
@@ -32,7 +33,7 @@ export default async function BranchPaymentsPage() {
     getConfiguredTimezone(),
     getBranchAccess(user.id, user.roleRef?.key),
   ]);
-  const [payments, branches, referenceReports] = await Promise.all([
+  const [payments, branches, referenceReports, cashGiven] = await Promise.all([
     prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true, dailyReport: { select: { status: true } } }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     // Two-way visibility (Flow A): a genuinely manually-typed Daily Report ("WhatsApp" source,
@@ -45,6 +46,8 @@ export default async function BranchPaymentsPage() {
       where: { deletedAt: null, source: { not: BRANCH_PAYMENT_SOURCE }, ...branchWhere(access) },
       orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true }, take: 300,
     }),
+    // "Give Cash" records — same branch scoping as the payments above; their own card below.
+    prisma.branchCashGiven.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true }, take: 300 }),
   ]);
 
   const rows: BranchPaymentRow[] = payments.map((p) => ({
@@ -82,14 +85,21 @@ export default async function BranchPaymentsPage() {
   // exactly where this first page stops.
   rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
 
+  const cashGivenRows: BranchCashGivenRow[] = cashGiven.map((g) => ({
+    id: g.id, seq: g.seq, branchId: g.branchId, branchName: g.branch.name, date: fmtDateInput(g.date),
+    amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate,
+    method: g.method, referenceNumber: g.referenceNumber, notes: g.notes, createdByName: g.createdBy?.name ?? "—",
+  }));
+
   return (
     <>
       <div className="page-head">
         <div><div className="page-title">Branch Payment</div><div className="page-sub">Payments received from a branch, reducing its outstanding balance</div></div>
-        <div className="head-actions">{canCreate && <RecordBranchPaymentForm branches={branches} tz={tz} />}</div>
+        <div className="head-actions">{canCreate && <RecordBranchPaymentForm branches={branches} tz={tz} />}{canCreate && <RecordBranchPaymentForm branches={branches} tz={tz} mode="give-cash" />}</div>
       </div>
       <BranchAccountsTabs />
       <BranchPaymentsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} />
+      <BranchCashGivenTable rows={cashGivenRows} canDelete={canDelete} />
     </>
   );
 }

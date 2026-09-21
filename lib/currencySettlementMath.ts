@@ -83,6 +83,19 @@ export function computeBranchPaymentEffect(
   return { afterCdf: beforeCdf + sign * applied.cdf, afterUsd: beforeUsd + sign * applied.usd, flowDirection };
 }
 
+// THE canonical "what will this Give Cash do" calculation (2026-09-21) — the mirror image of
+// computeBranchPaymentEffect, shared by the Give Cash form's preview and (through the identical
+// "both" conversion + subtraction) foldBranchGoodsBalance's own cashGiven term, so the preview and
+// the saved balance can never disagree. Faraj hands cash TO the branch, so the branch owes MORE:
+// the effect is SUBTRACTED from the signed balance (negative = owes) — −10,000,000 − 2,000,000 =
+// −12,000,000, i.e. 10,000,000 owed becomes 12,000,000 owed. Never clamped, no sign branching.
+export function computeBranchCashGivenEffect(
+  beforeCdf: number, beforeUsd: number, amountCdf: number, amountUsd: number, exchangeRate: number | null,
+): { afterCdf: number; afterUsd: number } {
+  const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", exchangeRate);
+  return { afterCdf: beforeCdf - applied.cdf, afterUsd: beforeUsd - applied.usd };
+}
+
 // One-way "what is this single-currency amount worth in the other currency" — for record types
 // that hold ONE currency amount (Stock Adjustment, Branch Goods Dispatch, Supplier Purchase),
 // unlike Branch/Supplier Payment's own cross-currency SETTLEMENT scenario above

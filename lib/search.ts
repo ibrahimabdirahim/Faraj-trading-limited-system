@@ -126,6 +126,25 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
       })))
     );
 
+    // Give Cash (BranchCashGiven) — cash Faraj handed to a branch; its own module label so it is
+    // never listed as a Branch Payment. Same branch scoping as the payments below.
+    tasks.push(
+      prisma.branchCashGiven.findMany({
+        where: { ...branchWhere(access), ...keywordWhere(keywords, (k) => [
+          { branch: { name: ci(k) } }, { referenceNumber: ci(k) }, { notes: ci(k) }, { method: ci(k) },
+        ]) },
+        include: { branch: true },
+        orderBy: { createdAt: "desc" },
+        take: TAKE,
+      }).then((rows) => rows.map((g) => ({
+        module: "Give Cash", id: g.id,
+        title: `${g.branch.name} — ${[g.amountCdf > 0 ? `${g.amountCdf} CDF` : null, g.amountUsd > 0 ? `$${g.amountUsd}` : null].filter(Boolean).join(" · ")}`,
+        subtitle: [g.method, g.referenceNumber].filter(Boolean).join(" · "),
+        createdAt: g.createdAt, status: null, href: "/branches/accounts/payments",
+        rank: rankOf(g.branch.name, keywords, g.createdAt),
+      })))
+    );
+
     tasks.push(
       prisma.branchPayment.findMany({
         where: { ...branchWhere(access), ...keywordWhere(keywords, (k) => [
@@ -187,7 +206,8 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
         orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((p) => ({
-        module: "Supplier Payments", id: p.id,
+        // A Receive Cash row (cash IN from the supplier) is listed under its own label.
+        module: p.kind === "receive_cash" ? "Receive Cash" : "Supplier Payments", id: p.id,
         title: `${p.supplier.name} — ${[p.amountCdf > 0 ? `${p.amountCdf} CDF` : null, p.amountUsd > 0 ? `$${p.amountUsd}` : null].filter(Boolean).join(" · ")}`,
         subtitle: [p.method, p.referenceNumber].filter(Boolean).join(" · "),
         createdAt: p.createdAt, status: p.status, href: "/suppliers/payments",

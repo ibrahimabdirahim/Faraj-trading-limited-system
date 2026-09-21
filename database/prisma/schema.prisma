@@ -121,6 +121,7 @@ model User {
   dismissedAttentionItems           DismissedAttentionItem[]
   aiFeedback                        AiFeedback[]                @relation("AiFeedbackUser")
   aiUsageLogs                       AiUsageLog[]                @relation("AiUsageUser")
+  branchCashGivenCreated            BranchCashGiven[]           @relation("BranchCashGivenCreatedBy")
 
   // Every authenticated request resolves this user's role (getEffectivePermissions,
   // the admin-tier checks in app/actions.ts).
@@ -229,6 +230,7 @@ model Branch {
   tasks                  Task[]
   goals                  Goal[]
   currencySettlements    CurrencySettlement[]
+  cashGiven              BranchCashGiven[]
 }
 
 model Category {
@@ -1327,6 +1329,40 @@ model BranchPayment {
   @@index([branchId, status])
 }
 
+// "Give Cash" (2026-09-21) — Faraj handing cash TO a branch: the exact opposite of a BranchPayment.
+// It INCREASES what the branch owes (added to outstanding alongside goods dispatched — see
+// foldBranchGoodsBalance, lib/metrics.ts) and is a real cash OUTFLOW (subtracted from Available
+// Cash and shown as "out" in the Cash Flow ledger — see getBranchCashGivenTotal/getCashLedger).
+//
+// Deliberately its OWN model, never a BranchPayment row with a flag: a BranchPayment is bound to
+// Daily Reports (saving one creates/rolls into that day's report as the branch's cash COLLECTED,
+// and cash totals, approval cascades and currency settlements all read that link), so an outflow
+// stored there could be counted as cash IN by any of those readers. BranchPayment.flowDirection
+// cannot mark it either — rows written mechanically as "us_to_branch" under an earlier rule were
+// genuine inflows. Effective immediately (no pending/approved lifecycle), like TransportPayment.
+model BranchCashGiven {
+  id              String   @id @default(cuid())
+  seq             Int      @default(autoincrement())
+  branchId        String
+  branch          Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  date            DateTime
+  amountCdf       Float    @default(0)
+  amountUsd       Float    @default(0)
+  // Snapshotted at entry (never today's rate) — each currency's amount ALSO converts into the other
+  // for the OUTSTANDING effect, the same "both" rule a Branch Payment / Goods Dispatch uses. The
+  // CASH effect is always the real amounts paid out, never a converted figure.
+  exchangeRate    Float?
+  method          String   @default("Cash")
+  referenceNumber String   @default("")
+  notes           String   @default("")
+  createdById     String?
+  createdBy       User?    @relation("BranchCashGivenCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime @default(now())
+
+  @@index([branchId])
+  @@index([date])
+}
+
 // The financial/invoice side of buying from a supplier — increases outstanding balance.
 // Optionally cross-referenced to the GoodsReceipt it corresponds to (an invoice and its physical
 // delivery are still recorded independently — this is a non-mandatory link, not a merge of the
@@ -1818,6 +1854,12 @@ model SupplierPayment {
   method          String    @default("Cash") // Cash | Bank Transfer | Mobile Money | Cheque | Other
   referenceNumber String    @default("")
   notes           String    @default("")
+  // "payment" = Pay Supplier (Faraj -> Supplier, cash OUT). "receive_cash" (2026-09-21) = Receive
+  // Cash (Supplier -> Faraj, cash IN). BOTH reduce the supplier's outstanding balance identically —
+  // every balance fold/statement reads this row the same way regardless of kind — so the ONLY
+  // thing kind changes is the CASH direction (getSupplierPaymentsTotal, getCashLedger) and how the
+  // row is labelled. Every row that existed before this column is a payment.
+  kind            String    @default("payment") // payment | receive_cash
   status          String    @default("pending") // pending | approved
   locked          Boolean   @default(false)
   approvedAt      DateTime?

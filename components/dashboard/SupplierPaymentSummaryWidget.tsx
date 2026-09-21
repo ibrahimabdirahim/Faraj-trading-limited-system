@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
@@ -41,7 +43,20 @@ function RowTooltip({ row }: { row: SupplierPaymentSummaryRow }) {
   );
 }
 
+const NO_ROWS: SupplierPaymentSummaryRow[] = []; // stable reference while the summary is still loading
+
+// Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
+// reference is stable across renders, as useSortableRows requires.
+const SORTERS = {
+  name: (r: SupplierPaymentSummaryRow) => r.name, purchased: (r: SupplierPaymentSummaryRow) => r.totalPurchaseCdf,
+  paid: (r: SupplierPaymentSummaryRow) => r.totalPaidCdf, outstanding: (r: SupplierPaymentSummaryRow) => r.balanceCdf,
+  status: (r: SupplierPaymentSummaryRow) => r.status,
+};
+
 export default function SupplierPaymentSummaryWidget({ data, masked, tz }: { data: SupplierPaymentSummary | null; masked: boolean; tz: string }) {
+  // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(data?.topOutstanding ?? NO_ROWS, SORTERS);
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [viewingId, setViewingId] = useState<string | null>(null);
 
@@ -81,9 +96,9 @@ export default function SupplierPaymentSummaryWidget({ data, masked, tz }: { dat
 
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
         <table className="dash-table" style={{ width: "100%" }}>
-          <thead><tr><th style={{ textAlign: "left" }}>Supplier</th><th style={{ textAlign: "right" }}>Purchased</th><th style={{ textAlign: "right" }}>Paid</th><th style={{ textAlign: "right" }}>Outstanding</th><th>Status</th></tr></thead>
+          <thead><tr>{h("Supplier", "name")}{h("Purchased", "purchased", "num")}{h("Paid", "paid", "num")}{h("Outstanding", "outstanding", "num")}{h("Status", "status")}</tr></thead>
           <tbody>
-            {data.topOutstanding.map((row) => (
+            {sorted.map((row) => (
               <tr
                 key={row.id}
                 style={{ cursor: "pointer", position: "relative" }}

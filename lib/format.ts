@@ -200,6 +200,11 @@ export function branchPaymentNumber(seq: number): string {
   return `BP-${1000 + seq}`;
 }
 
+// "Give Cash" (BranchCashGiven) — its own series, so it can never be read as a Branch Payment.
+export function branchCashGivenNumber(seq: number): string {
+  return `GC-${1000 + seq}`;
+}
+
 // Human-facing Branch Goods Settlement reference ("BGS-1004") — same convention as
 // goodsSettlementNumber/branchDispatchNumber, built from BranchGoodsSettlement.seq. Deliberately a
 // distinct prefix from Supplier Goods Settlement's own "GS-####" — never the same reference space,

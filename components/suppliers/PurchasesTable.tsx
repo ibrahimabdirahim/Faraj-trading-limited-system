@@ -5,7 +5,7 @@ import { toast } from "@/lib/toast";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
-import SortableHeader from "@/components/shared/SortableHeader";
+import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import Pagination from "@/components/shared/Pagination";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useLoadMore } from "@/lib/useLoadMore";
@@ -40,7 +40,14 @@ const PAGE_SIZE = 300;
 // zero-padded ISO dates is chronological order), never via a Date object (see lib/format.ts's
 // fmtDate comment for why that shifts by a day for some browser timezones). Module-level, not
 // inline — useSortableRows depends on this staying stable across renders.
-const SORTERS = { date: (r: PurchaseRow) => r.date, amount: (r: PurchaseRow) => r.totalAmount };
+// Every sorter reads the row's UNDERLYING value (see sortRows) — never the formatted cell. The USD /
+// CDF Amount columns sort by the same real dual-currency effect the cells display (purchaseEffectOf).
+const SORTERS = {
+  date: (r: PurchaseRow) => r.date, supplier: (r: PurchaseRow) => r.supplierName, declarer: (r: PurchaseRow) => r.declarerName,
+  invoice: (r: PurchaseRow) => r.invoiceNumber, dueDate: (r: PurchaseRow) => r.dueDate,
+  amount: (r: PurchaseRow) => purchaseEffectOf(r).usd, cdf: (r: PurchaseRow) => purchaseEffectOf(r).cdf,
+  rate: (r: PurchaseRow) => r.exchangeRate, user: (r: PurchaseRow) => r.createdByName,
+};
 
 // A purchase's REAL dual-currency effect (2026-09-09) — via its own stored exchangeRate (never
 // today's), the exact same shared applyCurrencySettlementDirection "both" formula
@@ -153,7 +160,9 @@ export default function PurchasesTable({ rows: initialRows, suppliers, declarers
     return true;
   }), [rows, q, from, to]);
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows<PurchaseRow, "date" | "amount">(filtered, SORTERS, { key: "date", dir: "desc" });
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
+
+  const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   // Totals must reflect the COMPLETE filtered dataset, not just whatever page(s) have been
   // "Load more"-d into the browser — a client-side sum over `sorted` alone silently under-reports
@@ -220,9 +229,9 @@ export default function PurchasesTable({ rows: initialRows, suppliers, declarers
           <table>
             <thead><tr>
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>Supplier</th><th>Declarer</th><th>Invoice #</th><th>Due Date</th>
+              {h("Supplier", "supplier")}{h("Declarer", "declarer")}{h("Invoice #", "invoice")}{h("Due Date", "dueDate")}
               <SortableHeader label="USD Amount" sortKey="amount" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <th>CDF Amount</th><th>Rate</th><th>Recorded By</th><th></th>
+              {h("CDF Amount", "cdf")}{h("Rate", "rate")}{h("Recorded By", "user")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {

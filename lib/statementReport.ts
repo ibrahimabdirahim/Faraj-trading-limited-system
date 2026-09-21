@@ -29,7 +29,7 @@ import { foldOpeningBalance, foldBranchGoodsBalance, resolveDateRange, type Date
 import { foldDeclarerBalance, purchaseDeclarationFeeTotal } from "./declarers";
 import { foldCustomerBalance } from "./customers";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
-import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchGoodsSettlementNumber, declarerDispatchNumber, fmtQty, fmt } from "./format";
+import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchGoodsSettlementNumber, declarerDispatchNumber, fmtQty, fmt } from "./format";
 
 export { resolveDateRange, type DateRangePreset };
 
@@ -310,6 +310,9 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
   for (const pay of supplier.payments) {
     if (pay.date < from || pay.date >= to) continue;
     const ref = pay.referenceNumber || paymentNumber(pay.seq);
+    // Receive Cash (kind "receive_cash") has the SAME effect on the balance as a payment — only its
+    // wording differs, so the statement never calls cash received from the supplier a payment made.
+    const verb = pay.kind === "receive_cash" ? "Receive Cash" : "Payment Made";
     if (pay.usdSettlesCdf && pay.cdfSettlesUsd) {
       // "Both" (2026-09-06) — the current, only-user-facing payment model: amountCdf and amountUsd
       // are both real portions of the SAME payment, each ALSO converting into the other currency,
@@ -320,8 +323,8 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
       // Rate is never repeated in the description text — the ledger's own dedicated Rate column
       // (fed by the exchangeRate carried on each entry below) is the ONE authoritative place it's
       // shown; the description only names the currency/amount that got converted.
-      const cdfDesc = pay.amountUsd > 0 ? `Payment Made (${pay.method}, incl. $${pay.amountUsd})` : `Payment Made (${pay.method})`;
-      const usdDesc = pay.amountCdf > 0 ? `Payment Made (${pay.method}, incl. ${pay.amountCdf} CDF)` : `Payment Made (${pay.method})`;
+      const cdfDesc = pay.amountUsd > 0 ? `${verb} (${pay.method}, incl. $${pay.amountUsd})` : `${verb} (${pay.method})`;
+      const usdDesc = pay.amountCdf > 0 ? `${verb} (${pay.method}, incl. ${pay.amountCdf} CDF)` : `${verb} (${pay.method})`;
       // Shown under "Credit" and ADDS to the balance — see foldOpeningBalance (a payment reduces
       // the debt, moving the balance toward/through zero regardless of its current sign).
       if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: pay.exchangeRate });
@@ -333,7 +336,7 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
       if (converted !== 0) {
         // Rate shown only via the dedicated Rate column (exchangeRate below) — never repeated in
         // the description text.
-        const desc = pay.amountUsd > 0 ? `Payment Made (${pay.method}, incl. $${pay.amountUsd})` : `Payment Made (${pay.method})`;
+        const desc = pay.amountUsd > 0 ? `${verb} (${pay.method}, incl. $${pay.amountUsd})` : `${verb} (${pay.method})`;
         // exchangeRate carried through so the Rate/Equivalent ledger columns can show the rate
         // this payment actually converted at — same "purely informational, never fed into
         // delta/debit/credit" rule this file's header comment already establishes for Goods
@@ -348,14 +351,14 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
       if (converted !== 0) {
         // Rate shown only via the dedicated Rate column (exchangeRate below) — never repeated in
         // the description text.
-        const desc = pay.amountCdf > 0 ? `Payment Made (${pay.method}, incl. ${pay.amountCdf} CDF)` : `Payment Made (${pay.method})`;
+        const desc = pay.amountCdf > 0 ? `${verb} (${pay.method}, incl. ${pay.amountCdf} CDF)` : `${verb} (${pay.method})`;
         usdEntries.push({ date: pay.date, reference: ref, description: desc, debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
       }
     } else {
       // A plain (non-settling) payment never has a stored rate — see createSupplierPayment,
       // which only ever populates exchangeRate for the usdSettlesCdf/cdfSettlesUsd branches above.
-      if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null });
-      if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: pay.amountUsd, kind: "payment", exchangeRate: null });
+      if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `${verb} (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null });
+      if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `${verb} (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: pay.amountUsd, kind: "payment", exchangeRate: null });
     }
   }
   for (const s of supplier.goodsSettlements) {
@@ -786,6 +789,8 @@ const BRANCH_INCLUDE = {
   // is `unitCost` here (BranchGoodsSettlementLine's own column name) rather than Supplier's
   // `unitValue`, but the same shape/role otherwise — see the settlement loop below.
   branchGoodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { productName: true, quantity: true, unitCost: true } } } },
+  // "Give Cash" (2026-09-21) — cash Faraj handed to the branch; its own statement rows below.
+  cashGiven: { orderBy: { date: "asc" as const } },
   goodsOpeningBalance: true,
 } as const;
 type BranchWithLedger = Prisma.BranchGetPayload<{ include: typeof BRANCH_INCLUDE }>;
@@ -799,6 +804,7 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     branch.payments.filter((p) => p.date < from),
     branch.goodsOpeningBalance,
     branch.branchGoodsSettlements.filter((s) => s.date < from),
+    branch.cashGiven.filter((c) => c.date < from),
   );
 
   const cdfEntries: Entry[] = [];
@@ -845,6 +851,18 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
       };
       (nativeIsUsd ? cdfEntries : usdEntries).push(otherEntry);
     }
+  }
+  // Give Cash — a SEPARATE transaction, never described as a payment. Shown under Debit and
+  // subtracted from the signed balance exactly like Goods Dispatched (the branch owes more), with
+  // the same "both" effect foldBranchGoodsBalance applies: the real amount in its own currency plus
+  // its equivalent in the other, at this record's own stored rate.
+  for (const g of branch.cashGiven) {
+    if (g.date < from || g.date >= to) continue;
+    const ref = g.referenceNumber || branchCashGivenNumber(g.seq);
+    const applied = applyCurrencySettlementDirection(g.amountCdf, g.amountUsd, "both", g.exchangeRate);
+    const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
+    if (applied.cdf !== 0) cdfEntries.push({ date: g.date, reference: ref, description: g.amountCdf > 0 ? "Give Cash" : "Give Cash (CDF equivalent)", debit: applied.cdf, credit: 0, delta: -applied.cdf, kind: "goods", exchangeRate: g.exchangeRate, dualCurrency });
+    if (applied.usd !== 0) usdEntries.push({ date: g.date, reference: ref, description: g.amountUsd > 0 ? "Give Cash" : "Give Cash (USD equivalent)", debit: applied.usd, credit: 0, delta: -applied.usd, kind: "goods", exchangeRate: g.exchangeRate, dualCurrency });
   }
   for (const p of branch.payments) {
     if (p.date < from || p.date >= to) continue;

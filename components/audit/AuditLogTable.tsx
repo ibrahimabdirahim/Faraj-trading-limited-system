@@ -1,4 +1,6 @@
 "use client";
+import { makeSortableHeader } from "@/components/shared/SortableHeader";
+import type { SortDir } from "@/lib/useSortableRows";
 import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import EmptyState from "@/components/shared/EmptyState";
@@ -33,6 +35,12 @@ export default function AuditLogTable({
   const [hasMore, setHasMore] = useState(initialHasMore);
   const [loading, setLoading] = useState(false);
   const isFirstRun = useRef(true);
+  // Sorting is done by the SERVER (this list is filtered and paged in the database) — a header
+  // click re-queries page 1 in the new order, exactly like changing a filter. null = the default
+  // order (newest first). First click ascending, next descending.
+  const [sort, setSort] = useState<{ key: string; dir: SortDir } | null>(null);
+  const onSort = (key: string) => setSort((prev) => (prev?.key === key ? { key, dir: prev.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
+  const h = makeSortableHeader(sort?.key ?? null, sort?.dir ?? "asc", onSort);
 
   const currentFilters = {
     search: q || undefined, userId: userId !== "all" ? userId : undefined,
@@ -49,7 +57,7 @@ export default function AuditLogTable({
     const t = setTimeout(async () => {
       setLoading(true);
       try {
-        const page = await getAuditLogPage(0, currentFilters);
+        const page = await getAuditLogPage(0, currentFilters, sort);
         if (!cancelled) { setItems(page.items); setHasMore(page.hasMore); }
       } catch (err) {
         if (isNextRedirectError(err)) throw err;
@@ -60,12 +68,12 @@ export default function AuditLogTable({
     }, 250);
     return () => { cancelled = true; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, userId, action, entity, from, to]);
+  }, [q, userId, action, entity, from, to, sort]);
 
   async function loadMore() {
     setLoading(true);
     try {
-      const page = await getAuditLogPage(items.length, currentFilters);
+      const page = await getAuditLogPage(items.length, currentFilters, sort);
       setItems((prev) => [...prev, ...page.items]);
       setHasMore(page.hasMore);
     } catch (err) {
@@ -124,7 +132,7 @@ export default function AuditLogTable({
       ) : (
         <div className={`card table-wrap${loading ? " loading" : ""}`}>
           <table>
-            <thead><tr><th>When</th><th>Actor</th><th>Role</th><th>Action</th><th>Entity</th><th>Detail</th><th>Branch</th><th>IP</th></tr></thead>
+            <thead><tr>{h("When", "when")}{h("Actor", "actor")}{h("Role", "role")}{h("Action", "action")}{h("Entity", "entity")}{h("Detail", "detail")}{h("Branch", "branch")}{h("IP", "ip")}</tr></thead>
             <tbody>
               {items.map((r) => (
                 <tr key={r.id}>
