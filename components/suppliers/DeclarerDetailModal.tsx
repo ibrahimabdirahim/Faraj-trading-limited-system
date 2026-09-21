@@ -146,7 +146,7 @@ export default function DeclarerDetailModal({ declarerId, onClose }: { declarerI
                           that makes up this declarer's current stock of this product — see
                           getDeclarerStockRows' own comment (lib/declarers.ts). */}
                       <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
-                        Purchase Cost: {unitMoney(r.supplierPrice, r.currency as "CDF" | "USD")}/unit · Declaration Fee: {unitMoney(r.declarationFee, r.currency as "CDF" | "USD")}/unit · Landed Unit Cost: {unitMoney(r.landedCost, r.currency as "CDF" | "USD")}/unit
+                        Unit Cost (Product Base Cost): {unitMoney(r.unitCost, r.currency as "CDF" | "USD")}/unit · Purchase Cost: {unitMoney(r.supplierPrice, r.landedCurrency as "CDF" | "USD")}/unit · Declaration Fee: {unitMoney(r.declarationFee, r.landedCurrency as "CDF" | "USD")}/unit · Avg Landed Purchase Cost: {unitMoney(r.landedCost, r.landedCurrency as "CDF" | "USD")}/unit
                       </div>
                     </div>
                   ))}

@@ -42,7 +42,7 @@ function serverOnlyChains(entry: string): string[] {
 }
 
 describe("standalone scripts run outside the Next.js bundler", () => {
-  for (const script of ["scripts/reconcile-account-balances.ts", "scripts/fix-branch-payment-flow-direction.ts", "scripts/migrate-account-balance-convention.ts", "scripts/reconcile-cash-balance.ts"]) {
+  for (const script of ["scripts/reconcile-account-balances.ts", "scripts/fix-branch-payment-flow-direction.ts", "scripts/migrate-account-balance-convention.ts", "scripts/reconcile-cash-balance.ts", "scripts/audit-declarer-unit-cost.ts", "scripts/trace-declarer-stock-cost.ts"]) {
     test(`${script}: no module in its runtime import graph carries \`import "server-only"\``, () => {
       assert.deepEqual(serverOnlyChains(script), []);
     });

@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { declarerUnitCost, declarerStockValue, type DeclarerUnitCostSource } from "./declarerStockCost";
 import { eligibleSinceOpening } from "./openingEligibility";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
@@ -283,8 +284,16 @@ export async function checkDeclarerDispatchStock(
 
 export type DeclarerStockRow = {
   productId: string; productName: string; unit: string;
-  quantity: number; supplierPrice: number; declarationFee: number; landedCost: number; currency: string;
+  quantity: number;
+  // THE Declarer Unit Cost — the product's Base Cost (lib/declarerStockCost.ts), in `currency`
+  // (the product's own currency). stockValue = quantity × unitCost. `unitCostSource` says when a
+  // product with no base cost fell back to its real landed cost.
+  unitCost: number; currency: string; unitCostSource: DeclarerUnitCostSource;
   stockValue: number;
+  // The REAL purchase figures, in `landedCurrency`: quantity-weighted supplier price + declaration
+  // fee = landed cost. Informational on the stock screens; it is what a Declarer Dispatch snapshots
+  // onto its lines (the true cost at which goods enter Central Stock). Never the declarer unit cost.
+  supplierPrice: number; declarationFee: number; landedCost: number; landedCurrency: string;
   // 2026-09-18 "Final Stock Currency Report Structure + Historical FX Valuation" — the SAME
   // quantity's value expressed in BOTH currencies, additive to stockValue/currency above (never
   // replacing them — the "chosen dominant currency, minority discarded" native figure is
@@ -304,7 +313,12 @@ export type DeclarerStockRow = {
   stockValueCdf: number; stockValueUsd: number;
 };
 
-// Per-product Declarer Stock, for the Declarer Stock page/tab. supplierPrice/declarationFee are a
+// Per-product Declarer Stock, for the Declarer Stock page/tab, the Declarer Stock report and the
+// dashboard / General Report declarer-stock value. UNIT COST and STOCK VALUE come from the product's
+// Base Cost — lib/declarerStockCost.ts, one rule for every product and every declarer (2026-09-22;
+// until then the screen showed the landed cost below as "Unit Cost" and valued the stock from a
+// different, two-currency pool, so unit cost × quantity did not even equal the stock value).
+// The INFORMATIONAL landed cost: supplierPrice/declarationFee are a
 // QUANTITY-WEIGHTED AVERAGE across every non-voided purchase line ever recorded for this
 // declarer+product (2026-09-14 fix — previously this used only the MOST RECENT purchase line,
 // which silently discarded the real cost of every earlier batch the instant a second purchase at
@@ -334,34 +348,22 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
   ]);
   const stockMap = stockMaps.get(declarerId) ?? new Map<string, number>();
   const rate = currentRate?.rate ?? null;
+  // Product master — the source of every Declarer Unit Cost (read-only).
+  const baseCostByProduct = new Map((await prisma.product.findMany({ where: { id: { in: [...stockMap.keys()] } }, select: { id: true, baseCost: true, currency: true } })).map((p) => [p.id, p]));
 
-  // landedValueCdf/landedValueUsd (2026-09-18 ticket, see DeclarerStockRow's own comment) —
-  // accumulated alongside the pre-existing costValue/feeValue, never replacing them. Each line's
-  // own unitCost+declarationFee (declarationFee shares unitCost's currency — see
-  // SupplierPurchaseLine.declarationFee's schema comment, "purely informational, never blended
-  // into unitCost... stays the supplier's own price" — combined here only for the purpose of this
-  // dual-currency total, landedCost itself still computed the pre-existing way below) contributes
-  // directly to its own currency's total, and converts into the other currency via THIS LINE'S
-  // OWN purchase.exchangeRate.
-  type CurrencyPool = { qty: number; costValue: number; feeValue: number; landedValueCdf: number; landedValueUsd: number };
+  // One pool per purchase currency — only to derive the informational landed cost (see
+  // DeclarerStockRow). The stock itself is valued from the product's Base Cost further down.
+  type CurrencyPool = { qty: number; costValue: number; feeValue: number };
   const poolsByProduct = new Map<string, Map<string, CurrencyPool>>();
   const metaByProduct = new Map<string, { productName: string; unit: string }>();
   for (const l of lines) {
     if (!l.productId || l.quantity <= 0) continue;
     if (!metaByProduct.has(l.productId)) metaByProduct.set(l.productId, { productName: l.product!.name, unit: l.product!.unit });
     const byCurrency = poolsByProduct.get(l.productId) ?? new Map<string, CurrencyPool>();
-    const pool = byCurrency.get(l.purchase.currency) ?? { qty: 0, costValue: 0, feeValue: 0, landedValueCdf: 0, landedValueUsd: 0 };
+    const pool = byCurrency.get(l.purchase.currency) ?? { qty: 0, costValue: 0, feeValue: 0 };
     pool.qty += l.quantity;
     pool.costValue += l.quantity * l.unitCost;
     pool.feeValue += l.quantity * l.declarationFee;
-    const lineLandedNative = l.quantity * (l.unitCost + l.declarationFee);
-    if (l.purchase.currency === "CDF") {
-      pool.landedValueCdf += lineLandedNative;
-      pool.landedValueUsd += convertOneWay(lineLandedNative, "CDF", l.purchase.exchangeRate ?? null) ?? 0;
-    } else {
-      pool.landedValueUsd += lineLandedNative;
-      pool.landedValueCdf += convertOneWay(lineLandedNative, "USD", l.purchase.exchangeRate ?? null) ?? 0;
-    }
     byCurrency.set(l.purchase.currency, pool);
     poolsByProduct.set(l.productId, byCurrency);
   }
@@ -378,17 +380,9 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     if (o.quantity <= 0) continue;
     if (!metaByProduct.has(o.productId)) metaByProduct.set(o.productId, { productName: o.product.name, unit: o.product.unit });
     const byCurrency = poolsByProduct.get(o.productId) ?? new Map<string, CurrencyPool>();
-    const pool = byCurrency.get(o.currency) ?? { qty: 0, costValue: 0, feeValue: 0, landedValueCdf: 0, landedValueUsd: 0 };
+    const pool = byCurrency.get(o.currency) ?? { qty: 0, costValue: 0, feeValue: 0 };
     pool.qty += o.quantity;
     pool.costValue += o.quantity * o.unitCost;
-    const lineLandedNative = o.quantity * o.unitCost;
-    if (o.currency === "CDF") {
-      pool.landedValueCdf += lineLandedNative;
-      pool.landedValueUsd += convertOneWay(lineLandedNative, "CDF", rate) ?? 0;
-    } else {
-      pool.landedValueUsd += lineLandedNative;
-      pool.landedValueCdf += convertOneWay(lineLandedNative, "USD", rate) ?? 0;
-    }
     byCurrency.set(o.currency, pool);
     poolsByProduct.set(o.productId, byCurrency);
   }
@@ -411,15 +405,7 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     // The currency whose purchase lines carried the most quantity wins the row — see this
     // function's own header comment on the multi-currency edge case.
     let chosen: (CurrencyPool & { currency: string }) | null = null;
-    let totalPoolQty = 0, totalLandedValueCdf = 0, totalLandedValueUsd = 0;
-    if (byCurrency) {
-      for (const [currency, pool] of byCurrency) {
-        if (!chosen || pool.qty > chosen.qty) chosen = { ...pool, currency };
-        totalPoolQty += pool.qty;
-        totalLandedValueCdf += pool.landedValueCdf;
-        totalLandedValueUsd += pool.landedValueUsd;
-      }
-    }
+    if (byCurrency) for (const [currency, pool] of byCurrency) if (!chosen || pool.qty > chosen.qty) chosen = { ...pool, currency };
     // NOT the Central Stock Price (lib/centralStockPrice.ts) and deliberately not routed through it:
     // this is DECLARER Stock — goods still held by a declarer, a separate pool — priced as that
     // pool's own value ÷ quantity (supplier price + declaration fee = landed cost). It only becomes
@@ -428,16 +414,17 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     const supplierPrice = chosen && chosen.qty > 0 ? chosen.costValue / chosen.qty : 0;
     const declarationFee = chosen && chosen.qty > 0 ? chosen.feeValue / chosen.qty : 0;
     const landedCost = supplierPrice + declarationFee;
-    // Dual-currency total (2026-09-18 ticket) — unlike supplierPrice/declarationFee/landedCost
-    // above, this sums EVERY currency pool (nothing discarded), so the avg unit cost here is
-    // taken over totalPoolQty (all pools), not chosen.qty (winning pool only).
-    const avgLandedUnitCostCdf = totalPoolQty > 0 ? totalLandedValueCdf / totalPoolQty : 0;
-    const avgLandedUnitCostUsd = totalPoolQty > 0 ? totalLandedValueUsd / totalPoolQty : 0;
+    const landedCurrency = chosen?.currency ?? "USD";
+    // THE Declarer Unit Cost and value — the product's Base Cost, for every product and declarer
+    // (lib/declarerStockCost.ts). The purchase pools above now only produce the informational
+    // landed cost; they no longer value the stock, so unit cost × quantity = stock value always.
+    const cost = declarerUnitCost(baseCostByProduct.get(productId), { landedCost, currency: landedCurrency });
+    const value = declarerStockValue(quantity, cost, rate);
     rows.push({
       productId, productName: meta?.productName ?? "—", unit: meta?.unit ?? "Unit",
-      quantity, supplierPrice, declarationFee, landedCost, currency: chosen?.currency ?? "USD",
-      stockValue: quantity * landedCost,
-      stockValueCdf: quantity * avgLandedUnitCostCdf, stockValueUsd: quantity * avgLandedUnitCostUsd,
+      quantity, unitCost: cost.unitCost, currency: cost.currency, unitCostSource: cost.source,
+      stockValue: value.native, stockValueCdf: value.cdf, stockValueUsd: value.usd,
+      supplierPrice, declarationFee, landedCost, landedCurrency,
     });
   }
   return rows.sort((a, b) => a.productName.localeCompare(b.productName));
@@ -464,7 +451,7 @@ export type DeclarerStockOption = { productId: string; productName: string; unit
 // function's normal `quantity > 0` filter) or being estimated from nothing.
 export async function getDeclarerStockOptions(declarerId: string, includeProductIds: string[] = []): Promise<DeclarerStockOption[]> {
   const rows = await getDeclarerStockRows(declarerId);
-  const options = rows.filter((r) => r.quantity > 0).map((r) => ({ productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, landedCost: r.landedCost, currency: r.currency }));
+  const options = rows.filter((r) => r.quantity > 0).map((r) => ({ productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, landedCost: r.landedCost, currency: r.landedCurrency }));
   const missing = includeProductIds.filter((id) => !options.some((o) => o.productId === id));
   if (missing.length > 0) {
     const byId = new Map(rows.map((r) => [r.productId, r]));
@@ -472,7 +459,7 @@ export async function getDeclarerStockOptions(declarerId: string, includeProduct
     const productById = new Map(products.map((p) => [p.id, p]));
     for (const id of missing) {
       const r = byId.get(id);
-      if (r) { options.push({ productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, landedCost: r.landedCost, currency: r.currency }); continue; }
+      if (r) { options.push({ productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, landedCost: r.landedCost, currency: r.landedCurrency }); continue; }
       // Not in getDeclarerStockRows at all = exactly zero net stock (that function's own `if
       // (!quantity) continue` skips it) — true available is 0, not a fabricated positive number.
       const p = productById.get(id);
@@ -511,16 +498,16 @@ export async function getAllDeclarerStockRows(): Promise<{ rows: DeclarerStockTo
     getCurrentExchangeRate(),
   ]);
 
-  const products = await prisma.product.findMany({ select: { id: true, name: true, unit: true, currency: true, status: true, category: { select: { name: true } } } });
+  const products = await prisma.product.findMany({ select: { id: true, name: true, unit: true, currency: true, baseCost: true, status: true, category: { select: { name: true } } } });
   const productById = new Map(products.map((p) => [p.id, p]));
 
-  const totals = new Map<string, { quantity: number; value: number }>();
+  const totals = new Map<string, { quantity: number; value: number; unitCost: number; currency: string }>();
   for (const declarerRows of perDeclarerRows) {
     for (const r of declarerRows) {
       const p = productById.get(r.productId);
       const targetCurrency = p?.currency ?? r.currency;
       const value = r.currency === targetCurrency ? r.stockValue : (convertOneWay(r.stockValue, r.currency as "CDF" | "USD", currentRate?.rate ?? null) ?? 0);
-      const t = totals.get(r.productId) ?? { quantity: 0, value: 0 };
+      const t = totals.get(r.productId) ?? { quantity: 0, value: 0, unitCost: r.unitCost, currency: r.currency };
       t.quantity += r.quantity;
       t.value += value;
       totals.set(r.productId, t);
@@ -538,9 +525,10 @@ export async function getAllDeclarerStockRows(): Promise<{ rows: DeclarerStockTo
       const p = productById.get(productId);
       return {
         productId, productName: p?.name ?? "—", category: p?.category?.name ?? null, unit: p?.unit ?? "Unit",
-        // Declarer Stock (a separate pool — see getDeclarerStockRows), not the Central Stock Price;
-        // rows with quantity 0 are filtered out just above, so this never divides by zero.
-        quantity: t.quantity, unitCost: t.value / t.quantity, currency: p?.currency ?? "CDF",
+        // The Declarer Unit Cost is the product's Base Cost (lib/declarerStockCost.ts) — identical for
+        // every declarer holding this product, so it is carried from the rows, never re-derived as
+        // value ÷ quantity.
+        quantity: t.quantity, unitCost: t.unitCost, currency: t.currency,
         stockValue: t.value, status: p?.status ?? "Active", deficit: t.quantity < 0,
       };
     })
@@ -617,7 +605,9 @@ export type DeclarerProductStockDetail = {
   purchases: { id: string; date: Date; supplierName: string; invoiceNumber: string; quantity: number; unitCost: number; declarationFee: number; currency: string; exchangeRate: number | null }[];
   dispatches: { id: string; date: Date; reference: string; status: string; quantity: number; unitCost: number; currency: string }[];
   purchasedQuantity: number; approvedDispatchedQuantity: number;
-  quantity: number; landedCost: number; stockValue: number; currency: string;
+  // unitCost/stockValue/currency = the Declarer Unit Cost (product Base Cost); landedCost/
+  // landedCurrency = the real average purchase cost, informational.
+  quantity: number; unitCost: number; unitCostSource: DeclarerUnitCostSource; landedCost: number; landedCurrency: string; stockValue: number; currency: string;
 };
 
 // The full audit trail behind ONE Declarer's ONE product's current stock figure (2026-09-14
@@ -662,7 +652,8 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
       quantity: l.quantity, unitCost: l.unitCost, currency: l.currency,
     })),
     purchasedQuantity: purchaseLines.reduce((a, l) => a + l.quantity, 0), approvedDispatchedQuantity,
-    quantity: row?.quantity ?? 0, landedCost: row?.landedCost ?? 0, stockValue: row?.stockValue ?? 0, currency: row?.currency ?? product.currency,
+    quantity: row?.quantity ?? 0, unitCost: row?.unitCost ?? 0, unitCostSource: row?.unitCostSource ?? "product-base-cost", landedCost: row?.landedCost ?? 0, landedCurrency: row?.landedCurrency ?? product.currency,
+    stockValue: row?.stockValue ?? 0, currency: row?.currency ?? product.currency,
   };
 }
 

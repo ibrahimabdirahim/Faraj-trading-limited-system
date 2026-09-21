@@ -151,10 +151,11 @@ describe("ONE formula, ONE engine, ONE reader — nothing else derives a Central
     assert.match(code("lib/distribution.ts"), /export async function getLatestPurchasePriceByProduct\(/);
   });
 
-  test("the two remaining value ÷ quantity divisions are DECLARER Stock (a separate pool) and say so", () => {
+  test("Declarer Stock is a separate pool: its landed cost is NOT the Central Stock Price, and its unit cost is the product Base Cost (lib/declarerStockCost.ts)", () => {
     const declarers = read("lib/declarers.ts");
     assert.match(declarers, /NOT the Central Stock Price \(lib\/centralStockPrice\.ts\) and deliberately not routed through it/);
-    assert.match(declarers, /Declarer Stock \(a separate pool — see getDeclarerStockRows\), not the Central Stock Price/);
+    assert.doesNotMatch(code("lib/declarers.ts"), /calculateCentralStockPrice|t\.value \/ t\.quantity/);
+    assert.doesNotMatch(code("lib/declarerStockCost.ts"), /calculateCentralStockPrice|computeMovingAverageCosts/, "the two rules never call each other");
   });
 });
 

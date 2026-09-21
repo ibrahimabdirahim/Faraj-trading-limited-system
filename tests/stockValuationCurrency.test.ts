@@ -473,6 +473,9 @@ describe("Consistency — General Report agrees with Central Stock Report and De
 // generalTable's cells are pre-formatted strings ("$1,234.56"/"1,234,567 FC") — strips
 // symbols/separators back to a plain number so it can be compared against the OTHER report
 // tables' raw numeric totals (which the shared DataTable renderer formats independently).
+// fmtUsdCell/fmtCdfCell write a NEGATIVE in accounting parentheses ("($133.33)") — e.g. a declarer
+// stock deficit valued at the product's base cost — so that must parse as negative too.
 function parseFmtCell(s: string): number {
-  return Number(s.replace(/[^0-9.-]/g, ""));
+  const n = Number(s.replace(/[^0-9.-]/g, ""));
+  return s.trim().startsWith("(") ? -Math.abs(n) : n;
 }

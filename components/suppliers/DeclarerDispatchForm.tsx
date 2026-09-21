@@ -302,7 +302,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                                   )}
                                 </td>
                                 <td className="num"><input className="field num" placeholder="0" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} style={over ? { borderColor: "var(--crit)", color: "var(--crit)" } : undefined} /></td>
-                                <td className="num" title="Unit cost from Declarer Stock — not editable here">{c.opt ? unitMoney(c.opt.landedCost, c.cur) : "—"}</td>
+                                <td className="num" title="Average landed purchase cost (supplier price + declaration fee) — the real cost these goods enter Central Stock at. Not the Declarer Unit Cost (Product Base Cost); not editable here">{c.opt ? unitMoney(c.opt.landedCost, c.cur) : "—"}</td>
                                 {canRecordTransport && <td className="num"><input className="field num" placeholder="0" value={l.transportCost} onChange={(e) => updateLine(i, { transportCost: e.target.value })} /></td>}
                                 <td className="num">{c.started && c.valueCdf != null ? fmt(c.valueCdf) : "—"}</td>
                                 <td className="num">{c.started && c.valueUsd != null ? fmt(c.valueUsd, 2) : "—"}</td>

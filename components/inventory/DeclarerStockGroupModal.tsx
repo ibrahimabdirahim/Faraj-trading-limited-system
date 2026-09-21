@@ -21,7 +21,7 @@ type Option = { id: string; name: string };
 // reference is stable across renders, as useSortableRows requires.
 const SORTERS = {
   product: (r: DeclarerStockGroup["rows"][number]) => r.productName, category: (r: DeclarerStockGroup["rows"][number]) => r.category,
-  quantity: (r: DeclarerStockGroup["rows"][number]) => r.quantity, unitCost: (r: DeclarerStockGroup["rows"][number]) => r.landedCost,
+  quantity: (r: DeclarerStockGroup["rows"][number]) => r.quantity, unitCost: (r: DeclarerStockGroup["rows"][number]) => r.unitCost,
   stockValue: (r: DeclarerStockGroup["rows"][number]) => r.stockValueCdf,
   status: (r: DeclarerStockGroup["rows"][number]) => (r.deficit ? "deficit" : r.status),
 };
@@ -54,7 +54,8 @@ export default function DeclarerStockGroupModal({
                       <td className="t-name">{r.productName}</td>
                       <td><span className="prod-cat">{r.category ?? "—"}</span></td>
                       <td className="num" style={r.deficit ? { color: "var(--crit)", fontWeight: 700 } : undefined}>{fmt(r.quantity)} {r.unit}{r.deficit ? " (Deficit)" : ""}</td>
-                      <td className="num t-sub">{unitMoney(r.landedCost, r.currency as "CDF" | "USD")}</td>
+                      {/* Declarer Unit Cost = the product's Base Cost (lib/declarerStockCost.ts) — server value. */}
+                      <td className="num t-sub">{unitMoney(r.unitCost, r.currency as "CDF" | "USD")}</td>
                       <td className="num" style={{ fontWeight: 640 }}>
                         <div>{fmt(r.stockValueCdf)} FC</div>
                         <div className="t-sub">${fmt(r.stockValueUsd, 2)}</div>
