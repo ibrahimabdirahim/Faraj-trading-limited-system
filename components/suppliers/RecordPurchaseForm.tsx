@@ -247,6 +247,8 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 )}
               </div>
 
+              {canRecordTransport && <TransportSection existing={purchase?.transports} draft={transportDraft} onChange={setTransportDraft} sourceLabel="purchase" />}
+
               <TransactionProductLines
                 lines={lines}
                 onChange={updateLines}
@@ -278,7 +280,6 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 <div className="fg" style={{ maxWidth: 130 }}><label className="field-label">Currency</label>
                   <select className="field" value={currency} onChange={(e) => handleCurrencyChange(e.target.value)}><option>CDF</option><option>USD</option></select></div>
               </div>
-              {canRecordTransport && <TransportSection existing={purchase?.transports} draft={transportDraft} onChange={setTransportDraft} sourceLabel="purchase" />}
               {/* §6: three SEPARATE totals — never a single blended figure that reads as if it
                   all belongs to the Supplier. Declarer Total/Inventory Value shown only once a
                   Declarer is selected; with no declarer, Inventory = Supplier Amount exactly (§5),

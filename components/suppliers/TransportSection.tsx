@@ -14,8 +14,8 @@ export default function TransportSection({ existing = [], draft, onChange, sourc
   existing?: ExistingTransport[]; draft: TransportDraft; onChange: (d: TransportDraft) => void; sourceLabel: "purchase" | "dispatch";
 }) {
   return (
-    <div className="card" style={{ padding: 12, marginTop: 14, background: "var(--surface-2)" }}>
-      <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em", marginBottom: 8 }}>TRANSPORT</div>
+    <div className="card" style={{ padding: 12, marginBottom: 16, background: "var(--surface-2)" }}>
+      <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em", marginBottom: 8 }}>TRANSPORT DETAILS</div>
       {existing.length > 0 ? (
         <>
           {existing.map((t) => (

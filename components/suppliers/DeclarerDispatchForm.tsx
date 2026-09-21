@@ -161,51 +161,40 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                   (DriverForm). Advance/Dispatch Date/Arrival Date are real inputs that belong to
                   THIS dispatch specifically (a driver can get a different advance every trip),
                   saved directly on the DeclarerDispatch row. */}
-              <div className="card" style={{ padding: 12, marginBottom: 14, background: "var(--surface-2)" }}>
+              <div className="card" style={{ padding: 12, marginBottom: 16, background: "var(--surface-2)" }}>
                 <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em", marginBottom: 8 }}>DRIVER DETAILS</div>
-                <div className="fg">
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <label className="field-label" style={{ marginBottom: 0 }}>Driver</label>
-                    {/* Always available (2026-09-14 follow-up) — not just when the list is empty,
-                        so a new driver can be added on the fly without leaving this form. Newly
-                        created driver is auto-selected (see onCreated below) rather than leaving
-                        the field on "Select driver…" for the user to find it themselves once the
-                        list refreshes. */}
-                    <DriverForm onCreated={setDriverId} trigger={<button type="button" style={{ fontSize: 11.5, color: "var(--brand)", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", display: "flex", alignItems: "center", gap: 3 }}><Icon name="plus" size={12} stroke={2.4} />Add driver</button>} />
+                {/* One aligned row (2026-09-21 layout pass): Driver Name/Phone No. are still read-only,
+                    derived from the selected Driver record — shown as disabled fields purely so the
+                    three line up at the same height as every other row in this form. */}
+                <div className="field-row" style={{ marginBottom: 0 }}>
+                  <div className="fg">
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 7 }}>
+                      <label className="field-label" style={{ marginBottom: 0 }}>Driver</label>
+                      {/* Always available — a new driver can be added on the fly without leaving this
+                          form, and is auto-selected (see onCreated). */}
+                      <DriverForm onCreated={setDriverId} trigger={<button type="button" style={{ fontSize: 11.5, color: "var(--brand)", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", display: "flex", alignItems: "center", gap: 3 }}><Icon name="plus" size={12} stroke={2.4} />Add driver</button>} />
+                    </div>
+                    <select className="field" value={driverId} onChange={(e) => setDriverId(e.target.value)} disabled={drivers.length === 0}>
+                      <option value="">{drivers.length === 0 ? "No drivers yet — add one first" : "Select driver…"}</option>
+                      {drivers.map((d) => <option key={d.id} value={d.id}>{d.name}{d.driverNo ? ` — ${d.driverNo}` : ""}</option>)}
+                    </select>
                   </div>
-                  {/* Deliberately larger/more open than a standard .field select (2026-09-14
-                      follow-up) — this is the first, most prominent choice in the Driver Details
-                      section, not a compact inline dropdown, so it reads with the same visual
-                      weight as the open Driver Name/Phone No. rows below it. Still a real native
-                      <select> — same click-to-choose-one-option behavior as every other dropdown
-                      in this app, just sized to feel open rather than cramped. */}
-                  <select
-                    className="field" value={driverId} onChange={(e) => setDriverId(e.target.value)} disabled={drivers.length === 0}
-                    style={{ padding: "12px 14px", fontSize: 15, minHeight: 46 }}
-                  >
-                    <option value="">{drivers.length === 0 ? "No drivers yet — add one first" : "Select driver…"}</option>
-                    {drivers.map((d) => <option key={d.id} value={d.id}>{d.name}{d.driverNo ? ` — ${d.driverNo}` : ""}</option>)}
-                  </select>
+                  <div className="fg"><label className="field-label">Driver Name</label>
+                    <input className="field" value={drivers.find((d) => d.id === driverId)?.name ?? ""} placeholder="—" readOnly disabled /></div>
+                  <div className="fg"><label className="field-label">Phone No.</label>
+                    <input className="field num" value={drivers.find((d) => d.id === driverId)?.driverNo ?? ""} placeholder="—" readOnly disabled /></div>
                 </div>
 
                 {(() => {
                   const selectedDriver = drivers.find((d) => d.id === driverId);
                   if (!selectedDriver) return null;
                   return (
-                    <div style={{ marginTop: 10 }}>
-                      <div className="review-line" style={{ padding: "3px 0", border: "none" }}><span className="rl">Driver Name</span><span className="rv">{selectedDriver.name}</span></div>
-                      <div className="review-line" style={{ padding: "3px 0", border: "none" }}><span className="rl">Phone No.</span><span className="rv">{selectedDriver.driverNo || "—"}</span></div>
-                      <div className="field-row" style={{ marginTop: 8 }}>
+                    <div style={{ marginTop: 12 }}>
+                      <div className="field-row" style={{ marginBottom: 0 }}>
                         <div className="fg"><label className="field-label">Advance (optional)</label>
                           <input className="field num" inputMode="numeric" placeholder="0" value={advanceAmount} onChange={(e) => setAdvanceAmount(e.target.value)} /></div>
                         <div className="fg" style={{ maxWidth: 110 }}><label className="field-label">Currency</label>
                           <select className="field" value={advanceCurrency} onChange={(e) => setAdvanceCurrency(e.target.value)}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>
-                      </div>
-                      <div className="field-row" style={{ marginTop: 8 }}>
-                        <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Dispatch Date</label>
-                          <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
-                        <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Arrival Date (optional)</label>
-                          <input type="date" className="field num" value={arrivalDate} onChange={(e) => setArrivalDate(e.target.value)} /></div>
                       </div>
                       <button type="button" onClick={() => setViewingDriver(true)} style={{ marginTop: 8, fontSize: 11.5, color: "var(--brand)", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline" }}>View full driver details</button>
                     </div>
@@ -215,6 +204,15 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                   const selectedDriver = drivers.find((d) => d.id === driverId);
                   return selectedDriver ? <DriverDetailModal driver={selectedDriver} onClose={() => setViewingDriver(false)} /> : null;
                 })()}
+              </div>
+
+              {canRecordTransport && <TransportSection existing={dispatch?.transports} draft={transportDraft} onChange={setTransportDraft} sourceLabel="dispatch" />}
+
+              <div className="field-row">
+                <div className="fg"><label className="field-label">Dispatch Date</label>
+                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                <div className="fg"><label className="field-label">Arrival Date (optional)</label>
+                  <input type="date" className="field num" value={arrivalDate} onChange={(e) => setArrivalDate(e.target.value)} /></div>
               </div>
 
               {/* Existing Declarer Dispatch form — unchanged from before Driver Details was added. */}
@@ -282,8 +280,6 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                   );
                 })()}
               </div>
-
-              {canRecordTransport && <TransportSection existing={dispatch?.transports} draft={transportDraft} onChange={setTransportDraft} sourceLabel="dispatch" />}
 
               <div className="field-row" style={{ marginTop: 14 }}>
                 <div className="fg"><label className="field-label">Reference (optional)</label><input className="field" value={reference} onChange={(e) => setReference(e.target.value)} /></div>
