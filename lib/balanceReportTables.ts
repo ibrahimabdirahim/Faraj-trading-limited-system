@@ -59,7 +59,7 @@ export async function outstandingBalanceTable(filters: ReportFilters): Promise<R
 // outstandingBalanceTable already uses (the General Report itself has no date picker either — see
 // ManagementDashboard.tsx's own comment on why a live snapshot needs none).
 // Shows getCustomersWithBalances' own canonical signed balance directly (2026-09-21 — the
-// 2026-09-18 `2*opening - balance` mirroring is removed): NEGATIVE = the customer owes Faraj, the
+// 2026-09-18 `2*opening - balance` mirroring is removed): POSITIVE = the customer owes Faraj (lib/accountSigns.ts), the
 // same number the Customers list, the customer's own Statement and the General Report show.
 export async function customerBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
   const balances = (await getCustomersWithBalances()).filter((c) => !filters.customerId || c.id === filters.customerId);
@@ -72,7 +72,7 @@ export async function customerBalanceTable(filters: ReportFilters): Promise<Repo
   const totals: (string | number)[] = ["Total", fmtUsdCell(totalUsd), fmtCdfCell(totalCdf)];
   return {
     slug: "customer-balance", title: "Customer Balance Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = Faraj owes the customer, Negative = customer owes Faraj`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = customer owes Faraj, Negative = Faraj owes the customer`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
@@ -95,7 +95,7 @@ export async function customerBalanceTable(filters: ReportFilters): Promise<Repo
 // Payments/Closing derivation buildBranchStatement (lib/statementReport.ts) uses — only the
 // intermediate columns are no longer displayed here, the closing balance itself is identical.
 // Shows getBranchesWithGoodsBalances' own canonical signed balance directly (2026-09-21 — the
-// 2026-09-18 `2*opening - balance` mirroring is removed): NEGATIVE = the branch owes Faraj, the
+// 2026-09-18 `2*opening - balance` mirroring is removed): POSITIVE = the branch owes Faraj (lib/accountSigns.ts), the
 // same number the Branch Accounts list and the branch's own Statement show, in both the unranged
 // (live) and ranged (period closing) modes.
 export async function branchSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
@@ -110,8 +110,8 @@ export async function branchSettlementTable(filters: ReportFilters): Promise<Rep
   const totalCdf = outstanding.reduce((a, o) => a + o.cdf, 0);
   const totals: (string | number)[] = ["Total", fmtUsdCell(totalUsd), fmtCdfCell(totalCdf)];
   const baseSubtitle = ranged
-    ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period — Positive = Faraj owes the branch, Negative = branch owes Faraj`
-    : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = Faraj owes the branch, Negative = branch owes Faraj`;
+    ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period — Positive = branch owes Faraj, Negative = Faraj owes the branch`
+    : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = branch owes Faraj, Negative = Faraj owes the branch`;
   return {
     slug: "branch-settlement", title: "Branch Settlement Report",
     subtitle: filters.includeInactive ? `${baseSubtitle} (includes inactive branches)` : baseSubtitle,

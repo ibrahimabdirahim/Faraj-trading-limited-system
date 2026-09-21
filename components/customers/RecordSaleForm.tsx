@@ -5,7 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCustomerSale, updateCustomerSale, getCurrentExchangeRateForForm } from "@/app/actions";
 import { fmt, todayInZone } from "@/lib/format";
-import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
+import { applyCurrencySettlementDirection, computeCustomerSaleEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import SaleProductLines, { type SaleLine, EMPTY_SALE_LINE, parseLineNum, saleLineTotal } from "./SaleProductLines";
@@ -91,11 +91,16 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
   // reflects "balance excluding this sale," never double-counting the old amount underneath the
   // newly-typed one.
   const oldApplied = editing ? applyCurrencySettlementDirection(sale.amountCdf, sale.amountUsd, "both", sale.exchangeRate) : { cdf: 0, usd: 0 };
-  const beforeCdf = selectedCustomer ? selectedCustomer.balanceCdf + oldApplied.cdf : null;
-  const beforeUsd = selectedCustomer ? selectedCustomer.balanceUsd + oldApplied.usd : null;
-  // A Sale SUBTRACTS (foldCustomerBalance's own "opening - sold + paid" — never invented here).
-  const afterCdf = beforeCdf !== null ? beforeCdf - applied.cdf : null;
-  const afterUsd = beforeUsd !== null ? beforeUsd - applied.usd : null;
+  // "Balance excluding this sale" = the current balance with this sale's own effect taken back
+  // out — computeCustomerSaleEffect of the NEGATED old amounts, so the sign is never re-typed here.
+  const excluded = selectedCustomer ? computeCustomerSaleEffect(selectedCustomer.balanceCdf, selectedCustomer.balanceUsd, { cdf: -oldApplied.cdf, usd: -oldApplied.usd }) : null;
+  const beforeCdf = excluded ? excluded.afterCdf : null;
+  const beforeUsd = excluded ? excluded.afterUsd : null;
+  // A Sale INCREASES what the customer owes (positive = owes Faraj): 0 + 120 = +120. Same helper
+  // and sign as foldCustomerBalance — never invented here.
+  const effect = beforeCdf !== null && beforeUsd !== null ? computeCustomerSaleEffect(beforeCdf, beforeUsd, applied) : null;
+  const afterCdf = effect ? effect.afterCdf : null;
+  const afterUsd = effect ? effect.afterUsd : null;
 
   function validateLines(): string | null {
     for (const l of lines) {

@@ -110,7 +110,7 @@ describe("UI: Unit Value is a real editable input, prefilled with the same defau
 describe("scope discipline — nothing else about this form changed", () => {
   test("Amount Settled / Exchange Rate / New Outstanding Balance fields and their own state are untouched", () => {
     assert.match(formSrc, /AMOUNT SETTLED — enter CDF, USD, or both in the same settlement/);
-    assert.match(formSrc, /const effect = balance \? computeBranchPaymentEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\) : null;/);
+    assert.match(formSrc, /const effect = balance \? computeBranchGoodsSettlementEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\) : null;/);
   });
 
   test("stock-availability validation (exceedingLine / checkBranchGoodsSettlementStock) is untouched — still keyed on quantity only", () => {

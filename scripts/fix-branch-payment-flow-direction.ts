@@ -44,6 +44,7 @@ import { PrismaClient } from "@prisma/client";
 import { fmtDateInput, branchPaymentNumber } from "../lib/format";
 import { foldBranchGoodsBalance } from "../lib/metrics";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "../lib/currencySettlementMath";
+import { branchPaymentAccountSign } from "../lib/accountSigns";
 
 const prisma = new PrismaClient();
 
@@ -79,13 +80,16 @@ export async function planRepair(db: PrismaClient = prisma, scope?: { branchIds:
     const era = classifyEra(r.createdAt);
     const applied = applyCurrencySettlementDirection(r.amountCdf, r.amountUsd, (r.settlementDirection ?? "none") as SettlementDirection, r.exchangeRate);
     const counts = r.status === "approved"; // a pending payment has no account effect either way
+    const currentSign = branchPaymentAccountSign(r.flowDirection), proposedSign = branchPaymentAccountSign(era === "C" ? "branch_to_us" : r.flowDirection);
     return {
       id: r.id, reference: r.referenceNumber || branchPaymentNumber(r.seq), branchId: r.branchId, branchName: r.branch.name, era, status: r.status,
       date: fmtDateInput(r.date), createdAt: r.createdAt.toISOString(), amountCdf: r.amountCdf, amountUsd: r.amountUsd,
       currency: r.amountCdf && r.amountUsd ? "CDF+USD" : r.amountUsd ? "USD" : "CDF", exchangeRate: r.exchangeRate,
       currentDirection: r.flowDirection, proposedDirection: era === "C" ? "branch_to_us" : r.flowDirection,
-      currentEffectCdf: counts ? -applied.cdf : 0, currentEffectUsd: counts ? -applied.usd : 0,
-      proposedEffectCdf: counts ? (era === "C" ? applied.cdf : -applied.cdf) : 0, proposedEffectUsd: counts ? (era === "C" ? applied.usd : -applied.usd) : 0,
+      // Account convention (lib/accountSigns.ts): positive = the branch owes Faraj. A normal Branch
+      // Payment is NEGATIVE (reduces what is owed); a stored "us_to_branch" is POSITIVE (increases it).
+      currentEffectCdf: counts ? currentSign * applied.cdf : 0, currentEffectUsd: counts ? currentSign * applied.usd : 0,
+      proposedEffectCdf: counts ? proposedSign * applied.cdf : 0, proposedEffectUsd: counts ? proposedSign * applied.usd : 0,
     };
   };
   const described = rows.map(describe);
@@ -141,13 +145,13 @@ async function main() {
   const plan = await planRepair();
 
   console.log(`Branch Payment records inspected: ${plan.total}`);
-  console.log(`  already correct (branch_to_us — Branch Payment = POSITIVE): ${plan.alreadyCorrect}`);
+  console.log(`  already correct (branch_to_us — Branch Payment = NEGATIVE, reduces what is owed): ${plan.alreadyCorrect}`);
   console.log(`  requiring correction (Era C, written mechanically):        ${plan.toCorrect.length}`);
   console.log(`  manual review only (never auto-corrected):                  ${plan.manualReview.length}`);
 
   console.log(`\nEra C (mechanically-flawed, safe to correct): ${plan.toCorrect.length} row(s)`);
   printRows(plan.toCorrect);
-  console.log(`\nAffected branch balances (canonical fold; negative = branch owes Faraj):`);
+  console.log(`\nAffected branch balances (canonical fold; POSITIVE = branch owes Faraj):`);
   for (const b of plan.branchImpact) console.log(`  ${b.branchName} [${b.branchId}]  ${b.rows} row(s)  CDF ${b.beforeCdf} -> ${b.afterCdf}   USD ${b.beforeUsd} -> ${b.afterUsd}`);
   if (plan.branchImpact.length === 0) console.log("  none");
 

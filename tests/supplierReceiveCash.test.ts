@@ -140,7 +140,7 @@ describe("the Supplier account convention (real database)", () => {
     assert.deepEqual([received.paidCdf, received.receivedCdf], [0, 5_000_000]);
     assert.deepEqual([paid.paidCdf, paid.receivedCdf], [5_000_000, 0]);
     const metrics = read("lib/metrics.ts");
-    assert.match(metrics, /balanceCdf: \(opening\?\.amountCdf \?\? 0\) - purchased\.cdf \+ paidSign \* paid\.cdf \+ receivedSign \* received\.cdf \+ settled\.cdf,/);
+    assert.match(metrics, /balanceCdf: \(opening\?\.amountCdf \?\? 0\) \+ purchaseSign \* purchased\.cdf \+ paidSign \* paid\.cdf \+ receivedSign \* received\.cdf \+ settlementSign \* settled\.cdf,/);
     assert.match(metrics, /const paidSign = supplierPaymentAccountSign\("payment"\), receivedSign = supplierPaymentAccountSign\(SUPPLIER_RECEIVE_CASH\);/, "the sign comes from the one canonical helper");
     assert.match(metrics, /date: Date; kind: string \| null \}\[\],/, "kind is REQUIRED on the fold's input, so a caller that forgets to select it cannot compile");
   });
@@ -319,7 +319,7 @@ describe("the same sign on every other supplier surface", () => {
       for (const e of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) {
         const rel = `${dir}/${e.name}`;
         if (e.isDirectory()) { walk(rel); continue; }
-        if (/\.(ts|tsx)$/.test(e.name) && /- purchased\.cdf \+ paidSign \* paid\.cdf/.test(read(rel))) hits.push(rel);
+        if (/\.(ts|tsx)$/.test(e.name) && /\+ purchaseSign \* purchased\.cdf \+ paidSign \* paid\.cdf/.test(read(rel))) hits.push(rel);
       }
     };
     for (const d of ["lib", "app", "components"]) walk(d);
@@ -331,8 +331,8 @@ describe("the same sign on every other supplier surface", () => {
 
 describe("16 + other domains", () => {
   test("Branch, Customer and Give Cash logic is untouched, and the schema change is one defaulted column", () => {
-    assert.equal(foldCustomerBalance([{ amountCdf: 1_000, amountUsd: 0, date: day(2) }], []).balanceCdf, -1_000);
-    assert.equal(foldBranchGoodsBalance([], [], null, [], [{ amountCdf: 1_000, amountUsd: 0, date: day(2) }]).balanceCdf, -1_000);
+    assert.equal(foldCustomerBalance([{ amountCdf: 1_000, amountUsd: 0, date: day(2) }], []).balanceCdf, 1_000, "Customer Sale = + (positive = owes Faraj, 2026-09-21)");
+    assert.equal(foldBranchGoodsBalance([], [], null, [], [{ amountCdf: 1_000, amountUsd: 0, date: day(2) }]).balanceCdf, 1_000, "Branch Give Cash = +");
     const sql = read("database/prisma/migrations/20260921170000_supplier_payment_kind/migration.sql").replace(/^--.*$/gm, "").trim();
     assert.equal(sql, `ALTER TABLE "SupplierPayment" ADD COLUMN "kind" TEXT NOT NULL DEFAULT 'payment';`);
     for (const f of ["lib/customers.ts", "lib/declarers.ts", "lib/transport.ts", "lib/stockCosting.ts"]) assert.doesNotMatch(read(f), /receive_cash|RECEIVE_CASH/, f);

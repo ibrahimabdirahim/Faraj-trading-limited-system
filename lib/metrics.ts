@@ -8,7 +8,7 @@ import { parseBusinessDate } from "./businessDate";
 import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
 import { fmt, fmtDateInput, endOfBusinessDate } from "./format";
 import { eligibleSinceOpening } from "./openingEligibility";
-import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, branchPaymentAccountSign } from "./accountSigns";
+import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, storedOpeningBalanceSign } from "./accountSigns";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
@@ -1034,10 +1034,11 @@ export function foldOpeningBalance(
   const paid = settleSupplierPayments(relevantPayments.filter((p) => !isSupplierReceiveCash(p.kind)));
   const received = settleSupplierPayments(relevantPayments.filter((p) => isSupplierReceiveCash(p.kind)));
   const paidSign = supplierPaymentAccountSign("payment"), receivedSign = supplierPaymentAccountSign(SUPPLIER_RECEIVE_CASH);
+  const purchaseSign = supplierPurchaseAccountSign(), settlementSign = supplierGoodsSettlementAccountSign();
   const settled = settleGoodsSettlements(relevantSettlements.map((s) => ({ totalValue: s.totalValue, currency: s.currency, amountCdf: s.amountCdf ?? 0, amountUsd: s.amountUsd ?? 0, exchangeRate: s.exchangeRate ?? null })));
   return {
-    balanceCdf: (opening?.amountCdf ?? 0) - purchased.cdf + paidSign * paid.cdf + receivedSign * received.cdf + settled.cdf,
-    balanceUsd: (opening?.amountUsd ?? 0) - purchased.usd + paidSign * paid.usd + receivedSign * received.usd + settled.usd,
+    balanceCdf: (opening?.amountCdf ?? 0) + purchaseSign * purchased.cdf + paidSign * paid.cdf + receivedSign * received.cdf + settlementSign * settled.cdf,
+    balanceUsd: (opening?.amountUsd ?? 0) + purchaseSign * purchased.usd + paidSign * paid.usd + receivedSign * received.usd + settlementSign * settled.usd,
     paidCdf: paid.cdf, paidUsd: paid.usd,
     receivedCdf: received.cdf, receivedUsd: received.usd,
     purchasedCdf: purchased.cdf, purchasedUsd: purchased.usd,
@@ -1389,17 +1390,15 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 // one shared function that either could need to change independently of the other).
 // ============================================================================
 
-// THE canonical "opening − dispatched + paid = outstanding" composition for a branch's goods
-// account — every branch-goods-balance function below calls this instead of re-deriving the
-// formula, so they can never disagree. Confirmed business rule: NEGATIVE = the branch owes the
-// company (more negative = owes more), ZERO = fully settled, POSITIVE = the branch has a
-// credit/overpayment. Goods dispatched to the branch increase what it owes (subtract — pushes
-// the balance further negative), and a payment reduces what it owes (add — moves the balance
-// back toward/through zero). Never ABS()'d or clamped — the sign IS the meaning. Dispatches/
-// payments dated BEFORE the opening balance's effectiveDate are excluded — assumed already
-// included in that opening figure (same convention as SupplierOpeningBalance/BranchOpeningBalance);
-// a branch with no opening balance row has no such cutoff, so its full history counts.
+// THE canonical Branch goods-account balance — every branch-goods-balance function below calls
+// this instead of re-deriving the formula, so they can never disagree. CURRENT RULE (2026-09-21,
+// authoritative — see the dated note further down): POSITIVE = the branch owes Faraj, ZERO =
+// settled, NEGATIVE = Faraj owes the branch; outstanding = opening + dispatched + cash given −
+// payments − goods settlements. Never ABS()'d or clamped — the sign IS the meaning. Transactions
+// dated BEFORE the opening balance's effectiveDate are excluded (eligibleSinceOpening) — already
+// included in that opening figure; a branch with no opening balance row has no such cutoff.
 //
+// (History, superseded — kept so the next reader knows this has flipped before:)
 // Fixed 2026-08-28, then REVERTED 2026-08-29: the 2026-08-28 change flipped this to
 // `opening + dispatched - paid` (positive = owed), reasoning that the opening-balance form's own
 // instruction text said "positive = owed." That reasoning was backwards — the form's own code
@@ -1413,6 +1412,15 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 // payment/dispatch form's own live preview, a statement report's running balance, and sign-based
 // color/badge logic, plus Faraj AI's own narration rules) are reverted alongside this in the same
 // change — see their own updated comments.
+//
+// 2026-09-21 — AUTHORITATIVE, supersedes every sign statement above: the Branch account is now
+// POSITIVE = the branch OWES Faraj (the same direction as Customer): Goods Dispatched +, Give
+// Cash +, Branch Payment −, Goods Settlement −. Every sign comes from lib/accountSigns.ts. The
+// stored BranchGoodsOpeningBalance ROW keeps its original "negative = owes" format and is
+// translated once, here, through storedOpeningBalanceSign() — no row is rewritten. A synthetic
+// opening that is ALREADY an account-convention balance (the ranged mode's carried-forward figure)
+// says so with `carriedForward: true` and is used as-is. Magnitudes, conversions and eligibility
+// are untouched: every existing balance becomes exactly −1 × what it was.
 //
 // 2026-09-07: a dispatch now reduces BOTH currency balances, not just its own native currency —
 // same "both" cross-conversion applyCurrencySettlementDirection already gives a "both"-direction
@@ -1430,7 +1438,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 export function foldBranchGoodsBalance(
   dispatches: { totalValue: number; currency: string; date: Date; exchangeRate?: number | null }[],
   payments: { amountCdf: number; amountUsd: number; date: Date; settlementDirection?: string | null; exchangeRate?: number | null; flowDirection?: string | null }[],
-  opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
+  opening: { amountCdf: number; amountUsd: number; effectiveDate: Date; carriedForward?: boolean } | null,
   // Branch Goods Settlement's own financial effect (2026-09-14 — a branch settling what it owes
   // with physical goods instead of cash; see BranchGoodsSettlement.amountCdf's own schema
   // comment). Optional/defaulted to `[]` so every pre-existing caller that hasn't been updated to
@@ -1448,7 +1456,13 @@ export function foldBranchGoodsBalance(
   // the branch owes, exactly like goods dispatched: outstanding = opening + dispatched + cash given
   // − payments − settlements. Optional/defaulted to `[]` for the same reason `settlements` is.
   cashGiven: { amountCdf: number; amountUsd: number; date: Date; exchangeRate?: number | null }[] = [],
-): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number; settledCdf: number; settledUsd: number; givenCdf: number; givenUsd: number } {
+): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number; settledCdf: number; settledUsd: number; givenCdf: number; givenUsd: number; openingCdf: number; openingUsd: number } {
+  // The opening figure in the ACCOUNT convention (positive = the branch owes Faraj). `|| 0` keeps a
+  // zero opening a plain 0, never −0.
+  const openingSign = opening?.carriedForward ? 1 : storedOpeningBalanceSign();
+  const openingCdf = openingSign * (opening?.amountCdf ?? 0) || 0, openingUsd = openingSign * (opening?.amountUsd ?? 0) || 0;
+  const dispatchSign = branchGoodsDispatchAccountSign(), giveSign = branchGiveCashAccountSign(), settlementSign = branchGoodsSettlementAccountSign();
+  const paymentSign = branchPaymentAccountSign("branch_to_us");
   const relevantDispatches = eligibleSinceOpening(dispatches, opening);
   const relevantPayments = eligibleSinceOpening(payments, opening);
   const relevantSettlements = eligibleSinceOpening(settlements, opening);
@@ -1474,9 +1488,12 @@ export function foldBranchGoodsBalance(
     // (branch paying the company) keeps adding exactly as before. A FIXED fact per payment, never
     // inferred from the running total at fold time — see the field's own comment for why that
     // would make the final balance depend on transaction order.
-    const sign = branchPaymentAccountSign(p.flowDirection);
-    paidCdf += sign * applied.cdf;
-    paidUsd += sign * applied.usd;
+    // paidCdf/paidUsd stay "how much the payments REDUCED what is owed" (positive for a normal
+    // payment, exactly as before); the account sign itself is applied once, in the return below. A
+    // stored "us_to_branch" row carries the opposite sign, so it nets off here.
+    const reduces = branchPaymentAccountSign(p.flowDirection) === paymentSign ? 1 : -1;
+    paidCdf += reduces * applied.cdf;
+    paidUsd += reduces * applied.usd;
   }
   // Branch Goods Settlement's own financial effect (2026-09-14, direction corrected 2026-09-18 —
   // see "FIX BRANCH & CUSTOMER SETTLEMENT REPORT DIRECTIONS") — a branch settling what it owes
@@ -1511,7 +1528,7 @@ export function foldBranchGoodsBalance(
   }
   // Cash given — same "both" cross-conversion (each currency's real amount also converts into the
   // other via THIS record's own stored rate) a Branch Payment uses, applied in the dispatch
-  // direction: subtracted from the signed balance (negative = owes), i.e. the debt grows.
+  // direction: it INCREASES the signed balance (positive = owes Faraj), i.e. the debt grows.
   let givenCdf = 0, givenUsd = 0;
   for (const g of eligibleSinceOpening(cashGiven, opening)) {
     const applied = applyCurrencySettlementDirection(g.amountCdf, g.amountUsd, "both", g.exchangeRate ?? null);
@@ -1519,9 +1536,10 @@ export function foldBranchGoodsBalance(
     givenUsd += applied.usd;
   }
   return {
-    balanceCdf: (opening?.amountCdf ?? 0) - dispatchedCdf - givenCdf + paidCdf + settledCdf,
-    balanceUsd: (opening?.amountUsd ?? 0) - dispatchedUsd - givenUsd + paidUsd + settledUsd,
+    balanceCdf: openingCdf + dispatchSign * dispatchedCdf + giveSign * givenCdf + paymentSign * paidCdf + settlementSign * settledCdf,
+    balanceUsd: openingUsd + dispatchSign * dispatchedUsd + giveSign * givenUsd + paymentSign * paidUsd + settlementSign * settledUsd,
     dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, settledCdf, settledUsd, givenCdf, givenUsd,
+    openingCdf, openingUsd,
   };
 }
 
@@ -1578,11 +1596,11 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
   });
   return branches.map((b) => {
     if (!range) {
-      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance, b.branchGoodsSettlements, b.cashGiven);
+      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, openingCdf, openingUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance, b.branchGoodsSettlements, b.cashGiven);
       return {
         id: b.id, name: b.name, manager: b.manager,
         balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd,
-        openingCdf: b.goodsOpeningBalance?.amountCdf ?? 0, openingUsd: b.goodsOpeningBalance?.amountUsd ?? 0,
+        openingCdf, openingUsd, // account convention (positive = owes), straight from the fold
         openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ? fmtDateInput(b.goodsOpeningBalance.effectiveDate) : null, openingNote: b.goodsOpeningBalance?.notes ?? "",
       };
     }
@@ -1596,7 +1614,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
     const closing = foldBranchGoodsBalance(
       b.goodsDispatches.filter((d) => d.date >= range.from && d.date < range.to),
       b.payments.filter((p) => p.date >= range.from && p.date < range.to),
-      { amountCdf: opening.balanceCdf, amountUsd: opening.balanceUsd, effectiveDate: range.from },
+      { amountCdf: opening.balanceCdf, amountUsd: opening.balanceUsd, effectiveDate: range.from, carriedForward: true },
       b.branchGoodsSettlements.filter((s) => s.date >= range.from && s.date < range.to),
       b.cashGiven.filter((c) => c.date >= range.from && c.date < range.to),
     );
@@ -1679,14 +1697,14 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
     },
   });
   if (!b) return null;
-  const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(
+  const { balanceCdf, balanceUsd, openingCdf, openingUsd } = foldBranchGoodsBalance(
     b.goodsDispatches.filter((d) => d.status === "approved"), b.payments.filter((p) => p.status === "approved"), b.goodsOpeningBalance,
     b.branchGoodsSettlements.filter((s) => s.status === "approved"), b.cashGiven,
   );
   return {
     id: b.id, name: b.name, manager: b.manager,
     balanceCdf, balanceUsd,
-    openingCdf: b.goodsOpeningBalance?.amountCdf ?? 0, openingUsd: b.goodsOpeningBalance?.amountUsd ?? 0,
+    openingCdf, openingUsd, // account convention (positive = owes), straight from the fold
     openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ? fmtDateInput(b.goodsOpeningBalance.effectiveDate) : null, openingNote: b.goodsOpeningBalance?.notes ?? "",
     settlements: b.branchGoodsSettlements.map((s) => ({
       id: s.id, seq: s.seq, date: fmtDateInput(s.date), amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate,

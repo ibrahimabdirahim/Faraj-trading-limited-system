@@ -1,4 +1,4 @@
-import { branchPaymentAccountSign } from "./accountSigns";
+import { branchPaymentAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchGoodsDispatchAccountSign, customerSaleAccountSign, customerPaymentAccountSign } from "./accountSigns";
 
 // Shared cross-currency payment-settlement math — no "server-only" import, so both server code
 // (lib/metrics.ts's balance calculations) and client components (payment forms' live previews)
@@ -38,21 +38,18 @@ export function applyCurrencySettlementDirection(
   return { cdf: amountCdf, usd: amountUsd };
 }
 
-// THE canonical Branch Payment direction rule (2026-09-21 "fix Branch & Customer outstanding
-// balance direction"). The business rule, stated in OUTSTANDING terms (the amount the branch still
-// owes), is:
-//   new outstanding = previous outstanding + goods dispatched − payments
-// A branch's balance is stored SIGNED — NEGATIVE = the branch owes (see foldBranchGoodsBalance,
-// lib/metrics.ts) — so "a payment reduces what is owed" means the payment is ADDED to the signed
-// balance, moving it toward zero: −12,000,000 + 3,000,000 = −9,000,000, i.e. 12,000,000 owed
-// becomes 9,000,000 owed. A payment larger than the debt simply crosses zero into a credit —
-// never clamped, same as every other fold in this app.
+// THE canonical Branch Payment direction rule. The business rule, in OUTSTANDING terms (the amount
+// the branch still owes), is:
+//   new outstanding = previous outstanding + goods dispatched + cash given − payments − settlements
+// Since 2026-09-21 (authoritative) the Branch account IS that outstanding figure — POSITIVE = the
+// branch owes Faraj (see lib/accountSigns.ts) — so a payment is simply SUBTRACTED:
+// +274,800 − 100,000 = +174,800 still owed. A payment larger than the debt crosses zero into a
+// negative balance (Faraj owes the branch) — never clamped, same as every other fold in this app.
 //
-// History, because this has flipped before and must not flip again by misreading a sign: the
-// 2026-09-20 rule ("a Branch Payment always SUBTRACTS") was the same business intent — payments
-// reduce the outstanding amount — but it was applied to the SIGNED balance, where subtracting makes
-// a negative balance MORE negative, i.e. every payment INCREASED the debt (12,000,000 owed became
-// 15,000,000). The rule is about the amount owed, never about the raw sign.
+// History, because this has flipped before: until 2026-09-21 the account was stored-signed the
+// other way (negative = owes) and a payment was ADDED to it; the 2026-09-20 "always subtract" rule
+// applied to THAT representation made every payment increase the debt. The rule was always about
+// the amount owed; the account now states it directly.
 //
 // Cash flow is unaffected: getAvailableCash/getBranchPaymentsTotal/getCashLedger treat every Branch
 // Payment as a cash inflow and never read flowDirection.
@@ -62,8 +59,8 @@ export function applyCurrencySettlementDirection(
 // fold/render time) and foldBranchGoodsBalance still honours whatever each row stores — a short
 // era of rows carries a genuine, staff-chosen "us_to_branch" (see
 // scripts/fix-branch-payment-flow-direction.ts's own Era B). This function only sets the constant
-// for NEW and EDITED payments. Rows written mechanically as "us_to_branch" under the 2026-09-20
-// rule are corrected by that same script (dry run by default, never auto-applied).
+// for NEW and EDITED payments. Rows written mechanically as "us_to_branch" are corrected by that
+// same script (dry run by default, never auto-applied).
 export type BranchPaymentFlowDirection = "branch_to_us" | "us_to_branch";
 
 export function deriveBranchPaymentFlowDirection(): BranchPaymentFlowDirection {
@@ -85,17 +82,39 @@ export function computeBranchPaymentEffect(
   return { afterCdf: beforeCdf + sign * applied.cdf, afterUsd: beforeUsd + sign * applied.usd, flowDirection };
 }
 
-// THE canonical "what will this Give Cash do" calculation (2026-09-21) — the mirror image of
-// computeBranchPaymentEffect, shared by the Give Cash form's preview and (through the identical
-// "both" conversion + subtraction) foldBranchGoodsBalance's own cashGiven term, so the preview and
-// the saved balance can never disagree. Faraj hands cash TO the branch, so the branch owes MORE:
-// the effect is SUBTRACTED from the signed balance (negative = owes) — −10,000,000 − 2,000,000 =
-// −12,000,000, i.e. 10,000,000 owed becomes 12,000,000 owed. Never clamped, no sign branching.
+// THE canonical "what will this Give Cash do" calculation — shared by the Give Cash form's preview
+// and (through the identical "both" conversion + the same branchGiveCashAccountSign)
+// foldBranchGoodsBalance's own cashGiven term, so the preview and the saved balance can never
+// disagree. Faraj hands cash TO the branch, so the branch owes MORE: +274,800 + 100,000 =
+// +374,800. Never clamped, no sign branching.
 export function computeBranchCashGivenEffect(
   beforeCdf: number, beforeUsd: number, amountCdf: number, amountUsd: number, exchangeRate: number | null,
 ): { afterCdf: number; afterUsd: number } {
   const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", exchangeRate);
-  return { afterCdf: beforeCdf - applied.cdf, afterUsd: beforeUsd - applied.usd };
+  const sign = branchGiveCashAccountSign();
+  return { afterCdf: beforeCdf + sign * applied.cdf, afterUsd: beforeUsd + sign * applied.usd };
+}
+
+// The remaining account effects, each through the same "both" conversion at the record's OWN rate
+// and the sign from lib/accountSigns.ts — the forms' "balance after" previews and the server's
+// before/after contexts all call these, so none of them re-types a `+`/`−`.
+function applyEffect(before: { cdf: number; usd: number }, sign: 1 | -1, applied: { cdf: number; usd: number }): { afterCdf: number; afterUsd: number } {
+  return { afterCdf: before.cdf + sign * applied.cdf, afterUsd: before.usd + sign * applied.usd };
+}
+// Goods Dispatched: +. `applied` is the dispatch's already-converted effect (native + equivalent).
+export function computeBranchDispatchEffect(beforeCdf: number, beforeUsd: number, applied: { cdf: number; usd: number }) {
+  return applyEffect({ cdf: beforeCdf, usd: beforeUsd }, branchGoodsDispatchAccountSign(), applied);
+}
+// Branch Goods Settlement: − (it reduces what the branch owes, like a payment).
+export function computeBranchGoodsSettlementEffect(beforeCdf: number, beforeUsd: number, amountCdf: number, amountUsd: number, exchangeRate: number | null) {
+  return applyEffect({ cdf: beforeCdf, usd: beforeUsd }, branchGoodsSettlementAccountSign(), applyCurrencySettlementDirection(amountCdf, amountUsd, "both", exchangeRate));
+}
+// Customer Sale: +.   Customer Payment: −.
+export function computeCustomerSaleEffect(beforeCdf: number, beforeUsd: number, applied: { cdf: number; usd: number }) {
+  return applyEffect({ cdf: beforeCdf, usd: beforeUsd }, customerSaleAccountSign(), applied);
+}
+export function computeCustomerPaymentEffect(beforeCdf: number, beforeUsd: number, applied: { cdf: number; usd: number }) {
+  return applyEffect({ cdf: beforeCdf, usd: beforeUsd }, customerPaymentAccountSign(), applied);
 }
 
 // A Goods Settlement's real native amounts. A row recorded before amountCdf/amountUsd existed

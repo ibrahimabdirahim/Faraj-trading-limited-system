@@ -11,8 +11,8 @@ import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, addDays, foldBranchGoodsBalance, foldOpeningBalance, getCashLedger, validateConversionAmounts, conversionDirectionLabel, DEFAULT_CONVERSION_TYPE, type ConversionType } from "@/lib/metrics";
-import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchPaymentEffect, convertOneWay, validateBothCurrencyPaymentAmounts, type SettlementDirection } from "@/lib/currencySettlementMath";
-import { supplierPaymentAccountSign, branchPaymentAccountSign } from "@/lib/accountSigns";
+import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchGoodsSettlementEffect, computeCustomerSaleEffect, computeCustomerPaymentEffect, convertOneWay, validateBothCurrencyPaymentAmounts, type SettlementDirection } from "@/lib/currencySettlementMath";
+import { supplierPaymentAccountSign, branchPaymentAccountSign, storedOpeningBalanceSign } from "@/lib/accountSigns";
 import {
   findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
   TASK_CATEGORY_LABELS,
@@ -4396,8 +4396,11 @@ type ParsedCustomerOpeningBalance = { amountCdf: number; amountUsd: number; effe
 
 // Mirrors parseOpeningBalanceInput (Supplier) exactly — pure validation, no DB access.
 function parseCustomerOpeningBalanceInput(input: Pick<CustomerInput, "openingBalanceCdf" | "openingBalanceUsd" | "openingBalanceEffectiveDate" | "openingBalanceNote">): { ok: true; data: ParsedCustomerOpeningBalance | null } | { ok: false; error: string } {
-  const amountCdf = Number(input.openingBalanceCdf) || 0;
-  const amountUsd = Number(input.openingBalanceUsd) || 0;
+  // The form speaks the ACCOUNT convention (positive = the customer owes Faraj). The stored row
+  // keeps its original format (see storedOpeningBalanceSign, lib/accountSigns.ts) — translated
+  // once, here, on the way in, exactly as foldCustomerBalance translates it on the way out.
+  const amountCdf = storedOpeningBalanceSign() * (Number(input.openingBalanceCdf) || 0) || 0;
+  const amountUsd = storedOpeningBalanceSign() * (Number(input.openingBalanceUsd) || 0) || 0;
   if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid opening balance amounts." };
   const effectiveDateStr = input.openingBalanceEffectiveDate || "";
   if (amountCdf === 0 && amountUsd === 0 && !effectiveDateStr) return { ok: true, data: null };
@@ -4423,7 +4426,7 @@ async function saveCustomerOpeningBalance(userId: string, customerId: string, cu
   });
   await auditChange(
     userId, existing ? "update" : "create", "CustomerOpeningBalance",
-    `${customerName}: ${amountCdf.toLocaleString()} CDF / $${amountUsd.toLocaleString()} · effective ${effectiveDateStr}`,
+    `${customerName}: ${(storedOpeningBalanceSign() * amountCdf || 0).toLocaleString()} CDF / $${(storedOpeningBalanceSign() * amountUsd || 0).toLocaleString()} (positive = owes Faraj) · effective ${effectiveDateStr}`,
     existing ? customerOpeningBalanceSnapshot(existing) : null,
     customerOpeningBalanceSnapshot({ customerId, amountCdf, amountUsd, effectiveDate, notes }),
   );
@@ -4960,7 +4963,8 @@ export async function getCustomerSaleBalanceContext(saleId: string): Promise<{ b
   if (!customer) return null;
   const before = foldCustomerBalance(relevantSinceCustomer(customer.sales, customer.openingBalance), relevantSinceCustomer(customer.payments, customer.openingBalance), customer.openingBalance);
   const applied = applyCurrencySettlementDirection(sale.amountCdf, sale.amountUsd, "both", sale.exchangeRate);
-  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf - applied.cdf, afterUsd: before.balanceUsd - applied.usd };
+  // Sale = + (positive = the customer owes Faraj) — the same helper the New Sale form previews with.
+  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, ...computeCustomerSaleEffect(before.balanceCdf, before.balanceUsd, applied) };
 }
 
 
@@ -5007,7 +5011,8 @@ export async function getCustomerPaymentBalanceContext(paymentId: string): Promi
   const before = foldCustomerBalance(relevantSinceCustomer(customer.sales, customer.openingBalance), relevantSinceCustomer(customer.payments, customer.openingBalance), customer.openingBalance);
   const direction: SettlementDirection = payment.usdSettlesCdf && payment.cdfSettlesUsd ? "both" : payment.usdSettlesCdf ? "usd_to_cdf" : payment.cdfSettlesUsd ? "cdf_to_usd" : "none";
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, direction, payment.exchangeRate);
-  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf + applied.cdf, afterUsd: before.balanceUsd + applied.usd };
+  // Customer Payment = − (it reduces what the customer owes) — the same helper the form previews with.
+  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, ...computeCustomerPaymentEffect(before.balanceCdf, before.balanceUsd, applied) };
 }
 
 // ---- Branch Selling Prices ----
@@ -5800,8 +5805,10 @@ export async function setBranchGoodsOpeningBalance(input: BranchGoodsOpeningBala
   if (!branch) return { ok: false, error: "Branch not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (branchError) return branchError;
-  const amountCdf = Number(input.amountCdf) || 0;
-  const amountUsd = Number(input.amountUsd) || 0;
+  // `input` is in the ACCOUNT convention (positive = the branch owes Faraj); the stored row keeps
+  // its original format — see storedOpeningBalanceSign (lib/accountSigns.ts), the one translation.
+  const amountCdf = storedOpeningBalanceSign() * (Number(input.amountCdf) || 0) || 0;
+  const amountUsd = storedOpeningBalanceSign() * (Number(input.amountUsd) || 0) || 0;
   if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid amounts." };
   if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
   const effectiveDate = parseBusinessDate(input.effectiveDate);
@@ -5815,7 +5822,7 @@ export async function setBranchGoodsOpeningBalance(input: BranchGoodsOpeningBala
   });
   await auditChange(
     user.id, existing ? "update" : "create", "BranchGoodsOpeningBalance",
-    `${branch.name}: ${money(amountCdf, "CDF")}${amountUsd ? ` / ${money(amountUsd, "USD")}` : ""} · effective ${input.effectiveDate}`,
+    `${branch.name}: ${money(storedOpeningBalanceSign() * amountCdf || 0, "CDF")}${amountUsd ? ` / ${money(storedOpeningBalanceSign() * amountUsd, "USD")}` : ""} (positive = owes Faraj) · effective ${input.effectiveDate}`,
     existing ? branchGoodsOpeningBalanceSnapshot(existing) : null,
     branchGoodsOpeningBalanceSnapshot({ branchId: input.branchId, amountCdf, amountUsd, effectiveDate, notes }),
   );
@@ -6672,7 +6679,7 @@ export async function getBranchGoodsSettlementBalanceContext(settlementId: strin
   });
   if (!branch) return null;
   const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance, branch.branchGoodsSettlements, branch.cashGiven);
-  const effect = computeBranchPaymentEffect(before.balanceCdf, before.balanceUsd, settlement.amountCdf, settlement.amountUsd, settlement.exchangeRate);
+  const effect = computeBranchGoodsSettlementEffect(before.balanceCdf, before.balanceUsd, settlement.amountCdf, settlement.amountUsd, settlement.exchangeRate);
   return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: effect.afterCdf, afterUsd: effect.afterUsd };
 }
 
@@ -6718,11 +6725,10 @@ export async function createBranchPayment(input: BranchPaymentInput) {
         where: { branchId: input.branchId, date: parseBusinessDate(input.date), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
       });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
-      // A branch payment is an independent positive transaction — the current outstanding
-      // balance (negative = the branch owes Faraj, the ordinary state; positive = the branch
-      // overpaid/is in credit — see foldBranchGoodsBalance's own sign-convention comment) is
-      // informational only and never limits how much can be paid, so a payment can freely push it
-      // from negative through zero into positive. No overpay guard here or in
+      // A branch payment is an independent transaction — the current outstanding balance
+      // (positive = the branch owes Faraj, the ordinary state; negative = the branch overpaid/is in
+      // credit — lib/accountSigns.ts) is informational only and never limits how much can be paid,
+      // so a payment can freely push it from positive through zero into negative. No overpay guard here or in
       // updateBranchPayment/approveBranchPayment — see foldBranchGoodsBalance, which has no
       // floor either.
       const date = parseBusinessDate(input.date);

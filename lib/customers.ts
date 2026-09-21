@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { eligibleSinceOpening } from "./openingEligibility";
+import { customerSaleAccountSign, customerPaymentAccountSign, storedOpeningBalanceSign } from "./accountSigns";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { fmtDateInput } from "./format";
@@ -42,15 +43,15 @@ function settleCustomerPayments(rows: { amountCdf: number; amountUsd: number; us
   return { cdf, usd };
 }
 
-// THE canonical Customer balance formula ("opening − sold + paid", confirmed against the spec's
-// own worked example above) — every function below calls this instead of re-deriving it, so they
-// can never disagree. NEGATIVE = the customer owes Faraj (a receivable), ZERO = fully settled,
-// POSITIVE = the customer has a credit/overpayment — the mirror image of Supplier's own
-// convention (there, negative = Faraj owes the supplier). `opening` mirrors
-// SupplierOpeningBalance/DeclarerOpeningBalance exactly: a balance carried forward as of a date,
-// never a fake sale/payment — callers filter sales/payments to dates on/after
-// opening.effectiveDate before calling this (see relevantSince below), same convention as
-// foldOpeningBalance/foldDeclarerBalance.
+// THE canonical Customer balance formula — every function below calls this instead of re-deriving
+// it, so they can never disagree. 2026-09-21 (AUTHORITATIVE): POSITIVE = the customer OWES Faraj,
+// ZERO = settled, NEGATIVE = Faraj owes the customer (credit/overpayment): Sale +, Payment −, e.g.
+// 0 + 120 − 50 = +70 owed. Signs come from lib/accountSigns.ts. (Until 2026-09-21 this was
+// "opening − sold + paid", negative = owes; every balance is now exactly −1 × what it was.)
+// `opening` is the STORED CustomerOpeningBalance row — it keeps its original "negative = owes"
+// format and is translated once, here, through storedOpeningBalanceSign(); no row is rewritten.
+// The returned openingCdf/openingUsd are in the account convention. Callers filter sales/payments
+// to dates on/after opening.effectiveDate before calling this (see relevantSinceCustomer below).
 export function foldCustomerBalance(
   sales: { amountCdf: number; amountUsd: number; exchangeRate?: number | null; date: Date }[],
   payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; date: Date }[],
@@ -58,10 +59,12 @@ export function foldCustomerBalance(
 ): { balanceCdf: number; balanceUsd: number; soldCdf: number; soldUsd: number; paidCdf: number; paidUsd: number; openingCdf: number; openingUsd: number } {
   const sold = settleSales(sales.map((s) => ({ amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate ?? null })));
   const paid = settleCustomerPayments(payments);
-  const openingCdf = opening?.amountCdf ?? 0;
-  const openingUsd = opening?.amountUsd ?? 0;
+  // `|| 0` keeps a zero opening a plain 0, never −0.
+  const openingCdf = storedOpeningBalanceSign() * (opening?.amountCdf ?? 0) || 0;
+  const openingUsd = storedOpeningBalanceSign() * (opening?.amountUsd ?? 0) || 0;
+  const saleSign = customerSaleAccountSign(), paymentSign = customerPaymentAccountSign();
   return {
-    balanceCdf: openingCdf - sold.cdf + paid.cdf, balanceUsd: openingUsd - sold.usd + paid.usd,
+    balanceCdf: openingCdf + saleSign * sold.cdf + paymentSign * paid.cdf, balanceUsd: openingUsd + saleSign * sold.usd + paymentSign * paid.usd,
     soldCdf: sold.cdf, soldUsd: sold.usd, paidCdf: paid.cdf, paidUsd: paid.usd,
     openingCdf, openingUsd,
   };

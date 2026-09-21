@@ -6,7 +6,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCustomerPayment, updateCustomerPayment, getCurrentExchangeRateForForm, getCustomerSaleOptionsAction } from "@/app/actions";
 import { fmt, todayInZone, money } from "@/lib/format";
-import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
+import { applyCurrencySettlementDirection, computeCustomerPaymentEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type CustomerOption = { id: string; name: string; balanceCdf: number; balanceUsd: number; openingCdf?: number; openingUsd?: number };
@@ -74,8 +74,10 @@ export default function ReceiveCustomerPaymentForm({ customers, branches = [], p
   const selectedSale = useMemo(() => saleOptions.find((s) => s.id === saleId) ?? null, [saleOptions, saleId]);
   const usdVal = parseNum(amountUsd), cdfVal = parseNum(amountCdf), rateVal = parseNum(exchangeRate);
   const applied = applyCurrencySettlementDirection(cdfVal, usdVal, "both", rateVal || null);
-  const afterCdf = selectedCustomer ? selectedCustomer.balanceCdf + applied.cdf : null;
-  const afterUsd = selectedCustomer ? selectedCustomer.balanceUsd + applied.usd : null;
+  // A Customer Payment REDUCES what the customer owes (positive = owes Faraj): +120 − 50 = +70.
+  const effect = selectedCustomer ? computeCustomerPaymentEffect(selectedCustomer.balanceCdf, selectedCustomer.balanceUsd, applied) : null;
+  const afterCdf = effect ? effect.afterCdf : null;
+  const afterUsd = effect ? effect.afterUsd : null;
 
   function reset() {
     setCustomerId(customers[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountUsd(""); setAmountCdf("");

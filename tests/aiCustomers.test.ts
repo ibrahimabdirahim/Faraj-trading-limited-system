@@ -48,8 +48,9 @@ describe("Customer — keyword detection", () => {
 // 3. Customer section construction (+ 4. balance retrieval)
 describe("Customer — section construction and balance retrieval", () => {
   const fixture = [
-    { id: "c1", name: "Ahmed Ali", balanceCdf: -500_000, balanceUsd: -200 },
-    { id: "c2", name: "Beta Trading Co", balanceCdf: 300_000, balanceUsd: 0 },
+    // 2026-09-21: POSITIVE = the customer owes Faraj; negative = a credit (lib/accountSigns.ts).
+    { id: "c1", name: "Ahmed Ali", balanceCdf: 500_000, balanceUsd: 200 },
+    { id: "c2", name: "Beta Trading Co", balanceCdf: -300_000, balanceUsd: 0 },
     { id: "c3", name: "Zola Supplies", balanceCdf: 0, balanceUsd: 0 },
   ];
   const payments = { cdf: 100_000, usd: 50, count: 3 };
@@ -64,27 +65,27 @@ describe("Customer — section construction and balance retrieval", () => {
 
   test("topBalances retrieves the real customer rows, sorted most-owed-to-Faraj first", () => {
     const section = summarizeCustomerBalances(fixture, payments);
-    assert.equal(section.topBalances[0].name, "Ahmed Ali"); // most negative (most owed) first
+    assert.equal(section.topBalances[0].name, "Ahmed Ali"); // largest positive (most owed) first
     assert.equal(section.topBalances[0].customerId, "c1");
   });
 });
 
 // 5. Customer balance sign interpretation
 describe("Customer — balance sign interpretation", () => {
-  test("totalOutstanding sums only the NEGATIVE (customer-owes-Faraj) balances, as a positive magnitude", () => {
+  test("totalOutstanding sums only the POSITIVE (customer-owes-Faraj) balances", () => {
     const section = summarizeCustomerBalances(
-      [{ id: "c1", name: "Ahmed Ali", balanceCdf: -500_000, balanceUsd: -200 }, { id: "c2", name: "Beta Trading Co", balanceCdf: 300_000, balanceUsd: 0 }],
+      [{ id: "c1", name: "Ahmed Ali", balanceCdf: 500_000, balanceUsd: 200 }, { id: "c2", name: "Beta Trading Co", balanceCdf: -300_000, balanceUsd: 0 }],
       { cdf: 0, usd: 0, count: 0 },
     );
-    assert.equal(section.totalOutstandingCdf, 500_000); // only c1's negative balance, as a positive magnitude
+    assert.equal(section.totalOutstandingCdf, 500_000); // only c1's positive (owed) balance; c2's credit is not netted off
     assert.equal(section.totalOutstandingUsd, 200);
   });
 
   test("the knowledge base documents the mirror-image sign convention correctly", () => {
     const rules = findModuleKnowledge("customers")!.businessRules.join(" ");
-    assert.match(rules, /NEGATIVE.*owes Faraj/);
-    assert.match(rules, /POSITIVE.*credit/);
-    assert.match(rules, /MIRROR IMAGE/);
+    assert.match(rules, /POSITIVE customer balance means the customer owes Faraj/);
+    assert.match(rules, /NEGATIVE balance means Faraj owes the customer/);
+    assert.match(rules, /never apply the Supplier rule to a Customer balance/);
   });
 });
 
@@ -182,19 +183,19 @@ describe("Customer — zero balance", () => {
 });
 
 // 14. Negative balance
-describe("Customer — negative balance (owes Faraj)", () => {
-  test("a negative balance is preserved signed in topBalances and counted in totalOutstanding", () => {
-    const section = summarizeCustomerBalances([{ id: "c1", name: "Debtor Co", balanceCdf: -75_000, balanceUsd: -30 }], { cdf: 0, usd: 0, count: 0 });
-    assert.equal(section.topBalances[0].balanceCdf, -75_000);
+describe("Customer — positive balance (owes Faraj)", () => {
+  test("a positive balance is preserved signed in topBalances and counted in totalOutstanding", () => {
+    const section = summarizeCustomerBalances([{ id: "c1", name: "Debtor Co", balanceCdf: 75_000, balanceUsd: 30 }], { cdf: 0, usd: 0, count: 0 });
+    assert.equal(section.topBalances[0].balanceCdf, 75_000);
     assert.equal(section.totalOutstandingCdf, 75_000);
   });
 });
 
 // 15. Positive balance
-describe("Customer — positive balance (credit/overpayment)", () => {
-  test("a positive balance is preserved signed and never added to totalOutstanding", () => {
-    const section = summarizeCustomerBalances([{ id: "c1", name: "Creditor Co", balanceCdf: 40_000, balanceUsd: 0 }], { cdf: 0, usd: 0, count: 0 });
-    assert.equal(section.topBalances[0].balanceCdf, 40_000);
+describe("Customer — negative balance (credit/overpayment)", () => {
+  test("a negative balance is preserved signed and never added to totalOutstanding", () => {
+    const section = summarizeCustomerBalances([{ id: "c1", name: "Creditor Co", balanceCdf: -40_000, balanceUsd: 0 }], { cdf: 0, usd: 0, count: 0 });
+    assert.equal(section.topBalances[0].balanceCdf, -40_000);
     assert.equal(section.totalOutstandingCdf, 0);
   });
 });
@@ -203,7 +204,7 @@ describe("Customer — positive balance (credit/overpayment)", () => {
 describe("Customer — formula explanation", () => {
   test("the knowledge base states the exact canonical formula, never a paraphrase that could drift", () => {
     const rules = findModuleKnowledge("customers")!.businessRules.join(" ");
-    assert.match(rules, /opening\s*[−-]\s*sold\s*\+\s*paid/);
+    assert.match(rules, /opening\s*\+\s*sold\s*[−-]\s*paid/);
   });
 
   test("the customers module entry exists with a real route and permission module", () => {

@@ -121,7 +121,7 @@ function RowActions({ row, branches, canEdit, canApprove, canDelete, tz }: { row
       {confirmDelete && (
         <ConfirmDeleteModal
           title="Delete this payment?"
-          description={`This removes a credit, so ${row.branchName}'s outstanding balance moves back down (more owed). This can't be undone.`}
+          description={`This removes a credit, so ${row.branchName}'s outstanding balance moves back up (more owed). This can't be undone.`}
           onClose={() => setConfirmDelete(false)}
           onConfirm={(password) => deleteBranchPayment(row.id, password)}
           onSuccess={() => { setConfirmDelete(false); toast("Payment deleted", row.branchName); router.refresh(); }}

@@ -98,7 +98,8 @@ describe("Declarer — balance sign interpretation", () => {
     const rules = findModuleKnowledge("declarers")!.businessRules.join(" ");
     assert.match(rules, /opening\s*[−-]\s*fees\s*\+\s*paid/);
     assert.match(rules, /NEGATIVE.*[Dd]eclarer owes Faraj/);
-    assert.match(rules, /SAME DIRECTION/); // matches Customer, opposite of Supplier — the exact distinction the ticket asks for
+    // 2026-09-21: Customer/Branch moved to positive = owes Faraj; Declarer did not, and says so.
+    assert.match(rules, /OPPOSITE direction of the Customer\/Branch convention/);
   });
 });
 

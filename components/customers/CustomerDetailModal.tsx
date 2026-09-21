@@ -47,9 +47,9 @@ export default function CustomerDetailModal({ customerId, onClose }: { customerI
                 )}
                 <div className="review-line"><span className="rl">Total Sales</span><span className="rv num">{fmt(detail.soldCdf)} CDF · ${fmt(detail.soldUsd)}</span></div>
                 <div className="review-line"><span className="rl">Total Payments</span><span className="rv num">{fmt(detail.paidCdf)} CDF · ${fmt(detail.paidUsd)}</span></div>
-                {/* The canonical signed balance, as-is (2026-09-21): negative = the customer owes
+                {/* The canonical signed balance, as-is (2026-09-21): positive = the customer owes
                     Faraj — the same figure the list, statement and reports show. */}
-                <div className="review-line"><span className="rl">Outstanding balance</span><span className="rv num">{fmt(detail.balanceCdf)} CDF{detail.balanceUsd ? ` · ${detail.balanceUsd < 0 ? "-" : ""}$${fmt(Math.abs(detail.balanceUsd))}` : ""}</span></div>
+                <div className="review-line"><span className="rl">Outstanding balance</span><span className="rv num">{fmt(detail.balanceCdf)} CDF{detail.balanceUsd ? ` · $${fmt(detail.balanceUsd)}` : ""}</span></div>
               </div>
 
               <label className="field-label">Sales</label>

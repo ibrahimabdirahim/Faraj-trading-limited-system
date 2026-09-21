@@ -103,15 +103,15 @@ async function customerExample(year: number) {
 }
 
 describe("1–4: existing (historical) records and new records produce the identical signed balance", () => {
-  test("Supplier −8,000,000, Branch −8,000,000, Customer −7,000,000 — for rows dated 2024 and rows dated 2026 alike, legacy row shapes included", async (t) => {
+  test("Supplier −8,000,000, Branch +8,000,000, Customer +7,000,000 — for rows dated 2024 and rows dated 2026 alike, legacy row shapes included", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     const oldBranch = await branchExample(2024), newBranch = await branchExample(2026);
     const oldSupplier = await supplierExample(2024, oldBranch), newSupplier = await supplierExample(2026, newBranch);
     const oldCustomer = await customerExample(2024), newCustomer = await customerExample(2026);
     try {
       for (const id of [oldSupplier, newSupplier]) assert.equal((await getSupplierBalanceOnly(id)).balanceCdf, -8_000_000, "−10M + 3M − 2M + 1M");
-      for (const id of [oldBranch, newBranch]) assert.equal((await getBranchGoodsBalanceOnly(id)).balanceCdf, -8_000_000, "−10M − 2M + 3M + 1M");
-      for (const id of [oldCustomer, newCustomer]) assert.equal((await getCustomerBalanceOnly(id))!.balanceCdf, -7_000_000, "−10M + 3M");
+      for (const id of [oldBranch, newBranch]) assert.equal((await getBranchGoodsBalanceOnly(id)).balanceCdf, 8_000_000, "Branch (positive = owes): +10M + 2M − 3M − 1M");
+      for (const id of [oldCustomer, newCustomer]) assert.equal((await getCustomerBalanceOnly(id))!.balanceCdf, 7_000_000, "Customer (positive = owes): +10M − 3M");
     } finally {
       await cleanupSupplier(oldSupplier); await cleanupSupplier(newSupplier);
       await cleanupCustomer(oldCustomer); await cleanupCustomer(newCustomer);
@@ -155,7 +155,7 @@ describe("6 + 13: EVERY account reconciles — raw rows = list = reader = statem
       assert.ok(mine(customers, customerId).sources["report (Customer Balance)"], "the customer report cell was really compared");
 
       // 8: the historical $1,000 dispatch is worth 2,500,000 CDF — its own rate, not any other row's.
-      const expectedBranchCdf = -10_000_000 - 2_000_000 + 3_000_000 + 1_000_000 - 1_000 * 2_500 + 100 * 2_600 + (140_000 + 50 * 2_800);
+      const expectedBranchCdf = 10_000_000 + 2_000_000 - 3_000_000 - 1_000_000 + 1_000 * 2_500 - 100 * 2_600 - (140_000 + 50 * 2_800);
       assert.equal(mine(branches, branchId).expected.cdf, expectedBranchCdf);
       assert.equal((await getBranchGoodsBalanceOnly(branchId)).balanceCdf, expectedBranchCdf);
     } finally {
@@ -172,19 +172,18 @@ describe("6 + 13: EVERY account reconciles — raw rows = list = reader = statem
 });
 
 describe("7 + 11: the Customer Statement and its export rows carry the SIGNED balance — never an absolute value", () => {
-  test("−7,000,000 on the statement, on every running-balance export row and on the closing export row", async (t) => {
+  test("+7,000,000 (the customer owes Faraj) on the statement, on every running-balance export row and on the closing export row", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     const customerId = await customerExample(2024);
     try {
       const data = (await getCustomerStatement({ customerId, from: FROM, to: TO, currency: "CDF" }))!;
-      assert.equal(data.statements.find((s) => s.currency === "CDF")!.closingBalance, -7_000_000);
+      assert.equal(data.statements.find((s) => s.currency === "CDF")!.closingBalance, 7_000_000);
       const rows = buildCrossCurrencyLedgerRows([{ name: "c", statements: data.statements }], "CDF");
       const closingRow = rows.find((r) => r.kind === "closing");
       assert.ok(closingRow && closingRow.kind === "closing");
-      assert.equal(closingRow.byCurrency[0].closingValue, -7_000_000, "PDF/Excel/CSV closing figure is signed");
-      assert.match(closingRow.byCurrency[0].closing, /-/, "and its printed text carries the minus sign");
+      assert.equal(closingRow.byCurrency[0].closingValue, 7_000_000, "PDF/Excel/CSV closing figure is the signed canonical balance (+ = the customer owes Faraj)");
       const balances = rows.filter((r) => r.kind === "data").map((r) => (r.kind === "data" ? r.balanceValue : null));
-      assert.ok(balances.includes(-10_000_000) && balances.includes(-7_000_000), "running balances are signed too");
+      assert.ok(balances.includes(10_000_000) && balances.includes(7_000_000), "running balances are signed too");
       assert.doesNotMatch(read("app/api/statement/export/route.ts"), /Math\.abs\(/, "the export route applies no absolute-value transform");
       assert.doesNotMatch(read("components/customers/CustomerDetailModal.tsx"), /Math\.abs\(detail\.balanceCdf\)/, "nor does the customer detail pop-up");
     } finally { await cleanupCustomer(customerId); }
@@ -220,17 +219,18 @@ describe("12 + 13: the Branch Payment flowDirection repair — scoped, field-pre
       assert.deepEqual(plan.toCorrect.map((r) => r.id).sort(), [eraC.id, eraCPending.id].sort(), "only Era C rows");
       assert.deepEqual(plan.manualReview.map((r) => r.id).sort(), [eraB.id, eraAEdited.id].sort(), "Era B (genuine choice) and Era-A-edited rows are review-only");
       const row = plan.toCorrect.find((r) => r.id === eraC.id)!;
-      assert.deepEqual([row.currentDirection, row.proposedDirection, row.currentEffectCdf, row.proposedEffectCdf, row.currency, row.reference], ["us_to_branch", "branch_to_us", -3_000_000, 3_000_000, "CDF", "REF-3000000"]);
+      assert.deepEqual([row.currentDirection, row.proposedDirection, row.currentEffectCdf, row.proposedEffectCdf, row.currency, row.reference], ["us_to_branch", "branch_to_us", 3_000_000, -3_000_000, "CDF", "REF-3000000"]);
       assert.equal(plan.toCorrect.find((r) => r.id === eraCPending.id)!.proposedEffectCdf, 0, "a pending payment has no account effect either way");
-      // −12M  −3M(eraC, wrong)  −0.5M(B)  −0.4M(A)  +1M  = −14.9M now;  eraC corrected: −8.9M.
-      assert.deepEqual(plan.branchImpact.map((b) => [b.beforeCdf, b.afterCdf]), [[-14_900_000, -8_900_000]]);
-      assert.equal((await getBranchGoodsBalanceOnly(branch.id)).balanceCdf, -14_900_000, "the dry run changed nothing");
+      // Positive = owes. Stored opening −12M reads +12M; +3M (eraC, wrong) +0.5M (B) +0.4M (A) −1M = +14.9M
+      // now; eraC corrected (−3M instead of +3M): +8.9M.
+      assert.deepEqual(plan.branchImpact.map((b) => [b.beforeCdf, b.afterCdf]), [[14_900_000, 8_900_000]]);
+      assert.equal((await getBranchGoodsBalanceOnly(branch.id)).balanceCdf, 14_900_000, "the dry run changed nothing");
 
       // ---- first apply ----
       assert.equal(await applyRepair(plan, db), 2);
-      assert.equal((await getBranchGoodsBalanceOnly(branch.id)).balanceCdf, -8_900_000, "the balance now matches the plan's 'after'");
+      assert.equal((await getBranchGoodsBalanceOnly(branch.id)).balanceCdf, 8_900_000, "the balance now matches the plan's 'after'");
       const stmt = (await getBranchStatement({ branchId: branch.id, from: FROM, to: TO, currency: "CDF" }))!.statements.find((s) => s.currency === "CDF")!;
-      assert.equal(stmt.closingBalance, -8_900_000, "and so does the statement");
+      assert.equal(stmt.closingBalance, 8_900_000, "and so does the statement");
       assert.deepEqual(await snapshot(), fieldsBefore, "ids, seq, dates, amounts, rates, references, notes, status, createdAt — every other field untouched");
       assert.equal((await prisma.branchPayment.findUnique({ where: { id: eraB.id } }))!.flowDirection, "us_to_branch", "Era B untouched");
       assert.equal((await prisma.branchPayment.findUnique({ where: { id: eraAEdited.id } }))!.flowDirection, "us_to_branch", "Era-A-edited untouched");
@@ -246,7 +246,7 @@ describe("12 + 13: the Branch Payment flowDirection repair — scoped, field-pre
       assert.equal(await applyRepair(again, db), 0);
       assert.equal(await applyRepair(plan, db), 0, "even replaying the ORIGINAL plan matches nothing — the us_to_branch guard");
       assert.equal(await prisma.auditLog.count(), auditBefore + 1, "and no second audit entry");
-      assert.equal((await getBranchGoodsBalanceOnly(branch.id)).balanceCdf, -8_900_000);
+      assert.equal((await getBranchGoodsBalanceOnly(branch.id)).balanceCdf, 8_900_000);
       void correct;
     } finally {
       // The repair's own audit entry for this throwaway branch (local test database only — see `before`).

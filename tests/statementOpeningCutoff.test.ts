@@ -93,8 +93,9 @@ describe("the canonical eligibility rule (lib/openingEligibility.ts)", () => {
     assert.equal(foldOpeningBalance([], payments, [], opening).balanceCdf, -800_000, "the pre-opening payment is ignored, the two eligible ones count");
     assert.equal(foldOpeningBalance([], payments, [], null).balanceCdf, 300_000, "no opening balance: all three count");
     const dispatches = ["2026-08-21", "2026-09-10"].map((d) => ({ totalValue: 100_000, currency: "CDF", date: D(d), exchangeRate: null }));
-    assert.equal(foldBranchGoodsBalance(dispatches, [], opening).balanceCdf, -1_100_000);
-    assert.equal(foldBranchGoodsBalance(dispatches, [], null).balanceCdf, -200_000);
+    // Branch: positive = owes Faraj (2026-09-21). The stored opening −1,000,000 ("owes") reads as +1,000,000.
+    assert.equal(foldBranchGoodsBalance(dispatches, [], opening).balanceCdf, 1_100_000);
+    assert.equal(foldBranchGoodsBalance(dispatches, [], null).balanceCdf, 200_000);
   });
 });
 
@@ -171,7 +172,7 @@ describe("9: the same cut-off in the other three statement builders", () => {
       await prisma.branchGoodsDispatch.create({ data: { branchId: b.id, date: E, currency: "CDF", totalValue: 2_000_000, status: "approved" } });
       await prisma.branchPayment.create({ data: { branchId: b.id, date: D("2026-09-11"), amountCdf: 500_000, status: "approved" } });
       const bal = await getBranchGoodsBalanceOnly(b.id);
-      assert.equal(bal.balanceCdf, -10_000_000 - 2_000_000 + 500_000);
+      assert.equal(bal.balanceCdf, 10_000_000 + 2_000_000 - 500_000, "stored opening −10M (owes) = +10M; dispatch +; payment −");
       const stmt = (await getBranchStatement({ branchId: b.id, ...ALL }))!.statements.find((s) => s.currency === "CDF")!;
       assert.equal(stmt.closingBalance, bal.balanceCdf);
       assert.equal(stmt.rows.length, 2, "only the ON-date dispatch and the later payment");
@@ -191,13 +192,13 @@ describe("9: the same cut-off in the other three statement builders", () => {
       await prisma.customerSale.create({ data: { customerId: c.id, date: E, currency: "CDF", amountCdf: 1_000_000 } });
       await prisma.customerPayment.create({ data: { customerId: c.id, date: D("2026-09-11"), amountCdf: 250_000, status: "approved" } });
       const bal = (await getCustomerBalanceOnly(c.id))!;
-      assert.equal(bal.balanceCdf, -4_000_000 - 1_000_000 + 250_000);
+      assert.equal(bal.balanceCdf, 4_000_000 + 1_000_000 - 250_000, "stored opening −4M (owes) = +4M; sale +; payment −");
       const all = (await getCustomerStatement({ customerId: c.id, ...ALL }))!.statements.find((s) => s.currency === "CDF")!;
       assert.equal(all.closingBalance, bal.balanceCdf);
       assert.equal(all.rows.length, 2);
       // A window opening AFTER the old rows: they used to leak into the opening figure.
       const later = (await getCustomerStatement({ customerId: c.id, from: D("2026-09-11"), to: D("2026-10-01") }))!.statements.find((s) => s.currency === "CDF")!;
-      assert.equal(later.openingBalance, -5_000_000, "opening = −4,000,000 − the ON-date sale; the August rows are not in it");
+      assert.equal(later.openingBalance, 5_000_000, "opening = +4,000,000 + the ON-date sale; the August rows are not in it");
       assert.equal(later.closingBalance, bal.balanceCdf);
     } finally {
       await prisma.customerPayment.deleteMany({ where: { customerId: c.id } });

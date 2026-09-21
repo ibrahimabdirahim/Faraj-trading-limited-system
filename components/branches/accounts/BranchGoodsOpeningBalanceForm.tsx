@@ -49,7 +49,8 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
     // whichever currency is actually set decides it (both are always entered under one direction).
     // No existing row (brand-new entry) defaults to "owes" — see the state's own comment.
     const signedSample = row ? (row.amountCdf || row.amountUsd) : null;
-    setDirection(signedSample !== null && signedSample > 0 ? "credit" : "owes");
+    // `existing` rows arrive in the ACCOUNT convention (positive = the branch owes Faraj).
+    setDirection(signedSample !== null && signedSample < 0 ? "credit" : "owes");
     setEffectiveDate(row?.effectiveDate ?? todayInZone(tz));
     setNotes(row?.notes ?? "");
   }
@@ -59,7 +60,8 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
     if (!branchId) { setError("Choose a branch."); return; }
     setSaving(true);
     try {
-      const sign = direction === "owes" ? -1 : 1;
+      // Account convention: owes = POSITIVE. The server action translates to the stored format.
+      const sign = direction === "owes" ? 1 : -1;
       const res = await setBranchGoodsOpeningBalance({ branchId, amountCdf: sign * parseNum(amountCdf), amountUsd: sign * parseNum(amountUsd), effectiveDate, notes });
       if (res.ok) {
         setOpen(false);

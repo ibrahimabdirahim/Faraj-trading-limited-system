@@ -119,13 +119,13 @@ export async function getSmartAlerts(
   }
 
   // 4. Branch Outstanding — same canonical getBranchesWithGoodsBalances() the Branches page
-  // itself uses, same sign convention (negative = branch owes the company — see that function's
-  // own "Negative Balance business rule" comment in lib/metrics.ts), never re-signed or clamped.
+  // itself uses, same sign convention (POSITIVE = the branch owes Faraj — lib/accountSigns.ts),
+  // never re-signed or clamped.
   if (canViewBranches && branchBalances) {
-    const owing = branchBalances.filter((b) => b.balanceCdf < 0 || b.balanceUsd < 0);
+    const owing = branchBalances.filter((b) => b.balanceCdf > 0 || b.balanceUsd > 0);
     if (owing.length > 0) {
-      const cdf = owing.reduce((a, b) => a + (b.balanceCdf < 0 ? b.balanceCdf : 0), 0);
-      const usd = owing.reduce((a, b) => a + (b.balanceUsd < 0 ? b.balanceUsd : 0), 0);
+      const cdf = owing.reduce((a, b) => a + (b.balanceCdf > 0 ? b.balanceCdf : 0), 0);
+      const usd = owing.reduce((a, b) => a + (b.balanceUsd > 0 ? b.balanceUsd : 0), 0);
       alerts.push({
         key: "branch-outstanding", severity: "attention", icon: "🟠", title: "Branch Balances",
         detail: `${owing.length} branch${owing.length === 1 ? "" : "es"} ${owing.length === 1 ? "has" : "have"} outstanding balances`,

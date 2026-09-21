@@ -19,6 +19,14 @@
 // signed balance. Every test below is written against the REAL stored representation (so it
 // actually exercises the real functions) with a comment translating each figure to the ticket's
 // own "amount owed" phrasing, to make the correspondence explicit.
+//
+// 2026-09-21 (AUTHORITATIVE — supersedes every sign statement above and in the per-test comments
+// below that still narrate the older "negative = owes" representation): the Branch and Customer
+// accounts are now POSITIVE = the entity owes Faraj (lib/accountSigns.ts). Goods Dispatched / Give
+// Cash / Sale ADD; Branch Payment / Goods Settlement / Customer Payment SUBTRACT. A stored opening
+// balance row keeps its original "−X = owes X" format and reads as +X. So the ticket's own plain
+// "amount owed" phrasing (Opening 1,000 + Dispatched 500 = 1,500) is now literally the number the
+// folds return. Every expectation below was converted accordingly (each is −1 × what it was).
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -33,40 +41,36 @@ import { buildEntityLedgerRows } from "../lib/statementExportRows";
 describe("Branch Settlement — Goods Dispatched increases debt, Branch Payment decreases debt, Goods Settlement decreases debt (§16 + the Goods Settlement bug this ticket fixes)", () => {
   test("Test 1: opening $1,000 owed, Goods Dispatched $500 -> $1,500 owed", () => {
     // Ticket phrasing: Opening 1,000, Dispatched +500, Expected 1,500.
-    // Real representation: opening balance -1,000 (owed 1,000), dispatch subtracts 500 -> -1,500 (owed 1,500).
     const result = foldBranchGoodsBalance(
       [{ totalValue: 500, currency: "CDF", date: new Date("2026-09-10"), exchangeRate: null }],
       [],
       { amountCdf: -1_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") },
     );
-    assert.equal(result.balanceCdf, -1_500, "Goods Dispatched must deepen debt by exactly its own amount");
+    assert.equal(result.balanceCdf, 1_500, "Goods Dispatched must deepen debt by exactly its own amount");
   });
 
   test("Test 2: opening $1,500 owed, Branch Payment $500 -> $1,000 owed", () => {
     // Ticket phrasing: Opening 1,500, Payment -500, Expected 1,000.
-    // Real representation: opening -1,500, payment (branch_to_us, the corrected default) adds 500 -> -1,000.
     const result = foldBranchGoodsBalance(
       [],
       [{ amountCdf: 500, amountUsd: 0, date: new Date("2026-09-12"), flowDirection: "branch_to_us" }],
       { amountCdf: -1_500, amountUsd: 0, effectiveDate: new Date("2026-01-01") },
     );
-    assert.equal(result.balanceCdf, -1_000, "Branch Payment must reduce debt by exactly its own amount");
+    assert.equal(result.balanceCdf, 1_000, "Branch Payment must reduce debt by exactly its own amount");
   });
 
   test("Test 3: opening $1,000 owed, Goods Dispatched $500, Branch Payment $300 -> $1,200 owed", () => {
     // Ticket phrasing: 1,000 + 500 - 300 = 1,200.
-    // Real representation: -1,000 - 500 + 300 = -1,200.
     const result = foldBranchGoodsBalance(
       [{ totalValue: 500, currency: "CDF", date: new Date("2026-09-10"), exchangeRate: null }],
       [{ amountCdf: 300, amountUsd: 0, date: new Date("2026-09-12"), flowDirection: "branch_to_us" }],
       { amountCdf: -1_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") },
     );
-    assert.equal(result.balanceCdf, -1_200);
+    assert.equal(result.balanceCdf, 1_200);
   });
 
   test("REGRESSION — the actual bug this ticket fixes: a Branch Goods Settlement (settling debt with physical goods) must DECREASE debt, not deepen it", () => {
     // Opening $1,000 owed, Goods Settlement $500 (settling with goods) -> $500 owed.
-    // Real representation: -1,000, settlement adds 500 -> -500.
     // Before this fix: settledCdf -= applied.cdf made this -1,500 (deepened debt) instead.
     const result = foldBranchGoodsBalance(
       [],
@@ -74,8 +78,8 @@ describe("Branch Settlement — Goods Dispatched increases debt, Branch Payment 
       { amountCdf: -1_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") },
       [{ amountCdf: 500, amountUsd: 0, date: new Date("2026-09-12"), exchangeRate: null }],
     );
-    assert.equal(result.balanceCdf, -500, "a Goods Settlement must reduce debt, the same direction as a Branch Payment");
-    assert.notEqual(result.balanceCdf, -1_500, "must NOT deepen debt — that was the pre-fix bug");
+    assert.equal(result.balanceCdf, 500, "a Goods Settlement must reduce debt, the same direction as a Branch Payment");
+    assert.notEqual(result.balanceCdf, 1_500, "must NOT deepen debt — that was the pre-fix bug");
   });
 
   test("Goods Dispatched and Branch Payment together still net correctly when a Goods Settlement is also present", () => {
@@ -87,7 +91,7 @@ describe("Branch Settlement — Goods Dispatched increases debt, Branch Payment 
       { amountCdf: -2_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") },
       [{ amountCdf: 400, amountUsd: 0, date: new Date("2026-09-12"), exchangeRate: null }],
     );
-    assert.equal(result.balanceCdf, -1_800);
+    assert.equal(result.balanceCdf, 1_800);
   });
 });
 
@@ -98,7 +102,7 @@ describe("Customer Settlement — Sale increases debt, Customer Payment decrease
       [],
       { amountCdf: -1_000, amountUsd: 0 },
     );
-    assert.equal(result.balanceCdf, -1_500, "a Sale must deepen the customer's debt by exactly its own amount");
+    assert.equal(result.balanceCdf, 1_500, "a Sale must deepen the customer's debt by exactly its own amount");
   });
 
   test("Test 5: opening $1,500 owed, Customer Payment $500 -> $1,000 owed", () => {
@@ -107,7 +111,7 @@ describe("Customer Settlement — Sale increases debt, Customer Payment decrease
       [{ amountCdf: 500, amountUsd: 0, usdSettlesCdf: false, cdfSettlesUsd: false, exchangeRate: null, date: new Date("2026-09-12") }],
       { amountCdf: -1_500, amountUsd: 0 },
     );
-    assert.equal(result.balanceCdf, -1_000, "a Customer Payment must reduce debt by exactly its own amount");
+    assert.equal(result.balanceCdf, 1_000, "a Customer Payment must reduce debt by exactly its own amount");
   });
 
   test("Test 6: opening $1,000 owed, Sale $500, Customer Payment $300 -> $1,200 owed", () => {
@@ -116,7 +120,7 @@ describe("Customer Settlement — Sale increases debt, Customer Payment decrease
       [{ amountCdf: 300, amountUsd: 0, usdSettlesCdf: false, cdfSettlesUsd: false, exchangeRate: null, date: new Date("2026-09-12") }],
       { amountCdf: -1_000, amountUsd: 0 },
     );
-    assert.equal(result.balanceCdf, -1_200);
+    assert.equal(result.balanceCdf, 1_200);
   });
 });
 
@@ -127,7 +131,7 @@ describe("Multi-currency settlement direction (§18) — the sign/direction is i
       [{ amountCdf: 50_000, amountUsd: 0, date: new Date("2026-09-12"), flowDirection: "branch_to_us" }],
       null,
     );
-    assert.equal(result.balanceCdf, -50_000, "50,000 FC still owed");
+    assert.equal(result.balanceCdf, 50_000, "50,000 FC still owed");
     assert.equal(result.balanceUsd, 0, "no USD activity — must not be fabricated via conversion");
   });
 
@@ -137,7 +141,7 @@ describe("Multi-currency settlement direction (§18) — the sign/direction is i
       [{ amountCdf: 0, amountUsd: 80, date: new Date("2026-09-12"), flowDirection: "branch_to_us" }],
       null,
     );
-    assert.equal(result.balanceUsd, -120);
+    assert.equal(result.balanceUsd, 120);
     assert.equal(result.balanceCdf, 0, "no CDF activity and no rate provided — must not invent a conversion");
   });
 
@@ -147,7 +151,7 @@ describe("Multi-currency settlement direction (§18) — the sign/direction is i
       [{ amountCdf: 100_000, amountUsd: 0, usdSettlesCdf: false, cdfSettlesUsd: false, exchangeRate: null, date: new Date("2026-09-12") }],
       null,
     );
-    assert.equal(result.balanceCdf, -200_000);
+    assert.equal(result.balanceCdf, 200_000);
     assert.equal(result.balanceUsd, 0);
   });
 
@@ -157,7 +161,7 @@ describe("Multi-currency settlement direction (§18) — the sign/direction is i
       [{ amountCdf: 0, amountUsd: 50, usdSettlesCdf: false, cdfSettlesUsd: false, exchangeRate: null, date: new Date("2026-09-12") }],
       null,
     );
-    assert.equal(result.balanceUsd, -100);
+    assert.equal(result.balanceUsd, 100);
     assert.equal(result.balanceCdf, 0);
   });
 
@@ -173,8 +177,8 @@ describe("Multi-currency settlement direction (§18) — the sign/direction is i
       ],
       null,
     );
-    assert.equal(result.balanceCdf, -50_000);
-    assert.equal(result.balanceUsd, -120);
+    assert.equal(result.balanceCdf, 50_000);
+    assert.equal(result.balanceUsd, 120);
   });
 });
 
@@ -357,61 +361,61 @@ describe("Worked examples — Branch/Customer statements show the canonical bala
     };
   }
 
-  test("Branch, POSITIVE opening: +5,000,000 - 1,200,000 dispatch + 1,000,000 payment = +4,800,000 — \"Faraj Owes Branch\"", async (t) => {
+  test("Branch, stored +5,000,000 opening (Faraj owes branch = −5,000,000): + 1,200,000 dispatch − 1,000,000 payment = −4,800,000 — \"Faraj Owes Branch\"", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
     const fx = await branchFixture(5_000_000);
     try {
       const statement = await getBranchStatement({ branchId: fx.branch.id, from: new Date("2000-01-01"), to: new Date("2100-01-01") });
       const cdf = statement!.statements.find((s) => s.currency === "CDF")!;
-      assert.equal(cdf.openingBalance, 5_000_000);
-      assert.equal(cdf.closingBalance, 4_800_000, "canonical: a dispatch SUBTRACTS, a payment ADDS");
-      assert.ok(cdf.closingBalance > 0, "positive -> Faraj Owes Branch");
+      assert.equal(cdf.openingBalance, -5_000_000);
+      assert.equal(cdf.closingBalance, -4_800_000, "a dispatch ADDS, a payment SUBTRACTS (positive = owes Faraj)");
+      assert.ok(cdf.closingBalance < 0, "negative -> Faraj Owes Branch");
     } finally { await fx.cleanup(); }
   });
 
-  test("Branch, NEGATIVE opening: -5,000,000 - 1,200,000 dispatch + 1,000,000 payment = -5,200,000 — \"Branch Owes Faraj\"", async (t) => {
+  test("Branch, stored −5,000,000 opening (branch owes = +5,000,000): + 1,200,000 dispatch − 1,000,000 payment = +5,200,000 — \"Branch Owes Faraj\"", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
     const fx = await branchFixture(-5_000_000);
     try {
       const statement = await getBranchStatement({ branchId: fx.branch.id, from: new Date("2000-01-01"), to: new Date("2100-01-01") });
       const cdf = statement!.statements.find((s) => s.currency === "CDF")!;
-      assert.equal(cdf.openingBalance, -5_000_000);
-      assert.equal(cdf.closingBalance, -5_200_000, "the SAME dispatch SUBTRACTS, SAME payment ADDS as the positive case — the formula never reverses");
-      assert.ok(cdf.closingBalance < 0, "negative -> Branch Owes Faraj");
+      assert.equal(cdf.openingBalance, 5_000_000);
+      assert.equal(cdf.closingBalance, 5_200_000, "the SAME dispatch ADDS, SAME payment SUBTRACTS as the other case — the formula never reverses");
+      assert.ok(cdf.closingBalance > 0, "positive -> Branch Owes Faraj");
     } finally { await fx.cleanup(); }
   });
 
-  test("Customer, POSITIVE opening: +5,000,000 - 1,200,000 sale + 1,000,000 payment = +4,800,000 — \"Faraj Owes Customer\"", async (t) => {
+  test("Customer, stored +5,000,000 opening (Faraj owes customer = −5,000,000): + 1,200,000 sale − 1,000,000 payment = −4,800,000 — \"Faraj Owes Customer\"", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
     const fx = await customerFixture(5_000_000);
     try {
       const statement = await getCustomerStatement({ customerId: fx.customer.id, from: new Date("2000-01-01"), to: new Date("2100-01-01") });
       const cdf = statement!.statements.find((s) => s.currency === "CDF")!;
-      assert.equal(cdf.openingBalance, 5_000_000);
-      assert.equal(cdf.closingBalance, 4_800_000);
-      assert.ok(cdf.closingBalance > 0, "positive -> Faraj Owes Customer");
+      assert.equal(cdf.openingBalance, -5_000_000);
+      assert.equal(cdf.closingBalance, -4_800_000);
+      assert.ok(cdf.closingBalance < 0, "negative -> Faraj Owes Customer");
     } finally { await fx.cleanup(); }
   });
 
-  test("Customer, NEGATIVE opening: -5,000,000 - 1,200,000 sale + 1,000,000 payment = -5,200,000 — \"Customer Owes Faraj\"", async (t) => {
+  test("Customer, stored −5,000,000 opening (customer owes = +5,000,000): + 1,200,000 sale − 1,000,000 payment = +5,200,000 — \"Customer Owes Faraj\"", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
     const fx = await customerFixture(-5_000_000);
     try {
       const statement = await getCustomerStatement({ customerId: fx.customer.id, from: new Date("2000-01-01"), to: new Date("2100-01-01") });
       const cdf = statement!.statements.find((s) => s.currency === "CDF")!;
-      assert.equal(cdf.openingBalance, -5_000_000);
-      assert.equal(cdf.closingBalance, -5_200_000);
-      assert.ok(cdf.closingBalance < 0, "negative -> Customer Owes Faraj");
+      assert.equal(cdf.openingBalance, 5_000_000);
+      assert.equal(cdf.closingBalance, 5_200_000);
+      assert.ok(cdf.closingBalance > 0, "positive -> Customer Owes Faraj");
     } finally { await fx.cleanup(); }
   });
 
-  test("the formula is NEVER reversed: the SAME -1,200,000 dispatch / +1,000,000 payment step sequence applies identically regardless of the running balance's own sign at each step", async (t) => {
+  test("the formula is NEVER reversed: the SAME +1,200,000 dispatch / −1,000,000 payment step sequence applies identically regardless of the running balance's own sign at each step", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
-    // Positive-opening intermediate: 5,000,000 -[dispatch −]-> 3,800,000 -[payment +]-> 4,800,000.
-    // Negative-opening intermediate: -5,000,000 -[dispatch −]-> -6,200,000 -[payment +]-> -5,200,000.
-    // Both intermediate dispatch rows must show opening-1,200,000 exactly, and both closing rows
-    // must show (opening-1,200,000)+1,000,000 exactly — the SAME two-step arithmetic, never a
-    // branch on the sign of the running balance.
+    // branchFixture takes a STORED opening. Stored +5,000,000 = account −5,000,000:
+    //   −5,000,000 -[dispatch +]-> −3,800,000 -[payment −]-> −4,800,000.
+    // Stored −5,000,000 = account +5,000,000:
+    //   +5,000,000 -[dispatch +]-> +6,200,000 -[payment −]-> +5,200,000.
+    // The SAME two-step arithmetic, never a branch on the sign of the running balance.
     const positive = await branchFixture(5_000_000);
     const negative = await branchFixture(-5_000_000);
     try {
@@ -423,17 +427,16 @@ describe("Worked examples — Branch/Customer statements show the canonical bala
       const negCdf = negStatement!.statements.find((s) => s.currency === "CDF")!;
       const posDispatchRow = posCdf.rows.find((r) => r.description.includes("Goods Dispatched"))!;
       const negDispatchRow = negCdf.rows.find((r) => r.description.includes("Goods Dispatched"))!;
-      assert.equal(posDispatchRow.balance, 5_000_000 - 1_200_000);
-      assert.equal(negDispatchRow.balance, -5_000_000 - 1_200_000);
-      assert.equal(posCdf.closingBalance, posDispatchRow.balance + 1_000_000);
-      assert.equal(negCdf.closingBalance, negDispatchRow.balance + 1_000_000);
+      assert.equal(posDispatchRow.balance, -5_000_000 + 1_200_000);
+      assert.equal(negDispatchRow.balance, 5_000_000 + 1_200_000);
+      assert.equal(posCdf.closingBalance, posDispatchRow.balance - 1_000_000);
+      assert.equal(negCdf.closingBalance, negDispatchRow.balance - 1_000_000);
     } finally { await positive.cleanup(); await negative.cleanup(); }
   });
 });
 
-// Pure arithmetic against the REAL canonical folds (2026-09-21 — what every surface now displays,
-// with no display transform): New Balance = Previous Balance − Goods/Sales + Payment, whatever the
-// balance's own sign.
+// Pure arithmetic against the REAL canonical folds (what every surface displays, with no display
+// transform): New Balance = Previous Balance + Goods/Sales − Payment, whatever the balance's sign.
 describe("Required regression tests — Branch (positive/negative opening × Goods/Payment/both)", () => {
   const opts = (openingCdf: number, dispatchCdf: number, paymentCdf: number) => ({
     dispatches: dispatchCdf ? [{ totalValue: dispatchCdf, currency: "CDF", date: new Date("2026-09-18"), exchangeRate: null }] : [],
@@ -446,12 +449,13 @@ describe("Required regression tests — Branch (positive/negative opening × Goo
     return canonical;
   }
 
-  test("1. Positive opening + Goods Dispatched: 1,000 - 200 = 800", () => assert.equal(displayed(1_000, 200, 0), 800));
-  test("2. Positive opening + Payment: 1,000 + 200 = 1,200", () => assert.equal(displayed(1_000, 0, 200), 1_200));
-  test("3. Positive opening + Goods + Payment: 1,000 - 200 + 150 = 950", () => assert.equal(displayed(1_000, 200, 150), 950));
-  test("4. Negative opening + Goods Dispatched: -1,000 - 200 = -1,200", () => assert.equal(displayed(-1_000, 200, 0), -1_200));
-  test("5. Negative opening + Payment: -1,000 + 200 = -800", () => assert.equal(displayed(-1_000, 0, 200), -800));
-  test("6. Negative opening + Goods + Payment: -1,000 - 200 + 150 = -1,050", () => assert.equal(displayed(-1_000, 200, 150), -1_050));
+  // The opening argument is a STORED row (−X = the branch owes X); the result is the account balance (+ = owes Faraj).
+  test("1. Branch owes 1,000 + Goods Dispatched 200 = +1,200", () => assert.equal(displayed(-1_000, 200, 0), 1_200));
+  test("2. Branch owes 1,000 − Payment 200 = +800", () => assert.equal(displayed(-1_000, 0, 200), 800));
+  test("3. Branch owes 1,000 + Goods 200 − Payment 150 = +1,050", () => assert.equal(displayed(-1_000, 200, 150), 1_050));
+  test("4. Faraj owes branch 1,000 (−1,000) + Goods Dispatched 200 = −800", () => assert.equal(displayed(1_000, 200, 0), -800));
+  test("5. Faraj owes branch 1,000 (−1,000) − Payment 200 = −1,200", () => assert.equal(displayed(1_000, 0, 200), -1_200));
+  test("6. Faraj owes branch 1,000 (−1,000) + Goods 200 − Payment 150 = −950", () => assert.equal(displayed(1_000, 200, 150), -950));
 });
 
 describe("Required regression tests — Customer (positive/negative opening × Sale/Payment/both)", () => {
@@ -462,12 +466,13 @@ describe("Required regression tests — Customer (positive/negative opening × S
     return canonical;
   }
 
-  test("7. Positive opening + Sale: 1,000 - 200 = 800", () => assert.equal(displayed(1_000, 200, 0), 800));
-  test("8. Positive opening + Payment: 1,000 + 200 = 1,200", () => assert.equal(displayed(1_000, 0, 200), 1_200));
-  test("9. Positive opening + Sale + Payment: 1,000 - 200 + 150 = 950", () => assert.equal(displayed(1_000, 200, 150), 950));
-  test("10. Negative opening + Sale: -1,000 - 200 = -1,200", () => assert.equal(displayed(-1_000, 200, 0), -1_200));
-  test("11. Negative opening + Payment: -1,000 + 200 = -800", () => assert.equal(displayed(-1_000, 0, 200), -800));
-  test("12. Negative opening + Sale + Payment: -1,000 - 200 + 150 = -1,050", () => assert.equal(displayed(-1_000, 200, 150), -1_050));
+  // Same: a STORED opening (−X = the customer owes X) in, the account balance (+ = owes Faraj) out.
+  test("7. Customer owes 1,000 + Sale 200 = +1,200", () => assert.equal(displayed(-1_000, 200, 0), 1_200));
+  test("8. Customer owes 1,000 − Payment 200 = +800", () => assert.equal(displayed(-1_000, 0, 200), 800));
+  test("9. Customer owes 1,000 + Sale 200 − Payment 150 = +1,050", () => assert.equal(displayed(-1_000, 200, 150), 1_050));
+  test("10. Faraj owes customer 1,000 (−1,000) + Sale 200 = −800", () => assert.equal(displayed(1_000, 200, 0), -800));
+  test("11. Faraj owes customer 1,000 (−1,000) − Payment 200 = −1,200", () => assert.equal(displayed(1_000, 0, 200), -1_200));
+  test("12. Faraj owes customer 1,000 (−1,000) + Sale 200 − Payment 150 = −950", () => assert.equal(displayed(1_000, 200, 150), -950));
 });
 
 describe("Branch Goods Settlement — traced business meaning: economically identical to a Branch Payment, so it gets the SAME displayed effect for the same amount", () => {
@@ -487,7 +492,7 @@ describe("Branch Goods Settlement — traced business meaning: economically iden
       const settlementCdf = settlementStatement!.statements.find((s) => s.currency === "CDF")!.closingBalance;
       const paymentCdf = paymentStatement!.statements.find((s) => s.currency === "CDF")!.closingBalance;
       assert.equal(settlementCdf, paymentCdf, "a Goods Settlement and a Payment of the same amount must produce the same displayed effect — both reduce debt the same way");
-      assert.equal(settlementCdf, -600_000, "canonical: -1,000,000 + 400,000 — both reduce what the branch owes");
+      assert.equal(settlementCdf, 600_000, "1,000,000 owed − 400,000 = 600,000 owed — both reduce what the branch owes");
     } finally {
       await prisma.branchGoodsSettlement.delete({ where: { id: settlement.id } });
       await prisma.branchPayment.delete({ where: { id: payment.id } });
@@ -504,41 +509,41 @@ describe("Multi-currency FC/USD — the sign/arithmetic is independent of curren
     const canonical = foldBranchGoodsBalance(
       [{ totalValue: 100_000, currency: "CDF", date: new Date("2026-09-18"), exchangeRate: null }],
       [{ amountCdf: 50_000, amountUsd: 0, date: new Date("2026-09-18"), flowDirection: "branch_to_us" }],
-      { amountCdf: 500_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") },
+      { amountCdf: -500_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") }, // stored format: −X = owes X
     );
-    assert.equal(2 * 500_000 - canonical.balanceCdf, 550_000);
-    assert.equal(2 * 0 - canonical.balanceUsd, 0, "no USD activity — must not be fabricated via conversion");
+    assert.equal(canonical.balanceCdf, 550_000);
+    assert.equal(canonical.balanceUsd, 0, "no USD activity — must not be fabricated via conversion");
   });
 
   test("Branch USD: opening $500 + dispatch $200 - payment $80 = $620, CDF side untouched", () => {
     const canonical = foldBranchGoodsBalance(
       [{ totalValue: 200, currency: "USD", date: new Date("2026-09-18"), exchangeRate: null }],
       [{ amountCdf: 0, amountUsd: 80, date: new Date("2026-09-18"), flowDirection: "branch_to_us" }],
-      { amountCdf: 0, amountUsd: 500, effectiveDate: new Date("2026-01-01") },
+      { amountCdf: 0, amountUsd: -500, effectiveDate: new Date("2026-01-01") }, // stored format: −X = owes X
     );
-    assert.equal(2 * 500 - canonical.balanceUsd, 620);
-    assert.equal(2 * 0 - canonical.balanceCdf, 0);
+    assert.equal(canonical.balanceUsd, 620);
+    assert.equal(canonical.balanceCdf, 0);
   });
 
   test("Customer FC: opening 500,000 + sale 100,000 - payment 50,000 = 550,000", () => {
     const canonical = foldCustomerBalance(
       [{ amountCdf: 100_000, amountUsd: 0, date: new Date("2026-09-18"), exchangeRate: null }],
       [{ amountCdf: 50_000, amountUsd: 0, usdSettlesCdf: false, cdfSettlesUsd: false, exchangeRate: null, date: new Date("2026-09-18") }],
-      { amountCdf: 500_000, amountUsd: 0 },
+      { amountCdf: -500_000, amountUsd: 0 }, // stored format: −X = owes X
     );
-    assert.equal(2 * 500_000 - canonical.balanceCdf, 550_000);
+    assert.equal(canonical.balanceCdf, 550_000);
   });
 
   test("Customer USD: opening $500 + sale $200 - payment $80 = $620", () => {
     const canonical = foldCustomerBalance(
       [{ amountCdf: 0, amountUsd: 200, date: new Date("2026-09-18"), exchangeRate: null }],
       [{ amountCdf: 0, amountUsd: 80, usdSettlesCdf: false, cdfSettlesUsd: false, exchangeRate: null, date: new Date("2026-09-18") }],
-      { amountCdf: 0, amountUsd: 500 },
+      { amountCdf: 0, amountUsd: -500 }, // stored format: −X = owes X
     );
-    assert.equal(2 * 500 - canonical.balanceUsd, 620);
+    assert.equal(canonical.balanceUsd, 620);
   });
 
-  test("Branch: independent FC and USD activity never bleed into each other, both correctly transformed", () => {
+  test("Branch: independent FC and USD activity never bleed into each other, both correct", () => {
     const canonical = foldBranchGoodsBalance(
       [
         { totalValue: 100_000, currency: "CDF", date: new Date("2026-09-18"), exchangeRate: null },
@@ -550,8 +555,8 @@ describe("Multi-currency FC/USD — the sign/arithmetic is independent of curren
       ],
       null,
     );
-    assert.equal(2 * 0 - canonical.balanceCdf, 50_000);
-    assert.equal(2 * 0 - canonical.balanceUsd, 120);
+    assert.equal(canonical.balanceCdf, 50_000);
+    assert.equal(canonical.balanceUsd, 120);
   });
 });
 
@@ -577,7 +582,7 @@ describe("Duplication and consistency — running balance, closing balance, and 
       const cdf = statement!.statements.find((s) => s.currency === "CDF")!;
       const paymentRows = cdf.rows.filter((r) => r.description.includes("Payment Received"));
       assert.equal(paymentRows.length, 1, "exactly one row for one payment");
-      assert.equal(cdf.closingBalance, 500_000, "canonical: a Branch Payment is POSITIVE");
+      assert.equal(cdf.closingBalance, -500_000, "a Branch Payment REDUCES what is owed: 0 − 500,000");
     } finally {
       await prisma.branchPayment.delete({ where: { id: payment.id } });
       await prisma.branch.delete({ where: { id: branch.id } });
@@ -593,7 +598,7 @@ describe("Duplication and consistency — running balance, closing balance, and 
       const cdf = statement!.statements.find((s) => s.currency === "CDF")!;
       const saleRows = cdf.rows.filter((r) => r.description === "Sale");
       assert.equal(saleRows.length, 1, "exactly one row for one sale");
-      assert.equal(cdf.closingBalance, -500_000, "canonical: a Sale is NEGATIVE");
+      assert.equal(cdf.closingBalance, 500_000, "a Sale INCREASES what is owed: 0 + 500,000");
     } finally {
       await prisma.customerSale.delete({ where: { id: sale.id } });
       await prisma.customer.delete({ where: { id: customer.id } });

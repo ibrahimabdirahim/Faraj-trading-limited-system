@@ -102,13 +102,11 @@ export type BusinessContext = {
   // real /customers page itself uses.
   customers: null | {
     totalCustomers: number;
-    // SIGNED, never clamped or abs()'d for topBalances — NEGATIVE = the customer owes Faraj (a
-    // receivable, the ordinary state after a sale), POSITIVE = the customer has a credit/
-    // overpayment — the MIRROR IMAGE of the Supplier sign convention (there, negative = Faraj owes
-    // the supplier). See foldCustomerBalance's own confirmed sign-convention comment in
-    // lib/customers.ts. totalOutstandingCdf/Usd is the summed MAGNITUDE of only the negative
-    // (owed-to-Faraj) balances, reported as a positive number — same convention
-    // getSupplierPaymentSummary already uses for its own totalOutstandingCdf/Usd.
+    // SIGNED, never clamped or abs()'d for topBalances — POSITIVE = the customer owes Faraj (a
+    // receivable, the ordinary state after a sale), NEGATIVE = Faraj owes the customer (a credit/
+    // overpayment) — lib/accountSigns.ts, the same direction as a Branch balance. (The Supplier
+    // convention is its own: there, negative = Faraj owes the supplier.) totalOutstandingCdf/Usd is
+    // the sum of only the positive (owed-to-Faraj) balances.
     totalOutstandingCdf: number; totalOutstandingUsd: number;
     topBalances: { name: string; customerId: string; balanceCdf: number; balanceUsd: number }[];
     paymentsThisPeriodCdf: number; paymentsThisPeriodUsd: number; paymentsThisPeriodCount: number;
@@ -124,9 +122,8 @@ export type BusinessContext = {
   declarers: null | {
     // SIGNED, never clamped or abs()'d for topBalances. Canonical formula: opening − fees + paid.
     // NEGATIVE = the Declarer owes Faraj (the ordinary state after a declaration fee accrues) —
-    // the SAME DIRECTION as the Customer convention (negative = customer owes Faraj), the OPPOSITE
-    // direction of the Supplier convention (there, negative = FARAJ owes the supplier). Never
-    // confuse the three. See foldDeclarerBalance's own confirmed sign-convention comment
+    // NOTE this is now the OPPOSITE direction of Customer/Branch (there, POSITIVE = they owe Faraj —
+    // lib/accountSigns.ts) and of Supplier (negative = FARAJ owes the supplier). Never confuse them. See foldDeclarerBalance's own confirmed sign-convention comment
     // (lib/declarers.ts, "2026-09-14 accounting fix").
     totalDeclarers?: number;
     totalOutstandingCdf?: number; totalOutstandingUsd?: number;
@@ -379,7 +376,7 @@ async function buildSuppliers(from: Date, to: Date): Promise<NonNullable<Busines
 // (which only adds the Prisma fetch) so this specific logic can be unit-tested with deterministic
 // fixtures, no database required. Mirrors getSupplierPaymentSummary's own totalOutstanding/
 // topOutstanding aggregation (lib/metrics.ts) exactly, applied to Customer's MIRROR-IMAGE sign
-// convention (negative = customer owes Faraj, vs. Supplier's negative = Faraj owes supplier) —
+// convention (POSITIVE = customer owes Faraj, vs. Supplier's negative = Faraj owes supplier) —
 // never a new formula, `balanceCdf`/`balanceUsd` here are always whatever foldCustomerBalance
 // already computed upstream (lib/customers.ts).
 export function summarizeCustomerBalances(
@@ -388,13 +385,13 @@ export function summarizeCustomerBalances(
 ): NonNullable<BusinessContext["customers"]> {
   let totalOutstandingCdf = 0, totalOutstandingUsd = 0;
   for (const c of all) {
-    if (c.balanceCdf < 0) totalOutstandingCdf += -c.balanceCdf;
-    if (c.balanceUsd < 0) totalOutstandingUsd += -c.balanceUsd;
+    if (c.balanceCdf > 0) totalOutstandingCdf += c.balanceCdf;
+    if (c.balanceUsd > 0) totalOutstandingUsd += c.balanceUsd;
   }
-  // Ascending sort by balance — same convention as getSupplierPaymentSummary's own topOutstanding
-  // (lib/metrics.ts): the customer owing Faraj the MOST (most negative balance) surfaces first.
+  // Descending sort by balance — same convention as getSupplierPaymentSummary's own topOutstanding
+  // (lib/metrics.ts): the customer owing Faraj the MOST (largest positive balance) surfaces first.
   const topBalances = [...all]
-    .sort((a, b) => (a.balanceCdf - b.balanceCdf) || (a.balanceUsd - b.balanceUsd))
+    .sort((a, b) => (b.balanceCdf - a.balanceCdf) || (b.balanceUsd - a.balanceUsd))
     .slice(0, 5)
     .map((c) => ({ name: c.name, customerId: c.id, balanceCdf: c.balanceCdf, balanceUsd: c.balanceUsd }));
   return {

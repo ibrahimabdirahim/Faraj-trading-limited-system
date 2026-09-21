@@ -1,17 +1,35 @@
-// THE canonical account-movement signs for stored payment rows whose direction depends on a field
-// of the row itself (2026-09-21). Every balance fold, statement, report, form preview, detail
-// view and table reads the sign from HERE — never a second hard-coded `? -1 : 1`.
+// THE canonical account-movement signs (2026-09-21 — authoritative). Every balance fold, statement
+// builder, report, form preview, detail view, pop-up ledger and the reconciliation read the sign
+// from HERE — never a second hard-coded `+`/`−` for an account movement.
 //
-// These are ACCOUNT-BALANCE signs only. Cash-flow direction is separate and is decided in
-// lib/metrics.ts (getAvailableCash / getCashLedger): a Supplier Payment is cash OUT, a Supplier
-// Receive Cash is cash IN, a Branch Payment is cash IN — whatever sign they carry here.
+//   CUSTOMER and BRANCH — POSITIVE = the entity OWES Faraj, NEGATIVE = Faraj owes the entity:
+//     Customer:  Sale +                 Customer Payment −
+//     Branch:    Goods Dispatched +     Give Cash +     Branch Payment −     Goods Settlement −
+//     e.g. 0 + 274,800 dispatched − 100,000 paid = +174,800 still owed by the branch.
 //
-// No "server-only" import, so "use client" forms and tables can import this directly.
+//   SUPPLIER — unchanged, its own convention — NEGATIVE = Faraj owes the supplier:
+//     Purchase −     Payment +     Receive Cash −     Goods Settlement +
+//
+// These are ACCOUNT-BALANCE signs only. Cash-flow direction is a separate concept decided in
+// lib/metrics.ts (getAvailableCash / getCashLedger) and never reads this file: a Branch Payment is
+// account − but cash IN; Give Cash is account + but cash OUT; a Supplier Receive Cash is account −
+// but cash IN.
+//
+// No "server-only" import, so "use client" forms, tables and standalone scripts can import this.
 
+// ---------------------------------------------------------------- Supplier (unchanged)
 export const SUPPLIER_RECEIVE_CASH = "receive_cash";
 
 export function isSupplierReceiveCash(kind: string | null | undefined): boolean {
   return kind === SUPPLIER_RECEIVE_CASH;
+}
+
+// Purchase = NEGATIVE (Faraj owes the supplier more); Goods Settlement = POSITIVE.
+export function supplierPurchaseAccountSign(): 1 | -1 {
+  return -1;
+}
+export function supplierGoodsSettlementAccountSign(): 1 | -1 {
+  return 1;
 }
 
 // Supplier account (negative = Faraj owes the supplier): Payment = POSITIVE, Receive Cash =
@@ -21,10 +39,39 @@ export function supplierPaymentAccountSign(kind: string | null | undefined): 1 |
   return isSupplierReceiveCash(kind) ? -1 : 1;
 }
 
-// Branch account (negative = the branch owes Faraj): a Branch Payment is POSITIVE. Every new and
-// edited payment stores "branch_to_us" (deriveBranchPaymentFlowDirection, currencySettlementMath).
-// A stored "us_to_branch" is a per-row historical fact (see BranchPayment.flowDirection's schema
-// comment and scripts/fix-branch-payment-flow-direction.ts) and is the only case that is negative.
+// ---------------------------------------------------------------- Customer
+export function customerSaleAccountSign(): 1 | -1 {
+  return 1;
+}
+export function customerPaymentAccountSign(): 1 | -1 {
+  return -1;
+}
+
+// ---------------------------------------------------------------- Branch
+export function branchGoodsDispatchAccountSign(): 1 | -1 {
+  return 1;
+}
+export function branchGiveCashAccountSign(): 1 | -1 {
+  return 1;
+}
+export function branchGoodsSettlementAccountSign(): 1 | -1 {
+  return -1;
+}
+// A Branch Payment REDUCES what the branch owes: NEGATIVE. Every new and edited payment stores
+// "branch_to_us" (deriveBranchPaymentFlowDirection, currencySettlementMath). A stored
+// "us_to_branch" is a per-row historical fact (see BranchPayment.flowDirection's schema comment and
+// scripts/fix-branch-payment-flow-direction.ts) and is the only case that INCREASES what is owed.
 export function branchPaymentAccountSign(flowDirection: string | null | undefined): 1 | -1 {
-  return flowDirection === "us_to_branch" ? -1 : 1;
+  return flowDirection === "us_to_branch" ? 1 : -1;
+}
+
+// ---------------------------------------------------------------- Stored opening balances
+// CustomerOpeningBalance / BranchGoodsOpeningBalance ROWS were always written with
+// "negative = the entity owes Faraj" (the Branch form's "owes" toggle wrote −amount; the Customer
+// form documented a typed "−" for a customer who owes). Those rows are never rewritten. This is
+// the ONE place that translates a stored opening amount into the account convention above, and an
+// account-convention amount back into what is stored — it is its own inverse (±1), applied inside
+// the canonical folds and the two opening-balance save actions, never at display time.
+export function storedOpeningBalanceSign(): 1 | -1 {
+  return -1;
 }

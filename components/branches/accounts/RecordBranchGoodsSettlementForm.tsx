@@ -5,7 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranchGoodsSettlement, updateBranchGoodsSettlement, getBranchGoodsBalanceForSettlementForm, getBranchStockOptionsAction } from "@/app/actions";
 import { fmt, todayInZone, unitMoney } from "@/lib/format";
-import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
+import { computeBranchGoodsSettlementEffect } from "@/lib/currencySettlementMath";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -109,7 +109,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
   // all trace back to. The current outstanding balance is informational only; a settlement is
   // never capped by it, so settling more than what's owed simply crosses zero — never clamped,
   // never Math.abs()'d.
-  const effect = balance ? computeBranchPaymentEffect(balance.balanceCdf, balance.balanceUsd, cdfVal, usdVal, rateVal || null) : null;
+  const effect = balance ? computeBranchGoodsSettlementEffect(balance.balanceCdf, balance.balanceUsd, cdfVal, usdVal, rateVal || null) : null;
   const afterCdf = effect?.afterCdf ?? null;
   const afterUsd = effect?.afterUsd ?? null;
 

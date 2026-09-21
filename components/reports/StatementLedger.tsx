@@ -15,13 +15,13 @@ export type LedgerEntity = { id: string; name: string; statements: CurrencyState
 // DeclarerDetailModal's own outstandingCaption for Declarer; foldOpeningBalance's own comment for
 // Supplier's negative="we owe" rule).
 //
-// Branch/Customer: the canonical signed balance — NEGATIVE = the branch/customer owes Faraj,
-// POSITIVE = Faraj owes them — the same sign the account lists and reports show.
+// Branch/Customer: the canonical signed balance — POSITIVE = the branch/customer owes Faraj,
+// NEGATIVE = Faraj owes them (lib/accountSigns.ts) — the same sign the lists and reports show.
 function outstandingCaption(kind: "supplier" | "branch" | "declarer" | "customer", closingValue: number): string {
   if (closingValue === 0) return "Settled";
   const negative = closingValue < 0;
-  if (kind === "branch") return negative ? "Branch Owes Faraj" : "Faraj Owes Branch";
-  if (kind === "customer") return negative ? "Customer Owes Faraj" : "Faraj Owes Customer";
+  if (kind === "branch") return negative ? "Faraj Owes Branch" : "Branch Owes Faraj";
+  if (kind === "customer") return negative ? "Faraj Owes Customer" : "Customer Owes Faraj";
   if (kind === "supplier") return negative ? "We Owe Supplier" : "Supplier Credit / Supplier Owes Us";
   // declarer
   return negative ? "Declarer Owes Us" : "We Owe Declarer";
@@ -252,9 +252,10 @@ export default function StatementLedger({
           <div className="notice" style={{ margin: "14px 18px 0", background: "var(--surface-2)", borderColor: "var(--border)" }}>
             <Icon name="info" className="ico" size={16} />
             <div>
-              <b>Balance meaning:</b> Negative balance = amount owed according to this account&apos;s
-              established accounting direction. Positive balance = credit, or amount owed in the
-              opposite direction.{kind === "customer" ? " Customer statement amounts are shown as a positive magnitude; color still reflects the true direction." : ""}
+              <b>Balance meaning:</b>{" "}
+              {kind === "branch" || kind === "customer"
+                ? `Positive balance = the ${kind} owes Faraj. Negative balance = Faraj owes the ${kind} (a credit or overpayment).`
+                : "Negative balance = amount owed according to this account's established accounting direction. Positive balance = credit, or amount owed in the opposite direction."}
             </div>
           </div>
         </>

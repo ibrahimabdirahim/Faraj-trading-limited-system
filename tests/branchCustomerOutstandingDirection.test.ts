@@ -14,7 +14,7 @@ import path from "node:path";
 import { prisma } from "../lib/db";
 import { foldBranchGoodsBalance, getBranchGoodsBalanceOnly, foldOpeningBalance } from "../lib/metrics";
 import { foldCustomerBalance, getCustomerBalanceOnly } from "../lib/customers";
-import { computeBranchPaymentEffect, deriveBranchPaymentFlowDirection, applyCurrencySettlementDirection } from "../lib/currencySettlementMath";
+import { computeBranchPaymentEffect, computeCustomerSaleEffect, computeCustomerPaymentEffect, deriveBranchPaymentFlowDirection, applyCurrencySettlementDirection } from "../lib/currencySettlementMath";
 import { getBranchStatement, getCustomerStatement } from "../lib/statementReport";
 
 let dbAvailable = false;
@@ -37,7 +37,9 @@ after(async () => {
   await prisma.$disconnect();
 });
 
-const owed = (signed: number) => 0 - signed; // 0 - x (not -x) so a settled balance reads 0, never -0
+// 2026-09-21: the Branch/Customer account IS the amount owed (positive = owes Faraj —
+// lib/accountSigns.ts), so this is the identity; kept so each assertion still reads "owed(...)".
+const owed = (balance: number) => balance;
 const uniq = () => `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
 const day = (n: number) => new Date(Date.UTC(2026, 8, n)); // September 2026
@@ -116,7 +118,7 @@ describe("BRANCH — outstanding = previous + goods dispatched − payments (rea
     const p = (v: number) => ({ amountCdf: v, amountUsd: 0, date: day(3), flowDirection: deriveBranchPaymentFlowDirection() });
     assert.equal(owed(foldBranchGoodsBalance([d(1_000)], [], null).balanceCdf), 1_000);
     assert.equal(owed(foldBranchGoodsBalance([d(1_000)], [p(1_000)], null).balanceCdf), 0);
-    assert.equal(foldBranchGoodsBalance([d(1_000)], [p(1_500)], null).balanceCdf, 500);
+    assert.equal(foldBranchGoodsBalance([d(1_000)], [p(1_500)], null).balanceCdf, -500, "a 500 credit = −500: Faraj owes the branch");
   });
 });
 
@@ -132,15 +134,15 @@ describe("CUSTOMER — outstanding = previous + sales − payments (real databas
       const sale = (n: number, amountCdf: number) => prisma.customerSale.create({ data: { customerId: customer.id, date: day(n), currency: "CDF", amountCdf } });
       const pay = (n: number, amountCdf: number) => prisma.customerPayment.create({ data: { customerId: customer.id, date: day(n), amountCdf, status: "approved" } });
 
-      // 18: RecordSaleForm's preview is `before − applied`; ReceiveCustomerPaymentForm's is `before + applied`.
+      // 18: the forms preview through the same helpers the server uses (Sale +, Payment −).
       let before = await balance();
-      const salePreview = before.balanceCdf - applyCurrencySettlementDirection(5_000_000, 0, "both", null).cdf;
+      const salePreview = computeCustomerSaleEffect(before.balanceCdf, before.balanceUsd, applyCurrencySettlementDirection(5_000_000, 0, "both", null)).afterCdf;
       await sale(2, 5_000_000);
       assert.equal(await outstanding(), 25_000_000, "10: a Sale increases outstanding");
       assert.equal((await balance()).balanceCdf, salePreview, "18: saved result = sale form preview");
 
       before = await balance();
-      const payPreview = before.balanceCdf + applyCurrencySettlementDirection(7_000_000, 0, "none", null).cdf;
+      const payPreview = computeCustomerPaymentEffect(before.balanceCdf, before.balanceUsd, applyCurrencySettlementDirection(7_000_000, 0, "none", null)).afterCdf;
       await pay(3, 7_000_000);
       assert.equal(await outstanding(), 18_000_000, "11: a Customer Payment decreases outstanding");
       assert.equal((await balance()).balanceCdf, payPreview, "18: saved result = payment form preview");
@@ -155,7 +157,7 @@ describe("CUSTOMER — outstanding = previous + sales − payments (real databas
       const statement = await getCustomerStatement({ customerId: customer.id, from: OPENING_DATE, to: new Date("2026-12-31T00:00:00.000Z"), currency: "CDF" });
       const cdf = statement?.statements.find((st) => st.currency === "CDF");
       assert.ok(cdf, "CDF statement present");
-      assert.equal(Math.abs(cdf!.closingBalance), 20_000_000, "17: the statement closes on the same outstanding figure");
+      assert.equal(cdf!.closingBalance, 20_000_000, "17: the statement closes on the same SIGNED outstanding figure (+ = owes Faraj)");
     } finally {
       await prisma.customerPayment.deleteMany({ where: { customerId: customer.id } });
       await prisma.customerSale.deleteMany({ where: { customerId: customer.id } });
@@ -178,17 +180,17 @@ describe("CUSTOMER — outstanding = previous + sales − payments (real databas
     const p = (v: number) => ({ amountCdf: v, amountUsd: 0, usdSettlesCdf: false, cdfSettlesUsd: false, exchangeRate: null, date: day(3) });
     assert.equal(owed(foldCustomerBalance([s(1_000)], []).balanceCdf), 1_000);
     assert.equal(owed(foldCustomerBalance([s(1_000)], [p(1_000)]).balanceCdf), 0);
-    assert.equal(foldCustomerBalance([s(1_000)], [p(1_500)]).balanceCdf, 500);
+    assert.equal(foldCustomerBalance([s(1_000)], [p(1_500)]).balanceCdf, -500, "a 500 credit = −500: Faraj owes the customer");
   });
 });
 
 describe("the form previews use the same direction as the server folds", () => {
-  test("dispatch and sale previews subtract from the signed balance (debt grows); both payment previews add (debt shrinks)", () => {
-    assert.match(read("components/branches/accounts/RecordBranchDispatchForm.tsx"), /const balanceAfterCdf = balance \? balance\.balanceCdf - dispatchApplied\.cdf : null;/);
-    assert.match(read("components/customers/RecordSaleForm.tsx"), /const afterCdf = beforeCdf !== null \? beforeCdf - applied\.cdf : null;/);
-    assert.match(read("components/customers/ReceiveCustomerPaymentForm.tsx"), /const afterCdf = selectedCustomer \? selectedCustomer\.balanceCdf \+ applied\.cdf : null;/);
+  test("dispatch and sale previews ADD to the balance (debt grows, positive = owes Faraj); both payment previews SUBTRACT — all through the canonical effect helpers", () => {
+    assert.match(read("components/branches/accounts/RecordBranchDispatchForm.tsx"), /computeBranchDispatchEffect\(balance\.balanceCdf, balance\.balanceUsd, dispatchApplied\)/);
+    assert.match(read("components/customers/RecordSaleForm.tsx"), /computeCustomerSaleEffect\(beforeCdf, beforeUsd, applied\)/);
+    assert.match(read("components/customers/ReceiveCustomerPaymentForm.tsx"), /computeCustomerPaymentEffect\(selectedCustomer\.balanceCdf, selectedCustomer\.balanceUsd, applied\)/);
     assert.match(read("components/branches/accounts/RecordBranchPaymentForm.tsx"), /computeBranchPaymentEffect\(/);
-    assert.equal(computeBranchPaymentEffect(-12_000_000, 0, 3_000_000, 0, null).afterCdf, -9_000_000);
+    assert.equal(computeBranchPaymentEffect(12_000_000, 0, 3_000_000, 0, null).afterCdf, 9_000_000);
   });
 
   test("every path that creates a Branch Payment takes its direction from the one canonical function", () => {

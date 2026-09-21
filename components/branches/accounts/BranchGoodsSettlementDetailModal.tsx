@@ -48,8 +48,8 @@ export default function BranchGoodsSettlementDetailModal({ row, onClose }: { row
           <div className="review-block" style={{ marginTop: 10 }}>
             <div className="review-line"><span className="rl">Outstanding Before (CDF)</span><span className="rv num">{ctx ? fmt(ctx.beforeCdf) : "…"}</span></div>
             <div className="review-line"><span className="rl">Outstanding Before (USD)</span><span className="rv num">{ctx ? `$${fmt(ctx.beforeUsd, 2)}` : "…"}</span></div>
-            {/* ALWAYS the real signed balance — negative = branch owes us, positive = we owe
-                branch, zero = settled, exactly matching foldBranchGoodsBalance (lib/metrics.ts)
+            {/* ALWAYS the real signed balance — positive = branch owes Faraj, negative = Faraj
+                owes branch, zero = settled, exactly matching foldBranchGoodsBalance (lib/metrics.ts)
                 and the Branch Statement report. Never Math.abs()'d, never softened. */}
             <div className="review-line"><span className="rl">New Outstanding Balance (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{ctx ? fmt(ctx.afterCdf) : "…"}</span></div>
             <div className="review-line"><span className="rl">New Outstanding Balance (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{ctx ? `$${fmt(ctx.afterUsd, 2)}` : "…"}</span></div>

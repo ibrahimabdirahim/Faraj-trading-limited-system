@@ -37,7 +37,9 @@ after(async () => {
   await prisma.$disconnect();
 });
 
-const owed = (signed: number) => 0 - signed;
+// 2026-09-21: the Branch/Customer account IS the amount owed (positive = owes Faraj —
+// lib/accountSigns.ts), so this is the identity; kept so each assertion still reads "owed(...)".
+const owed = (balance: number) => balance;
 const uniq = () => `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
 const day = (n: number) => new Date(Date.UTC(2026, 8, n));
@@ -120,10 +122,11 @@ describe("Give Cash increases what the branch owes; Branch Payment decreases it 
   });
 
   test("the two previews are exact opposites, with no sign branching and no clamping", () => {
-    assert.equal(computeBranchCashGivenEffect(-10_000_000, 0, 2_000_000, 0, null).afterCdf, -12_000_000);
-    assert.equal(computeBranchPaymentEffect(-10_000_000, 0, 2_000_000, 0, null).afterCdf, -8_000_000, "§9 — 10,000,000 − 2,000,000 = 8,000,000");
-    assert.equal(computeBranchCashGivenEffect(-27_574_635, 0, 1_000_000, 0, null).afterCdf, -28_574_635, "§7 — moves in the 'more owed' direction");
-    assert.equal(computeBranchCashGivenEffect(500, 0, 2_000, 0, null).afterCdf, -1_500, "a branch in credit simply crosses zero");
+    // Positive = the branch owes Faraj (2026-09-21): Give Cash +, Branch Payment −.
+    assert.equal(computeBranchCashGivenEffect(10_000_000, 0, 2_000_000, 0, null).afterCdf, 12_000_000);
+    assert.equal(computeBranchPaymentEffect(10_000_000, 0, 2_000_000, 0, null).afterCdf, 8_000_000, "§9 — 10,000,000 − 2,000,000 = 8,000,000");
+    assert.equal(computeBranchCashGivenEffect(27_574_635, 0, 1_000_000, 0, null).afterCdf, 28_574_635, "§7 — moves in the 'more owed' direction");
+    assert.equal(computeBranchCashGivenEffect(-500, 0, 2_000, 0, null).afterCdf, 1_500, "a branch in credit (−500) simply crosses zero");
     const g = (v: number) => ({ amountCdf: v, amountUsd: 0, date: day(2) });
     assert.equal(owed(foldBranchGoodsBalance([], [], null, [], [g(1_000), g(2_000)]).balanceCdf), 3_000);
     assert.equal(foldBranchGoodsBalance([], [], null).givenCdf, 0, "callers that pass no cash given are unaffected");
@@ -187,7 +190,7 @@ describe("10: the Branch Statement shows Give Cash as its own transaction", () =
       assert.equal(Math.sign(cashStep), -Math.sign(paymentStep), "opposite direction to Branch Payment");
       const canonical = (await getBranchGoodsBalanceOnly(a.id)).balanceCdf;
       assert.equal(owed(canonical), 12_500_000, "canonical: 10,000,000 + 2,000,000 + 1,000,000 − 500,000");
-      assert.ok(cashStep < 0 && dispatchStep < 0 && paymentStep > 0, "Goods Dispatched = −, Give Cash = −, Branch Payment = +");
+      assert.ok(cashStep > 0 && dispatchStep > 0 && paymentStep < 0, "Goods Dispatched = +, Give Cash = +, Branch Payment = − (positive = owes Faraj)");
       assert.equal(cdf.closingBalance, canonical, "the statement closes on the canonical branch balance");
       assert.equal(cdf.totalGoods, 3_000_000, "counted with the debits, so the statement's own summary still adds up");
     } finally {
@@ -262,7 +265,7 @@ describe("17/18: nothing else moved", () => {
   test("Branch Payment direction, Supplier and Customer folds are unchanged", () => {
     assert.equal(deriveBranchPaymentFlowDirection(), "branch_to_us");
     assert.equal(foldOpeningBalance([{ totalAmount: 1_000, currency: "CDF", date: day(2), exchangeRate: null }], [], [], null).balanceCdf, -1_000);
-    assert.equal(foldCustomerBalance([{ amountCdf: 1_000, amountUsd: 0, date: day(2) }], []).balanceCdf, -1_000);
+    assert.equal(foldCustomerBalance([{ amountCdf: 1_000, amountUsd: 0, date: day(2) }], []).balanceCdf, 1_000, "Customer Sale = + since 2026-09-21");
     for (const f of ["lib/customers.ts", "lib/declarers.ts", "lib/transport.ts", "lib/stockCosting.ts"]) assert.doesNotMatch(read(f), /branchCashGiven|BranchCashGiven/i, f);
   });
 

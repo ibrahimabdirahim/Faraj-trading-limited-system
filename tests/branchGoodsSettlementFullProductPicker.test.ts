@@ -181,7 +181,7 @@ describe("UI: RecordBranchGoodsSettlementForm feeds ProductQuickEntry the FULL r
 describe("scope discipline — settlement calculation, currency, and validation are untouched", () => {
   const formSrc = fs.readFileSync(path.join(__dirname, "../components/branches/accounts/RecordBranchGoodsSettlementForm.tsx"), "utf8");
   test("10: Amount Settled / exchange rate / balance-effect logic is exactly as before", () => {
-    assert.match(formSrc, /const effect = balance \? computeBranchPaymentEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\) : null;/);
+    assert.match(formSrc, /const effect = balance \? computeBranchGoodsSettlementEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\) : null;/);
   });
   test("11: exceedingLine still compares quantity against the SAME `available` figure — no new stock formula", () => {
     assert.match(formSrc, /const exceedingLine = \(l: Line\): StockOption \| null => \{/);

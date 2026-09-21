@@ -209,7 +209,7 @@ describe("wiring", () => {
   test("18: sale totals and the customer balance are computed exactly as before", () => {
     assert.match(table, /total \+= calculateLineTotal\(parseLineNum\(l\.quantity\), parseLineNum\(l\.unitPrice\)\);/);
     const b = foldCustomerBalance([{ amountCdf: 1_465_200, amountUsd: 0, date: new Date("2026-09-21") }], [], { amountCdf: -1_000_000, amountUsd: 0 });
-    assert.equal(b.balanceCdf, -2_465_200, "a sale still increases what the customer owes");
+    assert.equal(b.balanceCdf, 2_465_200, "a sale still increases what the customer owes");
     assert.equal(calculateLineTotal(100, 14_652), 1_465_200);
   });
 });

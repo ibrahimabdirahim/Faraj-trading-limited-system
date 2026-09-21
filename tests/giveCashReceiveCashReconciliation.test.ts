@@ -37,7 +37,9 @@ after(async () => {
   await prisma.$disconnect();
 });
 
-const owed = (signed: number) => 0 - signed;
+// 2026-09-21: the Branch/Customer account IS the amount owed (positive = owes Faraj —
+// lib/accountSigns.ts), so this is the identity; kept so each assertion still reads "owed(...)".
+const owed = (balance: number) => balance;
 const uniq = () => `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
 const day = (n: number) => new Date(Date.UTC(2026, 8, n));

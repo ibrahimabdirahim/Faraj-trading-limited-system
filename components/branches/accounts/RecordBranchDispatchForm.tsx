@@ -6,7 +6,7 @@ import { toast } from "@/lib/toast";
 import { createBranchGoodsDispatch, updateBranchGoodsDispatch, getBranchGoodsBalanceForForm } from "@/app/actions";
 import { fmt, todayInZone } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
-import { convertOneWay, applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
+import { convertOneWay, applyCurrencySettlementDirection, computeBranchDispatchEffect } from "@/lib/currencySettlementMath";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -125,24 +125,19 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
   // independently recomputes and stores the authoritative total, never trusting this value.
   const totalValue = validLines.reduce((a, l) => a + calculateLineTotal(parseQty(l.quantity), parseNum(l.unitPrice)), 0);
   const rateNum = parseNum(exchangeRate);
-  // Dispatch increases what the branch owes — negative = owed, so this SUBTRACTS (pushes the
-  // balance further negative) — in BOTH currencies (2026-09-07): the dispatch's own native amount
-  // subtracts from its own currency, AND its converted equivalent (via the rate entered above)
-  // subtracts from the OTHER currency too — exactly like a "both"-direction Branch Payment's own
-  // afterCdf/afterUsd (see applyCurrencySettlementDirection's "both" comment and
-  // foldBranchGoodsBalance in lib/metrics.ts, which folds every approved dispatch the exact same
-  // way). No rate entered yet = no cross-currency effect (same "hasRate" guard the payment preview
-  // already relies on), so the other currency simply carries the current balance forward until a
-  // rate is typed. Both starting points come from the same canonical `balance` object
-  // (getBranchGoodsBalanceForForm → getBranchGoodsBalanceOnly → foldBranchGoodsBalance) Branch
-  // Payment's own live preview reads — never a second formula.
+  // Goods Dispatched INCREASES what the branch owes (positive = owes Faraj) — in BOTH currencies:
+  // the dispatch's own native amount adds to its own currency, AND its converted equivalent (via
+  // the rate entered above) adds to the OTHER currency too — exactly how foldBranchGoodsBalance
+  // folds every approved dispatch. No rate entered yet = no cross-currency effect, so the other
+  // currency simply carries the current balance forward until a rate is typed. Both starting
+  // points come from the same canonical `balance` object (getBranchGoodsBalanceForForm →
+  // getBranchGoodsBalanceOnly → foldBranchGoodsBalance) — never a second formula.
   const dispatchApplied = applyCurrencySettlementDirection(currency === "CDF" ? totalValue : 0, currency === "USD" ? totalValue : 0, "both", rateNum || null);
-  // ALWAYS the real signed figure (2026-09-14 final correction) — negative = branch owes us,
-  // positive = we owe branch, zero = settled, exactly matching foldBranchGoodsBalance
-  // (lib/metrics.ts) and the Branch Statement report. A prior version dropped the sign here once
-  // the balance crossed zero; reverted per explicit instruction — never soften or hide this sign.
-  const balanceAfterCdf = balance ? balance.balanceCdf - dispatchApplied.cdf : null;
-  const balanceAfterUsd = balance ? balance.balanceUsd - dispatchApplied.usd : null;
+  // ALWAYS the real signed figure — positive = the branch owes Faraj, negative = Faraj owes the
+  // branch, zero = settled — exactly matching foldBranchGoodsBalance and the Branch Statement.
+  const dispatchEffect = balance ? computeBranchDispatchEffect(balance.balanceCdf, balance.balanceUsd, dispatchApplied) : null;
+  const balanceAfterCdf = dispatchEffect ? dispatchEffect.afterCdf : null;
+  const balanceAfterUsd = dispatchEffect ? dispatchEffect.afterUsd : null;
   // Purely informational — never feeds balanceAfterCdf/balanceAfterUsd/totalValue above.
   const convertedTotal = totalValue > 0 ? convertOneWay(totalValue, currency as "CDF" | "USD", rateNum || null) : null;
 

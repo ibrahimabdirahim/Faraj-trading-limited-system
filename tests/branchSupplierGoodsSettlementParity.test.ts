@@ -53,26 +53,28 @@ after(async () => {
 });
 
 describe("Canonical fold formula parity (no DB) — foldOpeningBalance (Supplier) vs foldBranchGoodsBalance (Branch)", () => {
-  test("positive opening: a Goods Settlement of 300,000 ADDS identically for both entity types", () => {
+  test("credit-side opening: a Goods Settlement of 300,000 moves both accounts by the same 300,000, each in its own convention", () => {
     const supplier = foldOpeningBalance([], [], [{ totalValue: 300_000, currency: "CDF", amountCdf: 300_000, amountUsd: 0, date: new Date("2026-02-01") }], { amountCdf: 2_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") });
     const branch = foldBranchGoodsBalance([], [], { amountCdf: 2_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") }, [{ amountCdf: 300_000, amountUsd: 0, date: new Date("2026-02-01"), exchangeRate: null }]);
     assert.equal(supplier.balanceCdf, 2_300_000);
-    assert.equal(branch.balanceCdf, 2_300_000);
-    assert.equal(supplier.balanceCdf - 2_000_000, branch.balanceCdf - 2_000_000, "the settlement's own effect on the balance must be identical");
+    // Branch (2026-09-21): POSITIVE = the branch owes Faraj. A stored +2,000,000 opening ("we owe
+    // branch") reads −2,000,000, and a settlement reduces what is owed: −2,300,000.
+    assert.equal(branch.balanceCdf, -2_300_000);
+    assert.equal(Math.abs(supplier.balanceCdf - 2_000_000), Math.abs(branch.balanceCdf - -2_000_000), "the settlement's own effect must be the same 300,000 on both accounts");
   });
 
-  test("negative opening: a Goods Settlement of 300,000 ADDS identically for both entity types (reduces debt, never deepens it)", () => {
+  test("debt-side opening: a Goods Settlement of 300,000 REDUCES the debt by 300,000 for both entity types (never deepens it)", () => {
     const supplier = foldOpeningBalance([], [], [{ totalValue: 300_000, currency: "CDF", amountCdf: 300_000, amountUsd: 0, date: new Date("2026-02-01") }], { amountCdf: -1_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") });
     const branch = foldBranchGoodsBalance([], [], { amountCdf: -1_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") }, [{ amountCdf: 300_000, amountUsd: 0, date: new Date("2026-02-01"), exchangeRate: null }]);
     assert.equal(supplier.balanceCdf, -700_000);
-    assert.equal(branch.balanceCdf, -700_000);
+    assert.equal(branch.balanceCdf, 700_000, "branch: 1,000,000 owed → 700,000 owed (positive = owes Faraj)");
   });
 
   test("USD: identical settlement effect for both entity types", () => {
     const supplier = foldOpeningBalance([], [], [{ totalValue: 150, currency: "USD", amountCdf: 0, amountUsd: 150, date: new Date("2026-02-01") }], { amountCdf: 0, amountUsd: -400, effectiveDate: new Date("2026-01-01") });
     const branch = foldBranchGoodsBalance([], [], { amountCdf: 0, amountUsd: -400, effectiveDate: new Date("2026-01-01") }, [{ amountCdf: 0, amountUsd: 150, date: new Date("2026-02-01"), exchangeRate: null }]);
     assert.equal(supplier.balanceUsd, -250);
-    assert.equal(branch.balanceUsd, -250);
+    assert.equal(branch.balanceUsd, 250);
   });
 
   test("multiple settlements: identical cumulative effect for both entity types", () => {
@@ -83,7 +85,7 @@ describe("Canonical fold formula parity (no DB) — foldOpeningBalance (Supplier
     const supplier = foldOpeningBalance([], [], settlements, { amountCdf: -500_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") });
     const branch = foldBranchGoodsBalance([], [], { amountCdf: -500_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") }, settlements.map((s) => ({ amountCdf: s.amountCdf, amountUsd: s.amountUsd, date: s.date, exchangeRate: null })));
     assert.equal(supplier.balanceCdf, -350_000);
-    assert.equal(branch.balanceCdf, -350_000);
+    assert.equal(branch.balanceCdf, 350_000);
   });
 
   test("legacy-row fallback (amountCdf/amountUsd both 0, falls back to totalValue/currency) — identical for both entity types", () => {
@@ -91,7 +93,7 @@ describe("Canonical fold formula parity (no DB) — foldOpeningBalance (Supplier
     const supplier = foldOpeningBalance([], [], [legacyRow], { amountCdf: -1_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") });
     const branch = foldBranchGoodsBalance([], [], { amountCdf: -1_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") }, [legacyRow]);
     assert.equal(supplier.balanceCdf, -800_000, "Supplier's legacy fallback must fall back to totalValue/currency, not contribute 0");
-    assert.equal(branch.balanceCdf, -800_000, "Branch's legacy fallback (2026-09-19 fix) must behave identically to Supplier's own, never a separate/omitted rule");
+    assert.equal(branch.balanceCdf, 800_000, "Branch's legacy fallback (2026-09-19 fix) must behave identically to Supplier's own, never a separate/omitted rule");
   });
 
   test("a Goods Settlement produces the exact same effect as a cash Payment of the same amount, for both entity types", () => {
@@ -101,7 +103,9 @@ describe("Canonical fold formula parity (no DB) — foldOpeningBalance (Supplier
     const branchViaPayment = foldBranchGoodsBalance([], [{ amountCdf: 400_000, amountUsd: 0, date: new Date("2026-02-01"), flowDirection: "branch_to_us" }], { amountCdf: -1_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") }, []);
     assert.equal(supplierViaSettlement.balanceCdf, supplierViaPayment.balanceCdf);
     assert.equal(branchViaSettlement.balanceCdf, branchViaPayment.balanceCdf);
-    assert.equal(supplierViaSettlement.balanceCdf, branchViaSettlement.balanceCdf);
+    // Same 600,000 still owed on both — supplier states it as −600,000 (Faraj owes), branch as +600,000 (branch owes).
+    assert.equal(supplierViaSettlement.balanceCdf, -600_000);
+    assert.equal(branchViaSettlement.balanceCdf, 600_000);
   });
 });
 
@@ -234,8 +238,8 @@ describe("Statement row structure parity (DB-backed) — Supplier vs Branch, sam
       // Running balance must only move once, by the real amount, not per informational line.
       // Both statements show the canonical `opening + settlement`: -1,000,000 + 300,000 = -700,000.
       assert.equal(supplierStmt!.statements[0].closingBalance, -700_000);
-      // Branch is identical to Supplier (2026-09-21 — no display mirroring): one real credit, once.
-      assert.equal(branchStmt!.statements[0].closingBalance, -700_000);
+      // Branch: one real credit, once — 1,000,000 owed − 300,000 = +700,000 (positive = owes Faraj).
+      assert.equal(branchStmt!.statements[0].closingBalance, 700_000);
     } finally {
       await s.cleanup();
       await b.cleanup();

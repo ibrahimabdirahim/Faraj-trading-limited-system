@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { supplierGoodsSettlementAccountSign } from "@/lib/accountSigns";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
@@ -112,8 +113,8 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
   // A settlement reduces what we owe — negative = owed, so this ADDS (moves the balance back
   // toward/through zero). The current outstanding balance is informational only; a settlement is
   // never capped by it, so settling more than what's owed simply produces a positive new balance.
-  const afterCdf = balance ? balance.balanceCdf + applied.cdf : null;
-  const afterUsd = balance ? balance.balanceUsd + applied.usd : null;
+  const afterCdf = balance ? balance.balanceCdf + supplierGoodsSettlementAccountSign() * applied.cdf : null;
+  const afterUsd = balance ? balance.balanceUsd + supplierGoodsSettlementAccountSign() * applied.usd : null;
 
   function reset() {
     setSupplierId(suppliers[0]?.id ?? ""); setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");

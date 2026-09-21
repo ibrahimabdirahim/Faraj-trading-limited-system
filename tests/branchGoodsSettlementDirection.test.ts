@@ -13,10 +13,10 @@
 // disagree with the "Outstanding balance" figure (foldBranchGoodsBalance) shown directly above it
 // in the same modal, whenever a branch had any approved Goods Settlement.
 //
-// RULE under test throughout: the canonical signed balance every surface shows (the Statement
-// included, since 2026-09-21) — negative = the branch owes Faraj; Goods Dispatched subtracts, Branch Payment adds
-// (flowDirection "branch_to_us", historical default) or subtracts (flowDirection "us_to_branch"),
-// Branch Goods Settlement always adds — identical direction to a "branch_to_us" Payment.
+// RULE under test throughout (2026-09-21, authoritative — lib/accountSigns.ts): the canonical
+// signed balance every surface shows — POSITIVE = the branch owes Faraj; Goods Dispatched adds,
+// Branch Payment reduces (flowDirection "branch_to_us") or — a stored historical "us_to_branch"
+// row only — increases, Branch Goods Settlement always reduces, identical to a Payment.
 //
 // buildLedger is exported (2026-09-19, purely additive — no behavior change) specifically so this
 // file can exercise the REAL, fixed function directly, never a parallel reimplementation that
@@ -93,7 +93,9 @@ function canonicalBalance(d: BranchGoodsDetail, currency: "CDF" | "USD") {
   const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(
     d.dispatches.map((x) => ({ totalValue: x.totalValue, currency: x.currency, date: new Date(x.date) })),
     d.payments.map((p) => ({ amountCdf: p.amountCdf, amountUsd: p.amountUsd, date: new Date(p.date), settlementDirection: p.settlementDirection, exchangeRate: p.exchangeRate, flowDirection: p.flowDirection })),
-    d.openingEffectiveDate ? { amountCdf: d.openingCdf, amountUsd: d.openingUsd, effectiveDate: new Date(d.openingEffectiveDate) } : null,
+    // BranchGoodsDetail.openingCdf/Usd are already in the ACCOUNT convention (positive = owes Faraj),
+    // not a stored row — `carriedForward` tells the fold to use them as-is.
+    d.openingEffectiveDate ? { amountCdf: d.openingCdf, amountUsd: d.openingUsd, effectiveDate: new Date(d.openingEffectiveDate), carriedForward: true } : null,
     d.settlements.map((s) => ({ amountCdf: s.amountCdf, amountUsd: s.amountUsd, date: new Date(s.date), exchangeRate: s.exchangeRate })),
   );
   return currency === "CDF" ? balanceCdf : balanceUsd;
@@ -104,108 +106,108 @@ function finalLedgerBalance(d: BranchGoodsDetail, currency: "CDF" | "USD"): numb
 }
 
 describe("BranchGoodsDetailModal.buildLedger — every transaction type, cross-checked against the canonical foldBranchGoodsBalance", () => {
-  test("Test 1 — normal Branch Payment (flowDirection branch_to_us) ADDS: opening -1,000,000 owed, payment 500,000 -> -500,000 owed", () => {
-    const d = detail({ openingCdf: -1_000_000, payments: [payment({ amountCdf: 500_000, flowDirection: "branch_to_us" })] });
+  test("Test 1 — normal Branch Payment (flowDirection branch_to_us) REDUCES: +1,000,000 owed, payment 500,000 -> +500,000 owed", () => {
+    const d = detail({ openingCdf: 1_000_000, payments: [payment({ amountCdf: 500_000, flowDirection: "branch_to_us" })] });
     const rows = buildLedger(d, "CDF");
     const paymentRow = rows.find((r) => r.type === "Payment")!;
-    assert.equal(paymentRow.amount, 500_000, "a branch_to_us payment must be a POSITIVE change (adds, reduces debt)");
-    assert.equal(finalLedgerBalance(d, "CDF"), -500_000);
+    assert.equal(paymentRow.amount, -500_000, "a branch_to_us payment must be a NEGATIVE change (reduces what is owed)");
+    assert.equal(finalLedgerBalance(d, "CDF"), 500_000);
     assert.equal(finalLedgerBalance(d, "CDF"), canonicalBalance(d, "CDF"), "must agree with the canonical fold");
   });
 
-  test("Test 2 — historical/legacy payment (flowDirection defaults to branch_to_us, the pre-2026-09-14 shape) ADDS exactly like a normal payment", () => {
+  test("Test 2 — historical/legacy payment (flowDirection defaults to branch_to_us, the pre-2026-09-14 shape) REDUCES exactly like a normal payment", () => {
     // Every payment recorded before BranchPayment.flowDirection existed was backfilled to
     // "branch_to_us" (see lib/currencySettlementMath.ts's own comment) — this is that case.
-    const d = detail({ openingCdf: -2_000_000, payments: [payment({ amountCdf: 800_000, flowDirection: "branch_to_us" })] });
-    assert.equal(finalLedgerBalance(d, "CDF"), -1_200_000, "a legacy/historical payment must reduce debt exactly like a current one");
+    const d = detail({ openingCdf: 2_000_000, payments: [payment({ amountCdf: 800_000, flowDirection: "branch_to_us" })] });
+    assert.equal(finalLedgerBalance(d, "CDF"), 1_200_000, "a legacy/historical payment must reduce debt exactly like a current one");
     assert.equal(finalLedgerBalance(d, "CDF"), canonicalBalance(d, "CDF"));
   });
 
-  test("Test 3 — reverse payment (flowDirection us_to_branch, e.g. paying down a branch credit) SUBTRACTS", () => {
-    const d = detail({ openingCdf: 1_000_000, payments: [payment({ amountCdf: 300_000, flowDirection: "us_to_branch" })] });
+  test("Test 3 — reverse payment (flowDirection us_to_branch, e.g. paying down a branch credit) INCREASES the balance", () => {
+    const d = detail({ openingCdf: -1_000_000, payments: [payment({ amountCdf: 300_000, flowDirection: "us_to_branch" })] });
     const paymentRow = buildLedger(d, "CDF").find((r) => r.type === "Payment")!;
-    assert.equal(paymentRow.amount, -300_000, "a us_to_branch payment must be a NEGATIVE change (subtracts)");
-    assert.equal(finalLedgerBalance(d, "CDF"), 700_000);
+    assert.equal(paymentRow.amount, 300_000, "a us_to_branch payment must be a POSITIVE change (the only payment that increases what is owed)");
+    assert.equal(finalLedgerBalance(d, "CDF"), -700_000);
     assert.equal(finalLedgerBalance(d, "CDF"), canonicalBalance(d, "CDF"));
   });
 
-  test("Test 4 — Branch Goods Settlement ADDS, the exact bug this ticket fixes: opening -1,000,000 owed, settlement 400,000 -> -600,000 owed (not -1,400,000)", () => {
-    const d = detail({ openingCdf: -1_000_000, settlements: [settlement({ amountCdf: 400_000 })] });
+  test("Test 4 — Branch Goods Settlement REDUCES what is owed: +1,000,000 owed, settlement 400,000 -> +600,000 owed (not +1,400,000)", () => {
+    const d = detail({ openingCdf: 1_000_000, settlements: [settlement({ amountCdf: 400_000 })] });
     const settlementRow = buildLedger(d, "CDF").find((r) => r.type === "Goods Settlement")!;
-    assert.equal(settlementRow.amount, 400_000, "a Goods Settlement must be a POSITIVE change (adds, reduces debt) — this is the exact regression: it previously logged -400,000");
-    assert.equal(finalLedgerBalance(d, "CDF"), -600_000);
+    assert.equal(settlementRow.amount, -400_000, "a Goods Settlement must be a NEGATIVE change (reduces what is owed), the same direction as a Payment");
+    assert.equal(finalLedgerBalance(d, "CDF"), 600_000);
     assert.equal(finalLedgerBalance(d, "CDF"), canonicalBalance(d, "CDF"), "the modal's own running balance must agree with the Outstanding Balance figure shown above it in the same modal");
   });
 
   test("Test 5 — Goods Settlement behaves IDENTICALLY to a branch_to_us Payment of the same amount (economically identical, per the ticket's own framing)", () => {
-    const viaSettlement = detail({ openingCdf: -1_000_000, settlements: [settlement({ amountCdf: 400_000 })] });
-    const viaPayment = detail({ openingCdf: -1_000_000, payments: [payment({ amountCdf: 400_000, flowDirection: "branch_to_us" })] });
+    const viaSettlement = detail({ openingCdf: 1_000_000, settlements: [settlement({ amountCdf: 400_000 })] });
+    const viaPayment = detail({ openingCdf: 1_000_000, payments: [payment({ amountCdf: 400_000, flowDirection: "branch_to_us" })] });
     assert.equal(finalLedgerBalance(viaSettlement, "CDF"), finalLedgerBalance(viaPayment, "CDF"));
   });
 
-  test("Test 6 — Goods Dispatched SUBTRACTS (deepens debt), unaffected by this fix", () => {
-    const d = detail({ openingCdf: -500_000, dispatches: [dispatch({ currency: "CDF", totalValue: 300_000 })] });
+  test("Test 6 — Goods Dispatched ADDS (deepens debt)", () => {
+    const d = detail({ openingCdf: 500_000, dispatches: [dispatch({ currency: "CDF", totalValue: 300_000 })] });
     const dispatchRow = buildLedger(d, "CDF").find((r) => r.type === "Goods Dispatched")!;
-    assert.equal(dispatchRow.amount, -300_000);
-    assert.equal(finalLedgerBalance(d, "CDF"), -800_000);
+    assert.equal(dispatchRow.amount, 300_000);
+    assert.equal(finalLedgerBalance(d, "CDF"), 800_000);
     assert.equal(finalLedgerBalance(d, "CDF"), canonicalBalance(d, "CDF"));
   });
 
-  test("Test 7 — positive opening balance (Faraj already owes the branch, internal convention): settlement still adds, dispatch still subtracts, payment still adds", () => {
-    const d = detail({
-      openingCdf: 2_000_000,
-      dispatches: [dispatch({ currency: "CDF", totalValue: 500_000 })],
-      payments: [payment({ amountCdf: 100_000, flowDirection: "branch_to_us" })],
-      settlements: [settlement({ amountCdf: 200_000 })],
-    });
-    // 2,000,000 - 500,000 + 100,000 + 200,000 = 1,800,000
-    assert.equal(finalLedgerBalance(d, "CDF"), 1_800_000);
-    assert.equal(finalLedgerBalance(d, "CDF"), canonicalBalance(d, "CDF"));
-  });
-
-  test("Test 8 — negative opening balance (Branch owes Faraj, internal convention): same formula, still agrees with the canonical fold", () => {
+  test("Test 7 — NEGATIVE opening balance (Faraj already owes the branch): dispatch still adds, payment and settlement still reduce", () => {
     const d = detail({
       openingCdf: -2_000_000,
       dispatches: [dispatch({ currency: "CDF", totalValue: 500_000 })],
       payments: [payment({ amountCdf: 100_000, flowDirection: "branch_to_us" })],
       settlements: [settlement({ amountCdf: 200_000 })],
     });
-    // -2,000,000 - 500,000 + 100,000 + 200,000 = -2,200,000
-    assert.equal(finalLedgerBalance(d, "CDF"), -2_200_000);
+    // -2,000,000 + 500,000 - 100,000 - 200,000 = -1,800,000
+    assert.equal(finalLedgerBalance(d, "CDF"), -1_800_000);
+    assert.equal(finalLedgerBalance(d, "CDF"), canonicalBalance(d, "CDF"));
+  });
+
+  test("Test 8 — POSITIVE opening balance (the branch owes Faraj): same formula, still agrees with the canonical fold", () => {
+    const d = detail({
+      openingCdf: 2_000_000,
+      dispatches: [dispatch({ currency: "CDF", totalValue: 500_000 })],
+      payments: [payment({ amountCdf: 100_000, flowDirection: "branch_to_us" })],
+      settlements: [settlement({ amountCdf: 200_000 })],
+    });
+    // 2,000,000 + 500,000 - 100,000 - 200,000 = 2,200,000
+    assert.equal(finalLedgerBalance(d, "CDF"), 2_200_000);
     assert.equal(finalLedgerBalance(d, "CDF"), canonicalBalance(d, "CDF"));
   });
 
   test("Test 9 — FC (CDF): a full mixed scenario across every transaction type stays internally consistent", () => {
     const d = detail({
-      openingCdf: -1_500_000,
+      openingCdf: 1_500_000,
       dispatches: [dispatch({ currency: "CDF", totalValue: 600_000 }), dispatch({ currency: "CDF", totalValue: 400_000 })],
       payments: [payment({ amountCdf: 300_000, flowDirection: "branch_to_us" }), payment({ amountCdf: 50_000, flowDirection: "us_to_branch" })],
       settlements: [settlement({ amountCdf: 250_000 })],
     });
-    // -1,500,000 - 600,000 - 400,000 + 300,000 - 50,000 + 250,000 = -2,000,000
-    assert.equal(finalLedgerBalance(d, "CDF"), -2_000_000);
+    // 1,500,000 + 600,000 + 400,000 - 300,000 + 50,000 - 250,000 = 2,000,000
+    assert.equal(finalLedgerBalance(d, "CDF"), 2_000_000);
     assert.equal(finalLedgerBalance(d, "CDF"), canonicalBalance(d, "CDF"));
   });
 
   test("Test 10 — USD: the identical mixed scenario, independent currency, own running total, still consistent", () => {
     const d = detail({
-      openingUsd: -800,
+      openingUsd: 800,
       dispatches: [dispatch({ currency: "USD", totalValue: 200 })],
       payments: [payment({ amountUsd: 150, flowDirection: "branch_to_us" })],
       settlements: [settlement({ amountUsd: 100 })],
     });
-    // -800 - 200 + 150 + 100 = -750
-    assert.equal(finalLedgerBalance(d, "USD"), -750);
+    // 800 + 200 - 150 - 100 = 750
+    assert.equal(finalLedgerBalance(d, "USD"), 750);
     assert.equal(finalLedgerBalance(d, "USD"), canonicalBalance(d, "USD"));
   });
 
   test("Test 11 — CDF and USD activity never bleed into each other (each currency's own running total is independent)", () => {
     const d = detail({
-      openingCdf: -1_000_000, openingUsd: 500,
+      openingCdf: 1_000_000, openingUsd: -500,
       settlements: [settlement({ amountCdf: 300_000 }), settlement({ amountUsd: 100 })],
     });
-    assert.equal(finalLedgerBalance(d, "CDF"), -700_000);
-    assert.equal(finalLedgerBalance(d, "USD"), 600);
+    assert.equal(finalLedgerBalance(d, "CDF"), 700_000);
+    assert.equal(finalLedgerBalance(d, "USD"), -600);
   });
 
   test("Test 12 — running balance: every intermediate row's balanceAfter is a strict running sum, never a re-derivation from the end", () => {
@@ -217,9 +219,9 @@ describe("BranchGoodsDetailModal.buildLedger — every transaction type, cross-c
     });
     const rows = buildLedger(d, "CDF");
     assert.equal(rows.length, 3);
-    assert.equal(rows[0].balanceAfter, 100, "after settlement: 0 + 100");
-    assert.equal(rows[1].balanceAfter, 50, "after reverse payment: 100 - 50");
-    assert.equal(rows[2].balanceAfter, 20, "after dispatch: 50 - 30");
+    assert.equal(rows[0].balanceAfter, -100, "after settlement: 0 - 100");
+    assert.equal(rows[1].balanceAfter, -50, "after reverse (us_to_branch) payment: -100 + 50");
+    assert.equal(rows[2].balanceAfter, -20, "after dispatch: -50 + 30");
   });
 
   test("Test 13 — pending/rejected/cancelled transactions of every type are excluded entirely, never counted in the running balance", () => {
@@ -245,8 +247,8 @@ describe("Statement/export consistency (DB-backed) — getBranchGoodsDetail + bu
 
       const detailReal = await getBranchGoodsDetail(branch.id);
       assert.ok(detailReal);
-      // -1,000,000 - 400,000 + 150,000 + 200,000 = -1,050,000
-      assert.equal(detailReal!.balanceCdf, -1_050_000, "sanity: the canonical Outstanding Balance itself");
+      // stored opening −1,000,000 (owes) = +1,000,000; + 400,000 − 150,000 − 200,000 = +1,050,000
+      assert.equal(detailReal!.balanceCdf, 1_050_000, "sanity: the canonical Outstanding Balance itself");
       assert.equal(finalLedgerBalance(detailReal!, "CDF"), detailReal!.balanceCdf, "the modal's own 'Transaction history' running balance must land on the exact same figure as the 'Outstanding balance' shown directly above it");
     } finally {
       await prisma.branchGoodsSettlement.deleteMany({ where: { branchId: branch.id } });

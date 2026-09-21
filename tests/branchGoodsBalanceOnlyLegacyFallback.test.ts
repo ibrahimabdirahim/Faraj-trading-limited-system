@@ -14,6 +14,10 @@
 // Fix: getBranchGoodsBalanceOnly's settlement select now includes totalValue/currency, same as
 // its sibling functions — no new/duplicate fallback was written; it reuses
 // foldBranchGoodsBalance's existing one.
+// 2026-09-21: the Branch account is now POSITIVE = the branch owes Faraj (lib/accountSigns.ts), so
+// every expected figure below is −1 × what it was; stored opening rows keep their original
+// "negative = owes" format (test 4's stored +opening is a credit = a negative balance). The legacy
+// fallback behaviour under test is unchanged.
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { prisma } from "../lib/db";
@@ -76,7 +80,7 @@ describe("getBranchGoodsBalanceOnly legacy-settlement fallback (DB-backed)", () 
     try {
       await makeModernSettlement(b.branchId, 300_000, 0);
       const { balanceCdf } = await getBranchGoodsBalanceOnly(b.branchId);
-      assert.equal(balanceCdf, -700_000);
+      assert.equal(balanceCdf, 700_000);
     } finally {
       await b.cleanup();
     }
@@ -88,7 +92,7 @@ describe("getBranchGoodsBalanceOnly legacy-settlement fallback (DB-backed)", () 
     try {
       await makeLegacySettlement(b.branchId, 250_000, "CDF");
       const { balanceCdf } = await getBranchGoodsBalanceOnly(b.branchId);
-      assert.equal(balanceCdf, -750_000, "legacy row must fall back to totalValue/currency, not contribute 0 (the exact bug)");
+      assert.equal(balanceCdf, 750_000, "legacy row must fall back to totalValue/currency, not contribute 0 (the exact bug)");
     } finally {
       await b.cleanup();
     }
@@ -100,7 +104,7 @@ describe("getBranchGoodsBalanceOnly legacy-settlement fallback (DB-backed)", () 
     try {
       await makeLegacySettlement(b.branchId, 150, "USD");
       const { balanceUsd } = await getBranchGoodsBalanceOnly(b.branchId);
-      assert.equal(balanceUsd, -250, "legacy USD row must fall back to totalValue/currency, not contribute 0");
+      assert.equal(balanceUsd, 250, "legacy USD row must fall back to totalValue/currency, not contribute 0");
     } finally {
       await b.cleanup();
     }
@@ -112,7 +116,7 @@ describe("getBranchGoodsBalanceOnly legacy-settlement fallback (DB-backed)", () 
     try {
       await makeLegacySettlement(b.branchId, 300_000, "CDF");
       const { balanceCdf } = await getBranchGoodsBalanceOnly(b.branchId);
-      assert.equal(balanceCdf, 2_300_000);
+      assert.equal(balanceCdf, -2_300_000);
     } finally {
       await b.cleanup();
     }
@@ -124,7 +128,7 @@ describe("getBranchGoodsBalanceOnly legacy-settlement fallback (DB-backed)", () 
     try {
       await makeLegacySettlement(b.branchId, 300_000, "CDF");
       const { balanceCdf } = await getBranchGoodsBalanceOnly(b.branchId);
-      assert.equal(balanceCdf, -1_700_000);
+      assert.equal(balanceCdf, 1_700_000);
     } finally {
       await b.cleanup();
     }
@@ -137,7 +141,7 @@ describe("getBranchGoodsBalanceOnly legacy-settlement fallback (DB-backed)", () 
       await makeLegacySettlement(b.branchId, 100_000, "CDF");
       await makeModernSettlement(b.branchId, 50_000, 0);
       const { balanceCdf } = await getBranchGoodsBalanceOnly(b.branchId);
-      assert.equal(balanceCdf, -850_000);
+      assert.equal(balanceCdf, 850_000);
     } finally {
       await b.cleanup();
     }
@@ -166,7 +170,7 @@ describe("getBranchGoodsBalanceOnly legacy-settlement fallback (DB-backed)", () 
       const formBalance = await getBranchGoodsBalanceOnly(b.branchId);
       const [listRow] = await getBranchesWithGoodsBalances([b.branchId]);
       assert.equal(formBalance.balanceCdf, listRow.balanceCdf, "the same underlying settlement must produce the same balance whether read via the form/lock path or the Branch List/Statement path — this is the core fix");
-      assert.equal(formBalance.balanceCdf, -400_000);
+      assert.equal(formBalance.balanceCdf, 400_000);
     } finally {
       await b.cleanup();
     }

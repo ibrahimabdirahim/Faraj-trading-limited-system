@@ -16,34 +16,34 @@ describe("deriveBranchPaymentFlowDirection / computeBranchPaymentEffect — a pa
     assert.equal(deriveBranchPaymentFlowDirection(), "branch_to_us");
   });
 
-  test("a payment against an existing debt (negative balance) REDUCES the debt — never deepens it", () => {
-    const effect = computeBranchPaymentEffect(-10_000, 0, 5_000, 0, null);
+  test("a payment against an existing debt (+10,000 — positive = owes Faraj, 2026-09-21) REDUCES the debt — never deepens it", () => {
+    const effect = computeBranchPaymentEffect(10_000, 0, 5_000, 0, null);
     assert.equal(effect.flowDirection, "branch_to_us");
-    assert.equal(effect.afterCdf, -5_000, "a 5,000 payment against a 10,000 debt must leave 5,000 owed, not 15,000");
+    assert.equal(effect.afterCdf, 5_000, "a 5,000 payment against a 10,000 debt must leave 5,000 owed, not 15,000");
   });
 
   test("a payment larger than the debt crosses zero into a credit (never clamped)", () => {
-    assert.equal(computeBranchPaymentEffect(-10_000, 0, 15_000, 0, null).afterCdf, 5_000);
+    assert.equal(computeBranchPaymentEffect(10_000, 0, 15_000, 0, null).afterCdf, -5_000, "a 5,000 credit: Faraj owes the branch");
   });
 });
 
 describe("foldBranchGoodsBalance — reads flowDirection generically, both values still work correctly", () => {
-  test("a 'branch_to_us' payment adds to the balance (reduces debt)", () => {
+  test("a 'branch_to_us' payment reduces the balance (reduces debt); the stored opening −10,000 (owes) reads +10,000", () => {
     const result = foldBranchGoodsBalance(
       [], // no dispatches
       [{ amountCdf: 5_000, amountUsd: 0, date: new Date("2026-09-17"), flowDirection: "branch_to_us" }],
       { amountCdf: -10_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") },
     );
-    assert.equal(result.balanceCdf, -5_000, "branch_to_us must reduce debt (move toward zero)");
+    assert.equal(result.balanceCdf, 5_000, "branch_to_us must reduce debt (move toward zero)");
   });
 
-  test("REGRESSION: an 'us_to_branch' payment (a genuine Era B reversal, or a real HQ-to-branch advance) still subtracts — this fix must not break the other direction", () => {
+  test("REGRESSION: an 'us_to_branch' payment (a genuine Era B reversal, or a real HQ-to-branch advance) still INCREASES what is owed — this must not break the other direction", () => {
     const result = foldBranchGoodsBalance(
       [],
       [{ amountCdf: 5_000, amountUsd: 0, date: new Date("2026-09-13"), flowDirection: "us_to_branch" }],
       { amountCdf: -10_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") },
     );
-    assert.equal(result.balanceCdf, -15_000, "us_to_branch must still deepen debt — this value must remain meaningful for historical/reviewed rows");
+    assert.equal(result.balanceCdf, 15_000, "us_to_branch must still deepen debt — this value must remain meaningful for historical/reviewed rows");
   });
 
   test("Goods Dispatched still correctly increases debt (unchanged — item 8 of the ticket needed no code change)", () => {
@@ -52,7 +52,7 @@ describe("foldBranchGoodsBalance — reads flowDirection generically, both value
       [],
       { amountCdf: -100_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") },
     );
-    assert.equal(result.balanceCdf, -150_000, "a dispatch must deepen debt, exactly as before this ticket");
+    assert.equal(result.balanceCdf, 150_000, "a dispatch must deepen debt");
   });
 });
 

@@ -63,8 +63,8 @@ export default function BranchPaymentDetailModal({ row, onClose }: { row: Branch
                   already fetched above, never a second calculation. */}
               <div className="review-line"><span className="rl">USD Effect</span><span className="rv num">{ctx ? `$${fmt(ctx.afterUsd - ctx.beforeUsd, 2)}` : "…"}</span></div>
               <div className="review-line"><span className="rl">CDF Effect</span><span className="rv num">{ctx ? fmt(ctx.afterCdf - ctx.beforeCdf) : "…"}</span></div>
-              {/* ALWAYS the real signed balance (2026-09-14 final correction) — negative = branch
-                  owes us, positive = we owe branch, zero = settled, exactly matching
+              {/* ALWAYS the real signed balance (2026-09-14 final correction) — positive = branch
+                  owes Faraj, negative = Faraj owes branch, zero = settled, exactly matching
                   foldBranchGoodsBalance (lib/metrics.ts) and the Branch Statement report. A prior
                   version stripped the sign here once the balance crossed zero; reverted per
                   explicit instruction — this figure must never be softened or hidden. */}

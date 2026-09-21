@@ -1,7 +1,9 @@
 // READ-ONLY reconciliation + data audit for the authoritative account-sign rules (2026-09-21):
-//   Supplier: Purchase −   Payment +   Receive Cash −   Goods Settlement +
-//   Branch:   Goods Dispatched −   Give Cash −   Branch Payment +   Goods Settlement +
-//   Customer: Sale −   Customer Payment +
+//   Supplier: Purchase −   Payment +   Receive Cash −   Goods Settlement +     (negative = Faraj owes the supplier)
+//   Branch:   Goods Dispatched +   Give Cash +   Branch Payment −   Goods Settlement −   (positive = the branch owes Faraj)
+//   Customer: Sale +   Customer Payment −                                          (positive = the customer owes Faraj)
+// The signs themselves come from lib/accountSigns.ts (the one source); the amounts, conversions,
+// eligibility and summation below are this script's own arithmetic.
 //
 // This script only ever SELECTs — it never writes, in any mode. For EVERY supplier, branch and
 // customer in whichever database DATABASE_URL points at, it:
@@ -31,6 +33,7 @@ import { getSupplierStatement, getBranchStatement, getCustomerStatement } from "
 import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable } from "../lib/balanceReportTables";
 import { buildLedger } from "../lib/branchGoodsLedger";
 import { classifyEra } from "./fix-branch-payment-flow-direction";
+import { supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, customerSaleAccountSign, customerPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchPaymentAccountSign, branchGoodsSettlementAccountSign, storedOpeningBalanceSign } from "../lib/accountSigns";
 
 const FAR_PAST = new Date("2000-01-01"), FAR_FUTURE = new Date("2100-01-01");
 const TOL_CDF = 1, TOL_USD = 0.01; // report cells are rounded for display; everything else is exact
@@ -83,9 +86,9 @@ export async function reconcileSuppliers(): Promise<AccountCheck[]> {
     const counted = <T extends { date: Date }>(rows: T[]) => (since ? rows.filter((r) => r.date >= since) : rows);
     const bal: Pair = { cdf: s.openingBalance?.amountCdf ?? 0, usd: s.openingBalance?.amountUsd ?? 0 };
     const add = (p: Pair, sign: 1 | -1) => { bal.cdf += sign * p.cdf; bal.usd += sign * p.usd; };
-    for (const p of counted(s.purchases)) add(native(p.totalAmount, p.currency, p.exchangeRate), -1); // Purchase = −
-    for (const p of counted(s.payments)) add(convert(p.amountCdf, p.amountUsd, flags(p.usdSettlesCdf, p.cdfSettlesUsd), p.exchangeRate), p.kind === "receive_cash" ? -1 : 1); // Payment = +, Receive Cash = −
-    for (const g of counted(s.goodsSettlements)) add(settlementAmounts(g), 1); // Goods Settlement = +
+    for (const p of counted(s.purchases)) add(native(p.totalAmount, p.currency, p.exchangeRate), supplierPurchaseAccountSign()); // Purchase = −
+    for (const p of counted(s.payments)) add(convert(p.amountCdf, p.amountUsd, flags(p.usdSettlesCdf, p.cdfSettlesUsd), p.exchangeRate), supplierPaymentAccountSign(p.kind)); // Payment = +, Receive Cash = −
+    for (const g of counted(s.goodsSettlements)) add(settlementAmounts(g), supplierGoodsSettlementAccountSign()); // Goods Settlement = +
     const l = list.find((x) => x.id === s.id);
     const single = await getSupplierBalanceOnly(s.id);
     const stmt = await getSupplierStatement({ supplierId: s.id, from: FAR_PAST, to: FAR_FUTURE });
@@ -122,15 +125,16 @@ export async function reconcileBranches(): Promise<AccountCheck[]> {
   for (const b of branches) {
     const since = b.goodsOpeningBalance?.effectiveDate ?? null;
     const counted = <T extends { date: Date }>(rows: T[]) => (since ? rows.filter((r) => r.date >= since) : rows);
-    const bal: Pair = { cdf: b.goodsOpeningBalance?.amountCdf ?? 0, usd: b.goodsOpeningBalance?.amountUsd ?? 0 };
+    // The stored opening row keeps its original format; storedOpeningBalanceSign translates it.
+    const bal: Pair = { cdf: storedOpeningBalanceSign() * (b.goodsOpeningBalance?.amountCdf ?? 0) || 0, usd: storedOpeningBalanceSign() * (b.goodsOpeningBalance?.amountUsd ?? 0) || 0 };
     const add = (p: Pair, sign: 1 | -1) => { bal.cdf += sign * p.cdf; bal.usd += sign * p.usd; };
-    for (const d of counted(b.goodsDispatches)) add(native(d.totalValue, d.currency, d.exchangeRate), -1); // Goods Dispatched = −
-    for (const g of counted(b.cashGiven)) add(convert(g.amountCdf, g.amountUsd, "both", g.exchangeRate), -1); // Give Cash = −
-    // Branch Payment = +. A row still storing the obsolete "us_to_branch" is what
+    for (const d of counted(b.goodsDispatches)) add(native(d.totalValue, d.currency, d.exchangeRate), branchGoodsDispatchAccountSign()); // Goods Dispatched = +
+    for (const g of counted(b.cashGiven)) add(convert(g.amountCdf, g.amountUsd, "both", g.exchangeRate), branchGiveCashAccountSign()); // Give Cash = +
+    // Branch Payment = −. A row still storing the obsolete "us_to_branch" is what
     // fix-branch-payment-flow-direction.ts reports; it is honoured here exactly as the app does, so
     // this reconciliation compares like with like and the repair report shows the before/after.
-    for (const p of counted(b.payments)) add(convert(p.amountCdf, p.amountUsd, (p.settlementDirection ?? "none") as "none", p.exchangeRate), p.flowDirection === "us_to_branch" ? -1 : 1);
-    for (const g of counted(b.branchGoodsSettlements)) add(settlementAmounts(g), 1); // Goods Settlement = +
+    for (const p of counted(b.payments)) add(convert(p.amountCdf, p.amountUsd, (p.settlementDirection ?? "none") as "none", p.exchangeRate), branchPaymentAccountSign(p.flowDirection));
+    for (const g of counted(b.branchGoodsSettlements)) add(settlementAmounts(g), branchGoodsSettlementAccountSign()); // Goods Settlement = −
     const l = list.find((x) => x.id === b.id);
     const single = await getBranchGoodsBalanceOnly(b.id);
     const stmt = await getBranchStatement({ branchId: b.id, from: FAR_PAST, to: FAR_FUTURE });
@@ -162,10 +166,10 @@ export async function reconcileCustomers(): Promise<AccountCheck[]> {
   for (const c of customers) {
     const since = c.openingBalance?.effectiveDate ?? null;
     const counted = <T extends { date: Date }>(rows: T[]) => (since ? rows.filter((r) => r.date >= since) : rows);
-    const bal: Pair = { cdf: c.openingBalance?.amountCdf ?? 0, usd: c.openingBalance?.amountUsd ?? 0 };
+    const bal: Pair = { cdf: storedOpeningBalanceSign() * (c.openingBalance?.amountCdf ?? 0) || 0, usd: storedOpeningBalanceSign() * (c.openingBalance?.amountUsd ?? 0) || 0 };
     const add = (p: Pair, sign: 1 | -1) => { bal.cdf += sign * p.cdf; bal.usd += sign * p.usd; };
-    for (const s of counted(c.sales)) add(convert(s.amountCdf, s.amountUsd, "both", s.exchangeRate), -1); // Sale = −
-    for (const p of counted(c.payments)) add(convert(p.amountCdf, p.amountUsd, flags(p.usdSettlesCdf, p.cdfSettlesUsd), p.exchangeRate), 1); // Customer Payment = +
+    for (const s of counted(c.sales)) add(convert(s.amountCdf, s.amountUsd, "both", s.exchangeRate), customerSaleAccountSign()); // Sale = +
+    for (const p of counted(c.payments)) add(convert(p.amountCdf, p.amountUsd, flags(p.usdSettlesCdf, p.cdfSettlesUsd), p.exchangeRate), customerPaymentAccountSign()); // Customer Payment = −
     const l = list.find((x) => x.id === c.id);
     const single = await getCustomerBalanceOnly(c.id);
     const stmt = await getCustomerStatement({ customerId: c.id, from: FAR_PAST, to: FAR_FUTURE });

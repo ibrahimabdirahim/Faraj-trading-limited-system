@@ -71,8 +71,8 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     commonQuestions: ["What is this customer's balance?", "How much does a customer owe?", "How much has a customer paid?", "How much has a customer bought?", "Who are our customers?", "Show customer outstanding amounts."],
     actions: ["Add Customer", "Record Sale", "Record Payment", "Edit/Delete/Export"],
     businessRules: [
-      "Canonical formula: opening − sold + paid (see lib/customers.ts's foldCustomerBalance)",
-      "A NEGATIVE customer balance means the customer owes Faraj (a receivable) — the ordinary state after a sale, never an error; a POSITIVE balance means the customer has a credit/overpayment. This is the MIRROR IMAGE of the Supplier sign convention (there, negative means Faraj owes the supplier) — never apply the Supplier rule to a Customer balance or vice versa",
+      "Canonical formula: opening + sold − paid (see lib/customers.ts's foldCustomerBalance; signs from lib/accountSigns.ts)",
+      "A POSITIVE customer balance means the customer owes Faraj (a receivable) — the ordinary state after a sale, never an error; a NEGATIVE balance means Faraj owes the customer (a credit/overpayment). Branch balances use the same direction. The Supplier convention is its own (there, negative means Faraj owes the supplier) — never apply the Supplier rule to a Customer balance or vice versa",
       "Keep CDF and USD separate — no fixed exchange rate, never blended",
     ],
     relatedModules: ["finance"],
@@ -85,7 +85,7 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     actions: ["Add Declarer", "Record Declarer Payment", "Create Declarer Dispatch (moves goods from Declarer Stock into Central Stock)", "Edit/Delete/Export"],
     businessRules: [
       "Canonical formula: opening − fees + paid (see lib/declarers.ts's foldDeclarerBalance)",
-      "A NEGATIVE declarer balance means the Declarer owes Faraj (the ordinary state after a declaration fee accrues) — the SAME DIRECTION as the Customer convention (negative = customer owes Faraj), the OPPOSITE direction of the Supplier convention (there, negative means FARAJ owes the supplier). A POSITIVE declarer balance means Faraj owes the Declarer",
+      "A NEGATIVE declarer balance means the Declarer owes Faraj (the ordinary state after a declaration fee accrues) — NOTE: the OPPOSITE direction of the Customer/Branch convention (there, POSITIVE = they owe Faraj), the OPPOSITE direction of the Supplier convention (there, negative means FARAJ owes the supplier). A POSITIVE declarer balance means Faraj owes the Declarer",
       "Declarer Stock (physical goods purchased through a declarer, not yet dispatched) is a SEPARATE figure from the Declarer's financial balance — never blend the two into one number",
       "Declarer financial actions (payments) require the Suppliers permission module; Declarer Stock/Dispatch require the Inventory permission module — a user can be authorized for one without the other",
       "Keep CDF and USD separate — no fixed exchange rate, never blended",

@@ -12,8 +12,8 @@ type Customer = {
   openingCdf?: number; openingUsd?: number; openingEffectiveDate?: string | null; openingNote?: string;
 };
 
-// A customer's balance carried forward as of a date can legitimately be negative (the customer
-// owes Faraj — same reasoning as AddSupplierForm/DeclarerForm's own parseNum).
+// Account convention (2026-09-21): a POSITIVE opening balance = the customer owes Faraj. It can
+// legitimately be negative too (Faraj owes the customer — a credit carried forward).
 function parseNum(s: string): number {
   const str = String(s).trim();
   const negative = str.startsWith("-");
@@ -102,7 +102,7 @@ export default function CustomerForm({ customer, trigger }: { customer?: Custome
               <textarea className="field" rows={2} value={f.notes} onChange={(e) => set("notes", e.target.value)} />
 
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", margin: "16px 0 6px", letterSpacing: ".04em" }}>
-                OPENING BALANCE (optional) — balance carried forward from before this customer was entered into Faraj OS
+                OPENING BALANCE (optional) — what this customer already owed Faraj before being entered into Faraj OS (a positive amount = the customer owes Faraj; type a leading “-” only if Faraj owes the customer)
               </div>
               <div className="field-row">
                 <div className="fg"><label className="field-label">CDF</label>
