@@ -40,26 +40,6 @@ type Body = {
   savedStatementId?: string;
 };
 
-// Customer-facing positive display (2026-09-14 "customer statement balance must display
-// positive") — applied ONLY for kind === "customer", and ONLY here at the export-formatting
-// layer, on the same `rows` array the PDF/Excel/CSV builders below already share with the
-// on-screen StatementLedger.tsx (components/reports/StatementLedger.tsx does the identical
-// Math.abs() transform for the browser view). foldCustomerBalance's own signed value is never
-// touched — balanceNegative/closingNegative (already computed from the true sign) are left
-// exactly as they are, so the red/critical styling below still correctly flags "customer owes
-// us"; only the displayed magnitude and its formatted string are ever changed. Debit/Credit are
-// never touched. Supplier/Branch/Declarer rows pass through this function unchanged.
-function applyCustomerPositiveDisplay(rows: LedgerRow[]): LedgerRow[] {
-  return rows.map((r) => {
-    if (r.kind === "closing") {
-      return { ...r, byCurrency: r.byCurrency.map((c) => ({ ...c, closing: money(Math.abs(c.closingValue), c.currency), closingValue: Math.abs(c.closingValue) })) };
-    }
-    if (r.kind === "totals" || r.kind === "separator") return r;
-    if (r.balanceValue === null) return r;
-    return { ...r, balance: money(Math.abs(r.balanceValue), r.currency), balanceValue: Math.abs(r.balanceValue) };
-  });
-}
-
 const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Rate", "Equivalent", "Balance"];
 
 // Real Excel number formats (not pre-formatted text) so Debit/Credit/Balance/Total/Closing/Qty
@@ -332,8 +312,7 @@ async function buildLedgerExcel(opts: {
   return wb.xlsx.writeBuffer() as Promise<ArrayBuffer>;
 }
 
-// Same 10 columns, same `rows` array (post any kind-specific display transform, e.g.
-// applyCustomerPositiveDisplay) the PDF/Excel builders above render from — a plain, importable
+// Same 10 columns, same `rows` array the PDF/Excel builders above render from — a plain, importable
 // text format, so a spreadsheet tool opening this CSV sees exactly the same figures as the PDF/
 // Excel/on-screen table, never a fourth calculation. Separator/totals/closing rows (which span
 // multiple columns in the PDF/Excel) collapse to one label column each — CSV has no cell-merging
@@ -476,13 +455,9 @@ export async function POST(req: Request) {
   // header comment in lib/statementExportRows.ts. selectStatements (lib/statementReport.ts)
   // already guarantees `currency`'s own statement exists on every entity and includes the other
   // currency whenever it has real history, so this never has to special-case an empty result.
-  // Branch/Customer Statements (2026-09-18 "Final Rule — Branch & Customer Statement Balance")
-  // need no special export-layer handling here: buildBranchStatement/buildCustomerStatement
-  // (lib/statementReport.ts) already produce a balance under their own POSITIVE = Faraj owes them
-  // convention, which uses the SAME negative-is-concerning red-highlight trigger every other
-  // Statement already uses — see buildSummaryRow's own comment in lib/statementExportRows.ts.
-  let rows = entities.length === 0 ? [] : buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency);
-  if (body.kind === "customer") rows = applyCustomerPositiveDisplay(rows);
+  // Every statement kind — Branch and Customer included — exports the canonical signed balance
+  // exactly as built; no export-layer sign handling exists.
+  const rows = entities.length === 0 ? [] : buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency);
 
   await audit(user.id, "export", "Table", `Exported "${reportType}" as ${body.format.toUpperCase()} (${entities.length} ${entities.length === 1 ? entityLabel.toLowerCase() : entityLabelPlural.toLowerCase()})${body.savedStatementId ? " · from saved statement" : ""}`);
 

@@ -8,6 +8,7 @@ import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
 import { getConfiguredTimezone } from "./timezone";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
+import { isSupplierReceiveCash, supplierPaymentAccountSign } from "./accountSigns";
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 import { getCustomersWithBalances } from "./customers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
@@ -1027,19 +1028,22 @@ async function paymentTable(filters: ReportFilters): Promise<ReportTableBase> {
   const rows = payments.map((p) => {
     const convertedCdf = p.usdSettlesCdf ? applyCurrencySettlementDirection(0, p.amountUsd, "usd_to_cdf", p.exchangeRate).cdf : 0;
     const convertedUsd = p.cdfSettlesUsd ? applyCurrencySettlementDirection(p.amountCdf, 0, "cdf_to_usd", p.exchangeRate).usd : 0;
+    // Supplier account convention: Payment = +, Receive Cash = − (cash that came BACK from the
+    // supplier), so a Receive Cash row is shown negative and the totals below are net of it.
+    const sign = supplierPaymentAccountSign(p.kind);
     return [
-      fmtDate(p.date), p.supplier.name, p.branch?.name ?? "—", p.amountCdf, p.amountUsd,
+      fmtDate(p.date), p.supplier.name, p.branch?.name ?? "—", sign * p.amountCdf, sign * p.amountUsd,
       p.usdSettlesCdf || p.cdfSettlesUsd ? (p.exchangeRate ?? 0) : "—",
       p.usdSettlesCdf ? convertedCdf : "—", p.usdSettlesCdf ? p.amountCdf + convertedCdf : "—",
       p.cdfSettlesUsd ? convertedUsd : "—", p.cdfSettlesUsd ? p.amountUsd + convertedUsd : "—",
       p.method, p.referenceNumber || "—", p.status, p.createdBy?.name ?? "—",
       // Last column on purpose — appended, so no numeric column index above moves.
-      p.kind === "receive_cash" ? "Receive Cash" : "Pay Supplier",
+      isSupplierReceiveCash(p.kind) ? "Receive Cash" : "Pay Supplier",
     ];
   });
   const approved = payments.filter((p) => p.status === "approved");
-  const totalUsd = approved.reduce((a, p) => a + p.amountUsd, 0);
-  const totalCdf = approved.reduce((a, p) => a + p.amountCdf, 0);
+  const totalUsd = approved.reduce((a, p) => a + supplierPaymentAccountSign(p.kind) * p.amountUsd, 0);
+  const totalCdf = approved.reduce((a, p) => a + supplierPaymentAccountSign(p.kind) * p.amountCdf, 0);
   const totalConvertedCdf = approved.reduce((a, p) => a + (p.usdSettlesCdf ? applyCurrencySettlementDirection(0, p.amountUsd, "usd_to_cdf", p.exchangeRate).cdf : 0), 0);
   const totalConvertedUsd = approved.reduce((a, p) => a + (p.cdfSettlesUsd ? applyCurrencySettlementDirection(p.amountCdf, 0, "cdf_to_usd", p.exchangeRate).usd : 0), 0);
   return {
@@ -1700,29 +1704,13 @@ async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTa
 // No date filter — an all-time live snapshot, same "As of {today}" convention
 // outstandingBalanceTable already uses (the General Report itself has no date picker either — see
 // ManagementDashboard.tsx's own comment on why a live snapshot needs none).
-// 2026-09-18 "Final Rule — Branch & Customer Statement Balance" — Customer Balance Report ONLY
-// (explicit, narrow user decision, mirrored in branchSettlementTable below; Supplier's own
-// outstandingBalanceTable and Declarer's own declarerBalanceTable keep the app's original,
-// unchanged negative = owed convention). getCustomersWithBalances itself, and everything else
-// that reads it (General Report, Dashboard, the Customer detail page), is UNTOUCHED.
-//
-// THE rule: POSITIVE = Faraj owes the customer, NEGATIVE = the customer owes Faraj — the SAME
-// sign meaning foldCustomerBalance's own opening balance already uses, so c.openingCdf/openingUsd
-// need no transform at all. What differs is the arithmetic: Sale ADDS, Payment SUBTRACTS (the
-// rule's own explicit formula), the OPPOSITE of foldCustomerBalance's own established formula
-// (sale subtracts, payment adds). Since c.balanceCdf = openingCdf - soldCdf + paidCdf (the
-// canonical fold), the value this report must show is openingCdf + soldCdf - paidCdf, which is
-// algebraically 2*openingCdf - c.balanceCdf — computed directly from the already-returned
-// component fields, never re-deriving a second fold. Rendered as pre-formatted fmtUsdCell/
-// fmtCdfCell strings rather than raw numbers (same technique generalTable already uses for every
-// signed balance row), consistent with the rest of this report's own display conventions.
-function customerOutstandingForReport(c: { balanceCdf: number; balanceUsd: number; openingCdf: number; openingUsd: number }): { cdf: number; usd: number } {
-  return { cdf: 2 * c.openingCdf - c.balanceCdf, usd: 2 * c.openingUsd - c.balanceUsd };
-}
+// Shows getCustomersWithBalances' own canonical signed balance directly (2026-09-21 — the
+// 2026-09-18 `2*opening - balance` mirroring is removed): NEGATIVE = the customer owes Faraj, the
+// same number the Customers list, the customer's own Statement and the General Report show.
 async function customerBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
   const balances = (await getCustomersWithBalances()).filter((c) => !filters.customerId || c.id === filters.customerId);
   const columns = ["Customer", "Outstanding USD", "Outstanding CDF"];
-  const outstanding = balances.map((c) => customerOutstandingForReport(c));
+  const outstanding = balances.map((c) => ({ cdf: c.balanceCdf, usd: c.balanceUsd }));
   const rows = balances.map((c, i) => [c.name, fmtUsdCell(outstanding[i].usd), fmtCdfCell(outstanding[i].cdf)]);
   const rowIds = balances.map((c) => c.id);
   const totalUsd = outstanding.reduce((a, o) => a + o.usd, 0);
@@ -1773,23 +1761,16 @@ async function declarerBalanceTable(filters: ReportFilters): Promise<ReportTable
 // ranged mode still computes the exact same Opening(before range)/Period Dispatched/Period
 // Payments/Closing derivation buildBranchStatement (lib/statementReport.ts) uses — only the
 // intermediate columns are no longer displayed here, the closing balance itself is identical.
-// 2026-09-18 "Final Rule — Branch & Customer Statement Balance" — Branch Settlement Report ONLY
-// (see customerOutstandingForReport's own identical comment for the full reasoning: POSITIVE =
-// Faraj owes the branch, NEGATIVE = the branch owes Faraj — the SAME sign meaning
-// getBranchesWithGoodsBalances' own openingCdf/openingUsd already uses, so only the reported
-// figure — 2*openingCdf - balanceCdf, i.e. "opening + dispatched - paid", the rule's own explicit
-// arithmetic — needs computing; the canonical getBranchesWithGoodsBalances source is never
-// touched). Applies to both the unranged (live) and ranged (period closing) modes — either way
-// this is computed from that call's own openingCdf/balanceCdf for whatever window it covers.
-function branchOutstandingForReport(b: { balanceCdf: number; balanceUsd: number; openingCdf: number; openingUsd: number }): { cdf: number; usd: number } {
-  return { cdf: 2 * b.openingCdf - b.balanceCdf, usd: 2 * b.openingUsd - b.balanceUsd };
-}
+// Shows getBranchesWithGoodsBalances' own canonical signed balance directly (2026-09-21 — the
+// 2026-09-18 `2*opening - balance` mirroring is removed): NEGATIVE = the branch owes Faraj, the
+// same number the Branch Accounts list and the branch's own Statement show, in both the unranged
+// (live) and ranged (period closing) modes.
 async function branchSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
   const ranged = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
   let balances = await getBranchesWithGoodsBalances(filters.branchIds, ranged, filters.includeInactive);
   if (filters.branchId) balances = balances.filter((b) => b.id === filters.branchId);
   const columns = ["Branch", ranged ? "Closing Balance USD" : "Outstanding USD", ranged ? "Closing Balance CDF" : "Outstanding CDF"];
-  const outstanding = balances.map((b) => branchOutstandingForReport(b));
+  const outstanding = balances.map((b) => ({ cdf: b.balanceCdf, usd: b.balanceUsd }));
   const rows = balances.map((b, i) => [b.name, fmtUsdCell(outstanding[i].usd), fmtCdfCell(outstanding[i].cdf)]);
   const rowIds = balances.map((b) => b.id);
   const totalUsd = outstanding.reduce((a, o) => a + o.usd, 0);
@@ -1907,10 +1888,14 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
     const bal = balanceBySupplier.get(pay.supplierId) ?? zeroBal;
     const convertedCdf = pay.usdSettlesCdf ? applyCurrencySettlementDirection(0, pay.amountUsd, "usd_to_cdf", pay.exchangeRate).cdf : 0;
     const convertedUsd = pay.cdfSettlesUsd ? applyCurrencySettlementDirection(pay.amountCdf, 0, "cdf_to_usd", pay.exchangeRate).usd : 0;
+    // Receive Cash = − on the supplier account (Payment = +): shown negative under Amount Paid and
+    // named in the method column, so it is never read as money paid out.
+    const received = isSupplierReceiveCash(pay.kind);
+    const sign = supplierPaymentAccountSign(pay.kind);
     rows.push([
-      pay.supplier.name, "—", "—", "—", pay.amountCdf, pay.amountUsd, pay.usdSettlesCdf ? convertedCdf : "—", pay.cdfSettlesUsd ? convertedUsd : "—",
+      pay.supplier.name, "—", "—", "—", sign * pay.amountCdf, sign * pay.amountUsd, pay.usdSettlesCdf ? sign * convertedCdf : "—", pay.cdfSettlesUsd ? sign * convertedUsd : "—",
       0, 0, 0, 0, "—", "—",
-      bal.balanceCdf, bal.balanceUsd, pay.method, fmtDate(pay.date), supplierStatus(bal), pay.notes || "—",
+      bal.balanceCdf, bal.balanceUsd, received ? `Receive Cash (${pay.method})` : pay.method, fmtDate(pay.date), supplierStatus(bal), pay.notes || "—",
     ]);
   }
   // Distinguished from a cash payment by its "Goods Settlement" Payment Method value and its own
@@ -1942,10 +1927,11 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
   const activePurchases = purchases.filter((p) => !p.voidedAt);
   const totalPurchaseCdf = activePurchases.reduce((a, p) => a + applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate).cdf, 0);
   const totalPurchaseUsd = activePurchases.reduce((a, p) => a + applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate).usd, 0);
-  const totalPaidUsd = payments.reduce((a, p) => a + p.amountUsd, 0);
-  const totalPaidCdf = payments.reduce((a, p) => a + p.amountCdf, 0);
-  const totalConvertedCdf = payments.reduce((a, p) => a + (p.usdSettlesCdf ? applyCurrencySettlementDirection(0, p.amountUsd, "usd_to_cdf", p.exchangeRate).cdf : 0), 0);
-  const totalConvertedUsd = payments.reduce((a, p) => a + (p.cdfSettlesUsd ? applyCurrencySettlementDirection(p.amountCdf, 0, "cdf_to_usd", p.exchangeRate).usd : 0), 0);
+  const paySign = (p: { kind: string }) => supplierPaymentAccountSign(p.kind);
+  const totalPaidUsd = payments.reduce((a, p) => a + paySign(p) * p.amountUsd, 0);
+  const totalPaidCdf = payments.reduce((a, p) => a + paySign(p) * p.amountCdf, 0);
+  const totalConvertedCdf = payments.reduce((a, p) => a + paySign(p) * (p.usdSettlesCdf ? applyCurrencySettlementDirection(0, p.amountUsd, "usd_to_cdf", p.exchangeRate).cdf : 0), 0);
+  const totalConvertedUsd = payments.reduce((a, p) => a + paySign(p) * (p.cdfSettlesUsd ? applyCurrencySettlementDirection(p.amountCdf, 0, "cdf_to_usd", p.exchangeRate).usd : 0), 0);
   const totalSettledCdf = settlements.reduce((a, s) => a + settlementActualAmounts(s).cdf, 0);
   const totalSettledUsd = settlements.reduce((a, s) => a + settlementActualAmounts(s).usd, 0);
   let totalOutstandingUsd = 0, totalOutstandingCdf = 0;

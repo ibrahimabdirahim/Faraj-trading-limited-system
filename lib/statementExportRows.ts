@@ -69,11 +69,8 @@ export type SummaryRow = {
 // the inline "TOTAL DEBIT/TOTAL CREDIT/CLOSING BALANCE" block after each entity's rows and the
 // standalone Summary table at the end of the document call this SAME function, so the two can
 // never disagree with each other or with the entity's own running balance.
-// Branch/Customer Statements (2026-09-18 "Final Rule — Branch & Customer Statement Balance") need
-// no special-casing here: their own POSITIVE = Faraj owes them / NEGATIVE = they owe Faraj
-// convention uses the exact same negative-is-concerning trigger Supplier/Declarer already use —
-// only the transaction ARITHMETIC differs for Branch/Customer, applied once at the source
-// (lib/statementReport.ts's invertForDisplay), never re-derived here.
+// Every statement kind carries the same canonical signed balance (negative = the concerning
+// side), so nothing here is special-cased per entity.
 export function buildSummaryRow(entityName: string, statement: CurrencyStatement): SummaryRow {
   const totalDebit = statement.rows.reduce((a, r) => a + r.debit, 0);
   const totalCredit = statement.rows.reduce((a, r) => a + r.credit, 0);
@@ -187,7 +184,7 @@ export function buildEntityLedgerRows(entityName: string, statement: CurrencySta
 // with no stored exchange rate is simply omitted from the reference view (never fabricated).
 export function buildCrossCurrencyEntityLedgerRows(entityName: string, statements: CurrencyStatement[], primaryCurrency: "CDF" | "USD"): LedgerRow[] {
   const primary = statements.find((s) => s.currency === primaryCurrency)
-    ?? { currency: primaryCurrency, openingBalance: 0, rows: [], totalGoods: 0, totalPayments: 0, totalSettlements: 0, totalGoodsQuantity: 0, closingBalance: 0 };
+    ?? { currency: primaryCurrency, openingBalance: 0, rows: [], totalGoods: 0, totalPayments: 0, totalSettlements: 0, totalCashReceived: 0, totalGoodsQuantity: 0, closingBalance: 0 };
   const other = statements.find((s) => s.currency !== primaryCurrency);
   if (!other || other.rows.length === 0) return buildEntityLedgerRows(entityName, primary);
 

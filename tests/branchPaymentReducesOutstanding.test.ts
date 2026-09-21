@@ -167,7 +167,7 @@ describe("Cash Flow — unaffected by the rule correction", () => {
 });
 
 describe("Branch Statement — consistent with the corrected canonical calculation (integration)", () => {
-  test("TEST 10: statement's displayed closing stays mathematically consistent with the canonical fold (2*opening - canonicalClosing)", async (t) => {
+  test("TEST 10: the statement's closing IS the canonical fold's balance — even for a historical stored us_to_branch row", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     const branch = await makeBranch("branch-statement-sub");
     const user = await makeUser("statement-user-sub");
@@ -180,7 +180,7 @@ describe("Branch Statement — consistent with the corrected canonical calculati
       const statement = await getBranchStatement({ branchId: branch.id, from: new Date("2026-01-01"), to: new Date("2026-03-01"), currency: "CDF" });
       const cdf = statement!.statements.find((s) => s.currency === "CDF")!;
       assert.equal(cdf.openingBalance, -15_000_000);
-      assert.equal(cdf.closingBalance, 2 * -15_000_000 - canonicalClosing.balanceCdf, "the statement's own display transform (unrelated to and untouched by this correction) must stay consistent with the canonical fold");
+      assert.equal(cdf.closingBalance, canonicalClosing.balanceCdf, "no display transform — the statement shows the canonical signed balance");
     } finally {
       await cleanup(branch.id, user.id);
     }

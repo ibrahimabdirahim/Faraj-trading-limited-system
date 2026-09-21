@@ -111,7 +111,7 @@ export default function SupplierDetailModal({ supplierId, onClose, tz }: { suppl
                   {detail.payments.map((p) => (
                     <div className="review-line" key={p.id}>
                       <span className="rl">
-                        <b>{paymentNumber(p.seq)}</b> · {fmtDate(p.date)} · {p.method}{p.branchName ? ` · ${p.branchName}` : ""} · {p.createdByName}
+                        <b>{paymentNumber(p.seq)}</b>{p.kind === "receive_cash" && <span className="tag neutral" style={{ marginLeft: 6 }} title="Cash received FROM the supplier — a − on the supplier account, like a purchase">Receive Cash</span>} · {fmtDate(p.date)} · {p.method}{p.branchName ? ` · ${p.branchName}` : ""} · {p.createdByName}
                         {" "}<span className={`status ${p.status === "approved" ? "locked" : "pending"}`} style={{ marginLeft: 6 }}><i />{p.status === "approved" ? "Approved" : "Pending"}</span>
                       </span>
                       <span className="rv num" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>

@@ -52,8 +52,11 @@ async function makeWorld(): Promise<World> {
   const [supplierA, supplierB] = await Promise.all(["A", "B"].map((n) => prisma.supplier.create({ data: { name: `[test] recon-supplier-${n} ${tag}` } })));
   await prisma.branchGoodsOpeningBalance.create({ data: { branchId: branchA.id, amountCdf: -10_000_000, amountUsd: 0, effectiveDate: OPENING_DATE } });
   await prisma.branchGoodsOpeningBalance.create({ data: { branchId: branchB.id, amountCdf: -1_000_000, amountUsd: 0, effectiveDate: OPENING_DATE } });
-  await prisma.supplierOpeningBalance.create({ data: { supplierId: supplierA.id, amountCdf: -20_000_000, amountUsd: 0, effectiveDate: OPENING_DATE } });
-  await prisma.supplierOpeningBalance.create({ data: { supplierId: supplierB.id, amountCdf: -2_000_000, amountUsd: 0, effectiveDate: OPENING_DATE } });
+  // Supplier accounts are SIGNED (Purchases −, Payment +, Receive Cash −, Goods Settlement +;
+  // positive = the supplier owes Faraj). Supplier A owes Faraj 20,000,000 — the situation in which
+  // Faraj receives cash from a supplier — so a 3,000,000 Receive Cash leaves 17,000,000.
+  await prisma.supplierOpeningBalance.create({ data: { supplierId: supplierA.id, amountCdf: 20_000_000, amountUsd: 0, effectiveDate: OPENING_DATE } });
+  await prisma.supplierOpeningBalance.create({ data: { supplierId: supplierB.id, amountCdf: 2_000_000, amountUsd: 0, effectiveDate: OPENING_DATE } });
   return { branchA: branchA.id, branchB: branchB.id, supplierA: supplierA.id, supplierB: supplierB.id };
 }
 async function destroyWorld(w: World) {
@@ -91,13 +94,13 @@ describe("§17 — full reconciliation through the canonical Available Cash", ()
 
       // Balances — single-entity readers, list/report readers, statements: all the same figure.
       assert.equal(owed((await getBranchGoodsBalanceOnly(w.branchA)).balanceCdf), 12_000_000);
-      assert.equal(owed((await getSupplierBalanceOnly(w.supplierA)).balanceCdf), 17_000_000);
+      assert.equal((await getSupplierBalanceOnly(w.supplierA)).balanceCdf, 17_000_000, "Receive Cash = −: 20,000,000 − 3,000,000");
       assert.equal(owed((await getBranchesWithGoodsBalances([w.branchA]))[0].balanceCdf), 12_000_000, "Branch Accounts / Branch Settlement Report / dashboard source");
-      assert.equal(owed((await getSuppliersWithBalances()).find((s) => s.id === w.supplierA)!.balanceCdf), 17_000_000, "Supplier list / Outstanding Balance report / General Report source");
+      assert.equal((await getSuppliersWithBalances()).find((s) => s.id === w.supplierA)!.balanceCdf, 17_000_000, "Supplier list / Outstanding Balance report / General Report source");
       assert.equal(owed((await getBranchGoodsBalanceOnly(w.branchB)).balanceCdf), 1_000_000, "other branch untouched");
-      assert.equal(owed((await getSupplierBalanceOnly(w.supplierB)).balanceCdf), 2_000_000, "other supplier untouched");
+      assert.equal((await getSupplierBalanceOnly(w.supplierB)).balanceCdf, 2_000_000, "other supplier untouched");
       const sStmt = (await getSupplierStatement({ supplierId: w.supplierA, from: OPENING_DATE, to: new Date("2026-12-31T00:00:00.000Z"), currency: "CDF" }))!.statements[0];
-      assert.equal(owed(sStmt.closingBalance), 17_000_000, "Supplier Statement closes on the same figure");
+      assert.equal(sStmt.closingBalance, 17_000_000, "Supplier Statement closes on the same figure");
       const bStmt = (await getBranchStatement({ branchId: w.branchA, from: OPENING_DATE, to: new Date("2026-12-31T00:00:00.000Z"), currency: "CDF" }))!.statements[0];
       assert.equal(bStmt.rows.filter((r) => r.description === "Give Cash").length, 1, "Branch Statement: exactly one Give Cash row");
 
@@ -152,7 +155,7 @@ describe("§18/§19 — combinations, and the existing transactions are not reve
       await prisma.supplierPurchase.create({ data: { supplierId: w.supplierA, date: day(18), totalAmount: 6_000_000, currency: "CDF" } });
       await supplierRow(w.supplierA, 19, 3_000_000, "receive_cash");
       await supplierRow(w.supplierA, 20, 4_000_000, "payment");
-      assert.equal(owed((await getSupplierBalanceOnly(w.supplierA)).balanceCdf), 20_000_000 + 6_000_000 - 3_000_000 - 4_000_000);
+      assert.equal((await getSupplierBalanceOnly(w.supplierA)).balanceCdf, 20_000_000 - 6_000_000 - 3_000_000 + 4_000_000, "Purchase −, Receive Cash −, Payment +");
       const afterSupplier = await cash();
       assert.equal(afterSupplier.cdf - afterBranch.cdf, 3_000_000 - 4_000_000, "Receive Cash IN, Pay Supplier OUT (unchanged), a purchase moves no cash");
     } finally {

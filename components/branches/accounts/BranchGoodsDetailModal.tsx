@@ -4,15 +4,15 @@ import Icon from "@/components/shared/Icon";
 import { getBranchGoodsDetailAction } from "@/app/actions";
 import { fmt, fmtDate, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchGoodsSettlementNumber } from "@/lib/format";
 import type { BranchGoodsDetail } from "@/lib/metrics";
-import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
+import { applyCurrencySettlementDirection, goodsSettlementNativeAmounts, type SettlementDirection } from "@/lib/currencySettlementMath";
+import { branchPaymentAccountSign } from "@/lib/accountSigns";
 
 // date is a "YYYY-MM-DD" string throughout — see BranchGoodsDetail's own comment in
 // lib/metrics.ts for why (never a Date object crossing into this client component).
 export type Txn = { date: string; type: string; reference: string; description: string; amount: number; status: string };
 
-// Merges approved dispatches (always −), approved payments (sign depends on flowDirection — see
-// that loop's own comment), and approved goods settlements (always +, same as a "branch_to_us"
-// payment — see that loop's own comment) into one running-balance ledger, CDF and USD kept as
+// Merges approved dispatches (always −), Give Cash (always −), approved payments (+ — see that
+// loop's own comment) and approved goods settlements (always +) into one running-balance ledger, CDF and USD kept as
 // separate running totals — exactly the "Transaction History" shape
 // the spec describes (Date/Type/Reference/Change/Balance After), built from the same canonical
 // figures getBranchGoodsDetail already returns, never re-derived independently. Negative = owed
@@ -26,14 +26,24 @@ export function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") 
     // date was ever recorded — sorts first, same as before, and is still a valid displayable date.
     txns.push({ date: detail.openingEffectiveDate ?? "1970-01-01", type: "Opening Balance", reference: "—", description: "Carried forward", amount: currency === "CDF" ? detail.openingCdf : detail.openingUsd, status: "—" });
   }
+  // foldBranchGoodsBalance ignores everything dated before the opening balance's effective date
+  // (the opening already carries it), so this history must too or the two would disagree.
+  const counted = (date: string) => !detail.openingEffectiveDate || date >= detail.openingEffectiveDate;
   for (const d of detail.dispatches) {
-    if (d.currency !== currency || d.status !== "approved") continue;
-    // A charge against the branch — negative = owed, so this SUBTRACTS (pushes the balance
-    // further negative), same direction as foldBranchGoodsBalance/buildBranchStatement's
-    // deltaSign: -1.
-    txns.push({ date: d.date, type: "Goods Dispatched", reference: branchDispatchNumber(d.seq), description: `${d.lines.length} product${d.lines.length === 1 ? "" : "s"}`, amount: -d.totalValue, status: d.status });
+    if (d.status !== "approved" || !counted(d.date)) continue;
+    // A charge against the branch — negative = owed, so this SUBTRACTS, same direction and the
+    // SAME "both" conversion as foldBranchGoodsBalance: a dispatch priced in the other currency
+    // still counts here, converted at this dispatch's OWN stored rate (never today's rate). With
+    // no stored rate it has no value in this currency — in the fold as well — so it is skipped.
+    const applied = applyCurrencySettlementDirection(d.currency === "CDF" ? d.totalValue : 0, d.currency === "USD" ? d.totalValue : 0, "both", d.exchangeRate);
+    const amt = currency === "CDF" ? applied.cdf : applied.usd;
+    if (!amt) continue;
+    const products = `${d.lines.length} product${d.lines.length === 1 ? "" : "s"}`;
+    const description = d.currency === currency ? products : `${products} · ${d.currency === "USD" ? "$" : ""}${fmt(d.totalValue)}${d.currency === "CDF" ? " CDF" : ""} @ ${fmt(d.exchangeRate ?? 0)}`;
+    txns.push({ date: d.date, type: "Goods Dispatched", reference: branchDispatchNumber(d.seq), description, amount: -amt, status: d.status });
   }
   for (const g of detail.cashGiven) {
+    if (!counted(g.date)) continue;
     // Give Cash — Faraj handed cash TO the branch, so it SUBTRACTS (the branch owes more), the same
     // direction as Goods Dispatched and the same "both" conversion foldBranchGoodsBalance applies.
     const applied = applyCurrencySettlementDirection(g.amountCdf, g.amountUsd, "both", g.exchangeRate);
@@ -42,25 +52,18 @@ export function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") 
     txns.push({ date: g.date, type: "Give Cash", reference: branchCashGivenNumber(g.seq), description: g.method, amount: -amt, status: "—" });
   }
   for (const p of detail.payments) {
-    if (p.status !== "approved") continue;
-    // Same fold the server uses (applyCurrencySettlementDirection) for the cross-currency amount,
-    // THEN the same flowDirection sign flip foldBranchGoodsBalance itself applies (2026-09-14
-    // root-cause fix — this loop used to always ADD, a stale copy of the pre-"2026-09-14 FINAL
-    // CORRECTION" rule that predates BranchPayment.flowDirection existing at all, which made this
-    // modal's own "Transaction history" running balance silently disagree with the "Outstanding
-    // balance" figure shown right above it in the SAME modal — exactly the kind of second-formula
-    // drift this app's canonical-calculation rule exists to prevent). "us_to_branch" (every new/
-    // edited payment — see deriveBranchPaymentFlowDirection's own comment) SUBTRACTS, deepening a
-    // negative balance; "branch_to_us" (every historical payment before that field existed) ADDS,
-    // unchanged from before.
+    if (p.status !== "approved" || !counted(p.date)) continue;
+    // A Branch Payment is POSITIVE — it reduces what the branch owes. Same conversion the server
+    // fold uses, and the sign comes from the same branchPaymentAccountSign helper, so only a
+    // historical row that stores "us_to_branch" is ever negative.
     const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, p.settlementDirection as SettlementDirection, p.exchangeRate);
-    const sign = p.flowDirection === "us_to_branch" ? -1 : 1;
+    const sign = branchPaymentAccountSign(p.flowDirection);
     const amt = sign * (currency === "CDF" ? applied.cdf : applied.usd);
     if (!amt) continue;
     txns.push({ date: p.date, type: "Payment", reference: branchPaymentNumber(p.seq), description: p.method, amount: amt, status: p.status });
   }
   for (const s of detail.settlements) {
-    if (s.status !== "approved") continue;
+    if (s.status !== "approved" || !counted(s.date)) continue;
     // Goods Settlement (2026-09-14, direction corrected 2026-09-19) — a branch settling what it
     // owes with physical goods instead of cash. Always ADDS, the SAME direction as a
     // "branch_to_us" Payment — see foldBranchGoodsBalance's own settledCdf/settledUsd comment
@@ -69,7 +72,8 @@ export function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") 
     // buildBranchStatement, getBranchGoodsSettlementBalanceContext) but missed here, which made
     // this modal's own "Transaction history" running balance silently disagree with the
     // "Outstanding balance" figure shown right above it in the SAME modal.
-    const applied = applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate);
+    const nativeAmounts = goodsSettlementNativeAmounts(s);
+    const applied = applyCurrencySettlementDirection(nativeAmounts.amountCdf, nativeAmounts.amountUsd, "both", s.exchangeRate);
     const amt = currency === "CDF" ? applied.cdf : applied.usd;
     if (!amt) continue;
     txns.push({ date: s.date, type: "Goods Settlement", reference: branchGoodsSettlementNumber(s.seq), description: "Goods returned", amount: amt, status: s.status });

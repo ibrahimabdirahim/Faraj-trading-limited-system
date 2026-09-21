@@ -1,3 +1,5 @@
+import { branchPaymentAccountSign } from "./accountSigns";
+
 // Shared cross-currency payment-settlement math — no "server-only" import, so both server code
 // (lib/metrics.ts's balance calculations) and client components (payment forms' live previews)
 // can import the exact same function and can never compute two different answers.
@@ -79,7 +81,7 @@ export function computeBranchPaymentEffect(
 ): { afterCdf: number; afterUsd: number; flowDirection: BranchPaymentFlowDirection } {
   const flowDirection = deriveBranchPaymentFlowDirection();
   const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", exchangeRate);
-  const sign = flowDirection === "us_to_branch" ? -1 : 1;
+  const sign = branchPaymentAccountSign(flowDirection);
   return { afterCdf: beforeCdf + sign * applied.cdf, afterUsd: beforeUsd + sign * applied.usd, flowDirection };
 }
 
@@ -94,6 +96,15 @@ export function computeBranchCashGivenEffect(
 ): { afterCdf: number; afterUsd: number } {
   const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", exchangeRate);
   return { afterCdf: beforeCdf - applied.cdf, afterUsd: beforeUsd - applied.usd };
+}
+
+// A Goods Settlement's real native amounts. A row recorded before amountCdf/amountUsd existed
+// carries 0 in both and only totalValue/currency — it falls back to those, exactly as the balance
+// folds do (settleGoodsSettlements / foldBranchGoodsBalance, lib/metrics.ts), so a statement or a
+// transaction history can never drop a historical settlement the balance itself counts.
+export function goodsSettlementNativeAmounts(s: { amountCdf: number; amountUsd: number; currency?: string | null; totalValue?: number | null }): { amountCdf: number; amountUsd: number } {
+  if (s.amountCdf !== 0 || s.amountUsd !== 0) return { amountCdf: s.amountCdf, amountUsd: s.amountUsd };
+  return { amountCdf: s.currency === "CDF" ? (s.totalValue ?? 0) : 0, amountUsd: s.currency === "USD" ? (s.totalValue ?? 0) : 0 };
 }
 
 // One-way "what is this single-currency amount worth in the other currency" — for record types

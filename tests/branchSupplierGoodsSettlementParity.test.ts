@@ -96,7 +96,7 @@ describe("Canonical fold formula parity (no DB) — foldOpeningBalance (Supplier
 
   test("a Goods Settlement produces the exact same effect as a cash Payment of the same amount, for both entity types", () => {
     const supplierViaSettlement = foldOpeningBalance([], [], [{ totalValue: 400_000, currency: "CDF", amountCdf: 400_000, amountUsd: 0, date: new Date("2026-02-01") }], { amountCdf: -1_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") });
-    const supplierViaPayment = foldOpeningBalance([], [{ amountCdf: 400_000, amountUsd: 0, usdSettlesCdf: false, cdfSettlesUsd: false, exchangeRate: null, date: new Date("2026-02-01") }], [], { amountCdf: -1_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") });
+    const supplierViaPayment = foldOpeningBalance([], [{ amountCdf: 400_000, amountUsd: 0, usdSettlesCdf: false, cdfSettlesUsd: false, exchangeRate: null, date: new Date("2026-02-01"), kind: "payment" }], [], { amountCdf: -1_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") });
     const branchViaSettlement = foldBranchGoodsBalance([], [], { amountCdf: -1_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") }, [{ amountCdf: 400_000, amountUsd: 0, date: new Date("2026-02-01"), exchangeRate: null }]);
     const branchViaPayment = foldBranchGoodsBalance([], [{ amountCdf: 400_000, amountUsd: 0, date: new Date("2026-02-01"), flowDirection: "branch_to_us" }], { amountCdf: -1_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") }, []);
     assert.equal(supplierViaSettlement.balanceCdf, supplierViaPayment.balanceCdf);
@@ -232,18 +232,10 @@ describe("Statement row structure parity (DB-backed) — Supplier vs Branch, sam
       assert.equal(sReal.credit, 300_000);
       assert.equal(bReal.credit, 300_000, "the running balance must only move by the ONE real settlement amount, never a fabricated per-product allocation — identical for Branch");
       // Running balance must only move once, by the real amount, not per informational line.
-      // Supplier's statement never inverts its own deltas for display (only Branch/Customer do —
-      // see invertForDisplay's own comment), so its closingBalance IS the canonical
-      // `opening + settlementDelta` directly: -1,000,000 + 300,000 = -700,000.
+      // Both statements show the canonical `opening + settlement`: -1,000,000 + 300,000 = -700,000.
       assert.equal(supplierStmt!.statements[0].closingBalance, -700_000);
-      // Branch's statement DOES invert every entry's delta for display (2026-09-18 "positive =
-      // Faraj owes them" rule, unrelated to this ticket and already covered by
-      // tests/settlementReportDirection.test.ts) — its displayed closingBalance is therefore
-      // `2*opening - canonical closing`, i.e. 2*(-1,000,000) - (-700,000) = -1,300,000. This
-      // confirms the settlement's own credit still moved the running balance by exactly one real
-      // amount (never per informational line) on the Branch side too, just expressed through
-      // that already-established, separately-tested display transform.
-      assert.equal(branchStmt!.statements[0].closingBalance, 2 * -1_000_000 - -700_000);
+      // Branch is identical to Supplier (2026-09-21 — no display mirroring): one real credit, once.
+      assert.equal(branchStmt!.statements[0].closingBalance, -700_000);
     } finally {
       await s.cleanup();
       await b.cleanup();

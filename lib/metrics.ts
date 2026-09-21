@@ -7,6 +7,7 @@ import { getConfiguredTimezone, startOfTodayInZone, businessTodayInZone } from "
 import { parseBusinessDate } from "./businessDate";
 import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
 import { fmt, fmtDateInput, endOfBusinessDate } from "./format";
+import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, branchPaymentAccountSign } from "./accountSigns";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
@@ -1011,20 +1012,33 @@ export function sumBalances<T extends { balanceCdf: number; balanceUsd: number }
 
 export function foldOpeningBalance(
   purchases: { totalAmount: number; currency: string; exchangeRate?: number | null; date: Date }[],
-  payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; date: Date }[],
+  // `kind` is deliberately REQUIRED (not `?:`): a SupplierPayment row is either a payment (+) or a
+  // Receive Cash (−), and a caller that forgot to select it would silently fold cash received as
+  // if it had been paid out. Making it required turns that mistake into a compile error.
+  payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; date: Date; kind: string | null }[],
   settlements: { totalValue: number; currency: string; amountCdf?: number; amountUsd?: number; exchangeRate?: number | null; date: Date }[],
   opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
-): { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; purchasedCdf: number; purchasedUsd: number; settledCdf: number; settledUsd: number } {
+): { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; purchasedCdf: number; purchasedUsd: number; settledCdf: number; settledUsd: number; receivedCdf: number; receivedUsd: number } {
   const relevantPurchases = opening ? purchases.filter((p) => p.date >= opening.effectiveDate) : purchases;
   const relevantPayments = opening ? payments.filter((p) => p.date >= opening.effectiveDate) : payments;
   const relevantSettlements = opening ? settlements.filter((s) => s.date >= opening.effectiveDate) : settlements;
   const purchased = settlePurchases(relevantPurchases.map((p) => ({ totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate ?? null })));
-  const paid = settleSupplierPayments(relevantPayments);
+  // THE Supplier account convention (2026-09-21 "fix transaction direction") — signed balance,
+  // negative = Faraj owes the supplier, positive = the supplier owes Faraj:
+  //   Purchases = −   Payment = +   Receive Cash = −   Goods Settlement = +
+  // e.g. 0 − 10,000,000 + 3,000,000 − 2,000,000 + 1,000,000 = −8,000,000.
+  // Receive Cash (kind "receive_cash") is the supplier handing cash TO Faraj, so it moves the
+  // account the same way a purchase does. `paid` is genuine payments only.
+  // The sign itself comes from supplierPaymentAccountSign (lib/accountSigns.ts) — the one place it is defined.
+  const paid = settleSupplierPayments(relevantPayments.filter((p) => !isSupplierReceiveCash(p.kind)));
+  const received = settleSupplierPayments(relevantPayments.filter((p) => isSupplierReceiveCash(p.kind)));
+  const paidSign = supplierPaymentAccountSign("payment"), receivedSign = supplierPaymentAccountSign(SUPPLIER_RECEIVE_CASH);
   const settled = settleGoodsSettlements(relevantSettlements.map((s) => ({ totalValue: s.totalValue, currency: s.currency, amountCdf: s.amountCdf ?? 0, amountUsd: s.amountUsd ?? 0, exchangeRate: s.exchangeRate ?? null })));
   return {
-    balanceCdf: (opening?.amountCdf ?? 0) - purchased.cdf + paid.cdf + settled.cdf,
-    balanceUsd: (opening?.amountUsd ?? 0) - purchased.usd + paid.usd + settled.usd,
+    balanceCdf: (opening?.amountCdf ?? 0) - purchased.cdf + paidSign * paid.cdf + receivedSign * received.cdf + settled.cdf,
+    balanceUsd: (opening?.amountUsd ?? 0) - purchased.usd + paidSign * paid.usd + receivedSign * received.usd + settled.usd,
     paidCdf: paid.cdf, paidUsd: paid.usd,
+    receivedCdf: received.cdf, receivedUsd: received.usd,
     purchasedCdf: purchased.cdf, purchasedUsd: purchased.usd,
     settledCdf: settled.cdf, settledUsd: settled.usd,
   };
@@ -1060,7 +1074,7 @@ export type SupplierBalance = {
 // `where` clause) because these two callers need every status to compute lastPaymentAt/
 // avgPaymentDays over approved rows specifically while still counting purchases regardless.
 const SUPPLIER_PURCHASE_BULK_FOLD_SELECT = { totalAmount: true, currency: true, exchangeRate: true, date: true } as const;
-const SUPPLIER_PAYMENT_BULK_FOLD_SELECT = { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true, status: true } as const;
+const SUPPLIER_PAYMENT_BULK_FOLD_SELECT = { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true, status: true, kind: true } as const;
 const SUPPLIER_GOODS_SETTLEMENT_BULK_FOLD_SELECT = { totalValue: true, currency: true, amountCdf: true, amountUsd: true, exchangeRate: true, date: true, status: true } as const;
 
 export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
@@ -1137,7 +1151,7 @@ export async function getSupplierBalancesAsOf(asOf: Date, supplierIds?: string[]
 export async function getSupplierBalanceOnly(supplierId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
   const [purchases, payments, settlements, opening] = await Promise.all([
     client.supplierPurchase.findMany({ where: { supplierId, voidedAt: null }, select: { totalAmount: true, currency: true, exchangeRate: true, date: true } }),
-    client.supplierPayment.findMany({ where: { supplierId, status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } }),
+    client.supplierPayment.findMany({ where: { supplierId, status: "approved" }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true, kind: true } }),
     client.supplierGoodsSettlement.findMany({ where: { supplierId, status: "approved" }, select: { totalValue: true, currency: true, amountCdf: true, amountUsd: true, exchangeRate: true, date: true } }),
     client.supplierOpeningBalance.findUnique({ where: { supplierId } }),
   ]);
@@ -1300,7 +1314,7 @@ export type SupplierDetail = {
     lines: { productName: string; quantity: number; unitCost: number; lineTotal: number }[];
     voided: boolean; voidReason: string;
   }[];
-  payments: { id: string; seq: number; date: Date; amountUsd: number; amountCdf: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
+  payments: { id: string; seq: number; kind: string; date: Date; amountUsd: number; amountCdf: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
   goodsSettlements: {
     id: string; seq: number; date: Date; branchName: string; currency: string; totalValue: number; notes: string; status: string;
     // amountCdf/amountUsd (2026-09-08 dual-currency redesign) are the settlement's REAL,
@@ -1349,7 +1363,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
       lines: p.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
       voided: !!p.voidedAt, voidReason: p.voidReason,
     })),
-    payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
+    payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, kind: p.kind, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
     goodsSettlements: s.goodsSettlements.map((g) => ({
       id: g.id, seq: g.seq, date: g.date, branchName: g.branch.name, currency: g.currency, totalValue: g.totalValue, notes: g.notes, status: g.status,
       amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate,
@@ -1459,7 +1473,7 @@ export function foldBranchGoodsBalance(
     // (branch paying the company) keeps adding exactly as before. A FIXED fact per payment, never
     // inferred from the running total at fold time — see the field's own comment for why that
     // would make the final balance depend on transaction order.
-    const sign = p.flowDirection === "us_to_branch" ? -1 : 1;
+    const sign = branchPaymentAccountSign(p.flowDirection);
     paidCdf += sign * applied.cdf;
     paidUsd += sign * applied.usd;
   }
@@ -1622,6 +1636,9 @@ export type BranchGoodsDetail = {
   openingCdf: number; openingUsd: number; openingEffectiveDate: string | null; openingNote: string;
   dispatches: {
     id: string; seq: number; date: string; currency: string; totalValue: number; notes: string; status: string;
+    // This dispatch's OWN stored rate — the transaction history converts a cross-currency dispatch
+    // with it, exactly as foldBranchGoodsBalance does; never the company's current rate.
+    exchangeRate: number | null;
     lines: { productName: string; quantity: number; lineTotal: number }[];
   }[];
   payments: {
@@ -1636,6 +1653,9 @@ export type BranchGoodsDetail = {
   // settlement covers must be visible here too, same as a Dispatch's own lines already are.
   settlements: {
     id: string; seq: number; date: string; amountCdf: number; amountUsd: number; exchangeRate: number | null;
+    // The legacy single-currency fields — a settlement from before amountCdf/amountUsd existed
+    // carries only these (see goodsSettlementNativeAmounts, lib/currencySettlementMath.ts).
+    currency: string; totalValue: number;
     notes: string; status: string;
     lines: { productName: string; quantity: number; unitCost: number; lineTotal: number }[];
   }[];
@@ -1669,11 +1689,13 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
     openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ? fmtDateInput(b.goodsOpeningBalance.effectiveDate) : null, openingNote: b.goodsOpeningBalance?.notes ?? "",
     settlements: b.branchGoodsSettlements.map((s) => ({
       id: s.id, seq: s.seq, date: fmtDateInput(s.date), amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate,
+      currency: s.currency, totalValue: s.totalValue,
       notes: s.notes, status: s.status,
       lines: s.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
     })),
     dispatches: b.goodsDispatches.map((d) => ({
       id: d.id, seq: d.seq, date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, notes: d.notes, status: d.status,
+      exchangeRate: d.exchangeRate,
       lines: d.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: l.lineTotal })),
     })),
     payments: b.payments.map((p) => ({
@@ -1745,8 +1767,9 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
   };
 }
 
-// SupplierPayment.kind value for "Receive Cash" — see that column's own schema comment.
-export const SUPPLIER_RECEIVE_CASH = "receive_cash";
+// SupplierPayment.kind value for "Receive Cash" — defined once in lib/accountSigns.ts, re-exported
+// here for the callers that already import it from this module.
+export { SUPPLIER_RECEIVE_CASH };
 
 // Total supplier payments in a scope — "today" for the dashboard's Today figure, "all" for
 // Overall. Used to deduct from Total Cash Collected when computing Available Cash. Only
@@ -1756,10 +1779,10 @@ export const getSupplierPaymentsTotal = cache(async (scope: "today" | "all"): Pr
   // NET cash out to suppliers: Pay Supplier rows minus Receive Cash rows (kind "receive_cash",
   // 2026-09-21 — the supplier handing cash TO Faraj, a real inflow). getAvailableCash subtracts this
   // figure, so a Receive Cash raises Available Cash by exactly its own amounts and its formula
-  // needed no change. The BALANCE side never looks at `kind` — both kinds reduce what is owed.
+  // needed no change. This is CASH only — the account-balance sign is supplierPaymentAccountSign's.
   const rows = await prisma.supplierPayment.findMany({ where, select: { amountCdf: true, amountUsd: true, kind: true } });
-  const paid = sumPayments(rows.filter((r) => r.kind !== SUPPLIER_RECEIVE_CASH));
-  const received = sumPayments(rows.filter((r) => r.kind === SUPPLIER_RECEIVE_CASH));
+  const paid = sumPayments(rows.filter((r) => !isSupplierReceiveCash(r.kind)));
+  const received = sumPayments(rows.filter((r) => isSupplierReceiveCash(r.kind)));
   return { cdf: paid.cdf - received.cdf, usd: paid.usd - received.usd };
 });
 
@@ -2394,7 +2417,7 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     // and outUsd set (rather than splitting into two rows) mirrors it being one transaction.
     // Receive Cash (kind "receive_cash") is the same table read the other way: cash IN from the
     // supplier — the SAME rows getSupplierPaymentsTotal nets off, so the ledger still telescopes.
-    if (p.kind === SUPPLIER_RECEIVE_CASH) {
+    if (isSupplierReceiveCash(p.kind)) {
       entries.push({
         date: p.date, type: "Receive Cash", description: `Cash from Supplier — ${p.supplier.name}`,
         inCdf: p.amountCdf, outCdf: 0, inUsd: p.amountUsd, outUsd: 0,

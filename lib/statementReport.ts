@@ -28,12 +28,14 @@ import { prisma } from "./db";
 import { foldOpeningBalance, foldBranchGoodsBalance, resolveDateRange, type DateRangePreset } from "./metrics";
 import { foldDeclarerBalance, purchaseDeclarationFeeTotal } from "./declarers";
 import { foldCustomerBalance } from "./customers";
-import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
+import { applyCurrencySettlementDirection, goodsSettlementNativeAmounts, type SettlementDirection } from "./currencySettlementMath";
+import { isSupplierReceiveCash, supplierPaymentAccountSign, branchPaymentAccountSign } from "./accountSigns";
 import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchGoodsSettlementNumber, declarerDispatchNumber, fmtQty, fmt } from "./format";
 
 export { resolveDateRange, type DateRangePreset };
 
-type Kind = "goods" | "payment" | "settlement";
+// "receipt" = Supplier Receive Cash: a debit-side movement that is neither goods nor a payment.
+type Kind = "goods" | "payment" | "settlement" | "receipt";
 type Entry = {
   date: Date; reference: string; description: string; debit: number; credit: number; delta: number; kind: Kind;
   productName?: string; quantity?: number; unitValue?: number;
@@ -76,6 +78,9 @@ export type CurrencyStatement = {
   openingBalance: number;
   rows: StatementRow[];
   totalGoods: number; totalPayments: number; totalSettlements: number; totalGoodsQuantity: number;
+  // Cash received FROM a supplier (Receive Cash) — its own total so it is never counted as a
+  // purchase or as a payment made. 0 on every statement that has none.
+  totalCashReceived: number;
   closingBalance: number;
 };
 
@@ -143,6 +148,7 @@ function buildCurrencyStatement(currency: "CDF" | "USD", openingBalance: number,
     totalGoods: sorted.filter((e) => e.kind === "goods").reduce((a, e) => a + e.debit, 0),
     totalPayments: sorted.filter((e) => e.kind === "payment").reduce((a, e) => a + e.credit, 0),
     totalSettlements: sorted.filter((e) => e.kind === "settlement").reduce((a, e) => a + e.credit, 0),
+    totalCashReceived: sorted.filter((e) => e.kind === "receipt").reduce((a, e) => a + e.debit, 0),
     totalGoodsQuantity: sorted.filter((e) => e.kind === "goods").reduce((a, e) => a + (e.quantity ?? 0), 0),
     closingBalance: running,
   };
@@ -173,48 +179,12 @@ function selectStatements(
   return out;
 }
 
-// 2026-09-18 "Final Rule — Branch & Customer Statement Balance" — Branch Statement and Customer
-// Statement ONLY (explicit, narrow user decision; Supplier and Declarer Statements keep the
-// app's original, unchanged formula and convention everywhere else, including these same two
-// entities' own outstanding-balance figures on the Branch/Customer detail pages, the General
-// Report, and the Dashboard — none of those read through this file's Statement builders at all,
-// so none of them are affected).
-//
-// THE rule (verbatim): POSITIVE = Faraj owes the Branch/Customer, NEGATIVE = the Branch/Customer
-// owes Faraj; New Balance = Previous Balance + Goods/Sales - Payments, ALWAYS, regardless of the
-// balance's own sign. This positive/negative meaning is the EXACT SAME sign foldBranchGoodsBalance/
-// foldCustomerBalance's own opening balance already uses (their own documented convention:
-// negative = branch/customer owes the company) — so the OPENING balance is used completely
-// UNCHANGED, never negated. What changes is the ARITHMETIC DIRECTION of each transaction:
-// "Goods Dispatched/Sale ADDS, Payment SUBTRACTS" is the OPPOSITE of foldBranchGoodsBalance's/
-// foldCustomerBalance's own established formula (dispatch/sale SUBTRACTS, payment/settlement
-// ADDS — proven correct for the CANONICAL balance in tests/settlementReportDirection.test.ts, and
-// left completely untouched there). Negating every entry's own delta (never the opening balance)
-// is what flips ONLY the transaction-arithmetic direction while leaving the opening balance's own
-// sign meaning exactly as it already was — applied once here rather than re-deriving/re-signing
-// each transaction type by hand (which would risk missing an edge case like a reverse
-// "us_to_branch" payment or a dual-currency equivalent row). Branch Goods Settlement gets the
-// SAME uniform negation as every other entry — its canonical delta already ADDS (reduces debt,
-// the same direction a "branch_to_us" Payment's canonical delta uses), so negating it lands it on
-// the SAME "SUBTRACT" side as Payment, matching this rule's own "reduce debt according to its
-// existing business meaning" instruction without a second, hand-rolled case. debit/credit column
-// placement is left exactly as before (still Dispatch/Sale under Debit, Payment/Settlement under
-// Credit) — only the running Balance number itself changes.
-//
-// 2026-09-20 confirmation — a live report of the Branch Statement showing a different number than
-// the "current balance - payment" examples a Branch Payment rule ticket used turned out to be THIS
-// function working exactly as designed, not a bug: displayed closing = 2*opening - canonical
-// closing (see deriveBranchPaymentFlowDirection's own comment, lib/currencySettlementMath.ts, for
-// the reconciliation and the explicit user decision to keep this behavior). Do not change this
-// function to make Statement numbers match the Payment Form's raw outstanding-balance figures
-// without a fresh, explicit decision to do so — they are deliberately different, both correct.
-function invertForDisplay(openingCdf: number, openingUsd: number, cdfEntries: Entry[], usdEntries: Entry[]): { openingCdf: number; openingUsd: number; cdfEntries: Entry[]; usdEntries: Entry[] } {
-  return {
-    openingCdf, openingUsd,
-    cdfEntries: cdfEntries.map((e) => ({ ...e, delta: -e.delta })),
-    usdEntries: usdEntries.map((e) => ({ ...e, delta: -e.delta })),
-  };
-}
+// Branch and Customer Statements show the CANONICAL signed balance directly (2026-09-21) — the
+// same number foldBranchGoodsBalance / foldCustomerBalance produce for the account lists, detail
+// pages and reports: NEGATIVE = the branch/customer owes Faraj, goods/sales/cash given SUBTRACT,
+// payments/settlements ADD. The 2026-09-18 display-only mirroring (every delta negated, so the
+// statement closed at 2*opening - canonical) is removed; there is one accounting meaning for a
+// signed balance system-wide, and no statement applies a display-specific sign transformation.
 
 export type SupplierStatement = {
   supplier: { id: string; name: string; company: string; contactPerson: string; phone: string };
@@ -310,9 +280,21 @@ function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Da
   for (const pay of supplier.payments) {
     if (pay.date < from || pay.date >= to) continue;
     const ref = pay.referenceNumber || paymentNumber(pay.seq);
-    // Receive Cash (kind "receive_cash") has the SAME effect on the balance as a payment — only its
-    // wording differs, so the statement never calls cash received from the supplier a payment made.
-    const verb = pay.kind === "receive_cash" ? "Receive Cash" : "Payment Made";
+    // Supplier account convention (see foldOpeningBalance): Purchases = −, Payment = +,
+    // Receive Cash = −, Goods Settlement = +. A Receive Cash (the supplier handing cash TO Faraj)
+    // therefore sits under Debit and SUBTRACTS, exactly like a purchase, through the same canonical
+    // conversion a payment uses — and is never worded as a payment made.
+    if (isSupplierReceiveCash(pay.kind)) {
+      const sign = supplierPaymentAccountSign(pay.kind);
+      const direction: SettlementDirection = pay.usdSettlesCdf && pay.cdfSettlesUsd ? "both" : pay.usdSettlesCdf ? "usd_to_cdf" : pay.cdfSettlesUsd ? "cdf_to_usd" : "none";
+      const applied = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, direction, pay.exchangeRate);
+      const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
+      const label = (native: number, other: string) => (native > 0 ? `Receive Cash (${pay.method})` : `Receive Cash (${pay.method}, ${other} equivalent)`);
+      if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: label(pay.amountCdf, "CDF"), debit: applied.cdf, credit: 0, delta: sign * applied.cdf, kind: "receipt", exchangeRate: pay.exchangeRate, dualCurrency });
+      if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: label(pay.amountUsd, "USD"), debit: applied.usd, credit: 0, delta: sign * applied.usd, kind: "receipt", exchangeRate: pay.exchangeRate, dualCurrency });
+      continue;
+    }
+    const verb = "Payment Made";
     if (pay.usdSettlesCdf && pay.cdfSettlesUsd) {
       // "Both" (2026-09-06) — the current, only-user-facing payment model: amountCdf and amountUsd
       // are both real portions of the SAME payment, each ALSO converting into the other currency,
@@ -745,14 +727,10 @@ function buildCustomerStatement(customer: CustomerWithLedger, from: Date, to: Da
     }
   }
 
-  // See invertForDisplay's own comment — Customer Statement is one of the two surfaces (with
-  // Branch Statement) where positive = owed by explicit user decision (2026-09-18), the opposite
-  // of foldCustomerBalance's own internal negative = owed convention used everywhere else.
-  const inverted = invertForDisplay(opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries);
   return {
     customer: { id: customer.id, name: customer.name, company: customer.company, phone: customer.phone, email: customer.email },
     from, to, generatedAt,
-    statements: selectStatements(currency, inverted.openingCdf, inverted.openingUsd, inverted.cdfEntries, inverted.usdEntries),
+    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries),
   };
 }
 
@@ -877,14 +855,11 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     // payment's description names the portion that got converted, instead of looking like a
     // plain same-currency payment.
     const isBoth = p.settlementDirection === "both";
-    // flowDirection (2026-09-20 rule — see deriveBranchPaymentFlowDirection's own comment,
-    // lib/currencySettlementMath.ts) is a constant for every NEW payment: "us_to_branch"
-    // (SUBTRACTS, shown under Debit like a Goods Dispatch) — "branch_to_us" (ADDS) only ever
-    // appears on a historical row created under an earlier, superseded rule. Matches
-    // foldBranchGoodsBalance's own identical sign flip exactly, never a second formula. Neither
-    // value is a claim about which way cash physically moved — every real payment here is still
-    // the branch remitting cash, described the same way regardless.
-    const isReverse = p.flowDirection === "us_to_branch";
+    // A Branch Payment is POSITIVE (shown under Credit). The sign comes from
+    // branchPaymentAccountSign (lib/accountSigns.ts) — the same helper foldBranchGoodsBalance uses —
+    // so a historical row that stores "us_to_branch" is the only negative case, shown under Debit.
+    const paymentSign = branchPaymentAccountSign(p.flowDirection);
+    const isReverse = paymentSign < 0;
     const verb = isReverse ? "Payment Received — reduced balance" : "Payment Received";
     // Rate is never repeated in the description text — the ledger's own dedicated Rate column
     // (fed by exchangeRate on each entry below) is the ONE authoritative place it's shown.
@@ -895,11 +870,11 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     // settled payment converted at, purely informational — never fed into applied.cdf/applied.usd
     // above.
     if (applied.cdf !== 0) cdfEntries.push(isReverse
-      ? { date: p.date, reference: ref, description: cdfDesc, debit: applied.cdf, credit: 0, delta: -applied.cdf, kind: "payment", exchangeRate: p.exchangeRate }
-      : { date: p.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: p.exchangeRate });
+      ? { date: p.date, reference: ref, description: cdfDesc, debit: applied.cdf, credit: 0, delta: paymentSign * applied.cdf, kind: "payment", exchangeRate: p.exchangeRate }
+      : { date: p.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: paymentSign * applied.cdf, kind: "payment", exchangeRate: p.exchangeRate });
     if (applied.usd !== 0) usdEntries.push(isReverse
-      ? { date: p.date, reference: ref, description: usdDesc, debit: applied.usd, credit: 0, delta: -applied.usd, kind: "payment", exchangeRate: p.exchangeRate }
-      : { date: p.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: p.exchangeRate });
+      ? { date: p.date, reference: ref, description: usdDesc, debit: applied.usd, credit: 0, delta: paymentSign * applied.usd, kind: "payment", exchangeRate: p.exchangeRate }
+      : { date: p.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: paymentSign * applied.usd, kind: "payment", exchangeRate: p.exchangeRate });
   }
   // Goods Settlements (2026-09-14, direction corrected 2026-09-18, made byte-for-byte identical
   // to buildSupplierStatement's own settlement loop above on 2026-09-19 — "make Branch Goods
@@ -926,7 +901,10 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
   for (const s of branch.branchGoodsSettlements) {
     if (s.date < from || s.date >= to) continue;
     const ref = branchGoodsSettlementNumber(s.seq);
-    const applied = applyCurrencySettlementDirection(s.amountCdf, s.amountUsd, "both", s.exchangeRate);
+    // goodsSettlementNativeAmounts: a historical row with only totalValue/currency still counts,
+    // exactly as foldBranchGoodsBalance counts it.
+    const nativeAmounts = goodsSettlementNativeAmounts(s);
+    const applied = applyCurrencySettlementDirection(nativeAmounts.amountCdf, nativeAmounts.amountUsd, "both", s.exchangeRate);
     const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
     const settlementDesc = "Goods Settlement";
     const pushSettlementRows = (desc: string) => {
@@ -966,16 +944,10 @@ function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, cu
     }
   }
 
-  // See invertForDisplay's own comment — Branch Statement is one of the two surfaces (with
-  // Customer Statement) where positive = owed by explicit user decision (2026-09-18), the
-  // opposite of foldBranchGoodsBalance's own internal negative = owed convention used everywhere
-  // else (Branch list/detail pages, General Report, Dashboard — none of those read through this
-  // file's Statement builders, so none of them are affected by this).
-  const inverted = invertForDisplay(opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries);
   return {
     branch: { id: branch.id, name: branch.name, manager: branch.manager },
     from, to, generatedAt,
-    statements: selectStatements(currency, inverted.openingCdf, inverted.openingUsd, inverted.cdfEntries, inverted.usdEntries),
+    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries),
   };
 }
 

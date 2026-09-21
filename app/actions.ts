@@ -12,6 +12,7 @@ import { getReportTable, reportRequiredModule, parseReportFilters, canAccessRepo
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, addDays, foldBranchGoodsBalance, foldOpeningBalance, getCashLedger, validateConversionAmounts, conversionDirectionLabel, DEFAULT_CONVERSION_TYPE, type ConversionType } from "@/lib/metrics";
 import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchPaymentEffect, convertOneWay, validateBothCurrencyPaymentAmounts, type SettlementDirection } from "@/lib/currencySettlementMath";
+import { supplierPaymentAccountSign, branchPaymentAccountSign } from "@/lib/accountSigns";
 import {
   findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
   TASK_CATEGORY_LABELS,
@@ -3472,7 +3473,9 @@ export async function getSupplierPaymentsExportData(filters: SupplierPaymentsExp
   const payments = await prisma.supplierPayment.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, createdBy: true, branch: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = payments.map((p) => {
-    totalCdf += p.amountCdf; totalUsd += p.amountUsd;
+    // Net of cash received back (Receive Cash = −), matching the list's own footer.
+    const sign = supplierPaymentAccountSign(p.kind);
+    totalCdf += sign * p.amountCdf; totalUsd += sign * p.amountUsd;
     return { seq: p.seq, date: fmtDateInput(p.date), supplierName: p.supplier.name, amountCdf: p.amountCdf, amountUsd: p.amountUsd, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, branchName: p.branch?.name ?? null, status: p.status, createdByName: p.createdBy?.name ?? "—", kind: p.kind };
   });
   return { totalCdf, totalUsd, rows };
@@ -5866,7 +5869,7 @@ export async function getBranchPaymentBalanceContext(paymentId: string): Promise
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, (payment.settlementDirection ?? "none") as SettlementDirection, payment.exchangeRate);
   // Same flowDirection sign as foldBranchGoodsBalance itself (lib/metrics.ts) — never a second
   // formula for which way this specific payment moves the balance.
-  const sign = payment.flowDirection === "us_to_branch" ? -1 : 1;
+  const sign = branchPaymentAccountSign(payment.flowDirection);
   return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf + sign * applied.cdf, afterUsd: before.balanceUsd + sign * applied.usd };
 }
 
@@ -5883,7 +5886,7 @@ export async function getSupplierPaymentBalanceContext(paymentId: string): Promi
     where: { id: payment.supplierId },
     include: {
       purchases: { where: { voidedAt: null, date: { lte: payment.date } }, select: { totalAmount: true, currency: true, exchangeRate: true, date: true } },
-      payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true } },
+      payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true, date: true, kind: true } },
       goodsSettlements: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, amountCdf: true, amountUsd: true, exchangeRate: true, date: true } },
       openingBalance: true,
     },
@@ -5892,7 +5895,9 @@ export async function getSupplierPaymentBalanceContext(paymentId: string): Promi
   const before = foldOpeningBalance(supplier.purchases, supplier.payments, supplier.goodsSettlements, supplier.openingBalance);
   const direction: SettlementDirection = payment.usdSettlesCdf && payment.cdfSettlesUsd ? "both" : payment.usdSettlesCdf ? "usd_to_cdf" : payment.cdfSettlesUsd ? "cdf_to_usd" : "none";
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, direction, payment.exchangeRate);
-  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf + applied.cdf, afterUsd: before.balanceUsd + applied.usd };
+  // Same sign foldOpeningBalance applies: a payment is + on the supplier account, a Receive Cash is −.
+  const sign = supplierPaymentAccountSign(payment.kind);
+  return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf + sign * applied.cdf, afterUsd: before.balanceUsd + sign * applied.usd };
 }
 
 // Declarer counterpart to getSupplierPaymentBalanceContext above — same shape, same "fold every
@@ -7233,8 +7238,8 @@ export async function getDeclarerStatementAction(input: { declarerId?: string; p
 // (lib/statementReport.ts → lib/customers.ts's foldCustomerBalance). Deliberately does NOT call
 // saveStatementSnapshot, for the same reason as Declarer — Saved Statements/history is still
 // Supplier/Branch-only (documented scope gap, not an oversight); PDF/Excel/CSV export IS
-// available (app/api/statement/export/route.ts, 2026-09-14), including the same customer-facing
-// positive-balance display (applyCustomerPositiveDisplay) the on-screen statement already uses.
+// available (app/api/statement/export/route.ts, 2026-09-14), showing the same canonical signed
+// balance as the on-screen statement.
 export async function getCustomerStatementAction(input: { customerId?: string; preset: StatementDateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD" }) {
   await requirePermission("customers", "view");
   const { from, to } = resolveStatementDateRange(input.preset, await getConfiguredTimezone(), input.customFrom, input.customTo);

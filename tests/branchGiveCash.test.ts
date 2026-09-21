@@ -161,11 +161,9 @@ describe("company cash: Give Cash is an outflow, Branch Payment an inflow", () =
 });
 
 describe("10: the Branch Statement shows Give Cash as its own transaction", () => {
-  // The Branch Statement displays movements through invertForDisplay (an explicit 2026-09-18
-  // decision, protected by its own comment): every delta is negated for display while the opening
-  // figure is shown as stored, so displayed closing = 2 × opening − canonical closing. This test
-  // therefore checks Give Cash against that documented identity and against the rows beside it —
-  // same direction and column as Goods Dispatched, opposite to Branch Payment — never a new rule.
+  // The Branch Statement shows the canonical signed balance directly (2026-09-21 — the old
+  // display mirroring is removed): Give Cash is NEGATIVE, the same direction and column as Goods
+  // Dispatched and opposite to a Branch Payment, and the closing equals the canonical fold.
   test("Goods Dispatched 2,000,000 → Give Cash 1,000,000 → Branch Payment 500,000: Give Cash moves the statement exactly like a dispatch, opposite to a payment", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     const a = await makeBranch("stmt");
@@ -189,7 +187,8 @@ describe("10: the Branch Statement shows Give Cash as its own transaction", () =
       assert.equal(Math.sign(cashStep), -Math.sign(paymentStep), "opposite direction to Branch Payment");
       const canonical = (await getBranchGoodsBalanceOnly(a.id)).balanceCdf;
       assert.equal(owed(canonical), 12_500_000, "canonical: 10,000,000 + 2,000,000 + 1,000,000 − 500,000");
-      assert.equal(cdf.closingBalance, 2 * cdf.openingBalance - canonical, "the statement's documented display identity still holds with Give Cash in it");
+      assert.ok(cashStep < 0 && dispatchStep < 0 && paymentStep > 0, "Goods Dispatched = −, Give Cash = −, Branch Payment = +");
+      assert.equal(cdf.closingBalance, canonical, "the statement closes on the canonical branch balance");
       assert.equal(cdf.totalGoods, 3_000_000, "counted with the debits, so the statement's own summary still adds up");
     } finally {
       await cleanup([a.id]);

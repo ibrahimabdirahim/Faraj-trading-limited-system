@@ -21,6 +21,16 @@
 //     in this era got that value mechanically, with no real per-payment judgment behind it. SAFE
 //     to correct automatically.
 //
+// Era A rows that nevertheless store 'us_to_branch' can only have got it from a later EDIT (the
+// column was backfilled to 'branch_to_us'); BranchPayment has no updatedAt and the audit log has no
+// record id, so WHEN that edit happened — Era B (a genuine choice) or Era C (mechanical) — cannot
+// be proven. They are listed for manual review and never auto-corrected.
+//
+// The dry run is the before/after safety report: totals, every affected row (id, reference, date,
+// amounts, currency, current -> proposed direction, account effect) and each affected branch's
+// balance now vs after. --apply is idempotent: it only updates rows that still store
+// 'us_to_branch', so a second run changes 0 rows and writes no second audit entry.
+//
 // Usage:
 //   npx tsx scripts/fix-branch-payment-flow-direction.ts             (dry run — default, changes nothing)
 //   npx tsx scripts/fix-branch-payment-flow-direction.ts --apply     (applies the Era C correction)
@@ -31,7 +41,9 @@
 // which one it's connected to. Run the dry run first against a copy/restore of production data to
 // sanity-check the counts before anyone runs --apply for real.
 import { PrismaClient } from "@prisma/client";
-import { fmtDateInput } from "../lib/format";
+import { fmtDateInput, branchPaymentNumber } from "../lib/format";
+import { foldBranchGoodsBalance } from "../lib/metrics";
+import { applyCurrencySettlementDirection, type SettlementDirection } from "../lib/currencySettlementMath";
 
 const prisma = new PrismaClient();
 
@@ -44,46 +56,118 @@ export function classifyEra(createdAt: Date): "A" | "B" | "C" {
   return "C";
 }
 
+export type RepairRow = {
+  id: string; reference: string; branchId: string; branchName: string; era: "A" | "B" | "C"; status: string;
+  date: string; createdAt: string; amountCdf: number; amountUsd: number; currency: string; exchangeRate: number | null;
+  currentDirection: string; proposedDirection: string;
+  // What this one payment does to the branch account (negative = owes), now and after the repair.
+  currentEffectCdf: number; currentEffectUsd: number; proposedEffectCdf: number; proposedEffectUsd: number;
+};
+export type BranchImpact = { branchId: string; branchName: string; rows: number; beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number };
+export type RepairPlan = { total: number; alreadyCorrect: number; toCorrect: RepairRow[]; manualReview: RepairRow[]; branchImpact: BranchImpact[] };
+
+// Read-only. Everything the dry run prints, and the exact id list --apply will touch.
+// `scope.branchIds` exists for the regression tests only (so they plan/apply against their own
+// throwaway branches); the CLI never passes it and always covers the complete table.
+export async function planRepair(db: PrismaClient = prisma, scope?: { branchIds: string[] }): Promise<RepairPlan> {
+  const scoped = scope ? { branchId: { in: scope.branchIds } } : {};
+  const [total, rows] = await Promise.all([
+    db.branchPayment.count({ where: scoped }),
+    db.branchPayment.findMany({ where: { ...scoped, flowDirection: "us_to_branch" }, include: { branch: { select: { name: true } } }, orderBy: { createdAt: "asc" } }),
+  ]);
+  const describe = (r: (typeof rows)[number]): RepairRow => {
+    const era = classifyEra(r.createdAt);
+    const applied = applyCurrencySettlementDirection(r.amountCdf, r.amountUsd, (r.settlementDirection ?? "none") as SettlementDirection, r.exchangeRate);
+    const counts = r.status === "approved"; // a pending payment has no account effect either way
+    return {
+      id: r.id, reference: r.referenceNumber || branchPaymentNumber(r.seq), branchId: r.branchId, branchName: r.branch.name, era, status: r.status,
+      date: fmtDateInput(r.date), createdAt: r.createdAt.toISOString(), amountCdf: r.amountCdf, amountUsd: r.amountUsd,
+      currency: r.amountCdf && r.amountUsd ? "CDF+USD" : r.amountUsd ? "USD" : "CDF", exchangeRate: r.exchangeRate,
+      currentDirection: r.flowDirection, proposedDirection: era === "C" ? "branch_to_us" : r.flowDirection,
+      currentEffectCdf: counts ? -applied.cdf : 0, currentEffectUsd: counts ? -applied.usd : 0,
+      proposedEffectCdf: counts ? (era === "C" ? applied.cdf : -applied.cdf) : 0, proposedEffectUsd: counts ? (era === "C" ? applied.usd : -applied.usd) : 0,
+    };
+  };
+  const described = rows.map(describe);
+  const toCorrect = described.filter((r) => r.era === "C");
+  const manualReview = described.filter((r) => r.era !== "C");
+
+  // Each affected branch's balance through the app's own canonical fold, with the stored
+  // directions as they are now vs with ONLY the Era C rows corrected. Nothing is written.
+  const correctIds = new Set(toCorrect.map((r) => r.id));
+  const branchImpact: BranchImpact[] = [];
+  for (const branchId of [...new Set(toCorrect.map((r) => r.branchId))]) {
+    const b = await db.branch.findUnique({
+      where: { id: branchId },
+      include: { goodsDispatches: { where: { status: "approved" } }, payments: { where: { status: "approved" } }, branchGoodsSettlements: { where: { status: "approved" } }, cashGiven: true, goodsOpeningBalance: true },
+    });
+    if (!b) continue;
+    const before = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance, b.branchGoodsSettlements, b.cashGiven);
+    const after = foldBranchGoodsBalance(b.goodsDispatches, b.payments.map((p) => (correctIds.has(p.id) ? { ...p, flowDirection: "branch_to_us" } : p)), b.goodsOpeningBalance, b.branchGoodsSettlements, b.cashGiven);
+    branchImpact.push({ branchId, branchName: b.name, rows: toCorrect.filter((r) => r.branchId === branchId).length, beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: after.balanceCdf, afterUsd: after.balanceUsd });
+  }
+  return { total, alreadyCorrect: total - rows.length, toCorrect, manualReview, branchImpact };
+}
+
+// Idempotent: the `flowDirection: "us_to_branch"` guard means a row already corrected is never
+// matched again, so a second run updates 0 rows. Only flowDirection is written — ids, dates,
+// amounts, currencies, rates, references, createdAt and every other field are untouched, no row is
+// created or deleted, and no cash-flow figure reads flowDirection at all.
+export async function applyRepair(plan: RepairPlan, db: PrismaClient = prisma): Promise<number> {
+  if (plan.toCorrect.length === 0) return 0;
+  return db.$transaction(async (tx) => {
+    const result = await tx.branchPayment.updateMany({ where: { id: { in: plan.toCorrect.map((r) => r.id) }, flowDirection: "us_to_branch" }, data: { flowDirection: "branch_to_us" } });
+    if (result.count > 0) {
+      await tx.auditLog.create({ data: {
+        action: "update", entity: "BranchPayment",
+        detail: `Data repair (scripts/fix-branch-payment-flow-direction.ts): flowDirection us_to_branch -> branch_to_us on ${result.count} mechanically-written Branch Payment(s): ${plan.toCorrect.map((r) => r.reference).join(", ")}. No amount, date, rate or reference changed.`,
+        previousValues: JSON.stringify({ flowDirection: "us_to_branch", ids: plan.toCorrect.map((r) => r.id) }), newValues: JSON.stringify({ flowDirection: "branch_to_us" }),
+      } });
+    }
+    return result.count;
+  });
+}
+
+function printRows(rows: RepairRow[]) {
+  for (const r of rows) {
+    console.log(`  ${r.reference}  id=${r.id}  ${r.branchName}  date=${r.date}  ${r.currency}  CDF=${r.amountCdf}  USD=${r.amountUsd}  rate=${r.exchangeRate ?? "—"}  status=${r.status}  era=${r.era}`);
+    console.log(`      direction: ${r.currentDirection} -> ${r.proposedDirection}   account effect: CDF ${r.currentEffectCdf} / USD ${r.currentEffectUsd}  ->  CDF ${r.proposedEffectCdf} / USD ${r.proposedEffectUsd}`);
+  }
+}
+
 async function main() {
   const apply = process.argv.includes("--apply");
+  console.log(`Database: ${(process.env.DATABASE_URL ?? "").replace(/:\/\/[^@]*@/, "://***@")}\n`);
+  const plan = await planRepair();
 
-  const rows = await prisma.branchPayment.findMany({
-    where: { flowDirection: "us_to_branch" },
-    select: { id: true, seq: true, branchId: true, createdAt: true, date: true, amountCdf: true, amountUsd: true },
-    orderBy: { createdAt: "asc" },
-  });
+  console.log(`Branch Payment records inspected: ${plan.total}`);
+  console.log(`  already correct (branch_to_us — Branch Payment = POSITIVE): ${plan.alreadyCorrect}`);
+  console.log(`  requiring correction (Era C, written mechanically):        ${plan.toCorrect.length}`);
+  console.log(`  manual review only (never auto-corrected):                  ${plan.manualReview.length}`);
 
-  const eraB = rows.filter((r) => classifyEra(r.createdAt) === "B");
-  const eraC = rows.filter((r) => classifyEra(r.createdAt) === "C");
+  console.log(`\nEra C (mechanically-flawed, safe to correct): ${plan.toCorrect.length} row(s)`);
+  printRows(plan.toCorrect);
+  console.log(`\nAffected branch balances (canonical fold; negative = branch owes Faraj):`);
+  for (const b of plan.branchImpact) console.log(`  ${b.branchName} [${b.branchId}]  ${b.rows} row(s)  CDF ${b.beforeCdf} -> ${b.afterCdf}   USD ${b.beforeUsd} -> ${b.afterUsd}`);
+  if (plan.branchImpact.length === 0) console.log("  none");
 
-  console.log(`Era C (mechanically-flawed, safe to correct): ${eraC.length} row(s)`);
-  for (const r of eraC) {
-    console.log(`  #${r.seq}  branch=${r.branchId}  date=${fmtDateInput(r.date)}  CDF=${r.amountCdf}  USD=${r.amountUsd}  createdAt=${r.createdAt.toISOString()}`);
-  }
-
-  console.log(`\nEra B (genuine staff choice at entry time — REVIEW MANUALLY, never auto-corrected): ${eraB.length} row(s)`);
-  for (const r of eraB) {
-    console.log(`  #${r.seq}  branch=${r.branchId}  date=${fmtDateInput(r.date)}  CDF=${r.amountCdf}  USD=${r.amountUsd}  createdAt=${r.createdAt.toISOString()}`);
-  }
+  console.log(`\nManual review — Era B (genuine staff choice) or Era A edited later (edit time unprovable) — NEVER auto-corrected: ${plan.manualReview.length} row(s)`);
+  printRows(plan.manualReview);
 
   if (!apply) {
     console.log("\nDRY RUN — no changes made. Re-run with --apply to correct the Era C rows listed above.");
     return;
   }
-  if (eraC.length === 0) {
-    console.log("\nNothing to apply.");
+  if (plan.toCorrect.length === 0) {
+    console.log("\nNothing to apply — 0 rows changed.");
     return;
   }
-  const result = await prisma.branchPayment.updateMany({
-    where: { id: { in: eraC.map((r) => r.id) } },
-    data: { flowDirection: "branch_to_us" },
-  });
-  console.log(`\nUpdated ${result.count} row(s). Only flowDirection changed — no amount/date field was touched.`);
-  console.log("Affected branches' outstanding balances will now reflect the corrected direction the next time they're computed.");
+  const count = await applyRepair(plan);
+  console.log(`\nUpdated ${count} row(s). Only flowDirection changed — no amount/date/rate/reference field was touched, no row was created or deleted.`);
+  console.log("Balances are computed from the rows on every read, so the affected branches show the corrected figure immediately.");
 }
 
-// Guarded so tests/branchPaymentFlowDirection.test.ts can import this module's pure
-// classifyEra/ERA_B_START/ERA_C_START exports without triggering a real database dry run.
+// Guarded so tests can import planRepair/applyRepair/classifyEra without triggering a real run.
 if (require.main === module) {
   main().finally(() => prisma.$disconnect());
 }

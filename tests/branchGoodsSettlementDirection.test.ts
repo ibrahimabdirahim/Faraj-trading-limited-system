@@ -13,10 +13,8 @@
 // disagree with the "Outstanding balance" figure (foldBranchGoodsBalance) shown directly above it
 // in the same modal, whenever a branch had any approved Goods Settlement.
 //
-// FINAL RULE under test throughout (Branch Statements/ledgers only): positive = Faraj owes the
-// Branch (as displayed after invertForDisplay on the Statement — buildLedger itself works in
-// foldBranchGoodsBalance's own internal convention, negative = owed, see that function's comment;
-// this file's own module comment explains why), Goods Dispatched subtracts, Branch Payment adds
+// RULE under test throughout: the canonical signed balance every surface shows (the Statement
+// included, since 2026-09-21) — negative = the branch owes Faraj; Goods Dispatched subtracts, Branch Payment adds
 // (flowDirection "branch_to_us", historical default) or subtracts (flowDirection "us_to_branch"),
 // Branch Goods Settlement always adds — identical direction to a "branch_to_us" Payment.
 //
@@ -79,12 +77,12 @@ const payment = (over: Partial<BranchGoodsDetail["payments"][number]>): BranchGo
 });
 const settlement = (over: Partial<BranchGoodsDetail["settlements"][number]>): BranchGoodsDetail["settlements"][number] => ({
   id: `s-${Math.random()}`, seq: 1, date: "2026-02-01", amountCdf: 0, amountUsd: 0, exchangeRate: null,
-  notes: "", status: "approved", lines: [],
+  currency: "CDF", totalValue: 0, notes: "", status: "approved", lines: [],
   ...over,
 });
 const dispatch = (over: Partial<BranchGoodsDetail["dispatches"][number]>): BranchGoodsDetail["dispatches"][number] => ({
   id: `d-${Math.random()}`, seq: 1, date: "2026-02-01", currency: "CDF", totalValue: 0, notes: "", status: "approved",
-  lines: [],
+  exchangeRate: null, lines: [],
   ...over,
 });
 

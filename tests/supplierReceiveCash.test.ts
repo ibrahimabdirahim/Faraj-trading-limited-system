@@ -1,19 +1,19 @@
-// Regression tests for "Supplier Payments — add Receive Cash" (2026-09-21).
+// Regression tests for Supplier "Receive Cash" and the Supplier account convention
+// (2026-09-21 "Supplier account — fix transaction direction"):
 //
-//   | Action       | Money direction   | Supplier outstanding | Faraj Available Cash |
-//   | Pay Supplier | Faraj -> Supplier | DECREASES            | DECREASES            |
-//   | Receive Cash | Supplier -> Faraj | DECREASES            | INCREASES            |
+//     Purchases = −     Payment = +     Receive Cash = −     Goods Settlement = +
 //
-// Receive Cash is a SupplierPayment row with kind "receive_cash". Its effect on the supplier's
-// balance is identical to a payment's (no balance fold reads `kind`), so every balance, statement
-// and report picks it up unchanged; only the CASH readers and the labels differ. The supplier
-// balance is stored signed (negative = outstanding), so `owed(x) = 0 − x` is the business figure.
+// on the SIGNED supplier account (negative = Faraj owes the supplier, positive = the supplier owes
+// Faraj). Receive Cash is a SupplierPayment row with kind "receive_cash": the supplier handing cash
+// TO Faraj. It moves the account the same way a purchase does, and it is cash IN. Everything reads
+// the one canonical fold (foldOpeningBalance) — the statement, the form preview and the payment
+// detail all apply the same sign. `bal(x)` below is the signed account figure itself.
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "../lib/db";
-import { getSupplierBalanceOnly, getCashLedger, foldOpeningBalance, foldBranchGoodsBalance, SUPPLIER_RECEIVE_CASH } from "../lib/metrics";
+import { getSupplierBalanceOnly, getSuppliersWithBalances, getCashLedger, foldOpeningBalance, foldBranchGoodsBalance, SUPPLIER_RECEIVE_CASH } from "../lib/metrics";
 import { foldCustomerBalance } from "../lib/customers";
 import { applyCurrencySettlementDirection } from "../lib/currencySettlementMath";
 import { getSupplierStatement } from "../lib/statementReport";
@@ -64,64 +64,85 @@ async function ledgerNet(supplierId: string) {
   return { cdf: rows.reduce((a, r) => a + r.inCdf - r.outCdf, 0), usd: rows.reduce((a, r) => a + r.inUsd - r.outUsd, 0), rows };
 }
 
-describe("supplier outstanding (real database)", () => {
-  test("§25 + 1/3/7/8/13/14: 25,400,000 − 5,000,000 received = 20,400,000; − 2,000,000 paid = 18,400,000; another supplier is untouched", async (t) => {
+describe("the Supplier account convention (real database)", () => {
+  const bal = async (id: string) => (await getSupplierBalanceOnly(id)).balanceCdf;
+
+  test("the exact worked example: 0 − 10,000,000 purchase + 3,000,000 payment − 2,000,000 receive cash + 1,000,000 goods settlement = −8,000,000", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
-    const [a, b] = [await makeSupplier("A", -25_400_000), await makeSupplier("B", -9_000_000)];
+    const s = await makeSupplier("example", 0);
+    const branch = await prisma.branch.create({ data: { name: `[test] receivecash-branch ${uniq()}`, type: "branch" } });
     try {
-      const outstanding = async (id: string) => owed((await getSupplierBalanceOnly(id)).balanceCdf);
-      assert.equal(await outstanding(a.id), 25_400_000);
+      await prisma.supplierPurchase.create({ data: { supplierId: s.id, date: day(2), totalAmount: 10_000_000, currency: "CDF" } });
+      assert.equal(await bal(s.id), -10_000_000, "Purchases = −");
+      await pay(s.id, 3, 3_000_000, 0, "payment", null);
+      assert.equal(await bal(s.id), -7_000_000, "Payment = +");
+      await pay(s.id, 4, 2_000_000, 0, "receive_cash", null);
+      assert.equal(await bal(s.id), -9_000_000, "Receive Cash = −");
+      await prisma.supplierGoodsSettlement.create({ data: { supplierId: s.id, branchId: branch.id, date: day(5), currency: "CDF", totalValue: 1_000_000, amountCdf: 1_000_000, amountUsd: 0, status: "approved" } });
+      assert.equal(await bal(s.id), -8_000_000, "Goods Settlement = +");
+      // The list/report source uses the same fold.
+      assert.equal((await getSuppliersWithBalances()).find((x) => x.id === s.id)!.balanceCdf, -8_000_000);
+    } finally {
+      await prisma.supplierGoodsSettlement.deleteMany({ where: { supplierId: s.id } });
+      await cleanup([s.id]);
+      await prisma.branch.delete({ where: { id: branch.id } });
+    }
+  });
 
-      // 13: the form's preview (same expression for both modes) equals the saved balance.
+  test("a supplier who owes Faraj 20,000,000: Receive Cash 5,000,000 → 15,000,000 owed; several reconcile; another supplier is untouched; the form preview matches", async (t) => {
+    if (!dbAvailable) return t.skip(dbSkipReason);
+    const [a, b] = [await makeSupplier("A", 20_000_000), await makeSupplier("B", 9_000_000)];
+    try {
       const before = await getSupplierBalanceOnly(a.id);
-      const preview = before.balanceCdf + applyCurrencySettlementDirection(5_000_000, 0, "both", null).cdf;
+      // The form's preview for Receive Cash mode: balance + (−1) × applied.
+      const preview = before.balanceCdf - applyCurrencySettlementDirection(5_000_000, 0, "both", null).cdf;
       await pay(a.id, 2, 5_000_000, 0, "receive_cash", null);
-      assert.equal(await outstanding(a.id), 20_400_000, "1: Receive Cash decreases outstanding");
-      assert.equal((await getSupplierBalanceOnly(a.id)).balanceCdf, preview, "13: Balance After Receive Cash = saved balance");
-
-      await pay(a.id, 3, 2_000_000, 0, "payment", null);
-      assert.equal(await outstanding(a.id), 18_400_000, "3: Pay Supplier still decreases outstanding");
-
-      await pay(a.id, 4, 400_000, 0, "receive_cash", null); await pay(a.id, 5, 1_000_000, 0, "receive_cash", null);
-      assert.equal(await outstanding(a.id), 17_000_000, "14: multiple Receive Cash reconcile");
-      assert.equal(await outstanding(b.id), 9_000_000, "8: the other supplier is unchanged");
+      assert.equal(await bal(a.id), 15_000_000, "20,000,000 − 5,000,000 = 15,000,000");
+      assert.equal(await bal(a.id), preview, "Balance After Receive Cash = saved balance");
+      await pay(a.id, 3, 1_000_000, 0, "receive_cash", null); await pay(a.id, 4, 4_000_000, 0, "receive_cash", null);
+      assert.equal(await bal(a.id), 10_000_000, "multiple Receive Cash reconcile");
+      assert.equal(await bal(b.id), 9_000_000, "the other supplier is unchanged");
     } finally {
       await cleanup([a.id, b.id]);
     }
   });
 
-  test("§8 + 15: opening 30,000,000 + purchase 10,000,000 − Receive Cash 5,000,000 = 35,000,000", async (t) => {
+  test("Pay Supplier is unchanged: it still ADDS to the account (25,400,000 owed by Faraj − 2,000,000 paid = 23,400,000 owed)", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
-    const s = await makeSupplier("purchase", -30_000_000);
+    const s = await makeSupplier("pay", -25_400_000);
     try {
-      await prisma.supplierPurchase.create({ data: { supplierId: s.id, date: day(2), totalAmount: 10_000_000, currency: "CDF" } });
-      await pay(s.id, 3, 5_000_000, 0, "receive_cash", null);
-      assert.equal(owed((await getSupplierBalanceOnly(s.id)).balanceCdf), 35_000_000);
+      await pay(s.id, 2, 2_000_000, 0, "payment", null);
+      assert.equal(await bal(s.id), -23_400_000);
     } finally {
       await cleanup([s.id]);
     }
   });
 
-  test("4/5/6: CDF, USD and both — converted through the same canonical 'both' rule a payment uses", async (t) => {
+  test("CDF, USD and both — Receive Cash converts through the same canonical 'both' rule a payment uses, with the opposite sign", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
-    const s = await makeSupplier("usd", -25_400_000, -1_050);
+    const s = await makeSupplier("usd", 0, 1_050);
     try {
       await pay(s.id, 2, 0, 50, "receive_cash");
-      const bal = await getSupplierBalanceOnly(s.id);
-      assert.equal(owed(bal.balanceUsd), 1_000, "$1,050 − $50");
-      assert.equal(owed(bal.balanceCdf), 25_400_000 - 50 * RATE, "…and its FC equivalent at the record's own rate");
+      const b = await getSupplierBalanceOnly(s.id);
+      assert.equal(b.balanceUsd, 1_000, "$1,050 − $50");
+      assert.equal(b.balanceCdf, -50 * RATE, "…and its FC equivalent at the record's own rate, also −");
     } finally {
       await cleanup([s.id]);
     }
   });
 
-  test("no balance fold ever looks at `kind` — a Receive Cash and a payment of the same amount fold identically", () => {
+  test("the fold itself: Receive Cash is the exact mirror of a payment of the same amount, and never counted as 'paid'", () => {
     const row = { amountCdf: 5_000_000, amountUsd: 0, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: null, date: day(2) };
-    const opening = { amountCdf: -25_400_000, amountUsd: 0, effectiveDate: OPENING_DATE };
-    assert.equal(foldOpeningBalance([], [{ ...row, kind: "receive_cash" } as typeof row], [], opening).balanceCdf, foldOpeningBalance([], [row], [], opening).balanceCdf);
+    const paid = foldOpeningBalance([], [{ ...row, kind: "payment" }], [], null);
+    const received = foldOpeningBalance([], [{ ...row, kind: "receive_cash" }], [], null);
+    assert.equal(paid.balanceCdf, 5_000_000);
+    assert.equal(received.balanceCdf, -5_000_000);
+    assert.deepEqual([received.paidCdf, received.receivedCdf], [0, 5_000_000]);
+    assert.deepEqual([paid.paidCdf, paid.receivedCdf], [5_000_000, 0]);
     const metrics = read("lib/metrics.ts");
-    const fold = metrics.slice(metrics.indexOf("export function foldOpeningBalance("));
-    assert.doesNotMatch(fold.slice(0, fold.indexOf("\n}\n")), /kind/);
+    assert.match(metrics, /balanceCdf: \(opening\?\.amountCdf \?\? 0\) - purchased\.cdf \+ paidSign \* paid\.cdf \+ receivedSign \* received\.cdf \+ settled\.cdf,/);
+    assert.match(metrics, /const paidSign = supplierPaymentAccountSign\("payment"\), receivedSign = supplierPaymentAccountSign\(SUPPLIER_RECEIVE_CASH\);/, "the sign comes from the one canonical helper");
+    assert.match(metrics, /date: Date; kind: string \| null \}\[\],/, "kind is REQUIRED on the fold's input, so a caller that forgets to select it cannot compile");
   });
 });
 
@@ -165,7 +186,7 @@ describe("company cash: Receive Cash is cash IN, Pay Supplier is cash OUT", () =
     assert.equal(SUPPLIER_RECEIVE_CASH, "receive_cash");
     const total = metrics.slice(metrics.indexOf("export const getSupplierPaymentsTotal"));
     const body = total.slice(0, total.indexOf("\n});"));
-    assert.match(body, /const paid = sumPayments\(rows\.filter\(\(r\) => r\.kind !== SUPPLIER_RECEIVE_CASH\)\);/);
+    assert.match(body, /const paid = sumPayments\(rows\.filter\(\(r\) => !isSupplierReceiveCash\(r\.kind\)\)\);/);
     assert.match(body, /return \{ cdf: paid\.cdf - received\.cdf, usd: paid\.usd - received\.usd \};/);
     assert.match(metrics, /\+ allTimeBranchPayments\.cdf - allTimePayments\.cdf - OTHER_COMPANY_EXPENSES_CDF/, "Available Cash still simply subtracts that net figure");
     assert.match(metrics, /where: \{ status: "approved", kind: "payment", date: \{ gte: from, lt: to \} \}, _sum:/, "'payments made' never counts cash received");
@@ -190,10 +211,15 @@ describe("9: the Supplier Statement shows Receive Cash as its own transaction", 
       assert.ok(received, "a row described 'Receive Cash …'");
       assert.ok(paid, "the payment is still 'Payment Made …'");
       assert.doesNotMatch(received!.description, /Payment Made|Pay Supplier/);
-      assert.equal(received!.credit, 5_000_000);
-      assert.equal(paid!.credit, 2_000_000);
+      const purchase = cdf.rows.find((r) => r.debit === 10_000_000)!;
+      // Signed running balance: Purchase −, Receive Cash −, Payment +.
+      assert.deepEqual([purchase.balance, received!.balance, paid!.balance], [-10_000_000, -15_000_000, -13_000_000]);
+      assert.deepEqual([received!.debit, received!.credit], [5_000_000, 0], "Receive Cash sits under Debit, like a purchase");
+      assert.deepEqual([paid!.debit, paid!.credit], [0, 2_000_000], "Payment stays under Credit");
       assert.equal(cdf.closingBalance, (await getSupplierBalanceOnly(s.id)).balanceCdf, "statement closing = canonical balance");
-      assert.equal(owed(cdf.closingBalance), 3_000_000, "10,000,000 − 5,000,000 − 2,000,000");
+      assert.equal(cdf.closingBalance, -13_000_000, "0 − 10,000,000 − 5,000,000 + 2,000,000");
+      assert.deepEqual([cdf.totalGoods, cdf.totalPayments, cdf.totalCashReceived], [10_000_000, 2_000_000, 5_000_000], "never counted as a purchase or as a payment made");
+      assert.equal(cdf.openingBalance - cdf.totalGoods + cdf.totalPayments + cdf.totalSettlements - cdf.totalCashReceived, cdf.closingBalance, "the statement's own totals add up");
     } finally {
       await cleanup([s.id]);
     }
@@ -255,7 +281,9 @@ describe("UI: one form, two modes; both buttons in the page header", () => {
     assert.match(form, /editing \? "Save changes" : receiveCash \? "Receive Cash" : "Pay supplier"/);
     assert.match(form, /receiveCash \? "Balance After Receive Cash \(CDF\)" : "Balance After Payment \(CDF\)"/);
     assert.match(form, /receiveCash \? "Amount Received \(USD\)" : "Amount Paid \(USD\)"/);
-    assert.match(form, /const afterCdf = selectedSupplier \? selectedSupplier\.balanceCdf \+ applied\.cdf : null;/, "same preview: both reduce what is owed");
+    assert.match(form, /const effectSign = supplierPaymentAccountSign\(receiveCash \? SUPPLIER_RECEIVE_CASH : "payment"\);/);
+    assert.match(form, /const afterCdf = selectedSupplier \? selectedSupplier\.balanceCdf \+ effectSign \* applied\.cdf : null;/, "Payment = +, Receive Cash = −");
+    assert.match(read("app/actions.ts"), /const sign = supplierPaymentAccountSign\(payment\.kind\);/, "the payment detail's before/after uses the same sign");
     assert.match(form, /kind: receiveCash \? \("receive_cash" as const\) : \("payment" as const\)/);
   });
 
@@ -263,7 +291,41 @@ describe("UI: one form, two modes; both buttons in the page header", () => {
     assert.match(table, /\{r\.kind === "receive_cash" && <span className="tag neutral"[^>]*>Receive Cash<\/span>\}/);
     assert.match(table, /"Status", "User", "Type"\];/);
     assert.equal(table.split("typeLabel(r.kind)").length - 1, 2, "on-screen export and full export");
-    assert.match(read("lib/reports.ts"), /p\.kind === "receive_cash" \? "Receive Cash" : "Pay Supplier",/);
+    assert.match(read("lib/reports.ts"), /isSupplierReceiveCash\(p\.kind\) \? "Receive Cash" : "Pay Supplier",/);
+  });
+});
+
+describe("the same sign on every other supplier surface", () => {
+  test("payments list: a Receive Cash's balance-effect columns are negative and the footer / export totals are net of it", () => {
+    const table = read("components/suppliers/PaymentsTable.tsx");
+    assert.match(table, /const sign = supplierPaymentAccountSign\(r\.kind\);\n  return \{ cdf: sign \* applied\.cdf, usd: sign \* applied\.usd \};/);
+    assert.match(table, /a \+ supplierPaymentAccountSign\(r\.kind\) \* r\.amountCdf, 0\)/);
+    const actions = read("app/actions.ts");
+    const exp = actions.slice(actions.indexOf("export async function getSupplierPaymentsExportData("));
+    assert.match(exp.slice(0, exp.indexOf("\n}\n")), /const sign = supplierPaymentAccountSign\(p\.kind\);\n    totalCdf \+= sign \* p\.amountCdf; totalUsd \+= sign \* p\.amountUsd;/, "server totals match the on-screen footer");
+  });
+
+  test("Payment Report and the Supplier activity report show a Receive Cash negative, name it, and net it out of 'Total Paid'", () => {
+    const reports = read("lib/reports.ts");
+    assert.match(reports, /fmtDate\(p\.date\), p\.supplier\.name, p\.branch\?\.name \?\? "—", sign \* p\.amountCdf, sign \* p\.amountUsd,/);
+    assert.match(reports, /const totalCdf = approved\.reduce\(\(a, p\) => a \+ supplierPaymentAccountSign\(p\.kind\) \* p\.amountCdf, 0\);/);
+    assert.match(reports, /received \? `Receive Cash \(\$\{pay\.method\}\)` : pay\.method,/);
+    assert.match(reports, /const totalPaidCdf = payments\.reduce\(\(a, p\) => a \+ paySign\(p\) \* p\.amountCdf, 0\);/);
+  });
+
+  test("dashboard widget, supplier list, General Report and Goods Settlement all read the ONE fold — no second supplier balance formula exists", () => {
+    const hits: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) {
+        const rel = `${dir}/${e.name}`;
+        if (e.isDirectory()) { walk(rel); continue; }
+        if (/\.(ts|tsx)$/.test(e.name) && /- purchased\.cdf \+ paidSign \* paid\.cdf/.test(read(rel))) hits.push(rel);
+      }
+    };
+    for (const d of ["lib", "app", "components"]) walk(d);
+    assert.deepEqual(hits, ["lib/metrics.ts"]);
+    const metrics = read("lib/metrics.ts");
+    assert.ok(metrics.split("foldOpeningBalance(").length - 1 >= 5, "list, summary widget, single-supplier, detail and range readers all call it");
   });
 });
 

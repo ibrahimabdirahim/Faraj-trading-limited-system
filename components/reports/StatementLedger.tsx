@@ -15,13 +15,8 @@ export type LedgerEntity = { id: string; name: string; statements: CurrencyState
 // DeclarerDetailModal's own outstandingCaption for Declarer; foldOpeningBalance's own comment for
 // Supplier's negative="we owe" rule).
 //
-// Branch/Customer (2026-09-18 "Final Rule — Branch & Customer Statement Balance"): POSITIVE =
-// Faraj owes the branch/customer, NEGATIVE = the branch/customer owes Faraj — the SAME
-// negative/positive trigger Supplier/Declarer below already use for their own balance; only the
-// wording differs ("Faraj" instead of "We"/"Company", matching the rule's own exact phrasing).
-// See lib/statementReport.ts's invertForDisplay comment for why the OPENING balance's own sign is
-// never touched — only each transaction's arithmetic direction changes — so this caption's own
-// negative/positive trigger for Branch/Customer needs no special-casing at all.
+// Branch/Customer: the canonical signed balance — NEGATIVE = the branch/customer owes Faraj,
+// POSITIVE = Faraj owes them — the same sign the account lists and reports show.
 function outstandingCaption(kind: "supplier" | "branch" | "declarer" | "customer", closingValue: number): string {
   if (closingValue === 0) return "Settled";
   const negative = closingValue < 0;
@@ -69,6 +64,8 @@ function StatementSummaryCards({ kind, statement }: { kind: "supplier" | "branch
               { label: "Outstanding", value: statement.closingBalance, caption: outstandingCaption(kind, statement.closingBalance) },
               { label: "Total Purchases", value: statement.totalGoods },
               { label: "Total Payments", value: statement.totalPayments + statement.totalSettlements },
+              // Only when the supplier actually handed cash to Faraj — otherwise the cards are unchanged.
+              ...(statement.totalCashReceived > 0 ? [{ label: "Cash Received", value: statement.totalCashReceived }] : []),
               { label: "Opening Balance", value: statement.openingBalance },
             ];
   return (
@@ -95,7 +92,7 @@ function StatementSummaryCards({ kind, statement }: { kind: "supplier" | "branch
 // exchange rate, never affecting this statement's balance. Single-entity selection renders
 // through this exact same component (just one entry in `entities`), so all four modes (All
 // Suppliers/One Supplier/All Branches/One Branch) look and behave identically.
-function LedgerTable({ rows, entityLabel, isCustomer }: { rows: LedgerRow[]; entityLabel: string; isCustomer: boolean }) {
+function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: string }) {
   return (
     <div className="statement-ledger-section">
       <div className="table-wrap">
@@ -166,14 +163,9 @@ function LedgerTable({ rows, entityLabel, isCustomer }: { rows: LedgerRow[]; ent
                     {r.byCurrency.map((c, ci) => (
                       <div key={ci} className="statement-currency-line" style={{ color: c.closingNegative ? "var(--crit)" : undefined }}>
                         {r.byCurrency.length > 1 && <span className="statement-currency-tag">{c.currency}</span>}
-                        {/* Customer-facing positive display (2026-09-14 "customer statement balance
-                            must display positive") — the internal sign (negative = customer owes
-                            us, per foldCustomerBalance's own "opening - sales + payments"
-                            convention, completely UNCHANGED here) still drives the red/critical
-                            color, but the number itself is always shown as a positive magnitude.
-                            Supplier/Branch/Declarer keep their own existing signed display exactly
-                            as before. */}
-                        <span>{isCustomer ? money(Math.abs(c.closingValue), c.currency) : c.closing}</span>
+                        {/* Every entity — Customer included (2026-09-21) — shows the canonical
+                            signed balance as-is; no display-only sign transformation. */}
+                        <span>{c.closing}</span>
                       </div>
                     ))}
                   </td>
@@ -193,7 +185,7 @@ function LedgerTable({ rows, entityLabel, isCustomer }: { rows: LedgerRow[]; ent
                   <td className="num">{r.rate}</td>
                   <td className="num">{r.equivalent}</td>
                   <td className="num" style={{ fontWeight: 700, color: r.balanceNegative ? "var(--crit)" : undefined }}>
-                    {isCustomer && r.balanceValue !== null ? money(Math.abs(r.balanceValue), r.currency) : r.balance}
+                    {r.balance}
                   </td>
                 </tr>
               );
@@ -252,7 +244,6 @@ export default function StatementLedger({
           <LedgerTable
             rows={buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency)}
             entityLabel={entityLabel}
-            isCustomer={kind === "customer"}
           />
           {(() => {
             const noTxn = entities.every((e) => (e.statements.find((s) => s.currency === currency)?.rows.length ?? 0) === 0);

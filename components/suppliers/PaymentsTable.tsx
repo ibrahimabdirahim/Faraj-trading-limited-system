@@ -20,6 +20,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment, getSupplierPaymentsPage, getSupplierPaymentsExportData } from "@/app/actions";
 import { fmt, fmtDate, paymentNumber } from "@/lib/format";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "@/lib/currencySettlementMath";
+import { supplierPaymentAccountSign } from "@/lib/accountSigns";
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all" };
 import PaySupplierForm from "./PaySupplierForm";
@@ -44,8 +45,12 @@ function directionOf(r: { usdSettlesCdf: boolean; cdfSettlesUsd: boolean }): Set
 // USD Effect / CDF Effect (§21/§22) — the actual post-cross-conversion impact on each currency's
 // balance, via the exact same shared function the server folds balances with. Never a second
 // formula, so the table can never disagree with foldOpeningBalance/settleSupplierPayments.
-function effectsOf(r: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null }) {
-  return applyCurrencySettlementDirection(r.amountCdf, r.amountUsd, directionOf(r), r.exchangeRate);
+// The row's effect on the SUPPLIER ACCOUNT, signed per the one convention (see foldOpeningBalance):
+// Payment = +, Receive Cash = −. Same conversion either way; only the sign differs.
+function effectsOf(r: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; kind?: string }) {
+  const applied = applyCurrencySettlementDirection(r.amountCdf, r.amountUsd, directionOf(r), r.exchangeRate);
+  const sign = supplierPaymentAccountSign(r.kind);
+  return { cdf: sign * applied.cdf, usd: sign * applied.usd };
 }
 
 function RowActions({ row, suppliers, branches, canApprove, canEdit, canDelete, onDeleted, tz }: {
@@ -183,8 +188,9 @@ export default function PaymentsTable({ rows: initialRows, suppliers, branches, 
     }, 250);
     return () => { cancelled = true; clearTimeout(t); };
   }, [q, from, to, status]);
-  const clientTotalCdf = useMemo(() => sorted.reduce((a, r) => a + r.amountCdf, 0), [sorted]);
-  const clientTotalUsd = useMemo(() => sorted.reduce((a, r) => a + r.amountUsd, 0), [sorted]);
+  // Net of cash received back: a Receive Cash is a − in these totals, never extra money "paid".
+  const clientTotalCdf = useMemo(() => sorted.reduce((a, r) => a + supplierPaymentAccountSign(r.kind) * r.amountCdf, 0), [sorted]);
+  const clientTotalUsd = useMemo(() => sorted.reduce((a, r) => a + supplierPaymentAccountSign(r.kind) * r.amountUsd, 0), [sorted]);
   const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
   const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 

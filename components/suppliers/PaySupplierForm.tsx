@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { createSupplierPayment, updateSupplierPayment, getCurrentExchangeRateForForm } from "@/app/actions";
 import { fmt, todayInZone } from "@/lib/format";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
+import { SUPPLIER_RECEIVE_CASH, supplierPaymentAccountSign } from "@/lib/accountSigns";
 import SupplierSelect from "./SupplierSelect";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -31,10 +32,10 @@ const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 // preview and the server both call, so they can never disagree. Mirrors RecordBranchPaymentForm
 // exactly (§16 — no different logic between Branch and Supplier Payment).
 // `mode="receive-cash"` (2026-09-21) reuses this exact form for Receive Cash — the supplier
-// handing cash TO Faraj (SupplierPayment.kind "receive_cash"). Same fields, validation, balance
-// lookup and preview: it reduces the supplier's outstanding balance exactly like a payment. What
-// differs is the cash direction (server-side: Available Cash goes UP, not down) and every label,
-// so it is never presented as a payment made. Editing an existing Receive Cash row keeps its kind.
+// handing cash TO Faraj (SupplierPayment.kind "receive_cash"). Same fields, validation and balance
+// lookup. On the supplier account it is the OPPOSITE sign of a payment (Payment = +, Receive Cash
+// = −, the same direction as a purchase) and the opposite cash direction (Available Cash goes UP),
+// and every label says so — it is never presented as a payment made. Editing an existing Receive Cash row keeps its kind.
 export default function PaySupplierForm({ suppliers, branches, payment, tz, mode = "pay" }: { suppliers: SupplierOption[]; branches: BranchOption[]; payment?: Payment; tz: string; mode?: "pay" | "receive-cash" }) {
   const router = useRouter();
   const editing = !!payment;
@@ -76,8 +77,10 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz, mode
   // A payment always settles against the outstanding balance (foldOpeningBalance's
   // opening − purchased + paid + settled) — never blocked or clamped for exceeding it, so this
   // can and should go positive (a genuine overpayment/credit position — Anandai).
-  const afterCdf = selectedSupplier ? selectedSupplier.balanceCdf + applied.cdf : null;
-  const afterUsd = selectedSupplier ? selectedSupplier.balanceUsd + applied.usd : null;
+  // Supplier account convention (see foldOpeningBalance): Payment = +, Receive Cash = −.
+  const effectSign = supplierPaymentAccountSign(receiveCash ? SUPPLIER_RECEIVE_CASH : "payment");
+  const afterCdf = selectedSupplier ? selectedSupplier.balanceCdf + effectSign * applied.cdf : null;
+  const afterUsd = selectedSupplier ? selectedSupplier.balanceUsd + effectSign * applied.usd : null;
 
   function reset() {
     setSupplierId(suppliers[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountUsd(""); setAmountCdf("");
@@ -137,7 +140,7 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz, mode
                 </div>
               )}
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
-                AMOUNT PAID — enter USD, CDF, or both in the same payment
+                {receiveCash ? "AMOUNT RECEIVED — enter USD, CDF, or both" : "AMOUNT PAID — enter USD, CDF, or both in the same payment"}
               </div>
               <div className="field-row" style={{ marginBottom: 10 }}>
                 <div className="fg"><label className="field-label">{receiveCash ? "Amount Received (CDF)" : "Amount Paid (CDF)"}</label>

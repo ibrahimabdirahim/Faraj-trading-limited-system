@@ -204,7 +204,7 @@ describe("19–24: other domains are untouched", () => {
     const purchase = [{ totalAmount: 1_000_000, currency: "CDF", date: day(2), exchangeRate: null }];
     const afterPurchase = foldOpeningBalance(purchase, [], [], null);
     assert.equal(afterPurchase.balanceCdf, -1_000_000);
-    const afterPayment = foldOpeningBalance(purchase, [{ amountCdf: 400_000, amountUsd: 0, usdSettlesCdf: false, cdfSettlesUsd: false, exchangeRate: null, date: day(3) }], [], null);
+    const afterPayment = foldOpeningBalance(purchase, [{ amountCdf: 400_000, amountUsd: 0, usdSettlesCdf: false, cdfSettlesUsd: false, exchangeRate: null, date: day(3), kind: "payment" }], [], null);
     assert.equal(afterPayment.balanceCdf, -600_000);
   });
 
