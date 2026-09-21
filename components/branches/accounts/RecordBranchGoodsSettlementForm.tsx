@@ -14,7 +14,7 @@ type StockOption = {
   productId: string; productName: string; unit: string; available: number; unitCost: number; currency: string;
   lastPurchasePrice?: number; lastPurchaseCurrency?: string;
 };
-type Line = { productId: string | null; productName: string; quantity: string };
+type Line = { productId: string | null; productName: string; quantity: string; unitCost: string };
 type EditingSettlement = {
   id: string; version: number; branchId: string; date: string; currency: string; notes: string;
   amountCdf: number; amountUsd: number; exchangeRate: number | null;
@@ -22,7 +22,7 @@ type EditingSettlement = {
 };
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const EMPTY_LINE: Line = { productId: null, productName: "", quantity: "" };
+const EMPTY_LINE: Line = { productId: null, productName: "", quantity: "", unitCost: "" };
 
 // The SAME "prefer the real most-recent Supplier Purchase price, fall back to baseCost" rule the
 // server (resolveBranchSettlementLineCosts, app/actions.ts) and Branch Goods Dispatch's own
@@ -60,7 +60,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
   const [notes, setNotes] = useState(settlement?.notes ?? "");
   const [linesOpen, setLinesOpen] = useState(!!settlement?.lines.length);
   const [lines, setLines] = useState<Line[]>(
-    settlement?.lines.length ? settlement.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity) })) : [{ ...EMPTY_LINE }]
+    settlement?.lines.length ? settlement.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitCost: String(l.unitCost) })) : [{ ...EMPTY_LINE }]
   );
   const [balanceData, setBalanceData] = useState<{ branchId: string; balanceCdf: number; balanceUsd: number; currentRate: number | null } | null>(null);
   const [options, setOptions] = useState<{ branchId: string; rows: StockOption[] } | null>(null);
@@ -129,10 +129,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
   };
   const hasExceedingLine = lines.some((l) => exceedingLine(l) !== null);
   const validLines = lines.filter((l) => l.productId && parseNum(l.quantity) > 0);
-  const linesTotal = validLines.reduce((a, l) => {
-    const opt = rows?.find((r) => r.productId === l.productId);
-    return a + parseNum(l.quantity) * effectiveUnitCost(opt);
-  }, 0);
+  const linesTotal = validLines.reduce((a, l) => a + parseNum(l.quantity) * parseNum(l.unitCost), 0);
 
   function reset() {
     setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
@@ -156,7 +153,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
         amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal,
         lines: validLines.map((l) => {
           const opt = rows?.find((r) => r.productId === l.productId);
-          return { productId: l.productId!, productName: opt?.productName ?? "", quantity: parseNum(l.quantity) };
+          return { productId: l.productId!, productName: opt?.productName ?? "", quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost) };
         }),
       };
       const res = editing ? await updateBranchGoodsSettlement({ ...input, id: settlement.id, version: settlement.version }) : await createBranchGoodsSettlement(input);
@@ -255,13 +252,15 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
                   <label className="field-label">Products &amp; Quantity</label>
                   {/* Same gs-line-row grid/columns as Supplier Goods Settlement's own "Goods
                       Taken" table (PRODUCT/DESCRIPTION, QTY, UNIT VALUE, TOTAL) — visual parity
-                      with every other product-entry table in the app. Unit Value stays read-only
-                      here (unlike Supplier's, which is freely typed): a Branch Settlement's cost
-                      is a REAL, already-known figure from this branch's own stock — preferring the
-                      product's own most recent Supplier Purchase price, falling back to
-                      Product.baseCost (effectiveUnitCost, matching resolveBranchSettlementLineCosts
-                      server-side exactly) — never an arbitrary manual entry, so showing it editable
-                      would invite a number that disagrees with what actually gets saved. */}
+                      with every other product-entry table in the app. Unit Value is EDITABLE
+                      (2026-09-21 "make Unit Price editable") — prefilled with the same real,
+                      already-known figure as before (effectiveUnitCost: the product's own most
+                      recent Supplier Purchase price, falling back to Product.baseCost, matching
+                      resolveBranchSettlementLineCosts server-side), but the user can now type over
+                      it. Total recalculates from whatever price is actually in the field. This
+                      value is still purely descriptive (see BranchGoodsSettlementLine's own schema
+                      comment) — it never drives the settlement's real Amount Settled/balance
+                      effect, so overriding it changes nothing else. */}
                   <div className="gs-line-row gs-line-head">
                     <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>UNIT VALUE</div><div>TOTAL</div><div />
                   </div>
@@ -269,34 +268,42 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
                     {lines.map((l, i) => {
                       const opt = rows?.find((r) => r.productId === l.productId);
                       const over = exceedingLine(l);
-                      const unitCost = effectiveUnitCost(opt);
-                      const rowTotal = opt ? parseNum(l.quantity) * unitCost : 0;
+                      const rowTotal = parseNum(l.quantity) * parseNum(l.unitCost);
                       const rowCurrency = effectiveCurrency(opt);
                       return (
                         <div key={i}>
                           <div className="gs-line-row">
                             {/* Same click-and-search product picker as Supplier Goods Settlement/
-                                Branch Goods Dispatch (ProductQuickEntry) — but constrained to THIS
-                                branch's own real available stock (never free text, never a
-                                quick-created product): requireSelection means a row can't resolve
-                                to anything but a real productId, and `products` below is filtered
-                                to the exact same "in stock, or already selected on this row" set
-                                the old <select> used, so the actual business rule (Branch Stock
-                                only, capped by real availability, checked again server-side by
-                                checkBranchGoodsSettlementStock) is unchanged — only the widget for
-                                picking among them changed from a dropdown to a search box. */}
+                                Branch Goods Dispatch (ProductQuickEntry) — never free text, never
+                                a quick-created product (requireSelection means a row can't resolve
+                                to anything but a real productId). `products` below is now every
+                                saved product (2026-09-21 "load EVERY saved product") — `rows`
+                                itself already carries every product for this branch, stock or no
+                                stock (see getBranchStockOptions' own comment), so there is nothing
+                                left to filter out here. Search/select is deliberately separate
+                                from the stock-availability RULE, which is completely unchanged:
+                                a quantity that exceeds what's actually available (0, for a product
+                                this branch holds none of) is still caught immediately by
+                                exceedingLine below and rejected again server-side by
+                                checkBranchGoodsSettlementStock — only the widget for picking
+                                among every product changed from a dropdown to a search box. */}
                             <ProductQuickEntry
-                              products={(rows ?? []).filter((r) => r.available > 0 || r.productId === l.productId).map((r) => ({ id: r.productId, name: r.productName, unit: r.unit, barcode: null }))}
+                              products={(rows ?? []).map((r) => ({ id: r.productId, name: r.productName, unit: r.unit, barcode: null }))}
                               value={{ productId: l.productId, productName: l.productName }}
-                              onChange={(v) => updateLine(i, { productId: v.productId, productName: v.productName })}
+                              onChange={(v) => {
+                                // Prefill with the same real default as before — the user can
+                                // still type over it immediately after (see Unit Value below).
+                                const opt = (rows ?? []).find((r) => r.productId === v.productId);
+                                updateLine(i, { productId: v.productId, productName: v.productName, unitCost: v.productId ? String(effectiveUnitCost(opt)) : "" });
+                              }}
                               canCreateProduct={false}
                               requireSelection
                               placeholder="e.g. Bunga, Cement, Diesel…"
                             />
                             <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} style={over ? { borderColor: "var(--crit)", color: "var(--crit)" } : undefined} />
-                            <div className="cur-input" style={{ opacity: 0.7 }}>
+                            <div className="cur-input">
                               <span className="pre">{rowCurrency === "USD" ? "$" : "FC"}</span>
-                              <input className="num" style={{ textAlign: "right" }} value={opt ? fmt(unitCost, unitCost % 1 === 0 ? 0 : 2) : "0"} disabled />
+                              <input className="num" style={{ textAlign: "right" }} placeholder="0" value={l.unitCost} onChange={(e) => updateLine(i, { unitCost: e.target.value })} />
                             </div>
                             <div className="num gs-line-total" title="Quantity × Unit Value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
                             <button type="button" className="rm-line" onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>

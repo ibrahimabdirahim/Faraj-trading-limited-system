@@ -437,7 +437,9 @@ export async function getLatestPurchasePriceByProduct(client: PrismaOrTx = prism
   const latestPurchaseLines = await client.supplierPurchaseLine.findMany({
     where: { productId: { not: null }, unitCost: { gt: 0 }, purchase: { voidedAt: null } },
     select: { productId: true, unitCost: true, purchase: { select: { currency: true, date: true } } },
-    orderBy: { purchase: { date: "desc" } },
+    // purchase.date is a day-granularity business date, so several purchases on the same day tie —
+    // without createdAt the database returns them in arbitrary order (observed: the OLDEST won).
+    orderBy: [{ purchase: { date: "desc" } }, { purchase: { createdAt: "desc" } }, { id: "desc" }],
   });
   const map = new Map<string, LatestPurchasePrice>();
   for (const l of latestPurchaseLines) {
@@ -619,21 +621,25 @@ export type BranchStockOption = {
   lastPurchasePrice?: number; lastPurchaseCurrency?: string;
 };
 
-// The Branch Goods Settlement form's own "Available Branch Stock" picker (2026-09-13) — every
-// product this branch currently holds any positive stock of. `unitCost`/`currency` stay
+// The Branch Goods Settlement form's own product picker (2026-09-13; widened 2026-09-21 "load
+// EVERY saved product") — every product in the Products table, regardless of whether this branch
+// currently holds any stock of it (`available` is simply 0 when it doesn't). Never filtered by
+// stock/branch/price/status here — getBranchStockRows itself already returns every product for
+// this branch (see getBranchStockRowsForBranches' own comment, "every product, even at 0"), so
+// this is a plain pass-through, not a second product query. Actually being ABLE to return goods
+// the branch has zero recorded stock of is intentional: the search/select step is separate from
+// the stock-availability RULE, which is unchanged and still enforced exactly as before — a
+// quantity that exceeds `available` (0, in that case) is still rejected by exceedingLine
+// client-side and by checkBranchGoodsSettlementStock server-side. `unitCost`/`currency` stay
 // Product.baseCost/currency exactly as always (unchanged — see BranchStockRow's own comment).
 // `lastPurchasePrice`/`lastPurchaseCurrency` (2026-09-20) are passed through purely so
 // resolveBranchSettlementLineCosts (app/actions.ts) and the settlement form can PREFER the
 // branch's real most-recent Supplier Purchase price over the arbitrary catalog baseCost when one
 // exists, matching Branch Goods Dispatch's own "prefer the real purchase price, fall back to
 // baseCost" convention — every other unitCost/currency consumer of this type is untouched.
-// getBranchStockRowsForBranches already returns every product (even at 0), so unlike
-// getDeclarerStockOptions there's no "missing from the list entirely" edge case to handle for an
-// edited settlement's own referenced products — they're always present with their true current
-// figure.
 export async function getBranchStockOptions(branchId: string): Promise<BranchStockOption[]> {
   const rows = await getBranchStockRows(branchId);
-  return rows.filter((r) => r.quantity > 0).map((r) => ({
+  return rows.map((r) => ({
     productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, unitCost: r.unitCost, currency: r.costCurrency,
     lastPurchasePrice: r.lastPurchasePrice, lastPurchaseCurrency: r.lastPurchaseCurrency,
   }));

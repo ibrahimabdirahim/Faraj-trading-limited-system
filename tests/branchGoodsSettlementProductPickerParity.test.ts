@@ -47,8 +47,9 @@ describe("Branch Goods Settlement's product picker now uses the same ProductQuic
     assert.match(call, /canCreateProduct=\{false\}/);
   });
 
-  test("the product list fed into the picker is still filtered to THIS branch's own real available stock (or the already-selected product) — same filter the old <select> used", () => {
-    assert.match(branchFormSrc, /\(rows \?\? \[\]\)\.filter\(\(r\) => r\.available > 0 \|\| r\.productId === l\.productId\)/);
+  test("the product list fed into the picker is EVERY saved product for this branch (2026-09-21 'load EVERY saved product') — no stock-availability filter left before the picker", () => {
+    assert.doesNotMatch(branchFormSrc, /\(rows \?\? \[\]\)\.filter\(\(r\) => r\.available > 0/);
+    assert.match(branchFormSrc, /products=\{\(rows \?\? \[\]\)\.map\(\(r\) => \(\{ id: r\.productId, name: r\.productName, unit: r\.unit, barcode: null \}\)\)\}/);
   });
 
   test("save-time stock validation is completely unchanged — same client-side exceedingLine check, same server action calls", () => {
@@ -72,11 +73,9 @@ describe("Branch Goods Settlement's product picker now uses the same ProductQuic
     assert.match(supplierFormSrc, /placeholder="e\.g\. Bunga, Cement, Diesel…"/);
   });
 
-  test("Unit Value is shown read-only (disabled), never freely typed — it's a REAL figure from this branch's own stock cost, unlike Supplier's manually-entered value", () => {
-    const cellStart = branchFormSrc.indexOf("opt ? fmt(unitCost");
-    assert.ok(cellStart >= 0, "expected the read-only unit-value input's value expression");
-    const cell = branchFormSrc.slice(cellStart - 200, cellStart + 100);
-    assert.match(cell, /disabled/);
+  test("Unit Value is an editable input, prefilled from this branch's own real stock cost (2026-09-21 'make Unit Price editable') — no longer disabled", () => {
+    assert.match(branchFormSrc, /<input className="num" style=\{\{ textAlign: "right" \}\} placeholder="0" value=\{l\.unitCost\} onChange=\{\(e\) => updateLine\(i, \{ unitCost: e\.target\.value \}\)\} \/>/);
+    assert.doesNotMatch(branchFormSrc, /<input className="num" style=\{\{ textAlign: "right" \}\} value=\{opt \? fmt\(unitCost/);
   });
 
   test("Total shows '—' when zero and the computed amount otherwise, matching the gs-line-total convention used elsewhere", () => {

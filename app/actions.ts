@@ -6277,7 +6277,7 @@ export async function deleteBranchGoodsDispatch(id: string, password: string) {
 // identical draft/submitted/approved/rejected/cancelled lifecycle and StockMovement mechanics
 // verbatim. Gated on "branches" permissions (not "suppliers"), same module as Branch Goods
 // Dispatch.
-export type BranchGoodsSettlementLineInput = { productId: string; productName: string; quantity: number };
+export type BranchGoodsSettlementLineInput = { productId: string; productName: string; quantity: number; unitCost?: number };
 export type BranchGoodsSettlementInput = {
   branchId: string; date: string; currency: string; notes: string;
   // The ACTUAL settlement effect applied to Branch Outstanding (2026-09-14) — mirrors
@@ -6301,12 +6301,17 @@ export type BranchGoodsSettlementInput = {
 // determine the settlement's real financial effect, that's always amountCdf/amountUsd), so
 // preferring a more accurate real-world figure here has zero effect on the branch's outstanding
 // balance or any other calculation.
-async function resolveBranchSettlementLineCosts(branchId: string, lines: { productId: string; productName: string; quantity: number }[]) {
+async function resolveBranchSettlementLineCosts(branchId: string, lines: { productId: string; productName: string; quantity: number; unitCost?: number }[]) {
   const options = await getBranchStockOptions(branchId);
   const byProduct = new Map(options.map((o) => [o.productId, o]));
   return lines.map((l) => {
     const opt = byProduct.get(l.productId);
-    const unitCost = opt?.lastPurchasePrice ?? opt?.unitCost ?? 0;
+    const defaultUnitCost = opt?.lastPurchasePrice ?? opt?.unitCost ?? 0;
+    // User-editable override (2026-09-21 "make Unit Price editable") — the form prefills this
+    // same default but now lets the user type over it; a valid, non-negative client value always
+    // wins. Still purely descriptive (see this function's own comment above) — never touches
+    // amountCdf/amountUsd or the branch's real outstanding balance.
+    const unitCost = l.unitCost != null && Number.isFinite(l.unitCost) && l.unitCost >= 0 ? l.unitCost : defaultUnitCost;
     return { productId: l.productId, productName: l.productName.trim(), quantity: l.quantity, unitCost, lineTotal: calculateLineTotal(l.quantity, unitCost) };
   });
 }
@@ -6348,6 +6353,7 @@ async function validateBranchSettlementInput(input: BranchGoodsSettlementInput) 
   const lines = (input.lines ?? []).filter((l) => l.productId && l.productName?.trim());
   for (const l of lines) {
     if (!Number.isFinite(l.quantity) || l.quantity <= 0) return { error: "Quantity must be greater than zero for every product." };
+    if (l.unitCost !== undefined && (!Number.isFinite(l.unitCost) || l.unitCost < 0)) return { error: "Unit price can't be negative." };
   }
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { error: "Branch not found." };
