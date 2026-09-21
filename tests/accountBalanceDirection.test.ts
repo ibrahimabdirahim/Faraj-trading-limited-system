@@ -153,7 +153,7 @@ describe("the ONE canonical sign source (lib/accountSigns.ts)", () => {
     assert.equal(supplierPaymentAccountSign("payment"), 1);
     assert.equal(supplierPaymentAccountSign(null), 1, "rows written before `kind` existed are payments");
     assert.equal(supplierPaymentAccountSign(SUPPLIER_RECEIVE_CASH), -1);
-    assert.equal(storedOpeningBalanceSign(), -1, "stored opening rows keep 'negative = owes'; translated once, in the folds and the save actions");
+    assert.equal(storedOpeningBalanceSign(), -1, "a LEGACY-marked opening row is 'negative = owes' — translated once, in the folds, until it is migrated to 'business'");
   });
 
   test("the effect helpers (form previews + server before/after) use those signs — your worked examples", () => {
@@ -189,13 +189,12 @@ describe("the ONE canonical sign source (lib/accountSigns.ts)", () => {
     for (const d of ["lib", "app", "components", "scripts"]) walk(d);
     assert.deepEqual(hits, []);
     for (const [f, fn] of [
-      ["lib/customers.ts", "customerSaleAccountSign"], ["lib/customers.ts", "customerPaymentAccountSign"], ["lib/customers.ts", "storedOpeningBalanceSign"],
-      ["lib/metrics.ts", "branchGoodsDispatchAccountSign"], ["lib/metrics.ts", "branchGiveCashAccountSign"], ["lib/metrics.ts", "branchPaymentAccountSign"], ["lib/metrics.ts", "branchGoodsSettlementAccountSign"], ["lib/metrics.ts", "storedOpeningBalanceSign"], ["lib/metrics.ts", "supplierPaymentAccountSign"],
+      ["lib/customers.ts", "customerSaleAccountSign"], ["lib/customers.ts", "customerPaymentAccountSign"], ["lib/customers.ts", "openingBalanceSign"],
+      ["lib/metrics.ts", "branchGoodsDispatchAccountSign"], ["lib/metrics.ts", "branchGiveCashAccountSign"], ["lib/metrics.ts", "branchPaymentAccountSign"], ["lib/metrics.ts", "branchGoodsSettlementAccountSign"], ["lib/metrics.ts", "openingBalanceSign"], ["lib/metrics.ts", "supplierPaymentAccountSign"],
       ["lib/statementBuilders.ts", "customerSaleAccountSign"], ["lib/statementBuilders.ts", "customerPaymentAccountSign"], ["lib/statementBuilders.ts", "branchGoodsDispatchAccountSign"], ["lib/statementBuilders.ts", "branchGiveCashAccountSign"], ["lib/statementBuilders.ts", "branchPaymentAccountSign"], ["lib/statementBuilders.ts", "branchGoodsSettlementAccountSign"], ["lib/statementBuilders.ts", "supplierPaymentAccountSign"],
       ["lib/branchGoodsLedger.ts", "branchGoodsDispatchAccountSign"], ["lib/branchGoodsLedger.ts", "branchPaymentAccountSign"],
       ["lib/currencySettlementMath.ts", "customerSaleAccountSign"], ["lib/currencySettlementMath.ts", "branchGiveCashAccountSign"],
       ["scripts/reconcile-account-balances.ts", "customerSaleAccountSign"], ["scripts/reconcile-account-balances.ts", "branchGoodsDispatchAccountSign"],
-      ["app/actions.ts", "storedOpeningBalanceSign"],
     ]) assert.match(read(f), new RegExp(`${fn}\\(`), `${f} takes ${fn} from the helper`);
   });
 });

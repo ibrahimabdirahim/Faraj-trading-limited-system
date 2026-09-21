@@ -21,7 +21,7 @@ import { getCustomerBalanceOnly, getCustomersWithBalances, getCustomerDetail, fo
 import { getBranchStatement, getCustomerStatement } from "../lib/statementReport";
 import { buildLedger } from "../lib/branchGoodsLedger";
 import { deriveBranchPaymentFlowDirection } from "../lib/currencySettlementMath";
-import { storedOpeningBalanceSign } from "../lib/accountSigns";
+import { storedOpeningBalanceSign, openingBalanceSign } from "../lib/accountSigns";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -47,7 +47,7 @@ const uniq = () => `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
 const day = (n: number) => new Date(Date.UTC(2026, 8, n));
 const ALL = { from: new Date("2000-01-01"), to: new Date("2100-01-01") };
-const toStored = (business: number) => storedOpeningBalanceSign() * business || 0; // exactly what the save actions write
+const toStored = (business: number) => storedOpeningBalanceSign() * business || 0; // a LEGACY-format row (the column default), as existing production rows are
 
 async function customerScenario(businessOpening: number) {
   const c = await prisma.customer.create({ data: { name: `[test] opening-customer ${uniq()}` } });
@@ -128,21 +128,50 @@ describe("the storage translation — where it is applied, and only there", () =
     assert.ok(Object.is(foldCustomerBalance([], [], { amountCdf: 0, amountUsd: 0 }).openingCdf, 0), "a zero opening is 0, never −0");
   });
 
-  test("the two save actions translate business → stored with the SAME helper, so form → DB → form is a lossless round trip", () => {
+  test("the two save actions store the BUSINESS value as typed and mark the row 'business' — no translation on the way in", () => {
     const actions = read("app/actions.ts");
     const customer = actions.slice(actions.indexOf("function parseCustomerOpeningBalanceInput("));
-    assert.match(customer.slice(0, 1500), /const amountCdf = storedOpeningBalanceSign\(\) \* \(Number\(input\.openingBalanceCdf\) \|\| 0\) \|\| 0;/);
-    assert.match(customer.slice(0, 1500), /const amountUsd = storedOpeningBalanceSign\(\) \* \(Number\(input\.openingBalanceUsd\) \|\| 0\) \|\| 0;/);
+    assert.match(customer.slice(0, 1500), /const amountCdf = Number\(input\.openingBalanceCdf\) \|\| 0;/);
+    assert.match(actions, /create: \{ customerId, amountCdf, amountUsd, convention: OPENING_CONVENTION_BUSINESS,/);
+    assert.match(actions, /update: \{ amountCdf, amountUsd, convention: OPENING_CONVENTION_BUSINESS, effectiveDate, notes, updatedById: userId \},/);
     const branch = actions.slice(actions.indexOf("export async function setBranchGoodsOpeningBalance("));
-    assert.match(branch.slice(0, 1500), /const amountCdf = storedOpeningBalanceSign\(\) \* \(Number\(input\.amountCdf\) \|\| 0\) \|\| 0;/);
-    // typed X -> stored sign*X -> read back sign*(sign*X) = X
-    for (const x of [10_000, -10_000, 0, 123.45]) assert.equal(storedOpeningBalanceSign() * toStored(x) || 0, x);
-    // The translation exists in exactly these places: the helper, the two folds, the two save actions, the
-    // reconciliation script and the migration dry run (which uses it to compute each row's proposed new value).
+    assert.match(branch.slice(0, 1500), /const amountCdf = Number\(input\.amountCdf\) \|\| 0;/);
+    assert.match(branch.slice(0, 2500), /create: \{ branchId: input\.branchId, amountCdf, amountUsd, convention: OPENING_CONVENTION_BUSINESS,/);
+    assert.doesNotMatch(actions, /storedOpeningBalanceSign/, "the save path no longer translates anything");
+    // The legacy translation now exists ONLY behind the per-row marker (lib/accountSigns.ts) and in the migration script.
     const users: string[] = [];
     const walk = (dir: string) => { for (const e of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) { const rel = `${dir}/${e.name}`; if (e.isDirectory()) walk(rel); else if (/\.(ts|tsx)$/.test(e.name) && /storedOpeningBalanceSign\(\)/.test(read(rel).replace(/^\s*\/\/.*$/gm, ""))) users.push(rel); } };
     for (const d of ["lib", "app", "components", "scripts"]) walk(d);
-    assert.deepEqual(users.sort(), ["app/actions.ts", "lib/accountSigns.ts", "lib/customers.ts", "lib/metrics.ts", "scripts/migrate-account-balance-convention.ts", "scripts/reconcile-account-balances.ts"], "never in a component, a statement builder, a report or an export — i.e. never at display time");
+    assert.deepEqual(users.sort(), ["lib/accountSigns.ts", "scripts/migrate-account-balance-convention.ts"]);
+    const markerUsers: string[] = [];
+    const walk2 = (dir: string) => { for (const e of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) { const rel = `${dir}/${e.name}`; if (e.isDirectory()) walk2(rel); else if (/\.(ts|tsx)$/.test(e.name) && /openingBalanceSign\(/.test(read(rel).replace(/^\s*\/\/.*$/gm, "").replace(/storedOpeningBalanceSign\(/g, ""))) markerUsers.push(rel); } };
+    for (const d of ["lib", "app", "components", "scripts"]) walk2(d);
+    assert.deepEqual(markerUsers.sort(), ["lib/accountSigns.ts", "lib/customers.ts", "lib/metrics.ts", "scripts/reconcile-account-balances.ts"], "read by marker ONLY at the fold inputs (+ the independent reconciliation) — never at display time");
+  });
+
+  test("per-row marker: a 'business' row is used AS-IS, a 'legacy' row is translated — the same business opening either way", async (t) => {
+    assert.equal(openingBalanceSign("business"), 1);
+    assert.equal(openingBalanceSign("legacy"), -1);
+    assert.equal(openingBalanceSign(undefined), -1, "no marker = legacy, the safe default");
+    assert.equal(foldCustomerBalance([], [], { amountCdf: 10_000, amountUsd: 0, convention: "business" }).balanceCdf, 10_000);
+    assert.equal(foldCustomerBalance([], [], { amountCdf: -10_000, amountUsd: 0, convention: "legacy" }).balanceCdf, 10_000);
+    assert.equal(foldBranchGoodsBalance([], [], { amountCdf: 10_000, amountUsd: 0, effectiveDate: day(1), convention: "business" }).balanceCdf, 10_000);
+    assert.equal(foldBranchGoodsBalance([], [], { amountCdf: -10_000, amountUsd: 0, effectiveDate: day(1), convention: "legacy" }).balanceCdf, 10_000);
+    if (!dbAvailable) return t.skip(dbSkipReason);
+    const b = await prisma.branch.create({ data: { name: `[test] opening-marker ${uniq()}`, type: "branch" } });
+    try {
+      await prisma.branchGoodsOpeningBalance.create({ data: { branchId: b.id, amountCdf: 10_000, amountUsd: 0, convention: "business", effectiveDate: day(1) } });
+      await prisma.branchGoodsDispatch.create({ data: { branchId: b.id, date: day(2), currency: "CDF", totalValue: 2_000, status: "approved" } });
+      assert.equal((await getBranchGoodsBalanceOnly(b.id)).balanceCdf, 12_000, "database opening = business opening: 10,000 + 2,000");
+      const row = (await getBranchesWithGoodsBalances([b.id]))[0];
+      assert.deepEqual([row.openingCdf, row.balanceCdf], [10_000, 12_000]);
+      const st = (await getBranchStatement({ branchId: b.id, ...ALL, currency: "CDF" }))!.statements.find((x) => x.currency === "CDF")!;
+      assert.deepEqual([st.openingBalance, st.closingBalance], [10_000, 12_000]);
+    } finally {
+      await prisma.branchGoodsDispatch.deleteMany({ where: { branchId: b.id } });
+      await prisma.branchGoodsOpeningBalance.deleteMany({ where: { branchId: b.id } });
+      await prisma.branch.delete({ where: { id: b.id } });
+    }
   });
 
   test("forms speak the business meaning: Branch 'owes' toggle = POSITIVE; Customer field says positive = owes and never asks for a '−' to mean owes", () => {

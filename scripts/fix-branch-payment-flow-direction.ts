@@ -29,7 +29,8 @@
 // The dry run is the before/after safety report: totals, every affected row (id, reference, date,
 // amounts, currency, current -> proposed direction, account effect) and each affected branch's
 // balance now vs after. --apply is idempotent: it only updates rows that still store
-// 'us_to_branch', so a second run changes 0 rows and writes no second audit entry.
+// 'us_to_branch', so a second run changes 0 rows and writes no further audit entries. --apply
+// requires --confirm-backup and --expect=<reviewed count>; --rollback reverses what was logged.
 //
 // Usage:
 //   npx tsx scripts/fix-branch-payment-flow-direction.ts             (dry run — default, changes nothing)
@@ -113,22 +114,48 @@ export async function planRepair(db: PrismaClient = prisma, scope?: { branchIds:
   return { total, alreadyCorrect: total - rows.length, toCorrect, manualReview, branchImpact };
 }
 
-// Idempotent: the `flowDirection: "us_to_branch"` guard means a row already corrected is never
-// matched again, so a second run updates 0 rows. Only flowDirection is written — ids, dates,
-// amounts, currencies, rates, references, createdAt and every other field are untouched, no row is
-// created or deleted, and no cash-flow figure reads flowDirection at all.
+export const PAYMENT_REPAIR_TAG = "ACCOUNT-CONVENTION-MIGRATION branch-payment-flow-direction";
+
+// Idempotent: each row is updated by its own guarded updateMany (`id` + still "us_to_branch"), so a
+// row already corrected is never matched again and a second run changes 0 rows. Only flowDirection
+// is written — ids, dates, amounts, currencies, rates, references, notes, status and createdAt are
+// untouched; no row is created or deleted; no cash-flow figure reads flowDirection at all. EVERY
+// changed payment gets its OWN AuditLog entry (id, old and new direction, reason, timestamp) — the
+// complete rollback trail. All of it runs in one transaction.
 export async function applyRepair(plan: RepairPlan, db: PrismaClient = prisma): Promise<number> {
   if (plan.toCorrect.length === 0) return 0;
   return db.$transaction(async (tx) => {
-    const result = await tx.branchPayment.updateMany({ where: { id: { in: plan.toCorrect.map((r) => r.id) }, flowDirection: "us_to_branch" }, data: { flowDirection: "branch_to_us" } });
-    if (result.count > 0) {
+    let changed = 0;
+    for (const r of plan.toCorrect) {
+      const result = await tx.branchPayment.updateMany({ where: { id: r.id, flowDirection: "us_to_branch" }, data: { flowDirection: "branch_to_us" } });
+      if (result.count === 0) continue;
+      changed += result.count;
       await tx.auditLog.create({ data: {
-        action: "update", entity: "BranchPayment",
-        detail: `Data repair (scripts/fix-branch-payment-flow-direction.ts): flowDirection us_to_branch -> branch_to_us on ${result.count} mechanically-written Branch Payment(s): ${plan.toCorrect.map((r) => r.reference).join(", ")}. No amount, date, rate or reference changed.`,
-        previousValues: JSON.stringify({ flowDirection: "us_to_branch", ids: plan.toCorrect.map((r) => r.id) }), newValues: JSON.stringify({ flowDirection: "branch_to_us" }),
+        action: "update", entity: "BranchPayment", branchName: r.branchName,
+        detail: `${PAYMENT_REPAIR_TAG}: ${r.reference} (${r.branchName}, ${r.date}) flowDirection us_to_branch -> branch_to_us. Reason: written mechanically in Era C; a Branch Payment must reduce what the branch owes. No amount, date, rate, reference or status changed.`,
+        previousValues: JSON.stringify({ id: r.id, flowDirection: "us_to_branch" }), newValues: JSON.stringify({ id: r.id, flowDirection: "branch_to_us" }),
       } });
     }
-    return result.count;
+    return changed;
+  });
+}
+
+// Reverses exactly what applyRepair logged — only rows that still hold the repaired value.
+export async function rollbackRepair(db: PrismaClient = prisma, scope?: { branchIds: string[] }): Promise<number> {
+  const entries = await db.auditLog.findMany({ where: { entity: "BranchPayment", detail: { startsWith: `${PAYMENT_REPAIR_TAG}:` } }, orderBy: { createdAt: "desc" } });
+  return db.$transaction(async (tx) => {
+    let restored = 0;
+    const seen = new Set<string>();
+    for (const e of entries) {
+      const { id } = JSON.parse(e.newValues ?? "{}") as { id?: string };
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const result = await tx.branchPayment.updateMany({ where: { id, flowDirection: "branch_to_us", ...(scope ? { branchId: { in: scope.branchIds } } : {}) }, data: { flowDirection: "us_to_branch" } });
+      if (result.count === 0) continue;
+      restored += result.count;
+      await tx.auditLog.create({ data: { action: "update", entity: "BranchPayment", branchName: e.branchName, detail: `ACCOUNT-CONVENTION-MIGRATION branch-payment-rollback: payment ${id} flowDirection branch_to_us -> us_to_branch. Reverses AuditLog ${e.id}`, previousValues: JSON.stringify({ id, flowDirection: "branch_to_us" }), newValues: JSON.stringify({ id, flowDirection: "us_to_branch" }) } });
+    }
+    return restored;
   });
 }
 
@@ -140,7 +167,16 @@ function printRows(rows: RepairRow[]) {
 }
 
 async function main() {
-  const apply = process.argv.includes("--apply");
+  const apply = process.argv.includes("--apply"), rollback = process.argv.includes("--rollback");
+  if ((apply || rollback) && !process.argv.includes("--confirm-backup")) {
+    console.error("REFUSED: pass --confirm-backup ONLY after verifying that a current database backup/snapshot exists. Nothing was changed.");
+    process.exitCode = 2;
+    return;
+  }
+  if (rollback) {
+    console.log(`Rolled back ${await rollbackRepair()} Branch Payment(s) to us_to_branch (each logged in AuditLog).`);
+    return;
+  }
   console.log(`Database: ${(process.env.DATABASE_URL ?? "").replace(/:\/\/[^@]*@/, "://***@")}\n`);
   const plan = await planRepair();
 
@@ -159,7 +195,15 @@ async function main() {
   printRows(plan.manualReview);
 
   if (!apply) {
-    console.log("\nDRY RUN — no changes made. Re-run with --apply to correct the Era C rows listed above.");
+    console.log(`\nDRY RUN — no changes made. After review AND a verified backup:\n  npx tsx scripts/fix-branch-payment-flow-direction.ts --apply --confirm-backup --expect=${plan.toCorrect.length}`);
+    return;
+  }
+  // The reviewed count must still be what the database holds — a payment recorded or edited
+  // since the dry run changes the plan, and an unreviewed plan is never applied.
+  const expected = Number(process.argv.find((a) => a.startsWith("--expect="))?.split("=")[1]);
+  if (!Number.isFinite(expected) || expected !== plan.toCorrect.length) {
+    console.error(`\nREFUSED: --apply needs --expect=<the reviewed number of Era C rows>. Reviewed: ${Number.isFinite(expected) ? expected : "(missing)"}; database now: ${plan.toCorrect.length}. Nothing was changed.`);
+    process.exitCode = 2;
     return;
   }
   if (plan.toCorrect.length === 0) {

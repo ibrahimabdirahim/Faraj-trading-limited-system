@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { eligibleSinceOpening } from "./openingEligibility";
-import { customerSaleAccountSign, customerPaymentAccountSign, storedOpeningBalanceSign } from "./accountSigns";
+import { customerSaleAccountSign, customerPaymentAccountSign, openingBalanceSign } from "./accountSigns";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { fmtDateInput } from "./format";
@@ -55,13 +55,15 @@ function settleCustomerPayments(rows: { amountCdf: number; amountUsd: number; us
 export function foldCustomerBalance(
   sales: { amountCdf: number; amountUsd: number; exchangeRate?: number | null; date: Date }[],
   payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; date: Date }[],
-  opening?: { amountCdf: number; amountUsd: number } | null,
+  opening?: { amountCdf: number; amountUsd: number; convention?: string | null } | null,
 ): { balanceCdf: number; balanceUsd: number; soldCdf: number; soldUsd: number; paidCdf: number; paidUsd: number; openingCdf: number; openingUsd: number } {
   const sold = settleSales(sales.map((s) => ({ amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate ?? null })));
   const paid = settleCustomerPayments(payments);
   // `|| 0` keeps a zero opening a plain 0, never −0.
-  const openingCdf = storedOpeningBalanceSign() * (opening?.amountCdf ?? 0) || 0;
-  const openingUsd = storedOpeningBalanceSign() * (opening?.amountUsd ?? 0) || 0;
+  // Each stored row is read by ITS OWN `convention` marker (business = as-is, legacy = translated).
+  const openingSign = openingBalanceSign(opening?.convention);
+  const openingCdf = openingSign * (opening?.amountCdf ?? 0) || 0;
+  const openingUsd = openingSign * (opening?.amountUsd ?? 0) || 0;
   const saleSign = customerSaleAccountSign(), paymentSign = customerPaymentAccountSign();
   return {
     balanceCdf: openingCdf + saleSign * sold.cdf + paymentSign * paid.cdf, balanceUsd: openingUsd + saleSign * sold.usd + paymentSign * paid.usd,

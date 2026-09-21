@@ -75,3 +75,17 @@ export function branchPaymentAccountSign(flowDirection: string | null | undefine
 export function storedOpeningBalanceSign(): 1 | -1 {
   return -1;
 }
+
+// MIGRATION-SAFETY (2026-09-22): each opening-balance row says which convention ITS amounts are
+// stored in (the `convention` column — see schema.prisma). A "business" row is already the
+// business value (+X = owes Faraj) and is used AS-IS; only a "legacy" row (or a caller that has
+// no marker at all) goes through the legacy translation above. Every new or re-saved row is
+// written "business"; scripts/migrate-account-balance-convention.ts converts reviewed legacy rows
+// value-and-marker in ONE update, so a row can never be translated twice. TEMPORARY: when no
+// legacy row remains, this function, storedOpeningBalanceSign and the column are all removed and
+// the folds use the database opening directly.
+export const OPENING_CONVENTION_BUSINESS = "business";
+export const OPENING_CONVENTION_LEGACY = "legacy";
+export function openingBalanceSign(convention: string | null | undefined): 1 | -1 {
+  return convention === OPENING_CONVENTION_BUSINESS ? 1 : storedOpeningBalanceSign();
+}

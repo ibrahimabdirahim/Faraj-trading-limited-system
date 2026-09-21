@@ -8,7 +8,7 @@ import { parseBusinessDate } from "./businessDate";
 import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
 import { fmt, fmtDateInput, endOfBusinessDate } from "./format";
 import { eligibleSinceOpening } from "./openingEligibility";
-import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, storedOpeningBalanceSign } from "./accountSigns";
+import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, openingBalanceSign } from "./accountSigns";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
@@ -1438,7 +1438,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 export function foldBranchGoodsBalance(
   dispatches: { totalValue: number; currency: string; date: Date; exchangeRate?: number | null }[],
   payments: { amountCdf: number; amountUsd: number; date: Date; settlementDirection?: string | null; exchangeRate?: number | null; flowDirection?: string | null }[],
-  opening: { amountCdf: number; amountUsd: number; effectiveDate: Date; carriedForward?: boolean } | null,
+  opening: { amountCdf: number; amountUsd: number; effectiveDate: Date; carriedForward?: boolean; convention?: string | null } | null,
   // Branch Goods Settlement's own financial effect (2026-09-14 — a branch settling what it owes
   // with physical goods instead of cash; see BranchGoodsSettlement.amountCdf's own schema
   // comment). Optional/defaulted to `[]` so every pre-existing caller that hasn't been updated to
@@ -1459,7 +1459,8 @@ export function foldBranchGoodsBalance(
 ): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number; settledCdf: number; settledUsd: number; givenCdf: number; givenUsd: number; openingCdf: number; openingUsd: number } {
   // The opening figure in the ACCOUNT convention (positive = the branch owes Faraj). `|| 0` keeps a
   // zero opening a plain 0, never −0.
-  const openingSign = opening?.carriedForward ? 1 : storedOpeningBalanceSign();
+  // Each stored row is read by ITS OWN `convention` marker (business = as-is, legacy = translated).
+  const openingSign = opening?.carriedForward ? 1 : openingBalanceSign(opening?.convention);
   const openingCdf = openingSign * (opening?.amountCdf ?? 0) || 0, openingUsd = openingSign * (opening?.amountUsd ?? 0) || 0;
   const dispatchSign = branchGoodsDispatchAccountSign(), giveSign = branchGiveCashAccountSign(), settlementSign = branchGoodsSettlementAccountSign();
   const paymentSign = branchPaymentAccountSign("branch_to_us");

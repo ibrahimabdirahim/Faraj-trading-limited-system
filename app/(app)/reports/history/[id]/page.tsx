@@ -4,6 +4,7 @@ import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
 import { reportRequiredModule, reportMeta, canAccessReportExport } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
+import { isPreviousConventionReport, PREVIOUS_CONVENTION_NOTICE } from "@/lib/balanceConvention";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone, formatLocalDate, formatLocalTime } from "@/lib/timezone";
@@ -60,6 +61,11 @@ export default async function ViewGeneratedReportPage({ params }: { params: Prom
         <ReportExportActions slug={slug} id={id} title={historical.table.title} canExport={true} />
       </div>
 
+      {/* The locked report is shown exactly as issued — this notice only identifies a document whose
+          Branch/Customer balances were issued under the previous convention (lib/balanceConvention.ts). */}
+      {isPreviousConventionReport(slug, historical.generatedAt) && (
+        <div className="notice" style={{ margin: "0 0 14px" }}><Icon name="info" className="ico" size={16} /><div>{PREVIOUS_CONVENTION_NOTICE}</div></div>
+      )}
       <ReportPreview data={data} filterLabel={historical.filterLabel} />
     </>
   );

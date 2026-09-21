@@ -4,6 +4,7 @@ import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { getSavedStatement } from "@/lib/statementHistory";
+import { isPreviousConventionStatement, PREVIOUS_CONVENTION_NOTICE } from "@/lib/balanceConvention";
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone } from "@/lib/timezone";
 import type { AllSuppliersStatement, AllBranchesStatement } from "@/lib/statementReport";
@@ -54,7 +55,13 @@ export default async function ViewSavedStatementPage({ params, searchParams }: {
           <Link href="/reports/statement-history" className="btn"><Icon name="history" className="ico" size={15} />Back to Saved Statements</Link>
         </div>
       </div>
+      {/* The locked snapshot is rendered exactly as issued; a Branch statement issued before the
+          convention change only gets this notice (and no present-day "owes" captions). */}
+      {isPreviousConventionStatement(saved.kind, saved.generatedAt) && (
+        <div className="notice no-print" style={{ margin: "0 0 14px" }}><Icon name="info" className="ico" size={16} /><div>{PREVIOUS_CONVENTION_NOTICE}</div></div>
+      )}
       <StatementLedger
+        previousConvention={isPreviousConventionStatement(saved.kind, saved.generatedAt)}
         kind={saved.kind}
         entities={entities}
         companyName={settings.companyName} companyLogo={settings.companyLogo}

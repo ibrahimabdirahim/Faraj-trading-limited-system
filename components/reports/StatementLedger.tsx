@@ -4,6 +4,7 @@ import StatementHeader from "./StatementHeader";
 import StatementExportButtons from "./StatementExportButtons";
 import { buildCrossCurrencyLedgerRows, statementCurrencyLine, type LedgerRow } from "@/lib/statementExportRows";
 import { money } from "@/lib/format";
+import { PREVIOUS_CONVENTION_NOTICE } from "@/lib/balanceConvention";
 import type { CurrencyStatement } from "@/lib/statementReport";
 import type { UsedFilters } from "./StatementWorkspace";
 
@@ -32,7 +33,7 @@ function outstandingCaption(kind: "supplier" | "branch" | "declarer" | "customer
 // computed by the statement builder (lib/statementReport.ts's CurrencyStatement) — never a new
 // calculation. "All Entities" mode already gets an equivalent opening-balance-per-entity
 // breakdown from the ledger's own per-entity separator rows (§11), so it isn't duplicated here.
-function StatementSummaryCards({ kind, statement }: { kind: "supplier" | "branch" | "declarer" | "customer"; statement: CurrencyStatement }) {
+function StatementSummaryCards({ kind, statement, previousConvention }: { kind: "supplier" | "branch" | "declarer" | "customer"; statement: CurrencyStatement; previousConvention?: boolean }) {
   const cur = statement.currency;
   const cards: { label: string; value: number; caption?: string }[] =
     kind === "branch"
@@ -46,22 +47,22 @@ function StatementSummaryCards({ kind, statement }: { kind: "supplier" | "branch
           // both belong in the same total, never a separate/omitted figure.
           { label: "Payments Received", value: statement.totalPayments + statement.totalSettlements },
           { label: "Goods Dispatched", value: statement.totalGoods },
-          { label: "Closing Balance", value: statement.closingBalance, caption: outstandingCaption(kind, statement.closingBalance) },
+          { label: "Closing Balance", value: statement.closingBalance, caption: previousConvention ? "As issued (previous convention)" : outstandingCaption(kind, statement.closingBalance) },
         ]
       : kind === "customer"
         ? [
             { label: "Sales", value: statement.totalGoods },
             { label: "Payments", value: statement.totalPayments },
-            { label: "Outstanding", value: statement.closingBalance, caption: outstandingCaption(kind, statement.closingBalance) },
+            { label: "Outstanding", value: statement.closingBalance, caption: previousConvention ? "As issued (previous convention)" : outstandingCaption(kind, statement.closingBalance) },
           ]
         : kind === "declarer"
           ? [
               { label: "Declaration Charges", value: statement.totalGoods },
               { label: "Payments", value: statement.totalPayments },
-              { label: "Outstanding", value: statement.closingBalance, caption: outstandingCaption(kind, statement.closingBalance) },
+              { label: "Outstanding", value: statement.closingBalance, caption: previousConvention ? "As issued (previous convention)" : outstandingCaption(kind, statement.closingBalance) },
             ]
           : [
-              { label: "Outstanding", value: statement.closingBalance, caption: outstandingCaption(kind, statement.closingBalance) },
+              { label: "Outstanding", value: statement.closingBalance, caption: previousConvention ? "As issued (previous convention)" : outstandingCaption(kind, statement.closingBalance) },
               { label: "Total Purchases", value: statement.totalGoods },
               { label: "Total Payments", value: statement.totalPayments + statement.totalSettlements },
               // Only when the supplier actually handed cash to Faraj — otherwise the cards are unchanged.
@@ -198,13 +199,17 @@ function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: st
 }
 
 export default function StatementLedger({
-  kind, entities, companyName, companyLogo, periodLabel, generatedAt, tz, usedFilters, savedStatementId,
+  kind, entities, companyName, companyLogo, periodLabel, generatedAt, tz, usedFilters, savedStatementId, previousConvention,
 }: {
   kind: "supplier" | "branch" | "declarer" | "customer";
   entities: LedgerEntity[];
   companyName: string; companyLogo: string; periodLabel: string; generatedAt: Date; tz: string;
   usedFilters: UsedFilters;
   savedStatementId?: string;
+  // A saved document issued before the balance convention changed (lib/balanceConvention.ts): its
+  // figures are shown exactly as issued, so today's "owes" captions and meaning note — which would
+  // describe the OPPOSITE sign — are replaced by a historical notice. Never set for a live statement.
+  previousConvention?: boolean;
 }) {
   const entityLabel = kind === "supplier" ? "Supplier" : kind === "branch" ? "Branch" : kind === "declarer" ? "Declarer" : "Customer";
   const entityLabelPlural = kind === "supplier" ? "Suppliers" : kind === "branch" ? "Branches" : kind === "declarer" ? "Declarers" : "Customers";
@@ -239,7 +244,7 @@ export default function StatementLedger({
             // real, zeroed statement object from the builder (selectStatements guarantees the
             // requested currency always appears — see lib/statementReport.ts) — never a missing
             // section, matching §12's "still maintain the same statement structure" rule.
-            return statement ? <StatementSummaryCards kind={kind} statement={statement} /> : null;
+            return statement ? <StatementSummaryCards kind={kind} statement={statement} previousConvention={previousConvention} /> : null;
           })()}
           <LedgerTable
             rows={buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency)}
@@ -252,8 +257,8 @@ export default function StatementLedger({
           <div className="notice" style={{ margin: "14px 18px 0", background: "var(--surface-2)", borderColor: "var(--border)" }}>
             <Icon name="info" className="ico" size={16} />
             <div>
-              <b>Balance meaning:</b>{" "}
-              {kind === "branch" || kind === "customer"
+              <b>{previousConvention ? "Historical document:" : "Balance meaning:"}</b>{" "}
+              {previousConvention ? PREVIOUS_CONVENTION_NOTICE : kind === "branch" || kind === "customer"
                 ? `Positive balance = the ${kind} owes Faraj. Negative balance = Faraj owes the ${kind} (a credit or overpayment).`
                 : "Negative balance = amount owed according to this account's established accounting direction. Positive balance = credit, or amount owed in the opposite direction."}
             </div>

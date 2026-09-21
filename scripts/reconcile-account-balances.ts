@@ -33,7 +33,7 @@ import { getSupplierStatement, getBranchStatement, getCustomerStatement } from "
 import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable } from "../lib/balanceReportTables";
 import { buildLedger } from "../lib/branchGoodsLedger";
 import { classifyEra } from "./fix-branch-payment-flow-direction";
-import { supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, customerSaleAccountSign, customerPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchPaymentAccountSign, branchGoodsSettlementAccountSign, storedOpeningBalanceSign } from "../lib/accountSigns";
+import { supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, customerSaleAccountSign, customerPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchPaymentAccountSign, branchGoodsSettlementAccountSign, openingBalanceSign } from "../lib/accountSigns";
 
 const FAR_PAST = new Date("2000-01-01"), FAR_FUTURE = new Date("2100-01-01");
 const TOL_CDF = 1, TOL_USD = 0.01; // report cells are rounded for display; everything else is exact
@@ -125,8 +125,9 @@ export async function reconcileBranches(): Promise<AccountCheck[]> {
   for (const b of branches) {
     const since = b.goodsOpeningBalance?.effectiveDate ?? null;
     const counted = <T extends { date: Date }>(rows: T[]) => (since ? rows.filter((r) => r.date >= since) : rows);
-    // The stored opening row keeps its original format; storedOpeningBalanceSign translates it.
-    const bal: Pair = { cdf: storedOpeningBalanceSign() * (b.goodsOpeningBalance?.amountCdf ?? 0) || 0, usd: storedOpeningBalanceSign() * (b.goodsOpeningBalance?.amountUsd ?? 0) || 0 };
+    // Each stored opening row is read by its own `convention` marker (business = as-is).
+    const bSign = openingBalanceSign(b.goodsOpeningBalance?.convention);
+    const bal: Pair = { cdf: bSign * (b.goodsOpeningBalance?.amountCdf ?? 0) || 0, usd: bSign * (b.goodsOpeningBalance?.amountUsd ?? 0) || 0 };
     const add = (p: Pair, sign: 1 | -1) => { bal.cdf += sign * p.cdf; bal.usd += sign * p.usd; };
     for (const d of counted(b.goodsDispatches)) add(native(d.totalValue, d.currency, d.exchangeRate), branchGoodsDispatchAccountSign()); // Goods Dispatched = +
     for (const g of counted(b.cashGiven)) add(convert(g.amountCdf, g.amountUsd, "both", g.exchangeRate), branchGiveCashAccountSign()); // Give Cash = +
@@ -166,7 +167,8 @@ export async function reconcileCustomers(): Promise<AccountCheck[]> {
   for (const c of customers) {
     const since = c.openingBalance?.effectiveDate ?? null;
     const counted = <T extends { date: Date }>(rows: T[]) => (since ? rows.filter((r) => r.date >= since) : rows);
-    const bal: Pair = { cdf: storedOpeningBalanceSign() * (c.openingBalance?.amountCdf ?? 0) || 0, usd: storedOpeningBalanceSign() * (c.openingBalance?.amountUsd ?? 0) || 0 };
+    const cSign = openingBalanceSign(c.openingBalance?.convention);
+    const bal: Pair = { cdf: cSign * (c.openingBalance?.amountCdf ?? 0) || 0, usd: cSign * (c.openingBalance?.amountUsd ?? 0) || 0 };
     const add = (p: Pair, sign: 1 | -1) => { bal.cdf += sign * p.cdf; bal.usd += sign * p.usd; };
     for (const s of counted(c.sales)) add(convert(s.amountCdf, s.amountUsd, "both", s.exchangeRate), customerSaleAccountSign()); // Sale = +
     for (const p of counted(c.payments)) add(convert(p.amountCdf, p.amountUsd, flags(p.usdSettlesCdf, p.cdfSettlesUsd), p.exchangeRate), customerPaymentAccountSign()); // Customer Payment = −
@@ -186,6 +188,12 @@ export async function reconcileCustomers(): Promise<AccountCheck[]> {
     compare(check); out.push(check);
   }
   return out;
+}
+
+// How many opening rows are still stored in the legacy convention (0/0 = the legacy branch can be removed).
+async function legacyOpeningCounts() {
+  const [branch, customer] = await Promise.all([prisma.branchGoodsOpeningBalance.count({ where: { convention: "legacy" } }), prisma.customerOpeningBalance.count({ where: { convention: "legacy" } })]);
+  return { branch, customer };
 }
 
 // Every stored field that carries a direction or that a conversion depends on.
@@ -211,6 +219,7 @@ export async function inventory() {
     unknownSupplierPaymentKinds: supplierKinds.filter((k) => k.kind !== "payment" && k.kind !== "receive_cash").map((k) => k.kind),
     branchPaymentFlowDirectionByEra: flowByEra,
     rowsWithNoStoredRate: { purchases: pNoRate, dispatches: dNoRate, sales: sNoRate },
+    openingRowsStillLegacy: await legacyOpeningCounts(),
     savedStatements: {
       total: snapshots.length,
       byKind: snapshots.reduce<Record<string, number>>((a, s) => ({ ...a, [s.kind]: (a[s.kind] ?? 0) + 1 }), {}),

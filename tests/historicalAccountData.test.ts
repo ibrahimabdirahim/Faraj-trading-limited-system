@@ -22,7 +22,7 @@ import { getCustomerBalanceOnly } from "../lib/customers";
 import { getCustomerStatement, getBranchStatement } from "../lib/statementReport";
 import { buildCrossCurrencyLedgerRows } from "../lib/statementExportRows";
 import { reconcileSuppliers, reconcileBranches, reconcileCustomers, inventory } from "../scripts/reconcile-account-balances";
-import { planRepair, applyRepair, ERA_B_START, ERA_C_START } from "../scripts/fix-branch-payment-flow-direction";
+import { planRepair, applyRepair, rollbackRepair, ERA_B_START, ERA_C_START } from "../scripts/fix-branch-payment-flow-direction";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -235,7 +235,7 @@ describe("12 + 13: the Branch Payment flowDirection repair — scoped, field-pre
       assert.equal((await prisma.branchPayment.findUnique({ where: { id: eraB.id } }))!.flowDirection, "us_to_branch", "Era B untouched");
       assert.equal((await prisma.branchPayment.findUnique({ where: { id: eraAEdited.id } }))!.flowDirection, "us_to_branch", "Era-A-edited untouched");
       assert.equal(await prisma.branchPayment.count(), rowsBefore, "no Branch Payment created or deleted");
-      assert.equal(await prisma.auditLog.count(), auditBefore + 1, "exactly one audit entry for the run");
+      assert.equal(await prisma.auditLog.count(), auditBefore + 2, "one audit entry PER changed payment (2) — the complete rollback trail");
       assert.deepEqual(await cash(), cashBefore, "Available Cash unchanged — cash never reads flowDirection");
       assert.deepEqual(await getBranchPaymentsTotal(null), inflowBefore, "Branch Payment cash inflow unchanged");
       assert.equal((await getCashLedger({})).length, ledgerBefore, "no cash-flow row added");
@@ -245,12 +245,18 @@ describe("12 + 13: the Branch Payment flowDirection repair — scoped, field-pre
       assert.equal(again.toCorrect.length, 0);
       assert.equal(await applyRepair(again, db), 0);
       assert.equal(await applyRepair(plan, db), 0, "even replaying the ORIGINAL plan matches nothing — the us_to_branch guard");
-      assert.equal(await prisma.auditLog.count(), auditBefore + 1, "and no second audit entry");
+      assert.equal(await prisma.auditLog.count(), auditBefore + 2, "and no further audit entries");
+      // Rollback: exactly the two repaired rows go back; a second rollback changes nothing.
+      assert.equal(await rollbackRepair(db, scope), 2);
+      assert.equal((await getBranchGoodsBalanceOnly(branch.id)).balanceCdf, 14_900_000, "rolled back to the pre-repair balance");
+      assert.equal(await rollbackRepair(db, scope), 0);
+      assert.equal((await planRepair(db, scope)).toCorrect.length, 2, "and the plan sees them as Era C rows again");
+      assert.equal(await applyRepair(await planRepair(db, scope), db), 2, "re-applying after a rollback works");
       assert.equal((await getBranchGoodsBalanceOnly(branch.id)).balanceCdf, 8_900_000);
       void correct;
     } finally {
       // The repair's own audit entry for this throwaway branch (local test database only — see `before`).
-      await prisma.auditLog.deleteMany({ where: { entity: "BranchPayment", detail: { contains: "Data repair (scripts/fix-branch-payment-flow-direction.ts)" }, createdAt: { gte: new Date(Date.now() - 600_000) } } });
+      await prisma.auditLog.deleteMany({ where: { entity: "BranchPayment", detail: { contains: "ACCOUNT-CONVENTION-MIGRATION branch-payment" }, createdAt: { gte: new Date(Date.now() - 600_000) } } });
       await cleanupBranch(branch.id);
     }
   });

@@ -1016,6 +1016,15 @@ model BranchGoodsOpeningBalance {
   branch        Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
   amountCdf     Float    @default(0)
   amountUsd     Float    @default(0)
+  // MIGRATION-SAFETY MARKER (2026-09-22) for the account-balance convention change — says which
+  // convention THIS ROW'S amountCdf/amountUsd are stored in:
+  //   "legacy"   = −X means "owes Faraj X" (how every row was written before the change)
+  //   "business" = +X means "owes Faraj X" (database value = business value — the final state)
+  // The canonical fold reads each row by its own marker, so a row can never be converted twice and
+  // code/data can never be out of step. Every NEW or re-saved row is written "business". Existing
+  // rows default to "legacy" and are converted only by scripts/migrate-account-balance-convention.ts.
+  // TEMPORARY: once no "legacy" row remains, the legacy branch and this column are removed.
+  convention    String   @default("legacy") // legacy | business
   effectiveDate DateTime
   notes         String   @default("")
   createdById   String?
@@ -1920,6 +1929,15 @@ model CustomerOpeningBalance {
   customer      Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
   amountCdf     Float    @default(0)
   amountUsd     Float    @default(0)
+  // MIGRATION-SAFETY MARKER (2026-09-22) for the account-balance convention change — says which
+  // convention THIS ROW'S amountCdf/amountUsd are stored in:
+  //   "legacy"   = −X means "owes Faraj X" (how every row was written before the change)
+  //   "business" = +X means "owes Faraj X" (database value = business value — the final state)
+  // The canonical fold reads each row by its own marker, so a row can never be converted twice and
+  // code/data can never be out of step. Every NEW or re-saved row is written "business". Existing
+  // rows default to "legacy" and are converted only by scripts/migrate-account-balance-convention.ts.
+  // TEMPORARY: once no "legacy" row remains, the legacy branch and this column are removed.
+  convention    String   @default("legacy") // legacy | business
   effectiveDate DateTime
   notes         String   @default("")
   createdById   String?

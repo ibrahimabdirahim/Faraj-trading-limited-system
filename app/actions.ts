@@ -12,7 +12,7 @@ import { getReportTable, reportRequiredModule, parseReportFilters, canAccessRepo
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, addDays, foldBranchGoodsBalance, foldOpeningBalance, getCashLedger, validateConversionAmounts, conversionDirectionLabel, DEFAULT_CONVERSION_TYPE, type ConversionType } from "@/lib/metrics";
 import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchGoodsSettlementEffect, computeCustomerSaleEffect, computeCustomerPaymentEffect, convertOneWay, validateBothCurrencyPaymentAmounts, type SettlementDirection } from "@/lib/currencySettlementMath";
-import { supplierPaymentAccountSign, branchPaymentAccountSign, storedOpeningBalanceSign } from "@/lib/accountSigns";
+import { supplierPaymentAccountSign, branchPaymentAccountSign, OPENING_CONVENTION_BUSINESS } from "@/lib/accountSigns";
 import {
   findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
   TASK_CATEGORY_LABELS,
@@ -4174,7 +4174,7 @@ export async function resetSystemData(input: {
     // other opening-position record. The row (effective date, notes, who set it) stays intact
     // and auditable; it simply no longer contributes anything to any Opening Balance figure.
     await tx.branchOpeningBalance.updateMany({ data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
-    await tx.branchGoodsOpeningBalance.updateMany({ data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
+    await tx.branchGoodsOpeningBalance.updateMany({ data: { amountCdf: 0, amountUsd: 0, convention: OPENING_CONVENTION_BUSINESS, updatedById: user.id } }); // 0 is 0 in both conventions
     await tx.openingCashBalance.updateMany({ data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
     await tx.supplierOpeningBalance.updateMany({ data: { amountCdf: 0, amountUsd: 0, updatedById: user.id } });
   });
@@ -4396,11 +4396,10 @@ type ParsedCustomerOpeningBalance = { amountCdf: number; amountUsd: number; effe
 
 // Mirrors parseOpeningBalanceInput (Supplier) exactly — pure validation, no DB access.
 function parseCustomerOpeningBalanceInput(input: Pick<CustomerInput, "openingBalanceCdf" | "openingBalanceUsd" | "openingBalanceEffectiveDate" | "openingBalanceNote">): { ok: true; data: ParsedCustomerOpeningBalance | null } | { ok: false; error: string } {
-  // The form speaks the ACCOUNT convention (positive = the customer owes Faraj). The stored row
-  // keeps its original format (see storedOpeningBalanceSign, lib/accountSigns.ts) — translated
-  // once, here, on the way in, exactly as foldCustomerBalance translates it on the way out.
-  const amountCdf = storedOpeningBalanceSign() * (Number(input.openingBalanceCdf) || 0) || 0;
-  const amountUsd = storedOpeningBalanceSign() * (Number(input.openingBalanceUsd) || 0) || 0;
+  // BUSINESS value, stored as typed (positive = the customer owes Faraj) and marked
+  // convention "business" by saveCustomerOpeningBalance — no translation on the way in.
+  const amountCdf = Number(input.openingBalanceCdf) || 0;
+  const amountUsd = Number(input.openingBalanceUsd) || 0;
   if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid opening balance amounts." };
   const effectiveDateStr = input.openingBalanceEffectiveDate || "";
   if (amountCdf === 0 && amountUsd === 0 && !effectiveDateStr) return { ok: true, data: null };
@@ -4410,8 +4409,8 @@ function parseCustomerOpeningBalanceInput(input: Pick<CustomerInput, "openingBal
   return { ok: true, data: { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes: input.openingBalanceNote || "" } };
 }
 
-function customerOpeningBalanceSnapshot(row: { customerId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string }) {
-  return { customerId: row.customerId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
+function customerOpeningBalanceSnapshot(row: { customerId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string; convention?: string }) {
+  return { customerId: row.customerId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, convention: row.convention ?? OPENING_CONVENTION_BUSINESS, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
 }
 
 // Upserts (never duplicates — customerId is @unique) the one opening-balance row for a customer —
@@ -4421,12 +4420,13 @@ async function saveCustomerOpeningBalance(userId: string, customerId: string, cu
   const existing = await prisma.customerOpeningBalance.findUnique({ where: { customerId } });
   await prisma.customerOpeningBalance.upsert({
     where: { customerId },
-    create: { customerId, amountCdf, amountUsd, effectiveDate, notes, createdById: userId },
-    update: { amountCdf, amountUsd, effectiveDate, notes, updatedById: userId },
+    // Always written in the BUSINESS convention — re-saving a legacy row therefore also normalises it.
+    create: { customerId, amountCdf, amountUsd, convention: OPENING_CONVENTION_BUSINESS, effectiveDate, notes, createdById: userId },
+    update: { amountCdf, amountUsd, convention: OPENING_CONVENTION_BUSINESS, effectiveDate, notes, updatedById: userId },
   });
   await auditChange(
     userId, existing ? "update" : "create", "CustomerOpeningBalance",
-    `${customerName}: ${(storedOpeningBalanceSign() * amountCdf || 0).toLocaleString()} CDF / $${(storedOpeningBalanceSign() * amountUsd || 0).toLocaleString()} (positive = owes Faraj) · effective ${effectiveDateStr}`,
+    `${customerName}: ${amountCdf.toLocaleString()} CDF / $${amountUsd.toLocaleString()} (positive = owes Faraj) · effective ${effectiveDateStr}`,
     existing ? customerOpeningBalanceSnapshot(existing) : null,
     customerOpeningBalanceSnapshot({ customerId, amountCdf, amountUsd, effectiveDate, notes }),
   );
@@ -5791,8 +5791,8 @@ function revalidateBranchAccounts() {
 
 export type BranchGoodsOpeningBalanceInput = { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: string; notes: string };
 
-function branchGoodsOpeningBalanceSnapshot(row: { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string }) {
-  return { branchId: row.branchId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
+function branchGoodsOpeningBalanceSnapshot(row: { branchId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string; convention?: string }) {
+  return { branchId: row.branchId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, convention: row.convention ?? OPENING_CONVENTION_BUSINESS, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
 }
 
 // One row per branch (branchId is unique on the model) — upsert, same convention as
@@ -5805,10 +5805,10 @@ export async function setBranchGoodsOpeningBalance(input: BranchGoodsOpeningBala
   if (!branch) return { ok: false, error: "Branch not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
   if (branchError) return branchError;
-  // `input` is in the ACCOUNT convention (positive = the branch owes Faraj); the stored row keeps
-  // its original format — see storedOpeningBalanceSign (lib/accountSigns.ts), the one translation.
-  const amountCdf = storedOpeningBalanceSign() * (Number(input.amountCdf) || 0) || 0;
-  const amountUsd = storedOpeningBalanceSign() * (Number(input.amountUsd) || 0) || 0;
+  // `input` is the BUSINESS value (positive = the branch owes Faraj — the form's "Branch owes us"
+  // toggle sends +amount). Stored as-is and marked convention "business": no translation.
+  const amountCdf = Number(input.amountCdf) || 0;
+  const amountUsd = Number(input.amountUsd) || 0;
   if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid amounts." };
   if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
   const effectiveDate = parseBusinessDate(input.effectiveDate);
@@ -5817,12 +5817,13 @@ export async function setBranchGoodsOpeningBalance(input: BranchGoodsOpeningBala
   const existing = await prisma.branchGoodsOpeningBalance.findUnique({ where: { branchId: input.branchId } });
   const row = await prisma.branchGoodsOpeningBalance.upsert({
     where: { branchId: input.branchId },
-    create: { branchId: input.branchId, amountCdf, amountUsd, effectiveDate, notes, createdById: user.id },
-    update: { amountCdf, amountUsd, effectiveDate, notes, updatedById: user.id },
+    // Always written in the BUSINESS convention — re-saving a legacy row therefore also normalises it.
+    create: { branchId: input.branchId, amountCdf, amountUsd, convention: OPENING_CONVENTION_BUSINESS, effectiveDate, notes, createdById: user.id },
+    update: { amountCdf, amountUsd, convention: OPENING_CONVENTION_BUSINESS, effectiveDate, notes, updatedById: user.id },
   });
   await auditChange(
     user.id, existing ? "update" : "create", "BranchGoodsOpeningBalance",
-    `${branch.name}: ${money(storedOpeningBalanceSign() * amountCdf || 0, "CDF")}${amountUsd ? ` / ${money(storedOpeningBalanceSign() * amountUsd, "USD")}` : ""} (positive = owes Faraj) · effective ${input.effectiveDate}`,
+    `${branch.name}: ${money(amountCdf, "CDF")}${amountUsd ? ` / ${money(amountUsd, "USD")}` : ""} (positive = owes Faraj) · effective ${input.effectiveDate}`,
     existing ? branchGoodsOpeningBalanceSnapshot(existing) : null,
     branchGoodsOpeningBalanceSnapshot({ branchId: input.branchId, amountCdf, amountUsd, effectiveDate, notes }),
   );
