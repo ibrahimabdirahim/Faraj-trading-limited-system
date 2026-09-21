@@ -36,6 +36,7 @@ import { foldDeclarerBalance, purchaseDeclarationFeeTotal } from "./declarers";
 import { foldCustomerBalance } from "./customers";
 import { applyCurrencySettlementDirection, goodsSettlementNativeAmounts, type SettlementDirection } from "./currencySettlementMath";
 import { isSupplierReceiveCash, supplierPaymentAccountSign, branchPaymentAccountSign } from "./accountSigns";
+import { eligibleSinceOpening } from "./openingEligibility";
 import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchGoodsSettlementNumber, declarerDispatchNumber, fmtQty, fmt } from "./format";
 
 export { resolveDateRange, type DateRangePreset };
@@ -222,7 +223,16 @@ type SupplierWithLedger = Prisma.SupplierGetPayload<{ include: typeof SUPPLIER_I
 // Builds one supplier's statement from already-fetched relations — shared by getSupplierStatement
 // (one supplier) and getAllSuppliersStatement (every supplier, one batched query) so the two
 // paths can never compute a supplier's ledger differently from each other.
-function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): SupplierStatement {
+function buildSupplierStatement(supplierLedger: SupplierWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): SupplierStatement {
+  // Same transaction eligibility as the canonical balance (see eligibleSinceOpening): a row dated
+  // before the opening balance's effective date is already inside that opening figure, so it is
+  // neither an opening component nor a statement row. Everything below reads these filtered lists.
+  const supplier = {
+    ...supplierLedger,
+    purchases: eligibleSinceOpening(supplierLedger.purchases, supplierLedger.openingBalance),
+    payments: eligibleSinceOpening(supplierLedger.payments, supplierLedger.openingBalance),
+    goodsSettlements: eligibleSinceOpening(supplierLedger.goodsSettlements, supplierLedger.openingBalance),
+  };
   const opening = foldOpeningBalance(
     supplier.purchases.filter((p) => p.date < from),
     supplier.payments.filter((p) => p.date < from),
@@ -468,7 +478,14 @@ export type DeclarerStatement = {
   statements: CurrencyStatement[];
 };
 
-function buildDeclarerStatement(declarer: DeclarerWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): DeclarerStatement {
+function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): DeclarerStatement {
+  // Same eligibility as the canonical Declarer balance (lib/declarers.ts's relevantSince, which is
+  // eligibleSinceOpening). Dispatches are zero-delta informational rows and are left as they are.
+  const declarer = {
+    ...declarerLedger,
+    purchases: eligibleSinceOpening(declarerLedger.purchases, declarerLedger.openingBalance),
+    payments: eligibleSinceOpening(declarerLedger.payments, declarerLedger.openingBalance),
+  };
   const openingFees = declarer.purchases.filter((p) => p.date < from).map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
   const openingPayments = declarer.payments.filter((p) => p.date < from);
   const opening = foldDeclarerBalance(openingFees, openingPayments, declarer.openingBalance);
@@ -631,7 +648,14 @@ function describeCustomerPaymentRow(method: string, nativeAmount: number, otherA
   return `${base} — ${otherLabel} (${effectCurrency} Effect)`;
 }
 
-function buildCustomerStatement(customer: CustomerWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): CustomerStatement {
+function buildCustomerStatement(customerLedger: CustomerWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): CustomerStatement {
+  // Same eligibility as the canonical Customer balance (lib/customers.ts's relevantSinceCustomer,
+  // which is eligibleSinceOpening).
+  const customer = {
+    ...customerLedger,
+    sales: eligibleSinceOpening(customerLedger.sales, customerLedger.openingBalance),
+    payments: eligibleSinceOpening(customerLedger.payments, customerLedger.openingBalance),
+  };
   const opening = foldCustomerBalance(
     customer.sales.filter((s) => s.date < from),
     customer.payments.filter((p) => p.date < from),
@@ -782,7 +806,15 @@ type BranchWithLedger = Prisma.BranchGetPayload<{ include: typeof BRANCH_INCLUDE
 // Builds one branch's statement from already-fetched relations — shared by getBranchStatement
 // (one branch) and getAllBranchesStatement (every branch, one batched query) so the two paths
 // can never compute a branch's ledger differently from each other.
-function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): BranchStatement {
+function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): BranchStatement {
+  // Same eligibility as foldBranchGoodsBalance (see eligibleSinceOpening).
+  const branch = {
+    ...branchLedger,
+    goodsDispatches: eligibleSinceOpening(branchLedger.goodsDispatches, branchLedger.goodsOpeningBalance),
+    payments: eligibleSinceOpening(branchLedger.payments, branchLedger.goodsOpeningBalance),
+    branchGoodsSettlements: eligibleSinceOpening(branchLedger.branchGoodsSettlements, branchLedger.goodsOpeningBalance),
+    cashGiven: eligibleSinceOpening(branchLedger.cashGiven, branchLedger.goodsOpeningBalance),
+  };
   const opening = foldBranchGoodsBalance(
     branch.goodsDispatches.filter((d) => d.date < from),
     branch.payments.filter((p) => p.date < from),

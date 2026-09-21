@@ -7,6 +7,7 @@ import { getConfiguredTimezone, startOfTodayInZone, businessTodayInZone } from "
 import { parseBusinessDate } from "./businessDate";
 import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
 import { fmt, fmtDateInput, endOfBusinessDate } from "./format";
+import { eligibleSinceOpening } from "./openingEligibility";
 import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, branchPaymentAccountSign } from "./accountSigns";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
@@ -1019,9 +1020,9 @@ export function foldOpeningBalance(
   settlements: { totalValue: number; currency: string; amountCdf?: number; amountUsd?: number; exchangeRate?: number | null; date: Date }[],
   opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
 ): { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; purchasedCdf: number; purchasedUsd: number; settledCdf: number; settledUsd: number; receivedCdf: number; receivedUsd: number } {
-  const relevantPurchases = opening ? purchases.filter((p) => p.date >= opening.effectiveDate) : purchases;
-  const relevantPayments = opening ? payments.filter((p) => p.date >= opening.effectiveDate) : payments;
-  const relevantSettlements = opening ? settlements.filter((s) => s.date >= opening.effectiveDate) : settlements;
+  const relevantPurchases = eligibleSinceOpening(purchases, opening);
+  const relevantPayments = eligibleSinceOpening(payments, opening);
+  const relevantSettlements = eligibleSinceOpening(settlements, opening);
   const purchased = settlePurchases(relevantPurchases.map((p) => ({ totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate ?? null })));
   // THE Supplier account convention (2026-09-21 "fix transaction direction") — signed balance,
   // negative = Faraj owes the supplier, positive = the supplier owes Faraj:
@@ -1448,9 +1449,9 @@ export function foldBranchGoodsBalance(
   // − payments − settlements. Optional/defaulted to `[]` for the same reason `settlements` is.
   cashGiven: { amountCdf: number; amountUsd: number; date: Date; exchangeRate?: number | null }[] = [],
 ): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number; settledCdf: number; settledUsd: number; givenCdf: number; givenUsd: number } {
-  const relevantDispatches = opening ? dispatches.filter((d) => d.date >= opening.effectiveDate) : dispatches;
-  const relevantPayments = opening ? payments.filter((p) => p.date >= opening.effectiveDate) : payments;
-  const relevantSettlements = opening ? settlements.filter((s) => s.date >= opening.effectiveDate) : settlements;
+  const relevantDispatches = eligibleSinceOpening(dispatches, opening);
+  const relevantPayments = eligibleSinceOpening(payments, opening);
+  const relevantSettlements = eligibleSinceOpening(settlements, opening);
   let dispatchedCdf = 0, dispatchedUsd = 0;
   for (const d of relevantDispatches) {
     const amountCdf = d.currency === "CDF" ? d.totalValue : 0;
@@ -1512,7 +1513,7 @@ export function foldBranchGoodsBalance(
   // other via THIS record's own stored rate) a Branch Payment uses, applied in the dispatch
   // direction: subtracted from the signed balance (negative = owes), i.e. the debt grows.
   let givenCdf = 0, givenUsd = 0;
-  for (const g of opening ? cashGiven.filter((c) => c.date >= opening.effectiveDate) : cashGiven) {
+  for (const g of eligibleSinceOpening(cashGiven, opening)) {
     const applied = applyCurrencySettlementDirection(g.amountCdf, g.amountUsd, "both", g.exchangeRate ?? null);
     givenCdf += applied.cdf;
     givenUsd += applied.usd;

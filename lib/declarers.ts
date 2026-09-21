@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { eligibleSinceOpening } from "./openingEligibility";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
@@ -86,7 +87,7 @@ export type DeclarerBalance = {
 // foldOpeningBalance (lib/metrics.ts) — purchases/payments before that date are assumed already
 // folded into the opening figure, never double-counted on top of it.
 export function relevantSince<T extends { date: Date }>(rows: T[], opening: { effectiveDate: Date } | null): T[] {
-  return opening ? rows.filter((r) => r.date >= opening.effectiveDate) : rows;
+  return eligibleSinceOpening(rows, opening);
 }
 
 const DECLARER_PURCHASE_FOLD_SELECT = { date: true, currency: true, exchangeRate: true, lines: { select: { quantity: true, declarationFee: true } } } as const;

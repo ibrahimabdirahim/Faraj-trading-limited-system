@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { eligibleSinceOpening } from "./openingEligibility";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { fmtDateInput } from "./format";
@@ -70,7 +71,7 @@ export function foldCustomerBalance(
 // foldOpeningBalance/relevantSince (lib/declarers.ts) — sales/payments before that date are
 // assumed already folded into the opening figure, never double-counted on top of it.
 export function relevantSinceCustomer<T extends { date: Date }>(rows: T[], opening: { effectiveDate: Date } | null): T[] {
-  return opening ? rows.filter((r) => r.date >= opening.effectiveDate) : rows;
+  return eligibleSinceOpening(rows, opening);
 }
 
 export type CustomerBalance = {
