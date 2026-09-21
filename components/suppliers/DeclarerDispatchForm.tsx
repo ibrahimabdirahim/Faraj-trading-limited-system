@@ -9,7 +9,6 @@ import { isNextRedirectError } from "@/lib/nextRedirect";
 import DriverForm from "@/components/inventory/DriverForm";
 import DriverDetailModal from "@/components/inventory/DriverDetailModal";
 import { convertOneWay } from "@/lib/currencySettlementMath";
-import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import TransportSection, { EMPTY_TRANSPORT_DRAFT, transportDraftFrom, type ExistingTransport, type TransportDraft } from "./TransportSection";
 import { transportInCurrency } from "./TransactionProductLines";
 
@@ -303,7 +302,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                                   )}
                                 </td>
                                 <td className="num"><input className="field num" placeholder="0" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} style={over ? { borderColor: "var(--crit)", color: "var(--crit)" } : undefined} /></td>
-                                <td className="num" title="Unit cost from Declarer Stock — not editable here">{c.opt ? unitMoney(c.opt.landedCost, c.cur) : "—"}{c.opt && <UnitValueEquivalent amount={c.opt.landedCost} currency={c.cur} rate={rate} />}</td>
+                                <td className="num" title="Unit cost from Declarer Stock — not editable here">{c.opt ? unitMoney(c.opt.landedCost, c.cur) : "—"}</td>
                                 {canRecordTransport && <td className="num"><input className="field num" placeholder="0" value={l.transportCost} onChange={(e) => updateLine(i, { transportCost: e.target.value })} /></td>}
                                 <td className="num">{c.started && c.valueCdf != null ? fmt(c.valueCdf) : "—"}</td>
                                 <td className="num">{c.started && c.valueUsd != null ? fmt(c.valueUsd, 2) : "—"}</td>

@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { getSupplierDetailAction } from "@/app/actions";
-import { fmt, fmtDate, fmtDateInput, todayInZone, paymentNumber, goodsSettlementNumber } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, todayInZone, paymentNumber, goodsSettlementNumber, unitMoney } from "@/lib/format";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import type { SupplierDetail } from "@/lib/metrics";
 
@@ -94,7 +94,7 @@ export default function SupplierDetailModal({ supplierId, onClose, tz }: { suppl
                         </div>
                         {p.lines.length > 0 && (
                           <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
-                            {p.lines.map((l) => `${l.productName} ×${fmt(l.quantity)} @ ${fmt(l.unitCost)}`).join(", ")}
+                            {p.lines.map((l) => `${l.productName} ×${fmt(l.quantity)} @ ${unitMoney(l.unitCost, p.currency as "CDF" | "USD")}`).join(", ")}
                           </div>
                         )}
                       </div>

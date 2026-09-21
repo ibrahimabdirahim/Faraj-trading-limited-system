@@ -6,7 +6,7 @@ import { toast } from "@/lib/toast";
 import { createDailyReport, getDailyReportDispatchFormContext, getBranchGoodsBalanceForForm, type StockReceiptDispatchRow } from "@/app/actions";
 import { branchDispatchNumber } from "@/lib/format";
 import DispatchReceiptConfirm from "./DispatchReceiptConfirm";
-import { fmt, money, todayInZone } from "@/lib/format";
+import { fmt, money, todayInZone, unitMoney } from "@/lib/format";
 import RecordBranchDispatchForm, { type DispatchFormHandle, type DispatchSummary } from "@/components/branches/accounts/RecordBranchDispatchForm";
 import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -304,7 +304,7 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
                   <>
                     {dispatchSummary.lines.map((l, i) => (
                       <div key={i} className="review-line">
-                        <span className="rl">{l.productName} · {fmt(l.quantity)} × {fmt(l.unitPrice, 2)}</span>
+                        <span className="rl">{l.productName} · {fmt(l.quantity)} × {unitMoney(l.unitPrice, dispatchSummary.currency as "CDF" | "USD")}</span>
                         <span className="rv num">{money(l.total, dispatchSummary.currency as "CDF" | "USD")}</span>
                       </div>
                     ))}

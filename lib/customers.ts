@@ -193,11 +193,12 @@ export async function getCustomerSaleOptions(customerId: string): Promise<Custom
 
 // Lean lookup for a single sale's own product breakdown (payment detail view, statement rows) —
 // same shape as one entry of getCustomerSaleOptions, without fetching every other sale.
-export async function getSaleLinesForSale(saleId: string): Promise<{ referenceNumber: string; currency: string; amountCdf: number; amountUsd: number; lines: SaleLine[] } | null> {
+export async function getSaleLinesForSale(saleId: string): Promise<{ referenceNumber: string; currency: string; exchangeRate: number | null; amountCdf: number; amountUsd: number; lines: SaleLine[] } | null> {
   const s = await prisma.customerSale.findUnique({ where: { id: saleId }, include: { lines: true } });
   if (!s) return null;
   return {
-    referenceNumber: s.referenceNumber, currency: s.currency, amountCdf: s.amountCdf, amountUsd: s.amountUsd,
+    // exchangeRate — the SALE's own stored rate, for display of its unit prices in the other currency.
+    referenceNumber: s.referenceNumber, currency: s.currency, exchangeRate: s.exchangeRate, amountCdf: s.amountCdf, amountUsd: s.amountUsd,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unit: l.unit, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
   };
 }

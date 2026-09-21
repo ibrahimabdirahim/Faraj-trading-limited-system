@@ -1,10 +1,11 @@
 "use client";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createTransport } from "@/app/actions";
-import { fmt, fmtDate, money, todayInZone } from "@/lib/format";
+import { fmt, fmtDate, money, todayInZone, unitMoney } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -165,7 +166,9 @@ export default function RecordTransportForm({ purchaseId, dispatchId, defaultCur
                       <tr key={i}>
                         <td className="t-name">{l.productName}</td>
                         <td className="num">{fmt(l.quantity)}</td>
-                        <td className="num">{fmt(l.unitCost, 2)}</td>
+                        {/* Source currency labelled; the equivalent only for a purchase source, at that purchase's
+                            own STORED rate (a dispatch line has no rate of its own — none is guessed). */}
+                        <td className="num">{unitMoney(l.unitCost, lineCurrency(l))}<UnitValueEquivalent amount={l.unitCost} currency={lineCurrency(l)} rate={sourceCurrency ? sourceExchangeRate : null} /></td>
                         <td className="num t-sub" title="Transport is recorded as one amount for the whole shipment — it is not split per product.">—</td>
                         <td className="num">{cell(lineCdf(l), 0)}</td>
                         <td className="num">{cell(lineUsd(l), 2)}</td>

@@ -605,7 +605,8 @@ export type DeclarerProductStockDetail = {
   declarerId: string; declarerName: string;
   productId: string; productName: string; unit: string; category: string | null; status: string;
   openingQuantity: number; openingUnitCost: number; openingCurrency: string;
-  purchases: { id: string; date: Date; supplierName: string; invoiceNumber: string; quantity: number; unitCost: number; declarationFee: number; currency: string }[];
+  // exchangeRate = THAT purchase's own stored rate (null when none was recorded) — display only.
+  purchases: { id: string; date: Date; supplierName: string; invoiceNumber: string; quantity: number; unitCost: number; declarationFee: number; currency: string; exchangeRate: number | null }[];
   dispatches: { id: string; date: Date; reference: string; status: string; quantity: number; unitCost: number; currency: string }[];
   purchasedQuantity: number; approvedDispatchedQuantity: number;
   quantity: number; landedCost: number; stockValue: number; currency: string;
@@ -627,7 +628,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
     prisma.declarerOpeningStock.findUnique({ where: { declarerId_productId: { declarerId, productId } } }),
     prisma.supplierPurchaseLine.findMany({
       where: { productId, purchase: { declarerId, voidedAt: null } },
-      select: { id: true, quantity: true, unitCost: true, declarationFee: true, purchase: { select: { date: true, invoiceNumber: true, currency: true, supplier: { select: { name: true } } } } },
+      select: { id: true, quantity: true, unitCost: true, declarationFee: true, purchase: { select: { date: true, invoiceNumber: true, currency: true, exchangeRate: true, supplier: { select: { name: true } } } } },
       orderBy: { purchase: { date: "asc" } },
     }),
     prisma.declarerDispatchLine.findMany({
@@ -646,7 +647,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
     openingQuantity: opening?.quantity ?? 0, openingUnitCost: opening?.unitCost ?? 0, openingCurrency: opening?.currency ?? product.currency,
     purchases: purchaseLines.map((l) => ({
       id: l.id, date: l.purchase.date, supplierName: l.purchase.supplier.name, invoiceNumber: l.purchase.invoiceNumber,
-      quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, currency: l.purchase.currency,
+      quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate,
     })),
     dispatches: dispatchLines.map((l) => ({
       id: l.dispatchId, date: l.dispatch.date, reference: l.dispatch.reference, status: l.dispatch.status,

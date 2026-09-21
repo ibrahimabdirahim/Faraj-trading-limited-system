@@ -1,4 +1,5 @@
 "use client";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, money, paymentNumber } from "@/lib/format";
@@ -11,7 +12,7 @@ import type { CustomerPaymentRow } from "./CustomerPaymentsTable";
 // products generated this payment, never just a bare "Received $X" figure.
 export default function CustomerPaymentDetailModal({ row, onClose }: { row: CustomerPaymentRow; onClose: () => void }) {
   const [ctx, setCtx] = useState<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null>(null);
-  const [sale, setSale] = useState<{ referenceNumber: string; currency: string; lines: { productId: string | null; productName: string; quantity: number; unit: string; unitPrice: number; lineTotal: number }[] } | null>(null);
+  const [sale, setSale] = useState<{ referenceNumber: string; currency: string; exchangeRate?: number | null; lines: { productId: string | null; productName: string; quantity: number; unit: string; unitPrice: number; lineTotal: number }[] } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -73,7 +74,8 @@ export default function CustomerPaymentDetailModal({ row, onClose }: { row: Cust
                         <tr key={i}>
                           <td>{l.productName}</td>
                           <td className="num">{fmt(l.quantity)}</td>
-                          <td className="num">{money(l.unitPrice, currency)}</td>
+                          {/* The SALE's own stored rate — not this payment's, and never today's. */}
+                          <td className="num">{money(l.unitPrice, currency)}<UnitValueEquivalent amount={l.unitPrice} currency={currency} rate={sale.exchangeRate} /></td>
                           <td className="num">{money(l.lineTotal, currency)}</td>
                         </tr>
                       ))}

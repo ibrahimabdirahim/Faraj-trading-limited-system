@@ -124,7 +124,10 @@ describe("wiring: every audited Unit Value renders the one shared component with
     ["components/suppliers/RecordGoodsSettlementForm.tsx", /<UnitValueEquivalent amount=\{parseNum\(l\.value\)\} currency=\{lineCurrency as "CDF" \| "USD"\} rate=\{rateVal\} \/>/],
     ["components/branches/accounts/RecordBranchDispatchForm.tsx", /<UnitValueEquivalent amount=\{parseNum\(l\.unitPrice\)\} currency=\{currency as "CDF" \| "USD"\} rate=\{rateNum\} \/>/],
     ["components/suppliers/TransactionProductLines.tsx", /<UnitValueEquivalent amount=\{price\} currency=\{currency\} rate=\{rateNum\} \/>/],
-    ["components/suppliers/DeclarerDispatchForm.tsx", /<UnitValueEquivalent amount=\{c\.opt\.landedCost\} currency=\{c\.cur\} rate=\{rate\} \/>/],
+    ["components/customers/CustomerPaymentDetailModal.tsx", /<UnitValueEquivalent amount=\{l\.unitPrice\} currency=\{currency\} rate=\{sale\.exchangeRate\} \/>/],
+    ["components/inventory/DeclarerStockDetailModal.tsx", /<UnitValueEquivalent amount=\{p\.unitCost\} currency=\{cur\(p\.currency\)\} rate=\{p\.exchangeRate\} \/>/],
+    ["components/reports/StatementLedger.tsx", /<UnitValueEquivalent amount=\{r\.unitValueValue\} currency=\{r\.currency\} rate=\{r\.rateValue\} \/>/],
+    ["components/suppliers/RecordTransportForm.tsx", /<UnitValueEquivalent amount=\{l\.unitCost\} currency=\{lineCurrency\(l\)\} rate=\{sourceCurrency \? sourceExchangeRate : null\} \/>/],
     ["components/customers/SaleProductLines.tsx", /<UnitValueEquivalent amount=\{price\} currency=\{currency\} rate=\{exchangeRate\} \/>/],
     ["components/customers/SaleDetailModal.tsx", /rate=\{sale\.exchangeRate\}/],
     ["components/customers/ReceiveCustomerPaymentForm.tsx", /rate=\{selectedSale\.exchangeRate\}/],
@@ -150,6 +153,54 @@ describe("wiring: every audited Unit Value renders the one shared component with
     const form = read("components/suppliers/RecordGoodsReceivedForm.tsx");
     assert.match(form, /currency=\{\(linkedPurchase\?\.currency \?\? "CDF"\) as "CDF" \| "USD"\}/);
     assert.match(form, /exchangeRate=\{linkedPurchase\?\.exchangeRate \?\? null\}/);
+  });
+
+  // Final audit (2026-09-21): a historical or weighted-average value is NEVER converted at today's
+  // company rate just to show two currencies — only a record's own stored rate, or the rate typed
+  // into the form being filled in, is ever handed to the component.
+  test("historical value -> its own stored rate: the same 1,900 FC reads differently under each record's rate, and not at all without one", () => {
+    assert.equal(formatUnitValueEquivalent(1900, "CDF", 2850), "≈ $0.67");
+    assert.equal(formatUnitValueEquivalent(1900, "CDF", 2000), "≈ $0.95");
+    assert.equal(formatUnitValueEquivalent(1900, "CDF", null), null);
+  });
+
+  test("no screen passes the company's CURRENT rate to a unit value", () => {
+    const walk = (dir: string, out: string[] = []): string[] => {
+      for (const e of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) {
+        if (e.isDirectory()) walk(`${dir}/${e.name}`, out);
+        else if (e.name.endsWith(".tsx")) out.push(`${dir}/${e.name}`);
+      }
+      return out;
+    };
+    for (const file of [...walk("components"), ...walk("app")]) {
+      for (const m of read(file).matchAll(/<UnitValueEquivalent[^>]*rate=\{([^}]*)\}/g)) {
+        assert.doesNotMatch(m[1], /currentRate|companyRate|getCurrentExchangeRate/, `${file}: ${m[0]}`);
+      }
+    }
+  });
+
+  test("weighted-average / catalog unit costs stay single-currency but are always currency-labelled", () => {
+    const dispatchForm = read("components/suppliers/DeclarerDispatchForm.tsx");
+    assert.doesNotMatch(dispatchForm, /UnitValueEquivalent/, "its unit cost is a historical weighted cost and the form has no rate of its own");
+    assert.match(dispatchForm, /unitMoney\(c\.opt\.landedCost, c\.cur\)/);
+    for (const f of ["components/inventory/WarehouseStockTable.tsx", "components/inventory/BranchStockTable.tsx"]) {
+      const src = read(f);
+      assert.doesNotMatch(src, /UnitValueEquivalent/, f);
+      assert.match(src, /unitMoney\(r\.unitCost, r\.costCurrency as "CDF" \| "USD"\)/, f);
+    }
+    assert.doesNotMatch(read("lib/stockCosting.ts"), /unitValue|UnitValueEquivalent/);
+  });
+
+  test("the last bare, currency-less unit values are labelled", () => {
+    assert.doesNotMatch(read("components/inventory/BranchStockTable.tsx"), /\{fmt\(r\.unitCost\)\} \{r\.costCurrency\}/);
+    assert.match(read("components/suppliers/SupplierDetailModal.tsx"), /@ \$\{unitMoney\(l\.unitCost, p\.currency as "CDF" \| "USD"\)\}/);
+    assert.match(read("components/daily-reports/ReportWizard.tsx"), /unitMoney\(l\.unitPrice, dispatchSummary\.currency as "CDF" \| "USD"\)/);
+    assert.doesNotMatch(read("components/suppliers/RecordTransportForm.tsx"), /\{fmt\(l\.unitCost, 2\)\}/);
+  });
+
+  test("Customer Payment detail and Declarer Stock history receive the SOURCE record's stored rate from the server", () => {
+    assert.match(read("lib/customers.ts"), /currency: s\.currency, exchangeRate: s\.exchangeRate,/);
+    assert.match(read("lib/declarers.ts"), /currency: l\.purchase\.currency, exchangeRate: l\.purchase\.exchangeRate,/);
   });
 
   test("no schema change and no stored converted value came with this", () => {

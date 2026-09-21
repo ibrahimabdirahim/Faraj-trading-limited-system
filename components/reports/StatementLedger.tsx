@@ -1,3 +1,4 @@
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import Icon from "@/components/shared/Icon";
 import StatementHeader from "./StatementHeader";
 import StatementExportButtons from "./StatementExportButtons";
@@ -184,7 +185,9 @@ function LedgerTable({ rows, entityLabel, isCustomer }: { rows: LedgerRow[]; ent
                   <td>{r.reference}</td>
                   <td>{r.description}</td>
                   <td className="num">{r.qty}</td>
-                  <td className="num">{r.unitValue}</td>
+                  {/* Equivalent at this TRANSACTION's own stored rate (the Rate column beside it) — never
+                      today's; nothing renders for a row with no rate or no unit value. */}
+                  <td className="num">{r.unitValue}{r.unitValueValue != null && <UnitValueEquivalent amount={r.unitValueValue} currency={r.currency} rate={r.rateValue} />}</td>
                   <td className="num">{r.debit}</td>
                   <td className="num">{r.credit}</td>
                   <td className="num">{r.rate}</td>

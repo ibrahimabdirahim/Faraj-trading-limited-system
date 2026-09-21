@@ -6,7 +6,7 @@ import SearchInput from "@/components/shared/SearchInput";
 import EmptyState from "@/components/shared/EmptyState";
 import { toast } from "@/lib/toast";
 import { setBranchPrice } from "@/app/actions";
-import { fmt } from "@/lib/format";
+import { fmt, unitMoney } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Option = { id: string; name: string };
@@ -135,7 +135,9 @@ export default function BranchStockTable({
                 <tr key={r.productId}>
                   <td className="t-name">{r.productName}</td>
                   <td className="num">{fmt(r.quantity)} {r.unit}</td>
-                  <td className="num t-sub">{fmt(r.unitCost)} {r.costCurrency}</td>
+                  {/* Catalog cost (Product.baseCost) in its own currency. No second currency: it belongs to no
+                      transaction, so there is no rate that would be truthful for it. */}
+                  <td className="num t-sub">{unitMoney(r.unitCost, r.costCurrency as "CDF" | "USD")}</td>
                   <td className="num" style={{ fontWeight: 640 }}>
                     <div>{fmt(r.stockValueCdf)} FC</div>
                     <div className="t-sub">${fmt(r.stockValueUsd, 2)}</div>

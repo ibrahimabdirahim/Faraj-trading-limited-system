@@ -1,4 +1,5 @@
 "use client";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, money, unitMoney } from "@/lib/format";
@@ -65,8 +66,9 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
                           <td className="t-name">{p.supplierName}</td>
                           <td className="dot-unit">{p.invoiceNumber || "—"}</td>
                           <td className="num">{fmt(p.quantity)}</td>
-                          <td className="num">{unitMoney(p.unitCost, cur(p.currency))}</td>
-                          <td className="num">{unitMoney(p.declarationFee, cur(p.currency))}</td>
+                          {/* Equivalent at THIS purchase's own stored rate — never today's. */}
+                          <td className="num">{unitMoney(p.unitCost, cur(p.currency))}<UnitValueEquivalent amount={p.unitCost} currency={cur(p.currency)} rate={p.exchangeRate} /></td>
+                          <td className="num">{unitMoney(p.declarationFee, cur(p.currency))}<UnitValueEquivalent amount={p.declarationFee} currency={cur(p.currency)} rate={p.exchangeRate} /></td>
                         </tr>
                       ))}
                     </tbody>
