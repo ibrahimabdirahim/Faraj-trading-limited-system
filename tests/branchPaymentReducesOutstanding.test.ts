@@ -1,13 +1,13 @@
-// Regression tests for the 2026-09-20 "Correct the Branch Payment Rule Again" ticket.
+// Regression tests for the canonical Branch Payment direction (2026-09-21 "fix Branch & Customer
+// outstanding balance direction"; supersedes the 2026-09-20 "unconditional subtraction" tests this
+// file used to hold).
 //
-// The canonical rule (deriveBranchPaymentFlowDirection / computeBranchPaymentEffect,
-// lib/currencySettlementMath.ts) has NO sign branching at all:
-//   newBalance = currentBalance - paymentEffect, always, regardless of the balance's sign.
-// A positive balance shrinks (moves toward zero); a negative balance gets MORE negative (moves
-// away from zero) — a positive balance means Faraj owes the branch, so a Branch Payment increases
-// that obligation. foldBranchGoodsBalance itself (lib/metrics.ts) is UNCHANGED — it already reads
-// flowDirection generically; only the CONSTANT value new payments get changed (back to
-// "us_to_branch", i.e. subtract, for every new payment).
+// Business rule, in OUTSTANDING terms: new outstanding = previous outstanding − payment. The branch
+// balance is stored SIGNED with NEGATIVE = the branch owes, so a payment is ADDED to the signed
+// balance (−15,000,000 + 1,000,000 = −14,000,000: 15,000,000 owed becomes 14,000,000 owed). The
+// 2026-09-20 version subtracted from the SIGNED balance, which made every payment deepen the debt.
+// No sign branching, never clamped. foldBranchGoodsBalance (lib/metrics.ts) is UNCHANGED — it still
+// honours each row's own stored flowDirection; only the constant NEW payments receive changed.
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -53,90 +53,91 @@ async function cleanup(branchId: string, userId?: string) {
   if (userId) await prisma.user.delete({ where: { id: userId } });
 }
 
-describe("deriveBranchPaymentFlowDirection / computeBranchPaymentEffect — unconditional subtraction, no sign branching", () => {
-  test("TEST 1: +15,000,000 - 1,000,000 = +14,000,000 (positive balance shrinks)", () => {
-    const effect = computeBranchPaymentEffect(15_000_000, 0, 1_000_000, 0, null);
-    assert.equal(effect.flowDirection, "us_to_branch");
-    assert.equal(effect.afterCdf, 14_000_000);
-  });
+const owed = (signedBalance: number) => -signedBalance;
 
-  test("TEST 2 (the reported case): -15,000,000 - 1,000,000 = -16,000,000 (negative balance gets MORE negative)", () => {
+describe("deriveBranchPaymentFlowDirection / computeBranchPaymentEffect — a payment always reduces what the branch owes", () => {
+  test("the reported case: 15,000,000 owed − 1,000,000 paid = 14,000,000 owed (signed: −15,000,000 → −14,000,000)", () => {
     const effect = computeBranchPaymentEffect(-15_000_000, 0, 1_000_000, 0, null);
-    assert.equal(effect.flowDirection, "us_to_branch", "flowDirection is a constant — never chosen from the balance's sign");
-    assert.equal(effect.afterCdf, -16_000_000, "a Branch Payment must NOT move a negative balance toward zero — it deepens it");
+    assert.equal(effect.flowDirection, "branch_to_us", "flowDirection is a constant — never chosen from the balance's sign");
+    assert.equal(effect.afterCdf, -14_000_000);
+    assert.equal(owed(effect.afterCdf), 14_000_000, "a Branch Payment must never increase the amount owed");
   });
 
-  test("+10,000 - 3,000 = +7,000", () => {
-    assert.equal(computeBranchPaymentEffect(10_000, 0, 3_000, 0, null).afterCdf, 7_000);
+  test("12,041.33 USD owed − 1,000 = 11,041.33 owed", () => {
+    assert.ok(Math.abs(owed(computeBranchPaymentEffect(0, -12_041.33, 0, 1_000, null).afterUsd) - 11_041.33) < 1e-6);
   });
 
-  test("-10,000 - 3,000 = -13,000", () => {
-    assert.equal(computeBranchPaymentEffect(-10_000, 0, 3_000, 0, null).afterCdf, -13_000);
+  test("10,000 owed − 3,000 = 7,000 owed", () => {
+    assert.equal(owed(computeBranchPaymentEffect(-10_000, 0, 3_000, 0, null).afterCdf), 7_000);
   });
 
-  test("+10,000 - 15,000 = -5,000 (crosses zero, never clamped)", () => {
-    assert.equal(computeBranchPaymentEffect(10_000, 0, 15_000, 0, null).afterCdf, -5_000);
+  test("paying exactly what is owed reaches zero", () => {
+    assert.equal(computeBranchPaymentEffect(-1_000, 0, 1_000, 0, null).afterCdf, 0);
   });
 
-  test("-10,000 - 15,000 = -25,000 (never reverses toward zero)", () => {
-    assert.equal(computeBranchPaymentEffect(-10_000, 0, 15_000, 0, null).afterCdf, -25_000);
+  test("overpayment crosses zero into a credit — existing policy, never clamped: 1,000 owed − 1,500 = 500 credit", () => {
+    assert.equal(computeBranchPaymentEffect(-1_000, 0, 1_500, 0, null).afterCdf, 500);
   });
 
-  test("TEST 5 & 6: CDF payment, positive and negative balance", () => {
-    assert.equal(computeBranchPaymentEffect(26_652_689, 0, 11_638_730, 0, null).afterCdf, 15_013_959);
-    assert.equal(computeBranchPaymentEffect(-26_652_689, 0, 11_638_730, 0, null).afterCdf, -38_291_419);
+  test("a payment from a branch that already holds a credit grows the credit — same direction, no sign branching", () => {
+    assert.equal(computeBranchPaymentEffect(10_000, 0, 3_000, 0, null).afterCdf, 13_000);
+    assert.equal(computeBranchPaymentEffect(0, 0, 1_000, 0, null).afterCdf, 1_000);
   });
 
-  test("TEST 6: USD payment against a USD balance follows the same unconditional-subtract rule", () => {
-    assert.equal(computeBranchPaymentEffect(0, 500, 0, 200, null).afterUsd, 300);
-    assert.equal(computeBranchPaymentEffect(0, -500, 0, 200, null).afterUsd, -700, "negative USD balance also just subtracts, deepening it — no sign branching for USD either");
+  test("CDF: 26,652,689 owed − 11,638,730 = 15,013,959 owed", () => {
+    assert.equal(owed(computeBranchPaymentEffect(-26_652_689, 0, 11_638_730, 0, null).afterCdf), 15_013_959);
   });
 
-  test("TEST 7 & 8: cross-currency payment (1,000,000 CDF at rate 2,850 against -$6,550.21)", () => {
+  test("USD: 500 owed − 200 = 300 owed", () => {
+    assert.equal(owed(computeBranchPaymentEffect(0, -500, 0, 200, null).afterUsd), 300);
+  });
+
+  test("cross-currency: 1,000,000 CDF at 2,850 reduces BOTH balances through the canonical conversion", () => {
     const applied = applyCurrencySettlementDirection(1_000_000, 0, "both", 2_850);
     assert.ok(Math.abs(applied.usd - 350.877192982) < 0.001);
     const effect = computeBranchPaymentEffect(-15_000_000, -6_550.21, 1_000_000, 0, 2_850);
-    assert.equal(effect.afterCdf, -16_000_000);
-    assert.ok(Math.abs(effect.afterUsd - -6_901.09) < 0.01, `expected ~-6901.09, got ${effect.afterUsd}`);
-  });
-
-  test("zero balance: just balance - payment like anything else", () => {
-    assert.equal(computeBranchPaymentEffect(0, 0, 1_000, 0, null).afterCdf, -1_000);
+    assert.equal(owed(effect.afterCdf), 14_000_000);
+    assert.ok(Math.abs(owed(effect.afterUsd) - 6_199.33) < 0.01, `expected ~6199.33 owed, got ${owed(effect.afterUsd)}`);
   });
 
   test("deriveBranchPaymentFlowDirection takes no arguments and is a true constant", () => {
     assert.equal(deriveBranchPaymentFlowDirection.length, 0, "must not branch on any balance input");
-    assert.equal(deriveBranchPaymentFlowDirection(), "us_to_branch");
+    assert.equal(deriveBranchPaymentFlowDirection(), "branch_to_us");
   });
 });
 
-describe("foldBranchGoodsBalance — unchanged; still reads flowDirection generically (historical rows keep their own stored value)", () => {
-  test("a historical 'branch_to_us' (add) row still applies as ADD — never rewritten retroactively", () => {
-    const result = foldBranchGoodsBalance([], [{ amountCdf: 3_000, amountUsd: 0, date: new Date("2026-09-01"), flowDirection: "branch_to_us" }], { amountCdf: -10_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") });
-    assert.equal(result.balanceCdf, -7_000, "a historical row's own stored direction is a fixed fact, never re-derived under the new rule");
+describe("foldBranchGoodsBalance — unchanged; still honours each row's own stored flowDirection", () => {
+  const opening = { amountCdf: -10_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") };
+  test("a 'branch_to_us' row (every new payment) reduces what is owed", () => {
+    const result = foldBranchGoodsBalance([], [{ amountCdf: 3_000, amountUsd: 0, date: new Date("2026-09-21"), flowDirection: "branch_to_us" }], opening);
+    assert.equal(owed(result.balanceCdf), 7_000);
   });
 
-  test("a new 'us_to_branch' (subtract) row applies as SUBTRACT, for either balance sign", () => {
-    const positive = foldBranchGoodsBalance([], [{ amountCdf: 3_000, amountUsd: 0, date: new Date("2026-09-20"), flowDirection: "us_to_branch" }], { amountCdf: 10_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") });
-    assert.equal(positive.balanceCdf, 7_000);
-    const negative = foldBranchGoodsBalance([], [{ amountCdf: 3_000, amountUsd: 0, date: new Date("2026-09-20"), flowDirection: "us_to_branch" }], { amountCdf: -10_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") });
-    assert.equal(negative.balanceCdf, -13_000);
+  test("a stored 'us_to_branch' row is a fixed fact and still applies the other way — corrected by the repair script, never silently re-derived", () => {
+    const result = foldBranchGoodsBalance([], [{ amountCdf: 3_000, amountUsd: 0, date: new Date("2026-09-20"), flowDirection: "us_to_branch" }], opening);
+    assert.equal(result.balanceCdf, -13_000);
+  });
+
+  test("a row with no stored direction (pre-dates the column) reduces what is owed", () => {
+    assert.equal(owed(foldBranchGoodsBalance([], [{ amountCdf: 3_000, amountUsd: 0, date: new Date("2026-03-01") }], opening).balanceCdf), 7_000);
   });
 });
 
 describe("Preview vs. saved transaction — ONE canonical calculation, no drift (integration, real DB)", () => {
-  test("TEST 9: createBranchPayment-equivalent flowDirection matches computeBranchPaymentEffect's own preview", async (t) => {
+  test("the form preview, the direction persisted on the payment, and the balance read back after saving all agree", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
-    const branch = await makeBranch("branch-preview-sub");
-    const user = await makeUser("preview-user-sub");
+    const branch = await makeBranch("branch-preview-reduce");
+    const user = await makeUser("preview-user-reduce");
     try {
       await prisma.branchGoodsOpeningBalance.create({ data: { branchId: branch.id, amountCdf: -15_000_000, amountUsd: 0, effectiveDate: new Date("2026-01-01") } });
       const before = await getBranchGoodsBalanceOnly(branch.id);
       assert.equal(before.balanceCdf, -15_000_000);
-      const persistedDirection = deriveBranchPaymentFlowDirection();
       const preview = computeBranchPaymentEffect(before.balanceCdf, before.balanceUsd, 1_000_000, 0, null);
-      assert.equal(persistedDirection, preview.flowDirection);
-      assert.equal(preview.afterCdf, -16_000_000);
+      assert.equal(deriveBranchPaymentFlowDirection(), preview.flowDirection);
+      assert.equal(preview.afterCdf, -14_000_000);
+      // Save it exactly as createBranchPayment does (approved, with the derived direction) and read back.
+      await prisma.branchPayment.create({ data: { branchId: branch.id, date: new Date("2026-09-21T00:00:00.000Z"), amountCdf: 1_000_000, amountUsd: 0, flowDirection: preview.flowDirection, status: "approved", createdById: user.id } });
+      assert.equal((await getBranchGoodsBalanceOnly(branch.id)).balanceCdf, preview.afterCdf, "saved server balance = form preview");
     } finally {
       await cleanup(branch.id, user.id);
     }
