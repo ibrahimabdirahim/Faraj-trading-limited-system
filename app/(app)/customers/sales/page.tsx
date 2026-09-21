@@ -8,6 +8,7 @@ import SalesTable, { type SaleRow } from "@/components/customers/SalesTable";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import { getConfiguredTimezone } from "@/lib/timezone";
+import { getDispatchProductOptions } from "@/lib/distribution";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +34,9 @@ export default async function CustomerSalesPage() {
     // Fetched unfiltered — a sale already tied to a since-deactivated customer still needs that
     // customer to appear in its edit dropdown (same convention as PurchasesPage's own suppliers).
     getCustomersWithBalances(),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
+    // Every saved product (no stock/status filter) WITH its last purchase price / catalog cost —
+    // the same canonical builder Branch Goods Dispatch uses, so New Sale can prefill Unit Price.
+    getDispatchProductOptions(),
   ]);
   const activeCustomers = customers.filter((c) => c.status === "Active");
 

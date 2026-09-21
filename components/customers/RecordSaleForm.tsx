@@ -203,6 +203,11 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
                 canCreateProduct={canCreateProduct}
                 currency={lineCurrency}
                 exchangeRate={rateVal || null}
+                onCurrencySuggested={editing ? undefined : (next, nextLines) => {
+                  setLines(nextLines); setError(null); setLineCurrency(next);
+                  const total = saleLineTotal(nextLines);
+                  if (next === "CDF") { setAmountCdf(String(total)); setAmountUsd("0"); } else { setAmountUsd(String(total)); setAmountCdf("0"); }
+                }}
               />
 
               {/* SALE AMOUNT — both currencies always visible, never a toggle that hides one

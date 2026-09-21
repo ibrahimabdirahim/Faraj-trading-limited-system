@@ -4,6 +4,7 @@ import { fmt, money } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
+import { defaultUnitPriceIn, savedProductPrice } from "@/lib/productDefaultPrice";
 
 // Product-line editor for a Customer Sale (§7 of the Customers feature spec: Product, Quantity,
 // Unit Price, Total — Quantity × Unit Price = Line Total). Deliberately its OWN small component
@@ -31,7 +32,7 @@ export function saleLineTotal(lines: SaleLine[]): number {
 }
 
 export default function SaleProductLines({
-  lines, onChange, products, onProductCreated, canCreateProduct, currency, exchangeRate = null,
+  lines, onChange, products, onProductCreated, canCreateProduct, currency, exchangeRate = null, onCurrencySuggested,
 }: {
   lines: SaleLine[];
   onChange: (lines: SaleLine[]) => void;
@@ -41,6 +42,10 @@ export default function SaleProductLines({
   currency: "CDF" | "USD";
   // The sale form's own Exchange Rate — display only, for the other-currency line under Unit Price.
   exchangeRate?: number | null;
+  // Offered ONLY when the first product is picked in an otherwise blank sale and its saved price
+  // is in the other currency — the parent may then switch "Priced in" to match (same convention
+  // as Branch Goods Dispatch). Omitted (e.g. when editing) = the sale's currency is never touched.
+  onCurrencySuggested?: (currency: "CDF" | "USD", nextLines: SaleLine[]) => void;
 }) {
   function updateLine(i: number, patch: Partial<SaleLine>) {
     onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -92,7 +97,20 @@ export default function SaleProductLines({
                         // Unit, Selling Price, Amount" Sale Detail columns. A free-text (no
                         // productId) line keeps whatever unit was already typed, if any.
                         const matched = v.productId ? products.find((p) => p.id === v.productId) : null;
-                        updateLine(i, { productId: v.productId, productName: v.productName, ...(matched ? { unit: matched.unit } : {}) });
+                        // Default Unit Price = this exact product's most recent purchase UNIT price
+                        // (catalog cost if never purchased). Written ONCE, here, when the product
+                        // changes — nothing else ever writes unitPrice, so an edited price survives
+                        // quantity/rate/any other change. Same product re-confirmed = untouched.
+                        const productChanged = v.productId !== l.productId;
+                        const saved = savedProductPrice(matched);
+                        const othersBlank = lines.every((x, j) => j === i || (!x.productName.trim() && !x.quantity.trim() && !x.unitPrice.trim()));
+                        const switchTo = productChanged && saved && saved.currency !== currency && othersBlank && onCurrencySuggested ? saved.currency : null;
+                        const price = productChanged ? defaultUnitPriceIn(matched, switchTo ?? currency, exchangeRate) : null;
+                        const next = lines.map((x, j) => (j === i ? {
+                          ...x, productId: v.productId, productName: v.productName, ...(matched ? { unit: matched.unit } : {}),
+                          ...(productChanged ? { unitPrice: price != null ? String(price) : "" } : {}),
+                        } : x));
+                        if (switchTo) onCurrencySuggested!(switchTo, next); else onChange(next);
                       }}
                       onProductCreated={onProductCreated}
                       canCreateProduct={canCreateProduct}
