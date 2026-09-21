@@ -126,10 +126,12 @@ export default function DeclarerPaymentsTable({ rows: initialRows, declarers, br
   canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
   const router = useRouter();
+  const [{ q, from, to, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<DeclarerPaymentRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getDeclarerPaymentsPage,
+    // Active filters go to the server too, so a search reaches rows not loaded into the browser yet.
+    filters: q || from || to || status !== "all" ? { q: q || undefined, from: from || undefined, to: to || undefined, status: status !== "all" ? status : undefined } : null,
   });
-  const [{ q, from, to, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
 
   function handleDeleted(id: string) {
     setItems((prev) => prev.filter((r) => r.id !== id));

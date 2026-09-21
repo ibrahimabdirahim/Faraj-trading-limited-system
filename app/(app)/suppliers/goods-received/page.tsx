@@ -28,7 +28,7 @@ export default async function GoodsReceivedPage() {
   const [receipts, allSuppliers, allDeclarers, branches, products, linkablePurchases] = await Promise.all([
     prisma.goodsReceipt.findMany({
       where: branchWhere(access),
-      orderBy: { date: "desc" },
+      orderBy: [{ date: "desc" }, { id: "desc" }],
       include: { supplier: true, declarer: true, branch: true, createdBy: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
       take: 300,
     }),
@@ -47,8 +47,8 @@ export default async function GoodsReceivedPage() {
     // Price/Declaration data so the form can display it read-only once linked, never re-derived.
     prisma.supplierPurchase.findMany({
       where: { voidedAt: null, declarerId: null },
-      orderBy: { date: "desc" },
-      select: { id: true, supplierId: true, invoiceNumber: true, goodsReceiptId: true, date: true, lines: { select: { productId: true, productName: true, quantity: true, unitCost: true, declarationFee: true } } },
+      orderBy: [{ date: "desc" }, { id: "desc" }],
+      select: { id: true, supplierId: true, invoiceNumber: true, goodsReceiptId: true, date: true, currency: true, exchangeRate: true, lines: { select: { productId: true, productName: true, quantity: true, unitCost: true, declarationFee: true } } },
       take: 500,
     }),
   ]);
@@ -67,7 +67,7 @@ export default async function GoodsReceivedPage() {
   }));
 
   const purchaseOptions = linkablePurchases.map((p) => ({
-    id: p.id, supplierId: p.supplierId, invoiceNumber: p.invoiceNumber, date: fmtDateInput(p.date), goodsReceiptId: p.goodsReceiptId,
+    id: p.id, supplierId: p.supplierId, invoiceNumber: p.invoiceNumber, date: fmtDateInput(p.date), goodsReceiptId: p.goodsReceiptId, currency: p.currency, exchangeRate: p.exchangeRate,
     lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee })),
   }));
 

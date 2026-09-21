@@ -29,7 +29,7 @@ export default async function CustomerSalesPage() {
   ]);
 
   const [sales, customers, products] = await Promise.all([
-    prisma.customerSale.findMany({ orderBy: { date: "desc" }, include: { customer: true, createdBy: true, lines: true }, take: 300 }),
+    prisma.customerSale.findMany({ orderBy: [{ date: "desc" }, { id: "desc" }], include: { customer: true, createdBy: true, lines: true }, take: 300 }),
     // Fetched unfiltered — a sale already tied to a since-deactivated customer still needs that
     // customer to appear in its edit dropdown (same convention as PurchasesPage's own suppliers).
     getCustomersWithBalances(),

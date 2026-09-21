@@ -1,7 +1,8 @@
 "use client";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
-import { fmt, fmtDate, fmtQty, branchGoodsSettlementNumber } from "@/lib/format";
+import { fmt, fmtDate, fmtQty, branchGoodsSettlementNumber, unitMoney } from "@/lib/format";
 import { getBranchGoodsSettlementBalanceContext } from "@/app/actions";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import type { BranchGoodsSettlementRow } from "./BranchGoodsSettlementRowActions";
@@ -65,7 +66,7 @@ export default function BranchGoodsSettlementDetailModal({ row, onClose }: { row
                       <tr key={i}>
                         <td className="t-name">{l.productName}</td>
                         <td className="num">{fmtQty(l.quantity)}</td>
-                        <td className="num">{fmt(l.unitCost, l.unitCost % 1 === 0 ? 0 : 2)}</td>
+                        <td className="num">{unitMoney(l.unitCost, row.currency as "CDF" | "USD")}<UnitValueEquivalent amount={l.unitCost} currency={row.currency as "CDF" | "USD"} rate={row.exchangeRate} /></td>
                         <td className="num">{fmt(l.lineTotal, l.lineTotal % 1 === 0 ? 0 : 2)}</td>
                       </tr>
                     ))}

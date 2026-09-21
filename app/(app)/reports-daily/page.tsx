@@ -19,7 +19,7 @@ export default async function DailyReportsPage() {
   const [reports, branches, permissions, trashedCount, tz] = await Promise.all([
     prisma.dailyReport.findMany({
       where: { deletedAt: null, ...branchWhere(access) },
-      orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+      orderBy: [{ date: "desc" }, { createdAt: "desc" }, { id: "desc" }],
       include: DAILY_REPORT_INCLUDE,
       take: 300,
     }),

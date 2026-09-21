@@ -2,6 +2,7 @@
 import Icon from "@/components/shared/Icon";
 import { fmt, money } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 
 // Product-line editor for a Customer Sale (§7 of the Customers feature spec: Product, Quantity,
@@ -30,7 +31,7 @@ export function saleLineTotal(lines: SaleLine[]): number {
 }
 
 export default function SaleProductLines({
-  lines, onChange, products, onProductCreated, canCreateProduct, currency,
+  lines, onChange, products, onProductCreated, canCreateProduct, currency, exchangeRate = null,
 }: {
   lines: SaleLine[];
   onChange: (lines: SaleLine[]) => void;
@@ -38,6 +39,8 @@ export default function SaleProductLines({
   onProductCreated?: (p: ProductOption) => void;
   canCreateProduct: boolean;
   currency: "CDF" | "USD";
+  // The sale form's own Exchange Rate — display only, for the other-currency line under Unit Price.
+  exchangeRate?: number | null;
 }) {
   function updateLine(i: number, patch: Partial<SaleLine>) {
     onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -98,7 +101,7 @@ export default function SaleProductLines({
                     />
                   </td>
                   <td className="num"><input className="field num" placeholder="0" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} /></td>
-                  <td className="num"><input className="field num" placeholder="0" value={l.unitPrice} onChange={(e) => updateLine(i, { unitPrice: e.target.value })} /></td>
+                  <td className="num"><input className="field num" placeholder="0" value={l.unitPrice} onChange={(e) => updateLine(i, { unitPrice: e.target.value })} /><UnitValueEquivalent amount={price} currency={currency} rate={exchangeRate} /></td>
                   <td className="num">{started ? fmt(qty * price, 2) : "—"}</td>
                   <td><button type="button" className="rm-line" onClick={() => removeLine(i)}><Icon name="x" size={15} /></button></td>
                 </tr>

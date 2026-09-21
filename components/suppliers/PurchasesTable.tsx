@@ -29,7 +29,7 @@ export type PurchaseRow = {
   id: string; version: number; supplierId: string; supplierName: string; date: string; invoiceNumber: string;
   totalAmount: number; currency: string; exchangeRate: number | null; notes: string; createdByName: string;
   dueDate: string | null; attachment: string | null; goodsReceiptId: string | null; declarerId: string | null; declarerName: string | null;
-  lines: { productId: string | null; productName: string; quantity: number; unitCost: number; declarationFee: number }[];
+  lines: { productId: string | null; productName: string; quantity: number; unitCost: number; declarationFee: number; transportCost?: number }[];
   supplierHasBalance: boolean;
   voided: boolean; voidReason: string;
   transports: ExistingTransport[];
@@ -127,10 +127,12 @@ export default function PurchasesTable({ rows: initialRows, suppliers, declarers
   rows: PurchaseRow[]; suppliers: Supplier[]; declarers?: Declarer[]; goodsReceipts: GoodsReceiptOption[]; canEdit: boolean; canDelete: boolean; canExport?: boolean; canCreateTransport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
+  const [{ q, from, to }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<PurchaseRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getSupplierPurchasesPage,
+    // Active filters go to the server too, so a search reaches rows not loaded into the browser yet.
+    filters: q || from || to ? { q: q || undefined, from: from || undefined, to: to || undefined } : null,
   });
-  const [{ q, from, to }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
 
   // Update this table's own client-side row state directly instead of router.refresh() after a
   // delete — a full route refresh re-suspends this page under the shared

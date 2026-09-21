@@ -202,6 +202,7 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
                 onProductCreated={(p) => setProductList((prev) => [...prev, p])}
                 canCreateProduct={canCreateProduct}
                 currency={lineCurrency}
+                exchangeRate={rateVal || null}
               />
 
               {/* SALE AMOUNT — both currencies always visible, never a toggle that hides one

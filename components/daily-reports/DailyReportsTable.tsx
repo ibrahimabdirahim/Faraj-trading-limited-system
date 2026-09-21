@@ -69,8 +69,8 @@ const PAGE_SIZE = 300;
 // plain inferred shape from the server action, not the client-only DailyReportRow type itself —
 // same cast convention BranchPaymentsTable/BranchDispatchesTable already use for their own
 // paginated fetchers.
-async function fetchDailyReportsPage(offset: number): Promise<{ items: DailyReportRow[]; hasMore: boolean }> {
-  const page = await getDailyReportsPage(offset);
+async function fetchDailyReportsPage(offset: number, filters?: Parameters<typeof getDailyReportsPage>[1]): Promise<{ items: DailyReportRow[]; hasMore: boolean }> {
+  const page = await getDailyReportsPage(offset, filters);
   return { items: page.items as DailyReportRow[], hasMore: page.hasMore };
 }
 
@@ -91,6 +91,8 @@ export default function DailyReportsTable({
   const [{ q, from, to, branchId, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<DailyReportRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: fetchDailyReportsPage,
+    // Active filters go to the server too, so a search reaches rows not loaded into the browser yet.
+    filters: q || from || to || branchId !== "all" || status !== "all" ? { q: q || undefined, branchId, status, from: from || undefined, to: to || undefined } : null,
   });
 
   const filtered = useMemo(() => rows.filter((r) => {

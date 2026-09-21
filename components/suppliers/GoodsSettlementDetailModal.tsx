@@ -1,6 +1,7 @@
 "use client";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import Icon from "@/components/shared/Icon";
-import { fmt, fmtDate, fmtQty, goodsSettlementNumber } from "@/lib/format";
+import { fmt, fmtDate, fmtQty, goodsSettlementNumber, unitMoney } from "@/lib/format";
 import type { GoodsSettlementRow } from "./GoodsSettlementRowActions";
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
@@ -48,7 +49,7 @@ export default function GoodsSettlementDetailModal({ row, branchName, onClose }:
                       <tr key={i}>
                         <td className="t-name">{l.productName}</td>
                         <td className="num">{fmtQty(l.quantity)}</td>
-                        <td className="num">{fmt(l.value)}</td>
+                        <td className="num">{unitMoney(l.value, row.currency as "CDF" | "USD")}<UnitValueEquivalent amount={l.value} currency={row.currency as "CDF" | "USD"} rate={row.exchangeRate} /></td>
                         <td className="num">{fmt(l.lineTotal)}</td>
                       </tr>
                     ))}

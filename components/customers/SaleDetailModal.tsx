@@ -1,4 +1,5 @@
 "use client";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, money } from "@/lib/format";
@@ -54,7 +55,7 @@ export default function SaleDetailModal({ sale, onClose }: { sale: SaleDetailRow
                     <td>{l.productName}</td>
                     <td className="num">{fmt(l.quantity)}</td>
                     <td>{l.unit || "—"}</td>
-                    <td className="num">{money(l.unitPrice, lineCur)}</td>
+                    <td className="num">{money(l.unitPrice, lineCur)}<UnitValueEquivalent amount={l.unitPrice} currency={lineCur} rate={sale.exchangeRate} /></td>
                     <td className="num">{money(l.lineTotal, lineCur)}</td>
                   </tr>
                 ))}

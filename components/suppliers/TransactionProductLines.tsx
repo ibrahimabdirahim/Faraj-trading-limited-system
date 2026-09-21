@@ -3,14 +3,22 @@ import Icon from "@/components/shared/Icon";
 import { fmt, money } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
+import { transportInCurrency } from "@/lib/lineTransport";
+
+export { transportInCurrency };
 
 // One shared table-style product-line editor for Purchase and Goods Received (2026-09-12 "make
 // Purchase and Goods Received UI identical" ticket) — same columns, same calculations, same
 // Add/Remove interaction, so the two forms can never visually or behaviorally drift apart. Every
 // number shown here is still QUANTITY × PER-UNIT VALUE via the one shared calculateLineTotal
 // helper — this component only decides which columns to show/edit, never a second calculation.
-export type TransactionLine = { productId: string | null; productName: string; quantity: string; unitCost: string; declarationFee: string };
+// transportCost (2026-09-21 "transport per product line") — optional so every other consumer's
+// lines are untouched. A LINE amount in `transportCurrency`, never per unit, and never part of
+// supplierTotal/declarationTotal/stockValue below: those stay exactly what the Supplier, the
+// Declarer and the stock are worth. It only feeds the Transport column and the displayed Value.
+export type TransactionLine = { productId: string | null; productName: string; quantity: string; unitCost: string; declarationFee: string; transportCost?: string };
 export const EMPTY_TRANSACTION_LINE: TransactionLine = { productId: null, productName: "", quantity: "", unitCost: "", declarationFee: "" };
 
 export const parseLineNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
@@ -39,10 +47,16 @@ export function transactionLineTotals(lines: TransactionLine[], declarationMode:
   return { supplierTotal, declarationTotal, stockValue };
 }
 
+// Sum of the started lines' own transport — the ONLY source of a purchase's transport total (there
+// is no separately typed total anywhere).
+export function transactionTransportTotal(lines: TransactionLine[]): number {
+  return lines.reduce((a, l) => a + (isLineStarted(l) ? parseLineNum(l.transportCost ?? "") : 0), 0);
+}
+
 export default function TransactionProductLines({
   lines, onChange, products, onProductCreated, canCreateProduct, requireProductSelection,
   currency, priceMode, declarationMode, addLabel = "Add Product", quantityLabel = "Qty",
-  showConvertedValue = false, exchangeRate = null,
+  showConvertedValue = false, exchangeRate = null, transportMode = "hidden", transportCurrency,
 }: {
   lines: TransactionLine[];
   onChange: (lines: TransactionLine[]) => void;
@@ -65,6 +79,10 @@ export default function TransactionProductLines({
   // any other column's own meaning/calculation.
   showConvertedValue?: boolean;
   exchangeRate?: number | null;
+  // Opt-in per-line Transport column (Supplier Purchases only). Default "hidden" = this table is
+  // byte-for-byte what it was for every other consumer.
+  transportMode?: LineFieldMode;
+  transportCurrency?: "CDF" | "USD";
 }) {
   function updateLine(i: number, patch: Partial<TransactionLine>) {
     onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -86,7 +104,17 @@ export default function TransactionProductLines({
   // is read back via convertOneWay, the exact same utility every other dual-currency preview in
   // this app already uses. null rate -> null converted value, never fabricated.
   const convertedOf = (nativeValue: number) => (rateNum ? convertOneWay(nativeValue, currency, rateNum) : null);
-  const totalConverted = canConvert ? convertedOf(totals.stockValue) : null;
+  const showTransport = transportMode !== "hidden" && showCostValue;
+  const tCurrency = transportCurrency ?? currency;
+  // Value = the line's existing value (qty × cost, unchanged) + that line's own transport.
+  const lineTransport = (l: TransactionLine) => (showTransport ? parseLineNum(l.transportCost ?? "") : 0);
+  const valueWithTransport = (goodsValue: number, transport: number) => {
+    const t = transportInCurrency(transport, tCurrency, currency, rateNum);
+    return t == null ? null : goodsValue + t;
+  };
+  const transportTotal = showTransport ? transactionTransportTotal(lines) : 0;
+  const totalValue = valueWithTransport(totals.stockValue, transportTotal);
+  const totalConverted = canConvert && totalValue != null ? convertedOf(totalValue) : null;
 
   return (
     <div>
@@ -106,6 +134,7 @@ export default function TransactionProductLines({
               {priceMode !== "hidden" && <th className="num" style={{ width: 100 }}>{priceLabel}</th>}
               {declarationMode !== "hidden" && <th className="num" style={{ width: 110 }}>Declaration</th>}
               {showCostValue && <th className="num" style={{ width: 90 }}>Cost</th>}
+              {showTransport && <th className="num" style={{ width: 110 }}>Transport{tCurrency !== currency ? ` (${tCurrency === "USD" ? "$" : "FC"})` : ""}</th>}
               {showCostValue && !canConvert && <th className="num" style={{ width: 110 }}>Value</th>}
               {canConvert && <th className="num" style={{ width: 110 }}>Value FC</th>}
               {canConvert && <th className="num" style={{ width: 110 }}>Value $</th>}
@@ -139,6 +168,9 @@ export default function TransactionProductLines({
                       {priceMode === "editable"
                         ? <input className="field num" placeholder="0" value={l.unitCost} onChange={(e) => updateLine(i, { unitCost: e.target.value })} />
                         : (started ? fmt(price, 2) : "—")}
+                      {/* Same value in the other currency at this form's own rate — display only.
+                          Nothing renders for a consumer that passes no exchangeRate. */}
+                      <UnitValueEquivalent amount={price} currency={currency} rate={rateNum} />
                     </td>
                   )}
                   {declarationMode !== "hidden" && (
@@ -149,10 +181,17 @@ export default function TransactionProductLines({
                     </td>
                   )}
                   {showCostValue && <td className="num">{started ? fmt(cost, 2) : "—"}</td>}
-                  {showCostValue && !canConvert && <td className="num">{started ? fmt(qty * cost) : "—"}</td>}
+                  {showTransport && (
+                    <td className="num">
+                      {transportMode === "editable"
+                        ? <input className="field num" placeholder="0" value={l.transportCost ?? ""} onChange={(e) => updateLine(i, { transportCost: e.target.value })} />
+                        : (started ? fmt(lineTransport(l), 2) : "—")}
+                    </td>
+                  )}
+                  {showCostValue && !canConvert && (() => { const v = valueWithTransport(qty * cost, lineTransport(l)); return <td className="num">{started && v != null ? fmt(v) : "—"}</td>; })()}
                   {canConvert && (() => {
-                    const native = qty * cost;
-                    const converted = started ? convertedOf(native) : null;
+                    const native = valueWithTransport(qty * cost, lineTransport(l));
+                    const converted = started && native != null ? convertedOf(native) : null;
                     const cdfValue = currency === "CDF" ? native : converted;
                     const usdValue = currency === "USD" ? native : converted;
                     return (
@@ -180,10 +219,11 @@ export default function TransactionProductLines({
                     other totals rows already use for non-summable per-unit columns (e.g.
                     PaymentsTable's Rate column). */}
                 <td className="num">—</td>
-                {!canConvert && <td className="num">{money(totals.stockValue, currency)}</td>}
+                {showTransport && <td className="num">{money(transportTotal, tCurrency)}</td>}
+                {!canConvert && <td className="num">{totalValue != null ? money(totalValue, currency) : "—"}</td>}
                 {canConvert && (() => {
-                  const cdfTotal = currency === "CDF" ? totals.stockValue : totalConverted;
-                  const usdTotal = currency === "USD" ? totals.stockValue : totalConverted;
+                  const cdfTotal = currency === "CDF" ? totalValue : totalConverted;
+                  const usdTotal = currency === "USD" ? totalValue : totalConverted;
                   return (
                     <>
                       <td className="num">{cdfTotal != null ? fmt(cdfTotal) : "—"}</td>

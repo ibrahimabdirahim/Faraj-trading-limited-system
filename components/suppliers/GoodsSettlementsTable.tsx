@@ -61,14 +61,16 @@ export default function GoodsSettlementsTable({
   // SuppliersTable's own comment: a full route refresh re-suspends this page under the shared
   // app/(app)/suppliers/loading.tsx skeleton, which produced "No settlements match these
   // filters" on delete) via its own render-time resync on a fresh `initialRows` reference.
+  const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
   const { items: rows, setItems: setRows, hasMore, loading, loadMore } = useLoadMore<GoodsSettlementRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getGoodsSettlementsPage,
+    // Active filters go to the server too, so a search reaches rows not loaded into the browser yet.
+    filters: q || status || from || to ? { q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined } : null,
   });
   function handleDeleted(id: string) {
     setRows((prev) => prev.filter((r) => r.id !== id));
   }
 
-  const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (status && r.status !== status) return false;

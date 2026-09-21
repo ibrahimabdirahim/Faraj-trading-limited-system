@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { createBranchGoodsSettlement, updateBranchGoodsSettlement, getBranchGoodsBalanceForSettlementForm, getBranchStockOptionsAction } from "@/app/actions";
 import { fmt, todayInZone, unitMoney } from "@/lib/format";
 import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -301,9 +302,15 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
                               placeholder="e.g. Bunga, Cement, Diesel…"
                             />
                             <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} style={over ? { borderColor: "var(--crit)", color: "var(--crit)" } : undefined} />
-                            <div className="cur-input">
-                              <span className="pre">{rowCurrency === "USD" ? "$" : "FC"}</span>
-                              <input className="num" style={{ textAlign: "right" }} placeholder="0" value={l.unitCost} onChange={(e) => updateLine(i, { unitCost: e.target.value })} />
+                            {/* The editable source value stays exactly as typed, in its own currency;
+                                the line under it is the same value in the other currency at this
+                                form's own Exchange Rate — display only, recalculated as either changes. */}
+                            <div>
+                              <div className="cur-input">
+                                <span className="pre">{rowCurrency === "USD" ? "$" : "FC"}</span>
+                                <input className="num" style={{ textAlign: "right" }} placeholder="0" value={l.unitCost} onChange={(e) => updateLine(i, { unitCost: e.target.value })} />
+                              </div>
+                              <UnitValueEquivalent amount={parseNum(l.unitCost)} currency={rowCurrency} rate={rateVal} />
                             </div>
                             <div className="num gs-line-total" title="Quantity × Unit Value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
                             <button type="button" className="rm-line" onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>

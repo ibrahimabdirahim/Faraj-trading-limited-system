@@ -7,6 +7,7 @@ import PageHeader from "@/components/shared/PageHeader";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
 import DeclarerDispatchTable, { type DeclarerDispatchRow } from "@/components/suppliers/DeclarerDispatchTable";
+import { getCurrentExchangeRate } from "@/lib/currencySettlement";
 import DeclarerDispatchForm from "@/components/suppliers/DeclarerDispatchForm";
 import { getConfiguredTimezone } from "@/lib/timezone";
 
@@ -21,7 +22,7 @@ export const dynamic = "force-dynamic";
 export default async function DeclarerDispatchPage() {
   const { user, allowed } = await checkPageAccess("inventory", "view");
   if (!allowed) return <AccessDenied module="Inventory" />;
-  const [canApprove, canEdit, canDelete, canCreateTransport, declarers, drivers, dispatches, tz] = await Promise.all([
+  const [canApprove, canEdit, canDelete, canCreateTransport, declarers, drivers, dispatches, tz, currentRateRow] = await Promise.all([
     hasPermission(user.id, "inventory", "approve"),
     hasPermission(user.id, "inventory", "edit"),
     hasPermission(user.id, "inventory", "edit"),
@@ -33,11 +34,13 @@ export default async function DeclarerDispatchPage() {
     prisma.declarer.findMany({ where: { status: "Active" }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
     getActiveDrivers(),
     prisma.declarerDispatch.findMany({
-      orderBy: { date: "desc" }, take: 500,
-      include: { declarer: true, lines: { include: { product: true } }, transports: { select: { id: true, transporterName: true, amount: true, currency: true } } },
+      orderBy: [{ date: "desc" }, { id: "desc" }], take: 500,
+      include: { declarer: true, lines: { include: { product: true } }, transports: { select: { id: true, transporterName: true, amount: true, currency: true, lineAllocated: true } } },
     }),
     getConfiguredTimezone(),
+    getCurrentExchangeRate(),
   ]);
+  const currentRate = currentRateRow?.rate ?? null;
 
   const rows: DeclarerDispatchRow[] = dispatches.map((d) => ({
     id: d.id, date: fmtDateInput(d.date), arrivalDate: d.arrivalDate ? fmtDateInput(d.arrivalDate) : null,
@@ -45,7 +48,7 @@ export default async function DeclarerDispatchPage() {
     driverId: d.driverId, driverName: d.driverName, driverNo: d.driverNo,
     advanceAmount: d.advanceAmount, advanceCurrency: d.advanceCurrency,
     status: d.status, locked: d.locked, notes: d.notes, transports: d.transports,
-    lines: d.lines.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency })),
+    lines: d.lines.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, transportCost: l.transportCost })),
   }));
 
   return (
@@ -54,12 +57,12 @@ export default async function DeclarerDispatchPage() {
         title="Declarer Dispatch"
         subtitle="Move goods from Declarer Stock into Central Stock"
         actions={<>
-          {canEdit && <DeclarerDispatchForm declarers={declarers} drivers={drivers} canRecordTransport={canCreateTransport} tz={tz} />}
+          {canEdit && <DeclarerDispatchForm declarers={declarers} drivers={drivers} canRecordTransport={canCreateTransport} currentRate={currentRate} tz={tz} />}
           {canEdit && <Link href="/inventory/drivers" className="btn"><Icon name="users" className="ico" size={15} />Manage Drivers</Link>}
           <Link href="/inventory" className="btn"><Icon name="history" className="ico" size={15} />Back to Inventory</Link>
         </>}
       />
-      <DeclarerDispatchTable rows={rows} declarers={declarers} drivers={drivers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateTransport={canCreateTransport} tz={tz} />
+      <DeclarerDispatchTable rows={rows} declarers={declarers} drivers={drivers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateTransport={canCreateTransport} currentRate={currentRate} tz={tz} />
     </>
   );
 }

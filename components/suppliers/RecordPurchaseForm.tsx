@@ -10,7 +10,7 @@ import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
-import TransportSection, { EMPTY_TRANSPORT_DRAFT, type ExistingTransport, type TransportDraft } from "./TransportSection";
+import TransportSection, { EMPTY_TRANSPORT_DRAFT, transportDraftFrom, type ExistingTransport, type TransportDraft } from "./TransportSection";
 import TransactionProductLines, { type TransactionLine, EMPTY_TRANSACTION_LINE } from "./TransactionProductLines";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -26,7 +26,7 @@ type PurchaseLine = TransactionLine;
 type Purchase = {
   id: string; version: number; supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
   dueDate: string | null; attachment: string | null; goodsReceiptId: string | null; exchangeRate: number | null; declarerId: string | null;
-  lines: { productId: string | null; productName: string; quantity: number; unitCost: number; declarationFee: number }[];
+  lines: { productId: string | null; productName: string; quantity: number; unitCost: number; declarationFee: number; transportCost?: number }[];
   transports?: ExistingTransport[];
 };
 
@@ -56,11 +56,12 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
   const [dueDate, setDueDate] = useState(purchase?.dueDate ?? "");
   const [attachment, setAttachment] = useState(purchase?.attachment ?? "");
   const [goodsReceiptId, setGoodsReceiptId] = useState(purchase?.goodsReceiptId ?? "");
-  // Saved as its own separate Transport obligation — never part of `amount` (see TransportSection).
-  const [transportDraft, setTransportDraft] = useState<TransportDraft>({ ...EMPTY_TRANSPORT_DRAFT, currency: (purchase?.currency ?? "CDF") as "CDF" | "USD" });
+  // Transport identity only (transporter + currency). The COST is each line's own transportCost;
+  // their sum is saved as one separate Transport obligation, never part of `amount`.
+  const [transportDraft, setTransportDraft] = useState<TransportDraft>(transportDraftFrom(purchase?.transports, purchase?.currency ?? "CDF"));
   const [lines, setLines] = useState<PurchaseLine[]>(
     purchase?.lines.length
-      ? purchase.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitCost: String(l.unitCost), declarationFee: l.declarationFee ? String(l.declarationFee) : "" }))
+      ? purchase.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitCost: String(l.unitCost), declarationFee: l.declarationFee ? String(l.declarationFee) : "", transportCost: l.transportCost ? String(l.transportCost) : "" }))
       : [{ ...EMPTY_LINE }]
   );
   // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
@@ -160,9 +161,10 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
         exchangeRate: rateNum > 0 ? rateNum : undefined,
         dueDate: dueDate || undefined, attachment: attachment || undefined, goodsReceiptId: hasDeclarer ? undefined : (goodsReceiptId || undefined),
         declarerId: declarerId || undefined,
-        transport: canRecordTransport && !(purchase?.transports?.length) && parseNum(transportDraft.amount) > 0
-          ? { transporterName: transportDraft.transporterName.trim(), amount: parseNum(transportDraft.amount), currency: transportDraft.currency } : undefined,
-        lines: lines.filter((l) => l.productName.trim() && parseNum(l.quantity) > 0).map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost), declarationFee: hasDeclarer ? parseNum(l.declarationFee) : undefined })),
+        // Always sent by a user who can record transport (even at 0, so clearing the lines clears
+        // the obligation); never sent otherwise, which leaves saved allocations untouched.
+        transport: canRecordTransport ? { transporterName: transportDraft.transporterName.trim(), currency: transportDraft.currency } : undefined,
+        lines: lines.filter((l) => l.productName.trim() && parseNum(l.quantity) > 0).map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost), declarationFee: hasDeclarer ? parseNum(l.declarationFee) : undefined, transportCost: canRecordTransport ? parseNum(l.transportCost ?? "") : undefined })),
       };
       const res = editing ? await updateSupplierPurchase({ id: purchase.id, version: purchase.version, ...input }) : await createSupplierPurchase(input);
       if (!res.ok) { setError(res.error ?? "Could not save purchase."); return; }
@@ -247,7 +249,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 )}
               </div>
 
-              {canRecordTransport && <TransportSection existing={purchase?.transports} draft={transportDraft} onChange={setTransportDraft} sourceLabel="purchase" />}
+              {canRecordTransport && <TransportSection existing={purchase?.transports} draft={transportDraft} onChange={setTransportDraft} />}
 
               <TransactionProductLines
                 lines={lines}
@@ -267,6 +269,8 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 // uses, never a second FX formula.
                 showConvertedValue
                 exchangeRate={rateNum || null}
+                transportMode={canRecordTransport ? "editable" : "hidden"}
+                transportCurrency={transportDraft.currency}
               />
               <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "8px 0 0" }}>
                 {hasDeclarer

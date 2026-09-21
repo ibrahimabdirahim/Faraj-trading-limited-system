@@ -28,7 +28,7 @@ export default async function BranchGoodsDispatchPage() {
     getBranchAccess(user.id, user.roleRef?.key),
   ]);
   const [dispatches, branches, productsWithPurchasePrice] = await Promise.all([
-    prisma.branchGoodsDispatch.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true, receivedBy: { select: { name: true } } }, take: 300 }),
+    prisma.branchGoodsDispatch.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, warehouse: true, lines: true, receivedBy: { select: { name: true } } }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     // Saved-price auto-fill data for RecordBranchDispatchForm — the one shared builder Daily
     // Report Step 2 also uses.

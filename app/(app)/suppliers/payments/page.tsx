@@ -32,13 +32,13 @@ export default async function PaymentsPage() {
   // A null branchId payment is "company-wide" — {in: branchIds} on a nullable column already
   // excludes those for a branch-restricted viewer, same rule as CompanyExpense.
   const [payments, suppliers, declarerPayments, declarers, branches] = await Promise.all([
-    prisma.supplierPayment.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, branch: true }, take: 300 }),
+    prisma.supplierPayment.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, createdBy: true, branch: true }, take: 300 }),
     getSuppliersWithBalances(),
     // Declarer Payments are company-wide (see getDeclarerPaymentsPage's own comment) — not
     // branch-scoped, matching how Declarer balances/stock are already read everywhere else.
     // `purchase` carries the Supplier + Products a payment is settling (§3/§25) — never re-entered.
     prisma.declarerPayment.findMany({
-      orderBy: { date: "desc" },
+      orderBy: [{ date: "desc" }, { id: "desc" }],
       include: { declarer: true, createdBy: true, branch: true, purchase: { include: { supplier: { select: { name: true } }, lines: { select: { productName: true, quantity: true } } } } },
       take: 300,
     }),

@@ -87,10 +87,12 @@ export default function SalesTable({ rows: initialRows, customers, canEdit, canD
   rows: SaleRow[]; customers: Customer[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
+  const [{ q, from, to }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<SaleRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getCustomerSalesPage,
+    // Active filters go to the server too, so a search reaches rows not loaded into the browser yet.
+    filters: q || from || to ? { q: q || undefined, from: from || undefined, to: to || undefined } : null,
   });
-  const [{ q, from, to }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
 
   function handleVoided(id: string) {
     setItems((prev) => prev.map((r) => (r.id === id ? { ...r, voided: true, voidReason: "Voided via Sales page" } : r)));

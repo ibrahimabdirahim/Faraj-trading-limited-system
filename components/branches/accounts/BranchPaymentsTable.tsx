@@ -142,8 +142,8 @@ const SORTERS = { date: (r: BranchPaymentRow) => r.date, cdf: (r: BranchPaymentR
 // getBranchPaymentsPage returns settlementDirection as a plain string (the raw Prisma column) —
 // this table's own BranchPaymentRow type narrows it to the SettlementDirection union, same cast
 // the page.tsx server component already applies when building the first page.
-async function fetchBranchPaymentsPage(offset: number): Promise<{ items: BranchPaymentRow[]; hasMore: boolean }> {
-  const page = await getBranchPaymentsPage(offset);
+async function fetchBranchPaymentsPage(offset: number, filters?: Parameters<typeof getBranchPaymentsPage>[1]): Promise<{ items: BranchPaymentRow[]; hasMore: boolean }> {
+  const page = await getBranchPaymentsPage(offset, filters);
   return { items: page.items as BranchPaymentRow[], hasMore: page.hasMore };
 }
 
@@ -152,10 +152,12 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
 }) {
   // useLoadMore gives "Load more" pagination past the page's own capped initial query (both
   // merged sources were previously hard-capped at 300 with no way to see the rest).
+  const [{ q, from, to, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<BranchPaymentRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: fetchBranchPaymentsPage,
+    // Active filters go to the server too, so a search reaches rows not loaded into the browser yet.
+    filters: q || from || to || status !== "all" ? { q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined } : null,
   });
-  const [{ q, from, to, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !`${r.branchName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(q.toLowerCase())) return false;
     if (status !== "all" && r.status !== status) return false;

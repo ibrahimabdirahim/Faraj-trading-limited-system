@@ -1,6 +1,7 @@
 "use client";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import Icon from "@/components/shared/Icon";
-import { fmt, fmtDate, fmtQty, branchDispatchNumber } from "@/lib/format";
+import { fmt, fmtDate, fmtQty, branchDispatchNumber, unitMoney } from "@/lib/format";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import type { BranchDispatchRow } from "./BranchDispatchRowActions";
 
@@ -55,7 +56,7 @@ export default function BranchDispatchDetailModal({ row, onClose }: { row: Branc
                         applies to Qty (lib/format.ts) — Unit Price/Total default fmt() to 0
                         decimals, which silently rounded away a decimal unit price entirely
                         (2.50 -> "3") instead of just hiding a trailing ".00" (2026-09-08 fix). */}
-                    <td className="num">{fmt(l.unitPrice, l.unitPrice % 1 === 0 ? 0 : 2)}</td>
+                    <td className="num">{unitMoney(l.unitPrice, row.currency as "CDF" | "USD")}<UnitValueEquivalent amount={l.unitPrice} currency={row.currency as "CDF" | "USD"} rate={row.exchangeRate} /></td>
                     <td className="num">{fmt(l.lineTotal, l.lineTotal % 1 === 0 ? 0 : 2)}</td>
                   </tr>
                 ))}

@@ -8,6 +8,7 @@ import { fmt, todayInZone } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -308,6 +309,7 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
                               <span className="pre">{lineCurrency === "USD" ? "$" : "FC"}</span>
                               <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.value} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, value: e.target.value, autoFilled: false } : x)); setError(null); }} placeholder="0" />
                             </div>
+                            <UnitValueEquivalent amount={parseNum(l.value)} currency={lineCurrency as "CDF" | "USD"} rate={rateVal} />
                             {l.autoFilled && <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>Auto-filled from product saved price</div>}
                           </div>
                           <div className="num gs-line-total" title="Quantity × Unit Value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>

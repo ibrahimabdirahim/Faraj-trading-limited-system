@@ -54,10 +54,12 @@ export default function BranchDispatchesTable({
   // there was no way to see dispatches beyond the first 300) and also handles the delete-without-
   // router.refresh() case this table needs via its own render-time resync on a fresh
   // `initialRows` reference.
+  const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<BranchDispatchRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getBranchGoodsDispatchesPage,
+    // Active filters go to the server too, so a search reaches rows not loaded into the browser yet.
+    filters: q || status || from || to ? { q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined } : null,
   });
-  const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (status && r.status !== status) return false;

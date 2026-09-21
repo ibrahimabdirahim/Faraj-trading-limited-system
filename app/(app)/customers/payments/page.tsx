@@ -31,7 +31,7 @@ export default async function CustomerPaymentsPage() {
   ]);
   const [payments, customers, branches] = await Promise.all([
     prisma.customerPayment.findMany({
-      orderBy: { date: "desc" },
+      orderBy: [{ date: "desc" }, { id: "desc" }],
       include: { customer: true, createdBy: true, branch: true, sale: { select: { referenceNumber: true, lines: { select: { productName: true, quantity: true } } } } },
       take: 300,
     }),

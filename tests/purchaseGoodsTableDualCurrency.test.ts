@@ -32,11 +32,15 @@ describe("TransactionProductLines — showConvertedValue/exchangeRate are additi
     assert.match(linesSrc, /const convertedOf = \(nativeValue: number\) => \(rateNum \? convertOneWay\(nativeValue, currency, rateNum\) : null\);/);
   });
 
-  test("Goods Received's own call site never passes showConvertedValue/exchangeRate — unaffected by this change", () => {
+  // 2026-09-21: Goods Received now passes the LINKED PURCHASE's own stored rate, used only for the
+  // "≈" line under its read-only Price. Its columns are still not split into Value FC / Value $ —
+  // that needs showConvertedValue, which it still never passes.
+  test("Goods Received's own call site never passes showConvertedValue — its Value column is unaffected", () => {
     const callStart = goodsReceivedFormSrc.indexOf("<TransactionProductLines");
     const callEnd = goodsReceivedFormSrc.indexOf("/>", callStart);
     const call = goodsReceivedFormSrc.slice(callStart, callEnd);
-    assert.doesNotMatch(call, /showConvertedValue|exchangeRate/);
+    assert.doesNotMatch(call, /showConvertedValue/);
+    assert.match(call, /exchangeRate=\{linkedPurchase\?\.exchangeRate \?\? null\}/);
   });
 
   test("the existing native calculation (calculateLineTotal, transactionLineTotals) is completely untouched — only a converted DISPLAY value was added", () => {
@@ -61,8 +65,11 @@ describe("Supplier Purchase — goods table now shows Value FC / Value $ per lin
   });
 
   test("totals row also splits into CDF/USD totals when converting", () => {
-    assert.match(linesSrc, /const cdfTotal = currency === "CDF" \? totals\.stockValue : totalConverted;/);
-    assert.match(linesSrc, /const usdTotal = currency === "USD" \? totals\.stockValue : totalConverted;/);
+    // totalValue = totals.stockValue + the lines' own transport (2026-09-21); identical to
+    // totals.stockValue whenever the Transport column is off or empty.
+    assert.match(linesSrc, /const totalValue = valueWithTransport\(totals\.stockValue, transportTotal\);/);
+    assert.match(linesSrc, /const cdfTotal = currency === "CDF" \? totalValue : totalConverted;/);
+    assert.match(linesSrc, /const usdTotal = currency === "USD" \? totalValue : totalConverted;/);
   });
 });
 
@@ -80,9 +87,13 @@ describe("Scope discipline — Driver/Advance/Arrival Date were NOT added to Sup
   // now a separate obligation recorded via RecordTransportForm from the Purchases table, never a
   // field inside the purchase itself) — see tests/purchaseAndDispatchTransport.test.ts for the
   // full replacement coverage.
-  test("Transport is no longer a field inside this form — no per-line transport column either", () => {
-    assert.doesNotMatch(linesSrc, /transportCost|TRANSPORT/);
-    assert.doesNotMatch(purchaseFormSrc, /transportCost|transportCurrency/);
+  // 2026-09-21 "transport must be per product/line" reversed the earlier "no per-line transport
+  // column" decision. What still holds: transport never enters the supplier/declaration/stock
+  // totals this table computes — see tests/transportPerProductLine.test.ts.
+  test("the per-line Transport column is opt-in and never part of supplierTotal/declarationTotal/stockValue", () => {
+    assert.match(linesSrc, /transportMode = "hidden"/);
+    const totalsFn = linesSrc.slice(linesSrc.indexOf("export function transactionLineTotals("), linesSrc.indexOf("\n}\n", linesSrc.indexOf("export function transactionLineTotals(")));
+    assert.doesNotMatch(totalsFn, /transport/i);
   });
 
   test("Notes placeholder matches the requested wording", () => {

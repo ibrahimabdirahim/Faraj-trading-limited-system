@@ -26,6 +26,8 @@ import { getDispatchProductOptions, getProductStockStats, getProductTransactionH
 import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
+import { dailyReportsWhere, goodsSettlementsWhere, branchGoodsDispatchesWhere, supplierPurchasesWhere, supplierPaymentsWhere, declarerPaymentsWhere, goodsReceivedWhere, customerSalesWhere, customerPaymentsWhere, branchGoodsSettlementsWhere, type BranchGoodsDispatchExportFilters, type BranchGoodsSettlementExportFilters, type CustomerPaymentsExportFilters, type CustomerSalesExportFilters, type DailyReportsExportFilters, type DeclarerPaymentsExportFilters, type GoodsReceivedExportFilters, type GoodsSettlementsExportFilters, type SupplierPaymentsExportFilters, type SupplierPurchasesExportFilters } from "@/lib/listFilters";
+import { syncLineTransport, validateLineTransport, lineTransportTotal, carryOverLineTransport, LineTransportError, type LineTransportMeta, type LineTransportResult } from "@/lib/lineTransport";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -222,7 +224,7 @@ export async function createDailyReport(input: ReportInput) {
       return created;
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     // Two concurrent submissions for the same branch/date both pass the findUnique check above
     // before either commits — the DB's own @@unique([branchId, date]) constraint is what
     // actually prevents the duplicate, surfacing here as a P2002 on whichever request loses the
@@ -410,7 +412,7 @@ export async function updateDailyReport(input: UpdateReportInput) {
       await tx.expense.createMany({ data: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ reportId: input.id, description: e.description, amount: e.amount, currency: e.currency })) });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(admin.id, "update", "DailyReport", existing.branch.name, undefined, existing.branch.name);
@@ -487,12 +489,12 @@ export async function permanentlyDeleteReport(id: string, password: string) {
 const DAILY_REPORTS_PAGE_SIZE = 300;
 const DAILY_REPORTS_EXPORT_CAP = 50_000;
 
-export async function getDailyReportsPage(offset: number) {
+export async function getDailyReportsPage(offset: number, filters: DailyReportsExportFilters = {}) {
   const user = await requirePermission("daily-reports", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const reports = await prisma.dailyReport.findMany({
-    where: { deletedAt: null, ...branchWhere(access) },
-    orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+    where: dailyReportsWhere(filters, access),
+    orderBy: [{ date: "desc" }, { createdAt: "desc" }, { id: "desc" }],
     include: DAILY_REPORT_INCLUDE,
     skip: offset, take: DAILY_REPORTS_PAGE_SIZE + 1,
   });
@@ -501,7 +503,6 @@ export async function getDailyReportsPage(offset: number) {
   return { items, hasMore };
 }
 
-export type DailyReportsExportFilters = { q?: string; branchId?: string; status?: string; from?: string; to?: string };
 
 // The full-filtered-dataset counterpart to getDailyReportsPage above — used by
 // DailyReportsTable's Export toolbar, never for the on-screen paginated list itself. Filter
@@ -510,16 +511,9 @@ export type DailyReportsExportFilters = { q?: string; branchId?: string; status?
 export async function getDailyReportsExportData(filters: DailyReportsExportFilters = {}): Promise<{ columns: string[]; rows: (string | number)[][] }> {
   const user = await requirePermission("daily-reports", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const where: Prisma.DailyReportWhereInput = {
-    deletedAt: null,
-    ...branchWhere(access),
-    ...(filters.branchId && filters.branchId !== "all" ? { branchId: filters.branchId } : {}),
-    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
-    ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { branch: { manager: { contains: filters.q, mode: "insensitive" } } }, { createdBy: { name: { contains: filters.q, mode: "insensitive" } } }] } : {}),
-  };
+  const where = dailyReportsWhere(filters, access);
   const reports = await prisma.dailyReport.findMany({
-    where, orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+    where, orderBy: [{ date: "desc" }, { createdAt: "desc" }, { id: "desc" }],
     include: DAILY_REPORT_INCLUDE,
     take: DAILY_REPORTS_EXPORT_CAP,
   });
@@ -1339,7 +1333,7 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
       return created;
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
 
@@ -1410,7 +1404,7 @@ export async function updateGoodsReceipt(input: GoodsReceiptInput & { id: string
       return updated;
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
 
@@ -1507,7 +1501,7 @@ export async function unapproveGoodsReceipt(id: string) {
 // behavior — unrelated to whether the product is a registered catalogue entry).
 // declarationFee is per-unit, purely informational unless declarerId is set on the purchase (see
 // SupplierPurchaseLine's own schema comment) — ignored otherwise.
-export type SupplierPurchaseLineInput = { productId?: string; productName: string; quantity: number; unitCost: number; declarationFee?: number };
+export type SupplierPurchaseLineInput = { productId?: string; productName: string; quantity: number; unitCost: number; declarationFee?: number; transportCost?: number };
 export type SupplierPurchaseInput = {
   supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
   dueDate?: string; attachment?: string; goodsReceiptId?: string; lines?: SupplierPurchaseLineInput[];
@@ -1519,9 +1513,12 @@ export type SupplierPurchaseInput = {
   // either arrives via an existing Goods Received delivery, or is routed through a Declarer —
   // never both at once, to keep exactly one Central-Stock-bypass regime active per purchase.
   declarerId?: string;
-  // Entered INSIDE the purchase form, but saved as its own separate Transport obligation (never
-  // added into totalAmount) — see createInlineTransport.
-  transport?: InlineTransportInput;
+  // Transport COST lives on each line (lines[].transportCost); this is only the trip's identity
+  // (transporter + the currency those line amounts are in). Saved as ONE separate Transport
+  // obligation equal to the sum of the lines, never added into totalAmount — see
+  // lib/lineTransport.ts. Omitted entirely by a user who can't record transport, which leaves
+  // every existing allocation exactly as it was.
+  transport?: LineTransportMeta;
 };
 
 // Summarizes the new-since-launch fields (due date, attachment, line items, linked delivery) so
@@ -1571,7 +1568,7 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
   if ((input.lines ?? []).some((l) => l.quantity > 0 && l.unitCost < 0)) return { ok: false, error: "Unit cost can't be negative." };
   if ((input.lines ?? []).some((l) => l.quantity > 0 && (l.declarationFee ?? 0) < 0)) return { ok: false, error: "Declaration fee can't be negative." };
-  const transportError = validateInlineTransport(input.transport);
+  const transportError = validateLineTransport(input.lines ?? [], input.transport);
   if (transportError) return { ok: false, error: transportError };
   const rateError = validateOptionalExchangeRate(input.exchangeRate);
   if (rateError) return { ok: false, error: rateError };
@@ -1586,7 +1583,7 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
   if (declarerError) return { ok: false, error: declarerError };
   const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
   let p;
-  let recordedTransport: Awaited<ReturnType<typeof createInlineTransport>> = null;
+  let recordedTransport: LineTransportResult | null = null;
   try {
     p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
       // A re-submission (double-click, network retry) is identical in EVERY respect — so supplier/
@@ -1608,17 +1605,17 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
           dueDate: input.dueDate ? parseBusinessDate(input.dueDate) : null,
           attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
           declarerId: input.declarerId || null,
-          lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee || 0, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
+          lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee || 0, transportCost: input.transport ? l.transportCost || 0 : 0, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
         },
       });
-      recordedTransport = await createInlineTransport(tx, { purchaseId: created.id }, input.transport, created.date, user.id);
+      if (input.transport) recordedTransport = await syncLineTransport(tx, { purchaseId: created.id }, lineTransportTotal(lines), input.transport, created.date, user.id);
       return created;
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
-  await auditInlineTransport(user.id, recordedTransport);
+  await auditLineTransport(user.id, recordedTransport);
   await audit(user.id, "create", "SupplierPurchase", `${supplier.name} · ${input.invoiceNumber || "no invoice #"}${purchaseAuditExtras(input, lines.length)}`);
   revalidateSuppliers();
   revalidatePath("/inventory");
@@ -1634,7 +1631,7 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
   if ((input.lines ?? []).some((l) => l.quantity > 0 && l.unitCost < 0)) return { ok: false, error: "Unit cost can't be negative." };
   if ((input.lines ?? []).some((l) => l.quantity > 0 && (l.declarationFee ?? 0) < 0)) return { ok: false, error: "Declaration fee can't be negative." };
-  const transportError = validateInlineTransport(input.transport);
+  const transportError = validateLineTransport(input.lines ?? [], input.transport);
   if (transportError) return { ok: false, error: transportError };
   const rateError = validateOptionalExchangeRate(input.exchangeRate);
   if (rateError) return { ok: false, error: rateError };
@@ -1662,7 +1659,7 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
   // own comment.
   const centralBranch = await getCentralBranch();
   let p;
-  let recordedTransport: Awaited<ReturnType<typeof createInlineTransport>> = null;
+  let recordedTransport: LineTransportResult | null = null;
   try {
     const runUpdate = async (tx: Prisma.TransactionClient) => {
       const existing = await tx.supplierPurchase.findUniqueOrThrow({ where: { id: input.id }, include: { lines: true } });
@@ -1681,16 +1678,19 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
       await tx.supplierPurchaseLine.deleteMany({ where: { purchaseId: input.id } });
-      await tx.supplierPurchaseLine.createMany({ data: lines.map((l) => ({ purchaseId: input.id, productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee || 0, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) });
-      recordedTransport = await createInlineTransport(tx, { purchaseId: input.id }, input.transport, parseBusinessDate(input.date), user.id);
+      // No `transport` in the input = a user who can't record transport: every line keeps the
+      // allocation its product already had, and the Transport obligation is left alone.
+      const savedLines = input.transport ? lines : carryOverLineTransport(existing.lines, lines);
+      await tx.supplierPurchaseLine.createMany({ data: savedLines.map((l) => ({ purchaseId: input.id, productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee || 0, transportCost: l.transportCost || 0, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) });
+      if (input.transport) recordedTransport = await syncLineTransport(tx, { purchaseId: input.id }, lineTransportTotal(lines), input.transport, parseBusinessDate(input.date), user.id);
       return tx.supplierPurchase.findUniqueOrThrow({ where: { id: input.id }, include: { supplier: true } });
     };
     p = centralBranch ? await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, centralBranch.id, runUpdate) : await prisma.$transaction(runUpdate);
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
-  await auditInlineTransport(user.id, recordedTransport);
+  await auditLineTransport(user.id, recordedTransport);
   await audit(user.id, "update", "SupplierPurchase", `${p.supplier.name} · ${p.invoiceNumber || "no invoice #"}${purchaseAuditExtras(input, lines.length)}`);
   revalidateSuppliers();
   revalidatePath("/inventory");
@@ -1707,34 +1707,10 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
 // createDeclarerPayment/approveDeclarerPayment already gate Declarer-linked MONEY actions under
 // "suppliers" even though Declarer Dispatch's own goods-movement action uses "inventory" — money
 // actions live under suppliers, goods-movement actions live under inventory.
-export type InlineTransportInput = { transporterName: string; amount: number; currency: string };
-
-function validateInlineTransport(t?: InlineTransportInput): string | null {
-  if (!t) return null;
-  if (!Number.isFinite(t.amount) || t.amount <= 0) return "Transport amount must be greater than zero.";
-  if (t.currency !== "CDF" && t.currency !== "USD") return "Transport currency must be CDF or USD.";
-  return null;
-}
-
-// Transport typed inside the Purchase / Declarer Dispatch form. Runs in the SAME transaction as
-// the source save, but writes ONLY a separate Transport row — the source's own total/lines are
-// never touched, and no cash moves until a TransportPayment is recorded. Skipped when the source
-// already has a Transport, so re-saving an edited form can never duplicate the obligation (more
-// transports for the same source are added deliberately via the truck icon instead).
-async function createInlineTransport(tx: Prisma.TransactionClient, source: { purchaseId?: string; dispatchId?: string }, t: InlineTransportInput | undefined, date: Date, userId: string) {
-  if (!t) return null;
-  const existing = await tx.transport.count({ where: source.purchaseId ? { purchaseId: source.purchaseId } : { dispatchId: source.dispatchId } });
-  if (existing > 0) return null;
-  return tx.transport.create({
-    data: {
-      purchaseId: source.purchaseId ?? null, dispatchId: source.dispatchId ?? null,
-      transporterName: t.transporterName?.trim() || "", amount: t.amount, currency: t.currency, date, createdById: userId,
-    },
-  });
-}
-
-async function auditInlineTransport(userId: string, t: { transporterName: string; amount: number; currency: string } | null) {
-  if (t) await audit(userId, "create", "Transport", `Transport cost recorded — ${t.transporterName || "no transporter"} · ${money(t.amount, t.currency as "CDF" | "USD")}`);
+async function auditLineTransport(userId: string, t: LineTransportResult | null) {
+  if (!t) return;
+  const verb = t.action === "created" ? "recorded" : t.action === "updated" ? "updated" : "removed";
+  await audit(userId, t.action === "created" ? "create" : t.action === "updated" ? "update" : "delete", "Transport", `Transport cost ${verb} (from product lines) — ${t.transporterName || "no transporter"} · ${money(t.amount, t.currency as "CDF" | "USD")}`);
 }
 
 export type TransportInput = {
@@ -1775,7 +1751,7 @@ export async function createTransport(input: TransportInput) {
       });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "create", "Transport", `Transport cost recorded — ${t.transporterName || "no transporter"} · ${money(t.amount, t.currency as "CDF" | "USD")}`);
@@ -1815,7 +1791,7 @@ export async function createTransportPayment(input: TransportPaymentInput) {
       });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "create", "TransportPayment", `Transport payment recorded — ${transport.transporterName || "no transporter"} · ${money(p.amount, p.currency as "CDF" | "USD")}`);
@@ -1871,7 +1847,7 @@ export async function voidSupplierPurchase(id: string, reason: string, password:
       if (centralBranch) await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, centralBranch.id, runVoid);
       else await prisma.$transaction(runVoid);
     } catch (err) {
-      if (err instanceof RejectedError) return { ok: false, error: err.message };
+      if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
       throw err;
     }
     await audit(user.id, "void", "SupplierPurchase", `${existing.supplier.name} · ${existing.invoiceNumber || "no invoice #"} · ${money(existing.totalAmount, existing.currency as "CDF" | "USD")} · reason: ${reason.trim()}`);
@@ -2206,7 +2182,7 @@ export async function createDeclarerPayment(input: DeclarerPaymentInput) {
       });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "create", "DeclarerPayment", `${declarer.name} · ${describePaymentAmounts(amountUsd, amountCdf, true, exchangeRate, true)}`);
@@ -2280,7 +2256,7 @@ export async function approveDeclarerPayment(id: string) {
       if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
@@ -2366,16 +2342,15 @@ export async function deleteDriver(id: string, password: string) {
 // THE canonical Central Branch (getCentralBranch) — never a user choice, matching GoodsReceipt's
 // exact pending -> approved -> locked lifecycle and edit/void semantics. Gated on "inventory"
 // permissions (not "suppliers") — see this section's own header comment above for why.
-export type DeclarerDispatchLineInput = { productId: string; quantity: number; unitCost: number; currency: string };
+export type DeclarerDispatchLineInput = { productId: string; quantity: number; unitCost: number; currency: string; transportCost?: number };
 export type DeclarerDispatchInput = {
   declarerId: string; driverId: string; date: string; arrivalDate?: string;
   // Driver advance (2026-09-14 "declarer dispatch: add driver details only", §6) — purely
   // informational dispatch metadata, optional, never read by any accounting/payment/expense
   // function. See DeclarerDispatch.advanceAmount's own schema comment.
   advanceAmount?: number; advanceCurrency?: string;
-  // Entered INSIDE the dispatch form, saved as its own separate Transport obligation — see
-  // createInlineTransport.
-  transport?: InlineTransportInput;
+  // Same contract as SupplierPurchaseInput.transport — cost is per line, this is identity only.
+  transport?: LineTransportMeta;
   reference: string; notes: string; lines: DeclarerDispatchLineInput[];
 };
 
@@ -2405,12 +2380,14 @@ function declarerDispatchDescribeLines(lines: { quantity: number; productName?: 
 // Declarer Stock (the same weighted-average landed cost getDeclarerStockRows computes) instead —
 // the client's own unitCost/currency values are never read at all, same "server is the final
 // authority for cost-critical fields" rule resolveCustomerSaleAmounts already follows for sales.
-async function resolveDeclarerDispatchLineCosts(declarerId: string, lines: { productId: string; quantity: number }[]) {
+async function resolveDeclarerDispatchLineCosts(declarerId: string, lines: { productId: string; quantity: number; transportCost?: number }[]) {
   const options = await getDeclarerStockOptions(declarerId);
   const byProduct = new Map(options.map((o) => [o.productId, o]));
   return lines.map((l) => {
     const opt = byProduct.get(l.productId);
-    return { productId: l.productId, quantity: l.quantity, unitCost: opt?.landedCost ?? 0, currency: opt?.currency ?? "USD" };
+    // transportCost is the one line field that IS the user's own entry (there is no server-side
+    // source for it) — validated by validateLineTransport, never part of unitCost.
+    return { productId: l.productId, quantity: l.quantity, unitCost: opt?.landedCost ?? 0, currency: opt?.currency ?? "USD", transportCost: l.transportCost || 0 };
   });
 }
 
@@ -2419,7 +2396,7 @@ export async function createDeclarerDispatch(input: DeclarerDispatchInput) {
     const user = await requirePermission("inventory", "edit");
     const requestedLines = input.lines.filter((l) => l.productId && l.quantity > 0);
     if (!input.declarerId || requestedLines.length === 0) return { ok: false, error: "Declarer and at least one product/quantity line are required." };
-    const transportError = validateInlineTransport(input.transport);
+    const transportError = validateLineTransport(input.lines ?? [], input.transport);
     if (transportError) return { ok: false, error: transportError };
     // Transport is a money action gated under "suppliers" (see createTransport) — the dispatch's own
     // "inventory" permission alone must never be enough to create a payable.
@@ -2433,7 +2410,7 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
     const lines = await resolveDeclarerDispatchLineCosts(input.declarerId, requestedLines);
 
     let dispatch;
-    let recordedTransport: Awaited<ReturnType<typeof createInlineTransport>> = null;
+    let recordedTransport: LineTransportResult | null = null;
     try {
       // Two locks, same declarer, fixed order (CREATE_DEDUP then DECLARER_STOCK — see
       // withAdvisoryLocks' own comment on why every caller must agree on one order) — the dup check
@@ -2458,18 +2435,18 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
             declarerId: input.declarerId, driverId: input.driverId, driverName: driverResolved.name, driverNo: driverResolved.driverNo,
             date, arrivalDate, advanceAmount: Number(input.advanceAmount) || 0, advanceCurrency: input.advanceCurrency || "CDF",
             reference: input.reference || "", notes: input.notes || "", createdById: user.id,
-            lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency || "USD" })) },
+            lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency || "USD", transportCost: input.transport ? l.transportCost : 0 })) },
           },
           include: { lines: { include: { product: true } } },
         });
-        recordedTransport = await createInlineTransport(tx, { dispatchId: created.id }, input.transport, date, user.id);
+        if (input.transport) recordedTransport = await syncLineTransport(tx, { dispatchId: created.id }, lineTransportTotal(lines), input.transport, date, user.id);
         return created;
       });
     } catch (err) {
-      if (err instanceof RejectedError) return { ok: false, error: err.message };
+      if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
       throw err;
     }
-    await auditInlineTransport(user.id, recordedTransport);
+    await auditLineTransport(user.id, recordedTransport);
     await audit(user.id, "create", "DeclarerDispatch", `${declarer.name} → ${driverResolved.name} — ${declarerDispatchDescribeLines(dispatch.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
     revalidateDeclarers();
     return { ok: true, id: dispatch.id };
@@ -2486,7 +2463,7 @@ export async function updateDeclarerDispatch(input: DeclarerDispatchInput & { id
   const user = await requirePermission("inventory", "edit");
   const requestedLines = input.lines.filter((l) => l.productId && l.quantity > 0);
   if (!input.declarerId || requestedLines.length === 0) return { ok: false, error: "Declarer and at least one product/quantity are required." };
-  const transportError = validateInlineTransport(input.transport);
+  const transportError = validateLineTransport(input.lines ?? [], input.transport);
   if (transportError) return { ok: false, error: transportError };
   // Transport is a money action gated under "suppliers" (see createTransport) — the dispatch's own
   // "inventory" permission alone must never be enough to create a payable.
@@ -2503,7 +2480,7 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
   const lines = await resolveDeclarerDispatchLineCosts(input.declarerId, requestedLines);
 
   let dispatch;
-  let recordedTransport: Awaited<ReturnType<typeof createInlineTransport>> = null;
+  let recordedTransport: LineTransportResult | null = null;
   try {
     // Locked to the DESTINATION declarer (input.declarerId) — see checkDeclarerDispatchStock's
     // own comment on why excludeDispatchId is a no-op today (this dispatch is guaranteed pending,
@@ -2511,6 +2488,9 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
     dispatch = await withAdvisoryLock(LOCK.DECLARER_STOCK, input.declarerId, async (tx) => {
       const stockCheck = await checkDeclarerDispatchStock(input.declarerId, requestedLines, { excludeDispatchId: input.id, client: tx });
       if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
+      // Same rule as updateSupplierPurchase: no `transport` in the input leaves every allocation
+      // (and the Transport obligation) exactly as it was.
+      const savedLines = input.transport ? lines : carryOverLineTransport(await tx.declarerDispatchLine.findMany({ where: { dispatchId: input.id }, select: { productId: true, transportCost: true } }), lines);
       await tx.declarerDispatchLine.deleteMany({ where: { dispatchId: input.id } });
       const updated = await tx.declarerDispatch.update({
         where: { id: input.id },
@@ -2518,18 +2498,18 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
           declarerId: input.declarerId, driverId: input.driverId, driverName: driverResolved.name, driverNo: driverResolved.driverNo,
           date, arrivalDate, advanceAmount: Number(input.advanceAmount) || 0, advanceCurrency: input.advanceCurrency || "CDF",
           reference: input.reference || "", notes: input.notes || "",
-          lines: { create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency || "USD" })) },
+          lines: { create: savedLines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency || "USD", transportCost: l.transportCost })) },
         },
         include: { lines: { include: { product: true } } },
       });
-      recordedTransport = await createInlineTransport(tx, { dispatchId: input.id }, input.transport, date, user.id);
+      if (input.transport) recordedTransport = await syncLineTransport(tx, { dispatchId: input.id }, lineTransportTotal(lines), input.transport, date, user.id);
       return updated;
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
-  await auditInlineTransport(user.id, recordedTransport);
+  await auditLineTransport(user.id, recordedTransport);
   await audit(user.id, "update", "DeclarerDispatch", `${declarer.name} → ${driverResolved.name} — ${declarerDispatchDescribeLines(dispatch.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
   revalidateDeclarers();
   return { ok: true, id: dispatch.id };
@@ -2576,7 +2556,7 @@ export async function approveDeclarerDispatch(id: string) {
         if (claim.count === 0) throw new RejectedError("This dispatch was already approved by someone else.");
       });
     } catch (err) {
-      if (err instanceof RejectedError) return { ok: false, error: err.message };
+      if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
       throw err;
     }
     await audit(user.id, "approve", "DeclarerDispatch", `${existing.declarer.name} → Central Stock — ${declarerDispatchDescribeLines(existing.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
@@ -2702,7 +2682,7 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
         });
       });
     } catch (err) {
-      if (err instanceof RejectedError) return { ok: false, error: err.message };
+      if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
       throw err;
     }
     await audit(user.id, "create", "SupplierPayment", `${supplier.name} · ${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate, cdfSettlesUsd)}`);
@@ -2806,7 +2786,7 @@ export async function approveSupplierPayment(id: string) {
         if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
       });
     } catch (err) {
-      if (err instanceof RejectedError) return { ok: false, error: err.message };
+      if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
       console.error(err);
       return { ok: false, error: "Something went wrong. Please try again." };
     }
@@ -2960,7 +2940,7 @@ export async function createSupplierGoodsSettlement(input: SupplierGoodsSettleme
       });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "create", "SupplierGoodsSettlement", `${goodsSettlementNumber(s.seq)}: ${v.supplier.name} · ${describePaymentAmounts(v.amountUsd, v.amountCdf, true, input.exchangeRate ?? null, true)} (draft)${v.lines.length ? ` · ${describeSettlementLines(v.lines)}` : ""}`);
@@ -3002,7 +2982,7 @@ export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettleme
       return tx.supplierGoodsSettlement.findUniqueOrThrow({ where: { id: input.id } });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "update", "SupplierGoodsSettlement", `${goodsSettlementNumber(s.seq)}: ${v.supplier.name} · ${describePaymentAmounts(v.amountUsd, v.amountCdf, true, input.exchangeRate ?? null, true)}${v.lines.length ? ` · ${describeSettlementLines(v.lines)}` : ""}`);
@@ -3049,7 +3029,7 @@ export async function approveSupplierGoodsSettlement(id: string) {
       if (claim.count === 0) throw new RejectedError("This settlement was already processed by someone else.");
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
@@ -3086,7 +3066,7 @@ export async function unapproveSupplierGoodsSettlement(id: string) {
       if (claim.count === 0) throw new RejectedError("This settlement was already changed by someone else.");
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
@@ -3154,11 +3134,12 @@ export async function getSupplierDetailAction(supplierId: string) {
 // passes the original hardcoded cap.
 const SUPPLIER_LIST_PAGE_SIZE = 300;
 
-export async function getSupplierPurchasesPage(offset: number) {
+export async function getSupplierPurchasesPage(offset: number, filters: SupplierPurchasesExportFilters = {}) {
   await requirePermission("suppliers", "view");
   const [purchases, balanceSupplierIds] = await Promise.all([
     prisma.supplierPurchase.findMany({
-      orderBy: { date: "desc" }, include: { supplier: true, declarer: true, createdBy: true, lines: true, transports: { select: { id: true, transporterName: true, amount: true, currency: true } } },
+    where: supplierPurchasesWhere(filters),
+      orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, declarer: true, createdBy: true, lines: true, transports: { select: { id: true, transporterName: true, amount: true, currency: true, lineAllocated: true } } },
       skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
     }),
     getSupplierIdsWithBalance(),
@@ -3168,22 +3149,22 @@ export async function getSupplierPurchasesPage(offset: number) {
     id: p.id, version: p.version, supplierId: p.supplierId, supplierName: p.supplier.name, date: fmtDateInput(p.date), invoiceNumber: p.invoiceNumber,
     totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId, declarerId: p.declarerId, declarerName: p.declarer?.name ?? null,
-    lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee })),
+    lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost: l.transportCost })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
     voided: !!p.voidedAt, voidReason: p.voidReason, transports: p.transports,
   }));
   return { items, hasMore };
 }
 
-export async function getSupplierPaymentsPage(offset: number) {
+export async function getSupplierPaymentsPage(offset: number, filters: SupplierPaymentsExportFilters = {}) {
   const user = await requirePermission("suppliers", "view");
   // branchWhere(access) — a branch-restricted user's first page (the page's own server
   // component query) already applies this; without it here too, "Load more" past page 1 would
   // silently leak every other branch's payments to them.
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const payments = await prisma.supplierPayment.findMany({
-    where: branchWhere(access),
-    orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, branch: true },
+    where: supplierPaymentsWhere(filters, access),
+    orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, createdBy: true, branch: true },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = payments.length > SUPPLIER_LIST_PAGE_SIZE;
@@ -3196,14 +3177,14 @@ export async function getSupplierPaymentsPage(offset: number) {
   return { items, hasMore };
 }
 
-export async function getGoodsReceiptsPage(offset: number) {
+export async function getGoodsReceiptsPage(offset: number, filters: GoodsReceivedExportFilters = {}) {
   const user = await requirePermission("suppliers", "view");
   // Same branch-scoping gap as getSupplierPaymentsPage above — this page's own initial query
   // already applies branchWhere(access); "Load more" must match it exactly.
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const receipts = await prisma.goodsReceipt.findMany({
-    where: branchWhere(access),
-    orderBy: { date: "desc" }, include: { supplier: true, branch: true, createdBy: true, declarer: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
+    where: goodsReceivedWhere(filters, access),
+    orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, branch: true, createdBy: true, declarer: true, receipts: { include: { product: true } }, purchases: { select: { id: true } } },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = receipts.length > SUPPLIER_LIST_PAGE_SIZE;
@@ -3219,12 +3200,12 @@ export async function getGoodsReceiptsPage(offset: number) {
 // The "Load more" counterpart to the goods-settlement page's own hard-capped (take: 300) initial
 // query — without this, a branch/supplier pair with more than 300 settlements had no way to ever
 // see the rest (Phase 3 Item 9).
-export async function getGoodsSettlementsPage(offset: number) {
+export async function getGoodsSettlementsPage(offset: number, filters: GoodsSettlementsExportFilters = {}) {
   const user = await requirePermission("suppliers", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const settlements = await prisma.supplierGoodsSettlement.findMany({
-    where: branchWhere(access),
-    orderBy: { date: "desc" }, include: { supplier: true, lines: true },
+    where: goodsSettlementsWhere(filters, access),
+    orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, lines: true },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = settlements.length > SUPPLIER_LIST_PAGE_SIZE;
@@ -3237,7 +3218,6 @@ export async function getGoodsSettlementsPage(offset: number) {
   return { items, hasMore };
 }
 
-export type GoodsSettlementsExportFilters = { q?: string; status?: string; from?: string; to?: string };
 
 // The full-filtered-dataset counterpart to getGoodsSettlementsPage above, mirroring
 // getGoodsReceivedExportData's own comment: GoodsSettlementsTable's totals row and Export
@@ -3249,13 +3229,8 @@ export async function getGoodsSettlementsExportData(filters: GoodsSettlementsExp
 }> {
   const user = await requirePermission("suppliers", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const where: Prisma.SupplierGoodsSettlementWhereInput = {
-    ...branchWhere(access),
-    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
-    ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
-  };
-  const settlements = await prisma.supplierGoodsSettlement.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  const where = goodsSettlementsWhere(filters, access);
+  const settlements = await prisma.supplierGoodsSettlement.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = settlements.map((s) => {
     // Legacy rows (amountCdf===amountUsd===0, the column default before the 2026-09-08
@@ -3280,12 +3255,12 @@ export async function getGoodsSettlementsExportData(filters: GoodsSettlementsExp
 // initial query — without this, a branch with more than 300 dispatches ever had no way to see
 // the rest (matching the exact bug class already fixed for Supplier Purchases/Payments/Goods
 // Received/Goods Settlements).
-export async function getBranchGoodsDispatchesPage(offset: number) {
+export async function getBranchGoodsDispatchesPage(offset: number, filters: BranchGoodsDispatchExportFilters = {}) {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const dispatches = await prisma.branchGoodsDispatch.findMany({
-    where: branchWhere(access),
-    orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true, receivedBy: { select: { name: true } } },
+    where: branchGoodsDispatchesWhere(filters, access),
+    orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, warehouse: true, lines: true, receivedBy: { select: { name: true } } },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = dispatches.length > SUPPLIER_LIST_PAGE_SIZE;
@@ -3299,7 +3274,6 @@ export async function getBranchGoodsDispatchesPage(offset: number) {
   return { items, hasMore };
 }
 
-export type BranchGoodsDispatchExportFilters = { q?: string; status?: string; from?: string; to?: string };
 
 // The full-filtered-dataset counterpart to getBranchGoodsDispatchesPage above — used by
 // BranchDispatchesTable for BOTH its totals row and its Export toolbar, never for the on-screen
@@ -3310,13 +3284,8 @@ export async function getBranchGoodsDispatchesExportData(filters: BranchGoodsDis
 }> {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const where: Prisma.BranchGoodsDispatchWhereInput = {
-    ...branchWhere(access),
-    ...(filters.status ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
-    ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
-  };
-  const dispatches = await prisma.branchGoodsDispatch.findMany({ where, orderBy: { date: "desc" }, include: { branch: true, warehouse: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  const where = branchGoodsDispatchesWhere(filters, access);
+  const dispatches = await prisma.branchGoodsDispatch.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, warehouse: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = dispatches.map((d) => {
     // usdAmount/cdfAmount (2026-09-09) — the dispatch's REAL dual-currency effect via its own
@@ -3348,7 +3317,7 @@ type BranchPaymentMergedRow = {
 
 async function fetchMergedBranchPayments(access: BranchAccess, take: number): Promise<BranchPaymentMergedRow[]> {
   const [payments, referenceReports] = await Promise.all([
-    prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, createdBy: true, dailyReport: { select: { status: true } } }, take }),
+    prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true, dailyReport: { select: { status: true } } }, take }),
     // "reference" rows exist purely so a genuinely manually-typed report (no real BranchPayment
     // behind it at all — the branch's ONLY record of that day's cash) stays visible here for
     // context. A report the Daily Report wizard's own Branch Payment step created (2026-09-19
@@ -3360,7 +3329,7 @@ async function fetchMergedBranchPayments(access: BranchAccess, take: number): Pr
     // Branch Payments," no carve-out for totals already excluding it.
     prisma.dailyReport.findMany({
       where: { deletedAt: null, source: { not: BRANCH_PAYMENT_SOURCE }, branchPayments: { none: {} }, ...branchWhere(access) },
-      orderBy: { date: "desc" }, include: { branch: true, createdBy: true }, take,
+      orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true }, take,
     }),
   ]);
   const rows: BranchPaymentMergedRow[] = payments.map((p) => ({
@@ -3381,7 +3350,9 @@ async function fetchMergedBranchPayments(access: BranchAccess, take: number): Pr
       reportingStatus: null, isReference: true,
     });
   }
-  rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  // id as the final key, so "Load more" slices of this merged list never skip or repeat a row
+  // that shares its date with others.
+  rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
   return rows;
 }
 
@@ -3392,13 +3363,29 @@ async function fetchMergedBranchPayments(access: BranchAccess, take: number): Pr
 // and self-correcting on every call rather than accumulating drift.
 const BRANCH_PAYMENT_PAGE_SIZE = 300;
 
-export async function getBranchPaymentsPage(offset: number) {
+export async function getBranchPaymentsPage(offset: number, filters: BranchPaymentsExportFilters = {}) {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const merged = await fetchMergedBranchPayments(access, offset + BRANCH_PAYMENT_PAGE_SIZE + 1);
+  // A filtered list has to be filtered BEFORE it is paged (the two merged sources can't be
+  // pre-limited without knowing which rows will match), so it reads the same full merged set the
+  // totals/export already read for the same filters; the unfiltered list is unchanged.
+  const hasFilters = !!(filters.q || filters.from || filters.to || (filters.status && filters.status !== "all"));
+  const merged = hasFilters
+    ? (await fetchMergedBranchPayments(access, SUPPLIER_LIST_EXPORT_CAP)).filter((r) => branchPaymentMatches(r, filters))
+    : await fetchMergedBranchPayments(access, offset + BRANCH_PAYMENT_PAGE_SIZE + 1);
   const hasMore = merged.length > offset + BRANCH_PAYMENT_PAGE_SIZE;
   const items = merged.slice(offset, offset + BRANCH_PAYMENT_PAGE_SIZE);
   return { items, hasMore };
+}
+
+// ONE filter predicate shared by getBranchPaymentsPage (the on-screen list) and
+// getBranchPaymentsExportData (totals + export).
+function branchPaymentMatches(r: BranchPaymentMergedRow, filters: BranchPaymentsExportFilters): boolean {
+  if (filters.status && filters.status !== "all" && r.status !== filters.status) return false;
+  if (filters.q && !`${r.branchName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(filters.q.toLowerCase())) return false;
+  if (filters.from && parseBusinessDate(r.date) < parseBusinessDate(filters.from)) return false;
+  if (filters.to && parseBusinessDate(r.date) > parseBusinessDate(filters.to)) return false;
+  return true;
 }
 
 export type BranchPaymentsExportFilters = { q?: string; status?: string; from?: string; to?: string };
@@ -3414,13 +3401,7 @@ export async function getBranchPaymentsExportData(filters: BranchPaymentsExportF
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const merged = await fetchMergedBranchPayments(access, SUPPLIER_LIST_EXPORT_CAP);
-  const filtered = merged.filter((r) => {
-    if (filters.status && filters.status !== "all" && r.status !== filters.status) return false;
-    if (filters.q && !`${r.branchName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(filters.q.toLowerCase())) return false;
-    if (filters.from && parseBusinessDate(r.date) < parseBusinessDate(filters.from)) return false;
-    if (filters.to && parseBusinessDate(r.date) > parseBusinessDate(filters.to)) return false;
-    return true;
-  });
+  const filtered = merged.filter((r) => branchPaymentMatches(r, filters));
   let totalCdf = 0, totalUsd = 0;
   for (const r of filtered) { if (!r.isReference) { totalCdf += r.amountCdf; totalUsd += r.amountUsd; } }
   return {
@@ -3442,18 +3423,14 @@ const SUPPLIER_LIST_EXPORT_CAP = 50_000;
 // (case-insensitive substring match, from/to as a closed [00:00, 23:59:59] day range) deliberately
 // mirror each table's own existing client-side filter exactly, so "UI total = export total" holds
 // for identical filter values on both sides.
-export type SupplierPurchasesExportFilters = { q?: string; from?: string; to?: string };
 
 export async function getSupplierPurchasesExportData(filters: SupplierPurchasesExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
   rows: { date: string; supplierName: string; declarerName: string | null; invoiceNumber: string; dueDate: string | null; totalAmount: number; currency: string; exchangeRate: number | null; usdAmount: number; cdfAmount: number; createdByName: string; voided: boolean }[];
 }> {
   await requirePermission("suppliers", "view");
-  const where: Prisma.SupplierPurchaseWhereInput = {
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
-    ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { invoiceNumber: { contains: filters.q, mode: "insensitive" } }] } : {}),
-  };
-  const purchases = await prisma.supplierPurchase.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, declarer: true, createdBy: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  const where = supplierPurchasesWhere(filters);
+  const purchases = await prisma.supplierPurchase.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, declarer: true, createdBy: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = purchases.map((p) => {
     // usdAmount/cdfAmount (2026-09-09) — the purchase's REAL dual-currency effect via its own
@@ -3469,7 +3446,6 @@ export async function getSupplierPurchasesExportData(filters: SupplierPurchasesE
   return { totalCdf, totalUsd, rows };
 }
 
-export type SupplierPaymentsExportFilters = { q?: string; from?: string; to?: string; status?: string };
 
 export async function getSupplierPaymentsExportData(filters: SupplierPaymentsExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
@@ -3479,13 +3455,8 @@ export async function getSupplierPaymentsExportData(filters: SupplierPaymentsExp
   // Same branch-scoping requirement as getSupplierPaymentsPage — an export/total must never
   // include payments from a branch this user can't see on-screen.
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const where: Prisma.SupplierPaymentWhereInput = {
-    ...branchWhere(access),
-    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
-    ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] } : {}),
-  };
-  const payments = await prisma.supplierPayment.findMany({ where, orderBy: { date: "desc" }, include: { supplier: true, createdBy: true, branch: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  const where = supplierPaymentsWhere(filters, access);
+  const payments = await prisma.supplierPayment.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, createdBy: true, branch: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = payments.map((p) => {
     totalCdf += p.amountCdf; totalUsd += p.amountUsd;
@@ -3514,10 +3485,11 @@ function describeDeclarerPaymentPurchase(purchase: { invoiceNumber: string; supp
 
 const DECLARER_PAYMENT_PURCHASE_INCLUDE = { purchase: { include: { supplier: { select: { name: true } }, lines: { select: { productName: true, quantity: true } } } } } as const;
 
-export async function getDeclarerPaymentsPage(offset: number) {
+export async function getDeclarerPaymentsPage(offset: number, filters: DeclarerPaymentsExportFilters = {}) {
   await requirePermission("suppliers", "view");
   const payments = await prisma.declarerPayment.findMany({
-    orderBy: { date: "desc" }, include: { declarer: true, createdBy: true, branch: true, ...DECLARER_PAYMENT_PURCHASE_INCLUDE },
+    where: declarerPaymentsWhere(filters),
+    orderBy: [{ date: "desc" }, { id: "desc" }], include: { declarer: true, createdBy: true, branch: true, ...DECLARER_PAYMENT_PURCHASE_INCLUDE },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = payments.length > SUPPLIER_LIST_PAGE_SIZE;
@@ -3534,19 +3506,14 @@ export async function getDeclarerPaymentsPage(offset: number) {
   return { items, hasMore };
 }
 
-export type DeclarerPaymentsExportFilters = { q?: string; from?: string; to?: string; status?: string };
 
 export async function getDeclarerPaymentsExportData(filters: DeclarerPaymentsExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
   rows: { seq: number; date: string; declarerName: string; supplierName: string | null; products: string | null; amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; method: string; referenceNumber: string; branchName: string | null; status: string; createdByName: string }[];
 }> {
   await requirePermission("suppliers", "view");
-  const where: Prisma.DeclarerPaymentWhereInput = {
-    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
-    ...(filters.q ? { OR: [{ declarer: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] } : {}),
-  };
-  const payments = await prisma.declarerPayment.findMany({ where, orderBy: { date: "desc" }, include: { declarer: true, createdBy: true, branch: true, ...DECLARER_PAYMENT_PURCHASE_INCLUDE }, take: SUPPLIER_LIST_EXPORT_CAP });
+  const where = declarerPaymentsWhere(filters);
+  const payments = await prisma.declarerPayment.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { declarer: true, createdBy: true, branch: true, ...DECLARER_PAYMENT_PURCHASE_INCLUDE }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = payments.map((p) => {
     totalCdf += p.amountCdf; totalUsd += p.amountUsd;
@@ -3556,7 +3523,6 @@ export async function getDeclarerPaymentsExportData(filters: DeclarerPaymentsExp
   return { totalCdf, totalUsd, rows };
 }
 
-export type GoodsReceivedExportFilters = { q?: string };
 
 export async function getGoodsReceivedExportData(filters: GoodsReceivedExportFilters = {}): Promise<{
   totalCount: number;
@@ -3566,12 +3532,9 @@ export async function getGoodsReceivedExportData(filters: GoodsReceivedExportFil
   // Same branch-scoping requirement as getGoodsReceiptsPage — an export/total must never
   // include receipts from a branch this user can't see on-screen.
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const where: Prisma.GoodsReceiptWhereInput = {
-    ...branchWhere(access),
-    ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { branch: { name: { contains: filters.q, mode: "insensitive" } } }] } : {}),
-  };
+  const where = goodsReceivedWhere(filters, access);
   const receipts = await prisma.goodsReceipt.findMany({
-    where, orderBy: { date: "desc" }, take: SUPPLIER_LIST_EXPORT_CAP,
+    where, orderBy: [{ date: "desc" }, { id: "desc" }], take: SUPPLIER_LIST_EXPORT_CAP,
     include: { supplier: true, declarer: true, branch: true, createdBy: true, receipts: { include: { product: true } } },
   });
   const rows = receipts.map((r) => ({
@@ -3651,7 +3614,7 @@ export async function createOpeningCashBalance(input: OpeningCashBalanceInput) {
       });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await auditChange(user.id, "create", "OpeningCashBalance", `$${amountUsd} · ${amountCdf} CDF · effective ${input.effectiveDate}`, null, openingBalanceSnapshot({ amountUsd, amountCdf, effectiveDate, notes }));
@@ -3741,7 +3704,7 @@ export async function createCurrencyConversion(input: CurrencyConversionInput) {
       });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await auditChange(
@@ -3787,7 +3750,7 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
       return claim.count;
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   if (claimCount === 0) return { ok: false, error: STALE_VERSION_ERROR };
@@ -3865,7 +3828,7 @@ export async function approveCurrencyConversion(id: string) {
       if (claim.count === 0) throw new RejectedError("This conversion was already approved by someone else.");
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
@@ -4377,7 +4340,7 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
       });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "create", "StockMovement", `Adjustment: ${input.quantity > 0 ? "+" : ""}${input.quantity} ${product.name} at ${branch.name}${input.note ? ` — ${input.note}` : ""}`, undefined, branch.name);
@@ -4611,7 +4574,7 @@ export async function createCustomerSale(input: CustomerSaleInput) {
       });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "create", "CustomerSale", `${customer.name} · ${input.referenceNumber || "no reference"} · ${lines.length} product${lines.length === 1 ? "" : "s"} · ${describePaymentAmounts(amountUsd, amountCdf, true, input.exchangeRate ?? null, true)}`);
@@ -4654,7 +4617,7 @@ export async function updateCustomerSale(input: CustomerSaleUpdateInput) {
       return tx.customerSale.findUniqueOrThrow({ where: { id: input.id } });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "update", "CustomerSale", `${customer.name} · ${sale.referenceNumber || "no reference"} · ${lines.length} product${lines.length === 1 ? "" : "s"} · ${describePaymentAmounts(amountUsd, amountCdf, true, input.exchangeRate ?? null, true)}`);
@@ -4754,7 +4717,7 @@ export async function createCustomerPayment(input: CustomerPaymentInput) {
       });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "create", "CustomerPayment", `${customer.name} · ${describePaymentAmounts(amountUsd, amountCdf, usdSettlesCdf, exchangeRate, cdfSettlesUsd)}`);
@@ -4850,7 +4813,7 @@ export async function approveCustomerPayment(id: string) {
       if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
@@ -4895,10 +4858,11 @@ export async function getSaleLinesForSaleAction(saleId: string) {
 const CUSTOMER_LIST_PAGE_SIZE = 300;
 const CUSTOMER_LIST_EXPORT_CAP = 50_000;
 
-export async function getCustomerSalesPage(offset: number) {
+export async function getCustomerSalesPage(offset: number, filters: CustomerSalesExportFilters = {}) {
   await requirePermission("customers", "view");
   const sales = await prisma.customerSale.findMany({
-    orderBy: { date: "desc" }, include: { customer: true, createdBy: true, lines: true },
+    where: customerSalesWhere(filters),
+    orderBy: [{ date: "desc" }, { id: "desc" }], include: { customer: true, createdBy: true, lines: true },
     skip: offset, take: CUSTOMER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = sales.length > CUSTOMER_LIST_PAGE_SIZE;
@@ -4912,10 +4876,11 @@ export async function getCustomerSalesPage(offset: number) {
   return { items, hasMore };
 }
 
-export async function getCustomerPaymentsPage(offset: number) {
+export async function getCustomerPaymentsPage(offset: number, filters: CustomerPaymentsExportFilters = {}) {
   await requirePermission("customers", "view");
   const payments = await prisma.customerPayment.findMany({
-    orderBy: { date: "desc" }, include: { customer: true, createdBy: true, branch: true, sale: { select: { referenceNumber: true, lines: { select: { productName: true, quantity: true } } } } },
+    where: customerPaymentsWhere(filters),
+    orderBy: [{ date: "desc" }, { id: "desc" }], include: { customer: true, createdBy: true, branch: true, sale: { select: { referenceNumber: true, lines: { select: { productName: true, quantity: true } } } } },
     skip: offset, take: CUSTOMER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = payments.length > CUSTOMER_LIST_PAGE_SIZE;
@@ -4930,18 +4895,14 @@ export async function getCustomerPaymentsPage(offset: number) {
   return { items, hasMore };
 }
 
-export type CustomerSalesExportFilters = { q?: string; from?: string; to?: string };
 
 export async function getCustomerSalesExportData(filters: CustomerSalesExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
   rows: { date: string; customerName: string; referenceNumber: string; products: string; currency: string; exchangeRate: number | null; usdAmount: number; cdfAmount: number; createdByName: string; voided: boolean; lines: { productName: string; quantity: number; unit: string; unitPrice: number; lineTotal: number }[] }[];
 }> {
   await requirePermission("customers", "view");
-  const where: Prisma.CustomerSaleWhereInput = {
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
-    ...(filters.q ? { OR: [{ customer: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }] } : {}),
-  };
-  const sales = await prisma.customerSale.findMany({ where, orderBy: { date: "desc" }, include: { customer: true, createdBy: true, lines: true }, take: CUSTOMER_LIST_EXPORT_CAP });
+  const where = customerSalesWhere(filters);
+  const sales = await prisma.customerSale.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { customer: true, createdBy: true, lines: true }, take: CUSTOMER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = sales.map((s) => {
     // usdAmount/cdfAmount — the sale's REAL dual-currency effect via its own stored exchangeRate
@@ -4985,19 +4946,14 @@ export async function getCustomerSaleBalanceContext(saleId: string): Promise<{ b
   return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: before.balanceCdf - applied.cdf, afterUsd: before.balanceUsd - applied.usd };
 }
 
-export type CustomerPaymentsExportFilters = { q?: string; from?: string; to?: string; status?: string };
 
 export async function getCustomerPaymentsExportData(filters: CustomerPaymentsExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
   rows: { seq: number; date: string; customerName: string; saleReference: string | null; amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; usdEffect: number; cdfEffect: number; method: string; referenceNumber: string; branchName: string | null; status: string; createdByName: string }[];
 }> {
   await requirePermission("customers", "view");
-  const where: Prisma.CustomerPaymentWhereInput = {
-    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
-    ...(filters.q ? { OR: [{ customer: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] } : {}),
-  };
-  const payments = await prisma.customerPayment.findMany({ where, orderBy: { date: "desc" }, include: { customer: true, createdBy: true, branch: true, sale: { select: { referenceNumber: true } } }, take: CUSTOMER_LIST_EXPORT_CAP });
+  const where = customerPaymentsWhere(filters);
+  const payments = await prisma.customerPayment.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { customer: true, createdBy: true, branch: true, sale: { select: { referenceNumber: true } } }, take: CUSTOMER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = payments.map((p) => {
     const direction: SettlementDirection = p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
@@ -5243,7 +5199,7 @@ export async function createCompanyExpense(input: CompanyExpenseInput) {
         });
       });
     } catch (err) {
-      if (err instanceof RejectedError) return { ok: false, error: err.message };
+      if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
       throw err;
     }
     await auditChange(user.id, "create", "CompanyExpense", `${companyExpenseNumber(e.seq)}: ${v.category.name} — ${money(input.amount, input.currency as "CDF" | "USD")} (draft)`, null, companyExpenseSnapshot(e));
@@ -5326,7 +5282,7 @@ export async function approveCompanyExpense(id: string) {
       if (claim.count === 0) throw new RejectedError("This expense was already processed by someone else.");
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
@@ -5550,7 +5506,7 @@ export async function saveExpenseOpeningBalance(input: ExpenseOpeningBalanceInpu
     revalidateExpenseManagement();
     return { ok: true, id: result.row.id };
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
 }
@@ -6054,7 +6010,7 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
       return created;
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "create", "BranchGoodsDispatch", `${branchDispatchNumber(d.seq)}: ${v.branch.name} · ${money(v.totalValue, input.currency as "CDF" | "USD")} (draft) · ${describeBranchDispatchLines(v.lines)}`);
@@ -6105,7 +6061,7 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
       return tx.branchGoodsDispatch.findUniqueOrThrow({ where: { id: input.id }, include: { lines: true } });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await auditChange(
@@ -6161,7 +6117,7 @@ export async function approveBranchGoodsDispatch(id: string) {
       if (claim.count === 0) throw new RejectedError("This dispatch was already processed by someone else.");
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
@@ -6202,7 +6158,7 @@ export async function unapproveBranchGoodsDispatch(id: string) {
       if (claim.count === 0) throw new RejectedError("This dispatch was already changed by someone else.");
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
@@ -6422,7 +6378,7 @@ export async function createBranchGoodsSettlement(input: BranchGoodsSettlementIn
       return created;
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await audit(user.id, "create", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(s.seq)}: ${v.branch.name} · ${describeBranchPaymentAmounts(v.amountCdf, v.amountUsd)} (draft)${lines.length ? ` · ${describeBranchSettlementLines(lines)}` : ""}`);
@@ -6483,7 +6439,7 @@ export async function updateBranchGoodsSettlement(input: BranchGoodsSettlementIn
       return tx.branchGoodsSettlement.findUniqueOrThrow({ where: { id: input.id }, include: { lines: true } });
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   await auditChange(
@@ -6541,7 +6497,7 @@ export async function approveBranchGoodsSettlement(id: string) {
       if (claim.count === 0) throw new RejectedError("This settlement was already processed by someone else.");
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
@@ -6621,12 +6577,12 @@ export async function deleteBranchGoodsSettlement(id: string, password: string) 
   return { ok: true };
 }
 
-export async function getBranchGoodsSettlementsPage(offset: number) {
+export async function getBranchGoodsSettlementsPage(offset: number, filters: BranchGoodsSettlementExportFilters = {}) {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const settlements = await prisma.branchGoodsSettlement.findMany({
-    where: branchWhere(access),
-    orderBy: { date: "desc" }, include: { branch: true, centralBranch: true, lines: true },
+    where: branchGoodsSettlementsWhere(filters, access),
+    orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, centralBranch: true, lines: true },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = settlements.length > SUPPLIER_LIST_PAGE_SIZE;
@@ -6640,7 +6596,6 @@ export async function getBranchGoodsSettlementsPage(offset: number) {
   return { items, hasMore };
 }
 
-export type BranchGoodsSettlementExportFilters = { q?: string; status?: string; from?: string; to?: string };
 
 // The full-filtered-dataset counterpart to getBranchGoodsSettlementsPage above — used by
 // BranchGoodsSettlementsTable for BOTH its totals row and its Export toolbar, never for the
@@ -6652,13 +6607,8 @@ export async function getBranchGoodsSettlementsExportData(filters: BranchGoodsSe
 }> {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
-  const where: Prisma.BranchGoodsSettlementWhereInput = {
-    ...branchWhere(access),
-    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
-    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
-    ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
-  };
-  const settlements = await prisma.branchGoodsSettlement.findMany({ where, orderBy: { date: "desc" }, include: { branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  const where = branchGoodsSettlementsWhere(filters, access);
+  const settlements = await prisma.branchGoodsSettlement.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, lines: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalQuantity = 0, totalCdf = 0, totalUsd = 0;
   const rows = settlements.map((s) => {
     const qty = s.lines.reduce((a, l) => a + l.quantity, 0);
@@ -6790,7 +6740,7 @@ export async function createBranchPayment(input: BranchPaymentInput) {
       return { p: payment, linkNote: link.note };
     }));
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
   // flowDirection is now a constant for every new payment ("us_to_branch" — see
@@ -6885,7 +6835,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
       return note;
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
 
@@ -6951,7 +6901,7 @@ export async function approveBranchPayment(id: string) {
       if (current.dailyReportId) await syncApprovalToLinkedReport(tx, current.dailyReportId, true, user.id);
     });
   } catch (err) {
-    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }

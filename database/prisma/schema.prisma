@@ -1429,6 +1429,11 @@ model Transport {
   purchase        SupplierPurchase?  @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
   dispatchId      String?
   dispatch        DeclarerDispatch?  @relation(fields: [dispatchId], references: [id], onDelete: SetNull)
+  // true = this row IS the sum of its source's product-line transportCost values, kept in sync by
+  // syncLineTransport (app/actions.ts) on every save of that source — at most one per source.
+  // false = a standalone Transport (the truck icon, or any row recorded before per-line
+  // transport existed); those are never touched by a source save.
+  lineAllocated   Boolean            @default(false)
   transporterName String             @default("")
   amount          Float
   currency        String             @default("CDF")
@@ -1495,6 +1500,12 @@ model SupplierPurchaseLine {
   unitCost       Float            @default(0)
   lineTotal      Float
   declarationFee Float            @default(0)
+  // This line's own share of the purchase's transport (2026-09-21 "transport per product line") —
+  // a LINE amount (not per unit), in the linked Transport row's currency. Never part of lineTotal,
+  // the purchase's totalAmount or any stock cost: the money owed is still ONE Transport row per
+  // purchase (Transport.lineAllocated) whose amount is the sum of these, so payments/reporting/
+  // cash flow are unchanged and nothing is counted twice.
+  transportCost  Float            @default(0)
 
   @@index([purchaseId])
   @@index([productId])
@@ -1741,14 +1752,16 @@ model DeclarerDispatch {
 // history; a product with dispatch lines against it can never be deleted (mirrors the existing
 // Product-delete dependency check's treatment of StockReceipt/BranchGoodsDispatchLine).
 model DeclarerDispatchLine {
-  id         String           @id @default(cuid())
-  dispatchId String
-  dispatch   DeclarerDispatch @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
-  productId  String
-  product    Product          @relation(fields: [productId], references: [id], onDelete: Restrict)
-  quantity   Float
-  unitCost   Float            @default(0)
-  currency   String           @default("USD")
+  id            String           @id @default(cuid())
+  dispatchId    String
+  dispatch      DeclarerDispatch @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
+  productId     String
+  product       Product          @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity      Float
+  unitCost      Float            @default(0)
+  currency      String           @default("USD")
+  // Same meaning as SupplierPurchaseLine.transportCost, for a Declarer Dispatch line.
+  transportCost Float            @default(0)
 
   @@index([dispatchId])
   @@index([productId])

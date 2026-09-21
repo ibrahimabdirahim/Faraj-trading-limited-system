@@ -1,4 +1,5 @@
 "use client";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -181,7 +182,7 @@ export default function ReceiveCustomerPaymentForm({ customers, branches = [], p
                           <tr key={i}>
                             <td>{l.productName}</td>
                             <td className="num">{fmt(l.quantity)}</td>
-                            <td className="num">{money(l.unitPrice, selectedSale.currency as "CDF" | "USD")}</td>
+                            <td className="num">{money(l.unitPrice, selectedSale.currency as "CDF" | "USD")}<UnitValueEquivalent amount={l.unitPrice} currency={selectedSale.currency as "CDF" | "USD"} rate={selectedSale.exchangeRate} /></td>
                             <td className="num">{money(l.lineTotal, selectedSale.currency as "CDF" | "USD")}</td>
                           </tr>
                         ))}

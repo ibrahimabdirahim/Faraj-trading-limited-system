@@ -21,6 +21,9 @@ type Branch = { id: string; name: string };
 // product table only ever has Product/Qty, exactly as before this ticket.
 export type PurchaseLinkOption = {
   id: string; supplierId: string; invoiceNumber: string; date: string; goodsReceiptId: string | null;
+  // The linked purchase's OWN currency and stored rate — read-only, so its Price/Value here are
+  // labelled in the currency they were really recorded in (optional: older callers omit them).
+  currency?: string; exchangeRate?: number | null;
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number; declarationFee: number }[];
 };
 type EditingReceipt = {
@@ -182,7 +185,8 @@ export default function RecordGoodsReceivedForm({
                 onProductCreated={(p) => setProductList((prev) => [...prev, p])}
                 canCreateProduct={canCreateProduct}
                 requireProductSelection
-                currency="CDF"
+                currency={(linkedPurchase?.currency ?? "CDF") as "CDF" | "USD"}
+                exchangeRate={linkedPurchase?.exchangeRate ?? null}
                 priceMode={linkedPurchase ? "readonly" : "hidden"}
                 declarationMode={linkedPurchase && hasDeclarer ? "readonly" : "hidden"}
                 addLabel="Add Product"

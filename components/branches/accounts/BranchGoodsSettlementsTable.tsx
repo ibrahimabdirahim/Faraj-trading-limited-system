@@ -42,11 +42,13 @@ export default function BranchGoodsSettlementsTable({
 }) {
   // useLoadMore gives "Load more" pagination past the page's own capped initial query, same
   // established pattern as GoodsSettlementsTable/BranchDispatchesTable.
+  const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<BranchGoodsSettlementRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getBranchGoodsSettlementsPage,
+    // Active filters go to the server too, so a search reaches rows not loaded into the browser yet.
+    filters: q || status || from || to ? { q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined } : null,
   });
 
-  const [{ q, status, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (status && r.status !== status) return false;

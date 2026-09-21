@@ -26,7 +26,7 @@ export default async function BranchGoodsSettlementPage() {
     getBranchAccess(user.id, user.roleRef?.key),
   ]);
   const [settlements, branches] = await Promise.all([
-    prisma.branchGoodsSettlement.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, centralBranch: true, lines: true }, take: 300 }),
+    prisma.branchGoodsSettlement.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, centralBranch: true, lines: true }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
 

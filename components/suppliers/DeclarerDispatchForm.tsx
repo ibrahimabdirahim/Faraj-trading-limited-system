@@ -8,21 +8,26 @@ import { fmt, todayInZone, unitMoney, money } from "@/lib/format";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import DriverForm from "@/components/inventory/DriverForm";
 import DriverDetailModal from "@/components/inventory/DriverDetailModal";
-import TransportSection, { EMPTY_TRANSPORT_DRAFT, type ExistingTransport, type TransportDraft } from "./TransportSection";
+import { convertOneWay } from "@/lib/currencySettlementMath";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
+import TransportSection, { EMPTY_TRANSPORT_DRAFT, transportDraftFrom, type ExistingTransport, type TransportDraft } from "./TransportSection";
+import { transportInCurrency } from "./TransactionProductLines";
 
 type Declarer = { id: string; name: string };
 type Driver = { id: string; name: string; driverNo: string; status: string; notes: string };
 type StockOption = { productId: string; productName: string; unit: string; available: number; landedCost: number; currency: string };
-type Line = { productId: string; quantity: string };
+// transportCost — this line's own transport (a line amount, in the Transport currency above the
+// table). Never part of the goods value/unit cost, which stay server-derived.
+type Line = { productId: string; quantity: string; transportCost: string };
 type EditingDispatch = {
   id: string; declarerId: string; driverId: string | null; date: string; arrivalDate: string | null;
   advanceAmount: number; advanceCurrency: string; reference: string; notes: string;
-  lines: { productId: string; productName: string; quantity: number; unitCost: number; currency: string }[];
+  lines: { productId: string; productName: string; quantity: number; unitCost: number; currency: string; transportCost?: number }[];
   transports?: ExistingTransport[];
 };
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
-const EMPTY_LINE: Line = { productId: "", quantity: "" };
+const EMPTY_LINE: Line = { productId: "", quantity: "", transportCost: "" };
 
 // Declarer Stock -> Central Stock, the ONE path that moves physical goods out of Declarer Stock
 // (§6-7 of the 2026-09-11 spec) — deliberately no destination picker at all (always THE canonical
@@ -34,8 +39,11 @@ const EMPTY_LINE: Line = { productId: "", quantity: "" };
 // accounting/inventory effect of its own (see resolveDeclarerDispatchDriver/
 // resolveDeclarerDispatchLineCosts in app/actions.ts, both server-derived and independent of each
 // other). Arrival Date is optional — no workflow gates on it, matching §7 of that spec.
-export default function DeclarerDispatchForm({ declarers, drivers, dispatch, trigger, canRecordTransport = false, tz }: {
-  declarers: Declarer[]; drivers: Driver[]; dispatch?: EditingDispatch; trigger?: React.ReactNode; canRecordTransport?: boolean; tz: string;
+export default function DeclarerDispatchForm({ declarers, drivers, dispatch, trigger, canRecordTransport = false, currentRate = null, tz }: {
+  declarers: Declarer[]; drivers: Driver[]; dispatch?: EditingDispatch; trigger?: React.ReactNode; canRecordTransport?: boolean;
+  // The company's current FC/$ rate (getCurrentExchangeRate) — display only, for the Value FC /
+  // Value $ columns. null = the other-currency column shows "—", never a guessed rate.
+  currentRate?: number | null; tz: string;
 }) {
   const router = useRouter();
   const editing = !!dispatch;
@@ -49,12 +57,12 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
   const [arrivalDate, setArrivalDate] = useState(dispatch?.arrivalDate ?? "");
   const [advanceAmount, setAdvanceAmount] = useState(dispatch?.advanceAmount ? String(dispatch.advanceAmount) : "");
   const [advanceCurrency, setAdvanceCurrency] = useState(dispatch?.advanceCurrency ?? "CDF");
-  // Saved as its own separate Transport obligation — never part of the goods value (see TransportSection).
-  const [transportDraft, setTransportDraft] = useState<TransportDraft>(EMPTY_TRANSPORT_DRAFT);
+  // Transport identity only; the cost is each line's own transportCost (see TransportSection).
+  const [transportDraft, setTransportDraft] = useState<TransportDraft>(transportDraftFrom(dispatch?.transports, "CDF"));
   const [reference, setReference] = useState(dispatch?.reference ?? "");
   const [notes, setNotes] = useState(dispatch?.notes ?? "");
   const [lines, setLines] = useState<Line[]>(
-    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productId: l.productId, quantity: String(l.quantity) })) : [{ ...EMPTY_LINE }]
+    dispatch?.lines.length ? dispatch.lines.map((l) => ({ productId: l.productId, quantity: String(l.quantity), transportCost: l.transportCost ? String(l.transportCost) : "" })) : [{ ...EMPTY_LINE }]
   );
   const [options, setOptions] = useState<{ declarerId: string; rows: StockOption[] } | null>(null);
 
@@ -116,12 +124,11 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
       const input = {
         declarerId, driverId, date, arrivalDate: arrivalDate || undefined,
         advanceAmount: parseNum(advanceAmount), advanceCurrency,
-        transport: canRecordTransport && !(dispatch?.transports?.length) && parseNum(transportDraft.amount) > 0
-          ? { transporterName: transportDraft.transporterName.trim(), amount: parseNum(transportDraft.amount), currency: transportDraft.currency } : undefined,
+        transport: canRecordTransport ? { transporterName: transportDraft.transporterName.trim(), currency: transportDraft.currency } : undefined,
         reference, notes,
         lines: validLines.map((l) => {
           const opt = rows?.find((r) => r.productId === l.productId);
-          return { productId: l.productId, quantity: parseNum(l.quantity), unitCost: opt?.landedCost ?? 0, currency: opt?.currency ?? "USD" };
+          return { productId: l.productId, quantity: parseNum(l.quantity), unitCost: opt?.landedCost ?? 0, currency: opt?.currency ?? "USD", transportCost: canRecordTransport ? parseNum(l.transportCost) : undefined };
         }),
       };
       const res = editing ? await updateDeclarerDispatch({ ...input, id: dispatch.id }) : await createDeclarerDispatch(input);
@@ -147,8 +154,8 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
         <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="transfer" className="ico" size={16} />Declarer Dispatch</button>
       )}
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 620 }}>
+        <div className="overlay overlay-lg" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-lg">
             <div className="modal-head"><Icon name="transfer" size={20} stroke={2} /><h3>{editing ? "Edit Declarer Dispatch" : "Declarer Dispatch"}</h3>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
@@ -206,7 +213,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                 })()}
               </div>
 
-              {canRecordTransport && <TransportSection existing={dispatch?.transports} draft={transportDraft} onChange={setTransportDraft} sourceLabel="dispatch" />}
+              {canRecordTransport && <TransportSection existing={dispatch?.transports} draft={transportDraft} onChange={setTransportDraft} />}
 
               <div className="field-row">
                 <div className="fg"><label className="field-label">Dispatch Date</label>
@@ -230,56 +237,99 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                 <div>Destination is always Central Stock — pure inventory movement, no supplier/declarer debt or payment is created here.</div>
               </div>
 
-              <label className="field-label" style={{ marginTop: 10 }}>Products &amp; quantity</label>
-              <div style={{ marginTop: 4 }}>
-                {lines.map((l, i) => {
+              {/* Same table shape as the Purchase form's products table. Product options, the stock
+                  check and the server-derived unit cost are exactly what they were as cards; the
+                  only new input is each line's own Transport. */}
+              {(() => {
+                const tCur = transportDraft.currency;
+                const rate = currentRate && currentRate > 0 ? currentRate : null;
+                const computed = lines.map((l) => {
                   const opt = rows?.find((r) => r.productId === l.productId);
-                  const over = exceedingLine(l);
                   const qty = parseNum(l.quantity);
-                  const goodsValue = opt && qty > 0 ? qty * opt.landedCost : 0;
-                  return (
-                    <div key={i} className="card" style={{ padding: 10, marginBottom: 8, background: "var(--surface-2)", ...(over ? { borderColor: "var(--crit)" } : {}) }}>
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 110px 30px", gap: 8, alignItems: "center" }}>
-                        <select className="field" value={l.productId} onChange={(e) => updateLine(i, { productId: e.target.value })} disabled={!rows}>
-                          <option value="">{rows ? "Select product…" : "Loading declarer stock…"}</option>
-                          {(rows ?? []).filter((r) => r.available > 0 || r.productId === l.productId).map((r) => (
-                            <option key={r.productId} value={r.productId}>{r.productName} — {fmt(r.available)} {r.unit} available</option>
-                          ))}
-                        </select>
-                        <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} style={over ? { borderColor: "var(--crit)", color: "var(--crit)" } : undefined} />
-                        <button type="button" className="rm-line" onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
-                      </div>
-                      {over ? (
-                        <div style={{ fontSize: 11.5, color: "var(--crit)", marginTop: 6, fontWeight: 600 }}>
-                          Insufficient Declarer Stock. Available: {fmt(over.available)} {over.unit} — requested {fmt(parseNum(l.quantity))} {over.unit}.
-                        </div>
-                      ) : opt && (
-                        <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 6 }}>
-                          Available Declarer Stock: {fmt(opt.available)} {opt.unit} · Unit Cost: {unitMoney(opt.landedCost, opt.currency as "CDF" | "USD")}
-                          {qty > 0 && <> · Goods Value: <b style={{ color: "var(--text)" }}>{money(goodsValue, opt.currency as "CDF" | "USD")}</b></>}
-                        </div>
-                      )}
+                  const started = !!opt && qty > 0;
+                  const cur = (opt?.currency ?? "USD") as "CDF" | "USD";
+                  const goods = started ? qty * opt.landedCost : 0;
+                  const transport = canRecordTransport && started ? parseNum(l.transportCost) : 0;
+                  const t = transportInCurrency(transport, tCur, cur, rate);
+                  const native = started && t != null ? goods + t : null;
+                  const other = native != null ? convertOneWay(native, cur, rate) : null;
+                  return { opt, qty, started, cur, goods, transport, valueCdf: cur === "CDF" ? native : other, valueUsd: cur === "USD" ? native : other };
+                });
+                const startedRows = computed.filter((c) => c.started);
+                const goodsByCurrency = new Map<string, number>();
+                for (const c of startedRows) goodsByCurrency.set(c.cur, (goodsByCurrency.get(c.cur) ?? 0) + c.goods);
+                const sumOrNull = (vals: (number | null)[]) => (vals.some((v) => v == null) ? null : vals.reduce((a: number, v) => a + (v ?? 0), 0));
+                const totalCdf = sumOrNull(startedRows.map((c) => c.valueCdf));
+                const totalUsd = sumOrNull(startedRows.map((c) => c.valueUsd));
+                const transportTotal = startedRows.reduce((a, c) => a + c.transport, 0);
+                return (
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "10px 0 8px" }}>
+                      <label className="field-label" style={{ margin: 0 }}>Products &amp; quantity</label>
+                      <button type="button" className="mini-btn" onClick={() => setLines((p) => [...p, { ...EMPTY_LINE }])}><Icon name="plus" size={13} stroke={2.2} className="ico" />Add Product</button>
                     </div>
-                  );
-                })}
-                <button type="button" className="add-line" onClick={() => setLines((p) => [...p, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
-                {(() => {
-                  const totalsByCurrency = new Map<string, number>();
-                  for (const l of lines) {
-                    const opt = rows?.find((r) => r.productId === l.productId);
-                    const qty = parseNum(l.quantity);
-                    if (!opt || qty <= 0) continue;
-                    totalsByCurrency.set(opt.currency, (totalsByCurrency.get(opt.currency) ?? 0) + qty * opt.landedCost);
-                  }
-                  if (totalsByCurrency.size === 0) return null;
-                  return (
-                    <div className="review-line" style={{ marginTop: 8, fontWeight: 700 }}>
-                      <span className="rl">TOTAL GOODS VALUE</span>
-                      <span className="rv num">{[...totalsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ")}</span>
+                    <div className="card table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th style={{ width: 30 }}>#</th>
+                            <th>Product</th>
+                            <th className="num" style={{ width: 90 }}>Qty</th>
+                            <th className="num" style={{ width: 110 }}>Price</th>
+                            {canRecordTransport && <th className="num" style={{ width: 110 }}>Transport ({tCur === "USD" ? "$" : "FC"})</th>}
+                            <th className="num" style={{ width: 110 }}>Value FC</th>
+                            <th className="num" style={{ width: 110 }}>Value $</th>
+                            <th style={{ width: 36 }}></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {lines.map((l, i) => {
+                            const c = computed[i];
+                            const over = exceedingLine(l);
+                            return (
+                              <tr key={i}>
+                                <td className="t-sub">{i + 1}</td>
+                                <td style={{ minWidth: 220 }}>
+                                  <select className="field" value={l.productId} onChange={(e) => updateLine(i, { productId: e.target.value })} disabled={!rows} style={over ? { borderColor: "var(--crit)" } : undefined}>
+                                    <option value="">{rows ? "Select product…" : "Loading declarer stock…"}</option>
+                                    {(rows ?? []).filter((r) => r.available > 0 || r.productId === l.productId).map((r) => (
+                                      <option key={r.productId} value={r.productId}>{r.productName} — {fmt(r.available)} {r.unit} available</option>
+                                    ))}
+                                  </select>
+                                  {over && (
+                                    <div style={{ fontSize: 11.5, color: "var(--crit)", marginTop: 4, fontWeight: 600 }}>
+                                      Insufficient Declarer Stock. Available: {fmt(over.available)} {over.unit} — requested {fmt(parseNum(l.quantity))} {over.unit}.
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="num"><input className="field num" placeholder="0" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} style={over ? { borderColor: "var(--crit)", color: "var(--crit)" } : undefined} /></td>
+                                <td className="num" title="Unit cost from Declarer Stock — not editable here">{c.opt ? unitMoney(c.opt.landedCost, c.cur) : "—"}{c.opt && <UnitValueEquivalent amount={c.opt.landedCost} currency={c.cur} rate={rate} />}</td>
+                                {canRecordTransport && <td className="num"><input className="field num" placeholder="0" value={l.transportCost} onChange={(e) => updateLine(i, { transportCost: e.target.value })} /></td>}
+                                <td className="num">{c.started && c.valueCdf != null ? fmt(c.valueCdf) : "—"}</td>
+                                <td className="num">{c.started && c.valueUsd != null ? fmt(c.valueUsd, 2) : "—"}</td>
+                                <td><button type="button" className="rm-line" onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button></td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        {startedRows.length > 0 && (
+                          <tfoot>
+                            <tr className="report-totals-row">
+                              <td colSpan={2}>TOTAL</td>
+                              <td className="num">{fmt(startedRows.reduce((a, c) => a + c.qty, 0))}</td>
+                              <td className="num" title="Total goods value">{[...goodsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ")}</td>
+                              {canRecordTransport && <td className="num">{money(transportTotal, tCur)}</td>}
+                              <td className="num">{totalCdf != null ? fmt(totalCdf) : "—"}</td>
+                              <td className="num">{totalUsd != null ? fmt(totalUsd, 2) : "—"}</td>
+                              <td></td>
+                            </tr>
+                          </tfoot>
+                        )}
+                      </table>
                     </div>
-                  );
-                })()}
-              </div>
+                  </div>
+                );
+              })()}
 
               <div className="field-row" style={{ marginTop: 14 }}>
                 <div className="fg"><label className="field-label">Reference (optional)</label><input className="field" value={reference} onChange={(e) => setReference(e.target.value)} /></div>

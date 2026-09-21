@@ -40,15 +40,23 @@ function keywordWhere<T extends object>(keywords: string[], fieldsFor: (k: strin
   return { AND: keywords.map((k) => ({ OR: fieldsFor(k) })) };
 }
 
-// Exact/prefix title matches rank above pure substring matches, most recent first as a tiebreak.
+// Exact title matches rank first, then prefix matches, then pure substring matches — most recent
+// first as a tiebreak within each tier.
 function rankOf(title: string, keywords: string[], createdAt: Date | null): number {
   const t = title.toLowerCase();
   const q = keywords.join(" ").toLowerCase();
-  const base = t.startsWith(q) ? 0 : t.includes(q) ? 1 : 2;
+  // Exact equality is its own top tier: typing a record's full name must surface THAT record even
+  // when many newer records merely start with the same words.
+  const base = t === q ? 0 : t.startsWith(q) ? 1 : t.includes(q) ? 2 : 3;
   return base * 1e15 - (createdAt?.getTime() ?? 0);
 }
 
-const TAKE = 8;
+// TAKE is how many candidates each module READS; PER_MODULE is how many it SHOWS. They must differ:
+// every query is ordered newest-first, so reading only as many rows as are shown would let nine
+// recent "Cement …" products push out an older product named exactly "Cement" before rankOf —
+// which exists precisely to put that exact match first — ever saw it.
+const TAKE = 60;
+const PER_MODULE = 8;
 
 export async function globalSearch(rawQuery: string, userId: string, roleKey: string | null | undefined): Promise<SearchResult[]> {
   const keywords = parseKeywords(rawQuery);
@@ -507,5 +515,5 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
   }
 
   const settled = await Promise.all(tasks);
-  return settled.flat().sort((a, b) => a.rank - b.rank).slice(0, 40);
+  return settled.flatMap((rows) => [...rows].sort((x, y) => x.rank - y.rank).slice(0, PER_MODULE)).sort((a, b) => a.rank - b.rank).slice(0, 40);
 }

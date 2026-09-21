@@ -113,10 +113,12 @@ export default function GoodsReceivedTable({ rows: initialRows, suppliers, decla
   canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean; canCreateProduct: boolean; tz: string;
 }) {
   const router = useRouter();
+  const [q, setQ] = useState("");
   const { items: rows, setItems, hasMore, loading, loadMore } = useLoadMore<GoodsReceiptRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: getGoodsReceiptsPage,
+    // Active filters go to the server too, so a search reaches rows not loaded into the browser yet.
+    filters: q ? { q } : null,
   });
-  const [q, setQ] = useState("");
 
   function handleDeleted(id: string) {
     setItems((prev) => prev.filter((r) => r.id !== id));

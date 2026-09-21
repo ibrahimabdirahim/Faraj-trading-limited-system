@@ -21,7 +21,7 @@ export default async function PurchasesPage() {
     hasPermission(user.id, "suppliers", "export"),
     hasPermission(user.id, "products", "create"),
     getConfiguredTimezone(),
-    prisma.supplierPurchase.findMany({ orderBy: { date: "desc" }, include: { supplier: true, declarer: true, createdBy: true, lines: true, transports: { select: { id: true, transporterName: true, amount: true, currency: true } } }, take: 300 }),
+    prisma.supplierPurchase.findMany({ orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, declarer: true, createdBy: true, lines: true, transports: { select: { id: true, transporterName: true, amount: true, currency: true, lineAllocated: true } } }, take: 300 }),
     // Fetched unfiltered — a purchase already tied to a since-deactivated supplier still needs
     // that supplier to appear in its edit dropdown. Only the "record new" form below is narrowed
     // to Active suppliers (activeSuppliers); the table (and its per-row edit forms) gets every
@@ -29,7 +29,7 @@ export default async function PurchasesPage() {
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
     // Same unfiltered/Active split as suppliers above.
     prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
-    prisma.goodsReceipt.findMany({ orderBy: { date: "desc" }, take: 300, select: { id: true, supplierId: true, date: true, declarerId: true, branch: { select: { name: true } } } }),
+    prisma.goodsReceipt.findMany({ orderBy: [{ date: "desc" }, { id: "desc" }], take: 300, select: { id: true, supplierId: true, date: true, declarerId: true, branch: { select: { name: true } } } }),
     getSupplierIdsWithBalance(),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
   ]);
@@ -40,7 +40,7 @@ export default async function PurchasesPage() {
     id: p.id, version: p.version, supplierId: p.supplierId, supplierName: p.supplier.name, date: fmtDateInput(p.date), invoiceNumber: p.invoiceNumber,
     totalAmount: p.totalAmount, currency: p.currency, exchangeRate: p.exchangeRate, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
     dueDate: p.dueDate ? fmtDateInput(p.dueDate) : null, attachment: p.attachment, goodsReceiptId: p.goodsReceiptId, declarerId: p.declarerId, declarerName: p.declarer?.name ?? null,
-    lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee })),
+    lines: p.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost: l.transportCost })),
     supplierHasBalance: balanceSupplierIds.has(p.supplierId),
     voided: !!p.voidedAt, voidReason: p.voidReason, transports: p.transports,
   }));

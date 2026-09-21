@@ -33,7 +33,7 @@ export default async function BranchPaymentsPage() {
     getBranchAccess(user.id, user.roleRef?.key),
   ]);
   const [payments, branches, referenceReports] = await Promise.all([
-    prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { branch: true, createdBy: true, dailyReport: { select: { status: true } } }, take: 300 }),
+    prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true, dailyReport: { select: { status: true } } }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     // Two-way visibility (Flow A): a genuinely manually-typed Daily Report ("WhatsApp" source,
     // i.e. not itself already rolled up from a Branch Payment — those already appear above via
@@ -43,7 +43,7 @@ export default async function BranchPaymentsPage() {
     // these in BranchPaymentsTable; that only ever happens from Daily Reports.
     prisma.dailyReport.findMany({
       where: { deletedAt: null, source: { not: BRANCH_PAYMENT_SOURCE }, ...branchWhere(access) },
-      orderBy: { date: "desc" }, include: { branch: true, createdBy: true }, take: 300,
+      orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true }, take: 300,
     }),
   ]);
 
@@ -78,7 +78,9 @@ export default async function BranchPaymentsPage() {
       reportingStatus: null, isReference: true,
     });
   }
-  rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  // Same date-then-id order as fetchMergedBranchPayments (app/actions.ts), so "Load more" continues
+  // exactly where this first page stops.
+  rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
 
   return (
     <>

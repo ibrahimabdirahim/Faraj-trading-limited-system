@@ -30,7 +30,7 @@ export default async function GoodsSettlementPage() {
   // Goods Settlements are scoped to regular branches only (never warehouses) — the supplier
   // physically comes to the store, not the central warehouse.
   const [settlements, allSuppliers, branches, products, latestPurchasePriceByProduct] = await Promise.all([
-    prisma.supplierGoodsSettlement.findMany({ where: branchWhere(access), orderBy: { date: "desc" }, include: { supplier: true, lines: true }, take: 300 }),
+    prisma.supplierGoodsSettlement.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, lines: true }, take: 300 }),
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true, baseCost: true, currency: true } }),

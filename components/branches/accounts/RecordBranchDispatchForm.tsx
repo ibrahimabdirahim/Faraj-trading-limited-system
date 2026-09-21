@@ -7,6 +7,7 @@ import { createBranchGoodsDispatch, updateBranchGoodsDispatch, getBranchGoodsBal
 import { fmt, todayInZone } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay, applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
+import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -339,6 +340,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                               placeholder="Enter price manually"
                             />
                           </div>
+                          <UnitValueEquivalent amount={parseNum(l.unitPrice)} currency={currency as "CDF" | "USD"} rate={rateNum} />
                           {l.autoFilled && <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>Auto-filled from product saved price</div>}
                         </div>
                         <div className="num bd-line-total" title="Quantity × Unit Price — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>

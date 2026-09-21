@@ -293,14 +293,23 @@ describe("20: permissions — Transport/TransportPayment actions gated under \"s
 });
 
 describe("21 & 22: existing Supplier Purchase / Declarer Dispatch forms no longer carry an inline Transport field", () => {
-  test("RecordPurchaseForm never reintroduces the old transportCost/transportCurrency purchase fields", () => {
-    const src = fs.readFileSync(path.join(__dirname, "../components/suppliers/RecordPurchaseForm.tsx"), "utf8");
-    assert.doesNotMatch(src, /transportCost|transportCurrency/);
+  // 2026-09-21: transport COST is now per product line (lines[].transportCost). What must never
+  // come back is a transport amount ON THE SOURCE ITSELF (the removed SupplierPurchase/
+  // DeclarerDispatch.transportCost columns), which is what folded it into the source's own value.
+  test("neither SupplierPurchase nor DeclarerDispatch carries a transport amount of its own", () => {
+    const schema = fs.readFileSync(path.join(__dirname, "../database/prisma/schema.prisma"), "utf8");
+    for (const model of ["SupplierPurchase", "DeclarerDispatch"]) {
+      const start = schema.indexOf(`model ${model} {`);
+      const fields = schema.slice(start, schema.indexOf("\n}", start)).split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+      assert.doesNotMatch(fields, /transportCost|transportCurrency/, model);
+    }
   });
 
-  test("DeclarerDispatchForm never reintroduces the old transportCost/transportCurrency dispatch fields", () => {
-    const src = fs.readFileSync(path.join(__dirname, "../components/suppliers/DeclarerDispatchForm.tsx"), "utf8");
-    assert.doesNotMatch(src, /transportCost|transportCurrency/);
+  test("neither form has a single global transport amount any more", () => {
+    for (const f of ["RecordPurchaseForm.tsx", "DeclarerDispatchForm.tsx", "TransportSection.tsx"]) {
+      const src = fs.readFileSync(path.join(__dirname, "../components/suppliers", f), "utf8");
+      assert.doesNotMatch(src, /transportDraft\.amount|draft\.amount|Transport cost<\/label>/, f);
+    }
   });
 
   test("RecordTransportForm links to exactly one source (purchaseId XOR dispatchId), used from both Purchases and Declarer Dispatch tables", () => {
@@ -327,25 +336,26 @@ describe("23: Transport section INSIDE the Purchase / Declarer Dispatch forms st
     for (const f of ["RecordPurchaseForm.tsx", "DeclarerDispatchForm.tsx"]) {
       const src = fs.readFileSync(path.join(__dirname, "../components/suppliers", f), "utf8");
       assert.match(src, /<TransportSection /);
-      assert.match(src, /transport: canRecordTransport && /);
+      assert.match(src, /transport: canRecordTransport \? \{ transporterName: transportDraft\.transporterName\.trim\(\), currency: transportDraft\.currency \} : undefined,/);
     }
   });
 
-  test("createInlineTransport writes ONLY a Transport row — never the source's totalAmount/lines — and skips when one already exists", () => {
-    const fn = fnBody("async function createInlineTransport(", "\nasync function auditInlineTransport");
+  test("syncLineTransport writes ONLY the source's one line-allocated Transport row — never the source's totalAmount/lines, never a payment", () => {
+    const lib = fs.readFileSync(path.join(__dirname, "../lib/lineTransport.ts"), "utf8");
+    const fn = lib.slice(lib.indexOf("export async function syncLineTransport("));
+    assert.match(fn, /tx\.transport\.findFirst\(\{ where: \{ \.\.\.sourceWhere, lineAllocated: true \}/);
     assert.match(fn, /tx\.transport\.create/);
-    assert.match(fn, /if \(existing > 0\) return null;/);
-    assert.doesNotMatch(fn, /totalAmount|supplierPurchase\.|declarerDispatch\.|transportPayment/);
+    assert.doesNotMatch(fn, /totalAmount|supplierPurchase\.|declarerDispatch\.|transportPayment\./);
   });
 
-  test("all four save actions call createInlineTransport inside their own transaction", () => {
+  test("all four save actions call syncLineTransport inside their own transaction", () => {
     for (const [marker, end] of [
       ["export async function createSupplierPurchase(", "\nexport type SupplierPurchaseUpdateInput"],
       ["export async function updateSupplierPurchase(", "\n// ---- Transport"],
       ["export async function createDeclarerDispatch(", "\n// Replaces this dispatch's own lines"],
       ["export async function updateDeclarerDispatch(", "\n// Only while pending"],
     ] as const) {
-      assert.match(fnBody(marker, end), /createInlineTransport\(tx, /, marker);
+      assert.match(fnBody(marker, end), /syncLineTransport\(tx, /, marker);
     }
   });
 
