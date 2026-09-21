@@ -2,7 +2,10 @@
 // be unit-tested directly. lib/distribution.ts loads the stock events and feeds them here;
 // nothing else in the app computes a Central Stock unit price.
 //
-//   receipt:  P_new = (Q_available × P_current + Q_in × P_in) / (Q_available + Q_in)
+//   receipt:  P_new = (availableStockValue + newStockValue) / (availableQuantity + newQuantity)
+//             — calculateCentralStockPrice (lib/centralStockPrice.ts), the ONE place the formula is
+//             written; here availableStockValue = Q_available × P_current and newStockValue =
+//             Q_in × P_in
 //   outflow:  quantity drops, P_current is unchanged (stock leaves AT the current average —
 //             weighted average, never FIFO/LIFO)
 //
@@ -11,6 +14,8 @@
 // Each product is walked independently, in business-date order. The same quantity sequence is
 // valued three times (product's native currency, CDF, USD) — each inflow carries its own
 // already-converted per-unit cost, so currencies are never averaged against each other here.
+
+import { calculateCentralStockPrice } from "./centralStockPrice";
 
 export type StockUnitCost = { native: number; cdf: number; usd: number };
 
@@ -41,8 +46,10 @@ export function computeMovingAverageCosts(events: StockCostEvent[]): Map<string,
       // Nothing on hand (or oversold) — there is no existing value to average against, so the
       // incoming price IS the new price.
       const onHand = Math.max(0, s.quantity);
-      const total = onHand + e.quantity;
-      const blend = (current: number, incoming: number) => (onHand * current + e.quantity * incoming) / total;
+      // Available stock is valued at the current price; the new stock at its own incoming price.
+      const blend = (current: number, incoming: number) => calculateCentralStockPrice({
+        availableQuantity: onHand, availableStockValue: onHand * current, newQuantity: e.quantity, newStockValue: e.quantity * incoming, currentPrice: current,
+      });
       s.unitCost = { native: blend(s.unitCost.native, cost.native), cdf: blend(s.unitCost.cdf, cost.cdf), usd: blend(s.unitCost.usd, cost.usd) };
     }
     s.quantity += e.quantity;

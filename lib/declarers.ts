@@ -420,6 +420,11 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
         totalLandedValueUsd += pool.landedValueUsd;
       }
     }
+    // NOT the Central Stock Price (lib/centralStockPrice.ts) and deliberately not routed through it:
+    // this is DECLARER Stock — goods still held by a declarer, a separate pool — priced as that
+    // pool's own value ÷ quantity (supplier price + declaration fee = landed cost). It only becomes
+    // an INPUT to the Central Stock Price when a Declarer Dispatch brings the goods into Central
+    // Stock, where its snapshotted landed unitCost is the new stock's price.
     const supplierPrice = chosen && chosen.qty > 0 ? chosen.costValue / chosen.qty : 0;
     const declarationFee = chosen && chosen.qty > 0 ? chosen.feeValue / chosen.qty : 0;
     const landedCost = supplierPrice + declarationFee;
@@ -533,6 +538,8 @@ export async function getAllDeclarerStockRows(): Promise<{ rows: DeclarerStockTo
       const p = productById.get(productId);
       return {
         productId, productName: p?.name ?? "—", category: p?.category?.name ?? null, unit: p?.unit ?? "Unit",
+        // Declarer Stock (a separate pool — see getDeclarerStockRows), not the Central Stock Price;
+        // rows with quantity 0 are filtered out just above, so this never divides by zero.
         quantity: t.quantity, unitCost: t.value / t.quantity, currency: p?.currency ?? "CDF",
         stockValue: t.value, status: p?.status ?? "Active", deficit: t.quantity < 0,
       };

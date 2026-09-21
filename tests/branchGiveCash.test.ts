@@ -155,9 +155,11 @@ describe("company cash: Give Cash is an outflow, Branch Payment an inflow", () =
 
   test("Available Cash subtracts the same rows the ledger lists (one universe), and a Branch Payment is still added", () => {
     const metrics = read("lib/metrics.ts");
-    assert.match(metrics, /- declarerPayments\.cdf \+ customerPayments\.cdf - transportPayments\.cdf - branchCashGiven\.cdf,/);
-    assert.match(metrics, /- declarerPayments\.usd \+ customerPayments\.usd - transportPayments\.usd - branchCashGiven\.usd,/);
-    assert.match(metrics, /cdf: openingCdf \+ reportsNet\.cdf \+ allTimeBranchPayments\.cdf - allTimePayments\.cdf/, "Branch Payments are still an inflow");
+    // 2026-09-22: Available Cash IS the canonical ledger's closing balance (getCashAtHand) — one
+    // universe by construction. In that ledger Give Cash is an OUT row and a Branch Payment an IN row.
+    assert.match(metrics, /const \{ cdf, usd \} = await getCashAtHand\(\);/);
+    assert.match(metrics, /type: "Give Cash", description: `Cash Given to Branch — \$\{g\.branch\.name\}`,\n\s+inCdf: 0, outCdf: g\.amountCdf, inUsd: 0, outUsd: g\.amountUsd,/);
+    assert.match(metrics, /type: "Branch Payment", description: `Cash from Branch — \$\{bp\.branch\.name\}`,\n\s+inCdf: bp\.amountCdf, outCdf: 0, inUsd: bp\.amountUsd, outUsd: 0,/, "Branch Payments are still an inflow");
     const total = metrics.slice(metrics.indexOf("export const getBranchCashGivenTotal"));
     assert.match(total.slice(0, total.indexOf("\n});")), /prisma\.branchCashGiven\.aggregate\(\{ _sum: \{ amountCdf: true, amountUsd: true \} \}\)/);
   });

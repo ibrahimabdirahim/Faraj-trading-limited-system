@@ -2119,80 +2119,47 @@ export type AvailableCash = { cdf: number; usd: number };
 // getApprovedCompanyExpensesTotal above) — Head Office costs like rent/salaries/utilities that
 // don't belong to any one branch's Daily Report. "Cash Adjustments" still has no input
 // mechanism (no page requested for it), so it stays a reserved, hardcoded 0.
-export async function getAvailableCash(overallCash: { cashCdf: number; cashUsd: number }): Promise<AvailableCash> {
-  const CASH_ADJUSTMENTS_CDF = 0;
-  const CASH_ADJUSTMENTS_USD = 0;
+// THE canonical cash window (2026-09-22). Cash at hand is a fact "as of the end of today's business
+// date, counted from the Opening Cash Balance":
+//   from = the Opening Cash Balance's effective date, once it has arrived (null = no opening, or one
+//          dated in the future → every transaction counts, exactly as before one existed). The
+//          opening figure is the cash physically counted ON that date, so ANY cash movement dated
+//          before it — a Daily Report, but equally a supplier payment, an expense, a conversion —
+//          is already inside that figure and must not be counted again.
+//   to   = tomorrow's business date (exclusive): a transaction dated in the future has not moved
+//          any cash yet.
+// Business dates are UTC-midnight-anchored and "today" is startOfToday(Africa/Lubumbashi) — the
+// existing canonical date logic, no offsets.
+export type CashWindow = { from: Date | null; to: Date };
+export async function getCanonicalCashWindow(): Promise<CashWindow> {
+  const [opening, tz] = await Promise.all([getOpeningCashBalance(), getConfiguredTimezone()]);
+  const today = startOfToday(tz);
+  return { from: opening && opening.effectiveDate <= today ? opening.effectiveDate : null, to: addDays(today, 1) };
+}
 
-  // Opening Cash Balance is fetched first (not in the same Promise.all as the rest) because
-  // getBranchPaymentsTotal below needs its effectiveDate to know exactly which linked-and-
-  // approved Branch Payments reportsNet does/doesn't already cover — see that function's own
-  // comment for why this date floor has to match reportsNet's exactly, not just "is the report
-  // approved."
-  const opening = await getOpeningCashBalance();
-  // Without a recorded Opening Balance, or one whose effectiveDate hasn't arrived yet,
-  // reportsNet falls back to the original unbounded arithmetic (branchNetApprovedCash's
-  // fallback path below) — every approved Daily Report ever, no date floor — so
-  // reportsNetFloor stays null and getBranchPaymentsTotal excludes a linked-and-approved
-  // payment regardless of its date, matching that unbounded sum exactly.
-  // "has arrived" compares two UTC-midnight-anchored business dates — startOfToday(tz), never a
-  // raw `new Date()` instant, which would re-derive "today" from the server's own ambient
-  // timezone and could treat an opening balance as not-yet-effective for up to ~2 hours after its
-  // business day has already started in Africa/Lubumbashi (2026-09-17 "Master Date Architecture"
-  // audit).
-  const reportsNetFloor = opening && opening.effectiveDate <= startOfToday(await getConfiguredTimezone()) ? opening.effectiveDate : null;
+// THE one cash-balance calculation: the closing balance of the canonical cash ledger
+// (getCashLedger) over the canonical window. The Dashboard's Available Cash / Financial Position,
+// the General Report, Faraj AI, the before/after figures in the audit log AND the Cash Report's
+// "Cash at Hand" all read this — there is no second formula to drift from it.
+//
+// Until 2026-09-22 getAvailableCash summed its own aggregates instead, flooring ONLY Daily Reports
+// at the opening date while supplier/declarer/transport payments, company expenses, conversions,
+// customer payments and cash given stayed all-time — so a non-report transaction dated before the
+// Opening Cash Balance (or in the future) moved the Dashboard but not the Cash Report. That was the
+// production USD 1,001 difference.
+export async function getCashAtHand(): Promise<AvailableCash & { window: CashWindow }> {
+  const window = await getCanonicalCashWindow();
+  const ledger = await getCashLedger({ from: window.from ?? undefined, to: window.to });
+  const last = ledger[ledger.length - 1];
+  return { cdf: last?.balanceCdf ?? 0, usd: last?.balanceUsd ?? 0, window };
+}
 
-  const [allTimeExpenses, allTimePayments, allTimeBranchPayments, conversions, otherCompanyExpenses, declarerPayments, customerPayments, transportPayments, branchCashGiven] = await Promise.all([
-    getAllTimeApprovedExpenses(),
-    getSupplierPaymentsTotal("all"),
-    getBranchPaymentsTotal(reportsNetFloor),
-    getCurrencyConversionCashImpact(),
-    getApprovedCompanyExpensesTotal(),
-    getDeclarerPaymentsTotal(),
-    getCustomerPaymentsTotal(),
-    getTransportPaymentsTotal(),
-    getBranchCashGivenTotal(),
-  ]);
-  const openingCdf = opening?.amountCdf ?? 0;
-  const openingUsd = opening?.amountUsd ?? 0;
-  const OTHER_COMPANY_EXPENSES_CDF = otherCompanyExpenses.cdf;
-  const OTHER_COMPANY_EXPENSES_USD = otherCompanyExpenses.usd;
-
-  // Daily Reports (and their own Daily Report expenses) dated before the Opening Cash
-  // Balance's effectiveDate are assumed already baked into that entered figure — the same
-  // "don't double-count what predates the recorded starting point" principle
-  // getBranchOpeningPositionForMonthlyProfit/getBranchTotalPosition apply per branch (there, to
-  // Monthly Profit instead of cash), applied here company-wide via the same
-  // branchNetApprovedCash helper (branchId omitted = every branch), not a second formula.
-  // Supplier Payments/Company Expenses/Currency Conversions stay unconditional (all-time)
-  // either way — the branch-level equivalent doesn't bound those either (see
-  // branchRunningBalanceBefore's own comment on why payments are excluded there), and the
-  // user-facing ask here is specifically about Daily Reports. Branch Payments are unconditional
-  // too, but see getBranchPaymentsTotal's own comment — "unconditional" there means every
-  // payment reportsNet doesn't already cover, not literally every approved row.
-  //
-  // Without a recorded Opening Balance, or one whose effectiveDate hasn't arrived yet, this
-  // falls back to the original unbounded arithmetic — overallCash/allTimeExpenses exactly as
-  // every caller already computed them — so a deployment with no Opening Balance set (or one
-  // dated in the future) sees zero change in behavior, value, or query shape from before.
-  const reportsNet = reportsNetFloor
-    ? await branchNetApprovedCash(undefined, { gte: reportsNetFloor })
-    : { cdf: overallCash.cashCdf - allTimeExpenses.cdf, usd: overallCash.cashUsd - allTimeExpenses.usd };
-
-  // 2026-09-17 "Cash Flow — Declarer/Customer Payments Missing" — declarerPayments/customerPayments
-  // were previously computed nowhere at all (approving either was a financial no-op). Declarer
-  // Payment is an outflow (Faraj pays the Declarer, see getDeclarerPaymentsTotal's own comment);
-  // Customer Payment is an inflow (the customer pays Faraj), same direction as Branch Payment.
-  // 2026-09-20 "Correct Transport Workflow" — transportPayments is the same kind of outflow as
-  // declarerPayments (see getTransportPaymentsTotal's own comment); recording a Transport
-  // obligation itself never reaches this function at all.
-  // 2026-09-21 "Give Cash" — branchCashGiven is cash Faraj handed to a branch: an outflow (see
-  // getBranchCashGivenTotal's own comment).
-  return {
-    cdf: openingCdf + reportsNet.cdf + allTimeBranchPayments.cdf - allTimePayments.cdf - OTHER_COMPANY_EXPENSES_CDF + CASH_ADJUSTMENTS_CDF + conversions.cdf
-      - declarerPayments.cdf + customerPayments.cdf - transportPayments.cdf - branchCashGiven.cdf,
-    usd: openingUsd + reportsNet.usd + allTimeBranchPayments.usd - allTimePayments.usd - OTHER_COMPANY_EXPENSES_USD + CASH_ADJUSTMENTS_USD + conversions.usd
-      - declarerPayments.usd + customerPayments.usd - transportPayments.usd - branchCashGiven.usd,
-  };
+// `overallCash` is no longer read (kept so every existing caller compiles unchanged) — the ledger
+// derives revenue from the Daily Reports themselves.
+export async function getAvailableCash(overallCash?: { cashCdf: number; cashUsd: number }): Promise<AvailableCash> {
+  void overallCash;
+  const { cdf, usd } = await getCashAtHand();
+  return { cdf, usd };
 }
 
 // `branchId` narrows to one branch (branchRunningBalanceBefore below); omitted, this sums
@@ -2318,7 +2285,9 @@ export type CashLedgerRow = {
 // figure getAvailableCash computes (Opening Balance + every real inflow − every real outflow,
 // unrolled day by day instead of collapsed into one closed-form sum).
 export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?: string; supplierId?: string }): Promise<CashLedgerRow[]> {
-  const dateWhere = filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {};
+  // Either bound may be given on its own (the canonical window has no lower bound when there is no
+  // Opening Cash Balance).
+  const dateWhere = filters.from || filters.to ? { date: { ...(filters.from ? { gte: filters.from } : {}), ...(filters.to ? { lt: filters.to } : {}) } } : {};
 
   // Fetched once, up front — feeds both the Opening Balance row below (unfiltered view only) and
   // the Branch Payment exclusion window (reportsNetFloor) a few lines down. `cache()`-wrapped, so
@@ -2415,7 +2384,7 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
   // from"/"Cash to" always matches this function's own real inCdf/outCdf/inUsd/outUsd split,
   // never guessed.
   if (!filters.branchId && !filters.supplierId) {
-    if (opening && (!filters.from || !filters.to || (opening.effectiveDate >= filters.from && opening.effectiveDate < filters.to))) {
+    if (opening && (!filters.from || opening.effectiveDate >= filters.from) && (!filters.to || opening.effectiveDate < filters.to)) {
       entries.push({
         date: opening.effectiveDate, type: "Opening Balance", description: "Opening Cash Balance",
         inCdf: opening.amountCdf, outCdf: 0, inUsd: opening.amountUsd, outUsd: 0,

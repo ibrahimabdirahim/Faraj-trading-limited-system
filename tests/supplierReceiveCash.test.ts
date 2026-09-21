@@ -188,7 +188,10 @@ describe("company cash: Receive Cash is cash IN, Pay Supplier is cash OUT", () =
     const body = total.slice(0, total.indexOf("\n});"));
     assert.match(body, /const paid = sumPayments\(rows\.filter\(\(r\) => !isSupplierReceiveCash\(r\.kind\)\)\);/);
     assert.match(body, /return \{ cdf: paid\.cdf - received\.cdf, usd: paid\.usd - received\.usd \};/);
-    assert.match(metrics, /\+ allTimeBranchPayments\.cdf - allTimePayments\.cdf - OTHER_COMPANY_EXPENSES_CDF/, "Available Cash still simply subtracts that net figure");
+    // 2026-09-22: Available Cash is the canonical cash ledger's closing balance — a Receive Cash is an
+    // IN row there, a Supplier Payment an OUT row.
+    assert.match(metrics, /const \{ cdf, usd \} = await getCashAtHand\(\);/);
+    assert.match(metrics, /type: "Receive Cash", description: `Cash from Supplier — \$\{p\.supplier\.name\}`,\n\s+inCdf: p\.amountCdf, outCdf: 0, inUsd: p\.amountUsd, outUsd: 0,/);
     assert.match(metrics, /where: \{ status: "approved", kind: "payment", date: \{ gte: from, lt: to \} \}, _sum:/, "'payments made' never counts cash received");
     const reports = read("lib/reports.ts");
     assert.match(reports, /where: \{ status: "approved", kind: "payment", \.\.\.dateWhere, \.\.\.branchWhere,/);

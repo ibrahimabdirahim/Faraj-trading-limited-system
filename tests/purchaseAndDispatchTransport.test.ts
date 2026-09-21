@@ -243,12 +243,11 @@ describe("15 & 16: Cash Flow — recording Transport has zero cash effect; payin
 
   test("getAvailableCash subtracts transportPayments as an outflow, the same direction as declarerPayments", () => {
     const metricsSrc = fs.readFileSync(path.join(__dirname, "../lib/metrics.ts"), "utf8");
-    const start = metricsSrc.indexOf("export async function getAvailableCash(");
-    const end = metricsSrc.indexOf("\n}", metricsSrc.indexOf("return {", start));
-    const fn = metricsSrc.slice(start, end);
-    assert.match(fn, /getTransportPaymentsTotal\(\)/);
-    assert.match(fn, /- transportPayments\.cdf/);
-    assert.match(fn, /- transportPayments\.usd/);
+    // 2026-09-22: getAvailableCash is the canonical cash ledger's closing balance (getCashAtHand),
+    // and in that ledger a Transport Payment is an OUT row — the same direction as a Declarer Payment.
+    assert.match(metricsSrc, /const \{ cdf, usd \} = await getCashAtHand\(\);/);
+    assert.match(metricsSrc, /type: "Transport Payment",[^\n]*\n\s+inCdf: 0, outCdf: tp\.currency === "CDF" \? tp\.amount : 0, inUsd: 0, outUsd: tp\.currency === "USD" \? tp\.amount : 0,/);
+    assert.match(metricsSrc, /type: "Declarer Payment",[^\n]*\n\s+inCdf: 0, outCdf: dp\.amountCdf, inUsd: 0, outUsd: dp\.amountUsd,/);
   });
 
   test("createTransport (the obligation) never calls revalidatePath/writes intended to affect a cash figure beyond the Transport tables themselves", () => {

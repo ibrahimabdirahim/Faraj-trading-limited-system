@@ -28,6 +28,7 @@ import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { computeMovingAverageCosts, type StockCostEvent, type StockUnitCost, type MovingAverageCost } from "./stockCosting";
+import { calculateCentralStockPrice } from "./centralStockPrice";
 
 // Accepts either the module-level PrismaClient (the default, for ordinary reads) or an
 // in-progress transaction client. Exported so app/actions.ts's purchase edit/void safety checks
@@ -356,7 +357,10 @@ async function getCentralStockCostEvents(centralBranchId: string, products: { id
         const c = costFrom(l.unitCost, pu.currency, productCurrency, pu.exchangeRate ?? null);
         qty += l.quantity; sum.native += l.quantity * c.native; sum.cdf += l.quantity * c.cdf; sum.usd += l.quantity * c.usd;
       }
-      if (qty > 0) cost = { native: sum.native / qty, cdf: sum.cdf / qty, usd: sum.usd / qty };
+      // The received lot's own price = its total value ÷ its quantity — the same canonical formula
+      // with nothing available yet (newStockValue / newQuantity), never a second way of averaging.
+      const lotPrice = (value: number) => calculateCentralStockPrice({ availableQuantity: 0, availableStockValue: 0, newQuantity: qty, newStockValue: value });
+      if (qty > 0) cost = { native: lotPrice(sum.native), cdf: lotPrice(sum.cdf), usd: lotPrice(sum.usd) };
     }
     push(r.productId, r.quantity, r.date, null, cost);
   }

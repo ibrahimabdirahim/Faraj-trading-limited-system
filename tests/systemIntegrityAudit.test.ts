@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "../lib/db";
-import { getAvailableCash, getOverallCashCollected, getCashLedger } from "../lib/metrics";
+import { getAvailableCash, getOverallCashCollected, getCashLedger, getCanonicalCashWindow, addDays } from "../lib/metrics";
 
 const root = path.join(__dirname, "..");
 const read = (p: string) => fs.readFileSync(path.join(root, p), "utf8");
@@ -125,7 +125,9 @@ after(async () => { await prisma.$disconnect(); });
 
 describe("cash — the Cash Flow ledger and Available Cash are the same universe of transactions", () => {
   const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
-  const closing = async () => { const l = await getCashLedger({}); const last = l[l.length - 1]; return { cdf: last?.balanceCdf ?? 0, usd: last?.balanceUsd ?? 0, rows: l }; };
+  // THE canonical statement (2026-09-22): the ledger over the canonical cash window — from the
+  // Opening Cash Balance to the end of today — closes at Available Cash.
+  const closing = async () => { const w = await getCanonicalCashWindow(); const l = await getCashLedger({ from: w.from ?? undefined, to: w.to }); const last = l[l.length - 1]; return { cdf: last?.balanceCdf ?? 0, usd: last?.balanceUsd ?? 0, rows: l }; };
   const available = async () => getAvailableCash(await getOverallCashCollected());
 
   // Company-wide cash is one shared figure, and test FILES run concurrently by default — another
@@ -152,11 +154,14 @@ describe("cash — the Cash Flow ledger and Available Cash are the same universe
     const r0 = await ledgerClosesAtAvailableCash();
     assert.ok(r0.ok, `ledger must close at Available Cash to begin with — ${r0.detail}`);
 
-    const transport = await prisma.transport.create({ data: { transporterName: TAG, amount: 100_000, currency: "CDF", date: new Date("2026-02-01") } });
+    // Dated inside the canonical window (yesterday / the day before) — a row dated before the
+    // Opening Cash Balance is already inside that opening figure and moves no cash at all.
+    const windowEnd = (await getCanonicalCashWindow()).to;
+    const transport = await prisma.transport.create({ data: { transporterName: TAG, amount: 100_000, currency: "CDF", date: addDays(windowEnd, -3) } });
     try {
       assert.equal(mine((await closing()).rows).length, 0, "a Transport obligation alone is never a cash ledger row");
 
-      await prisma.transportPayment.create({ data: { transportId: transport.id, amount: 40_000, currency: "CDF", date: new Date("2026-02-02") } });
+      await prisma.transportPayment.create({ data: { transportId: transport.id, amount: 40_000, currency: "CDF", date: addDays(windowEnd, -2) } });
       const rows = mine((await closing()).rows);
       assert.equal(rows.length, 1, "exactly one ledger row for one payment");
       assert.equal(rows[0].type, "Transport Payment");

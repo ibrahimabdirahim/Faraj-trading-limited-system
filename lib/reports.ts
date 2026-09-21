@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, supplierPaymentStatus, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getCanonicalCashWindow, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, supplierPaymentStatus, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances } from "./expenses";
 import { fmt, fmtDate, fmtQty, fmtUsdCell, money, reportNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
@@ -1622,17 +1622,18 @@ async function buildExpenseBalanceSection(filters: ReportFilters): Promise<Suppl
 
 async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
   const resolved = resolveUnboundedRange(filters, await getConfiguredTimezone());
-  const { to, defaulted } = resolved;
-  let from = resolved.from;
+  const { defaulted } = resolved;
+  let from: Date | undefined = resolved.from, to = resolved.to;
   if (defaulted && !filters.branchId && !filters.supplierId) {
-    // The whole-company ledger includes the Opening Cash Balance as its true starting point
-    // (see getCashLedger) — anchor "from" there instead of an arbitrary cutoff, so the running
-    // Balance CDF/USD total stays correct rather than silently excluding real history that
-    // predates the default window. A branch/supplier-scoped ledger has no such anchor
-    // (getCashLedger never includes the opening balance for those — it's a plain cumulative
-    // total for that slice, not a true running balance), so the shared default is fine there.
-    const opening = await getOpeningCashBalance();
-    if (opening) from = opening.effectiveDate;
+    // No range picked = the whole-company cash book over THE canonical cash window
+    // (getCanonicalCashWindow, lib/metrics.ts): from the Opening Cash Balance's effective date (or
+    // from the very beginning when there is none) to the end of today. This is the exact window
+    // getCashAtHand / the Dashboard's Available Cash use, so this report's "Cash at Hand" IS that
+    // figure — never a second calculation. A branch/supplier-scoped ledger has no such anchor (it
+    // is a plain cumulative total for that slice), so the shared default range stays as it was.
+    const window = await getCanonicalCashWindow();
+    from = window.from ?? undefined;
+    to = window.to;
   }
   const ledger = await getCashLedger({ from, to, branchId: filters.branchId, supplierId: filters.supplierId });
   // 2026-09-14 "Faraj Cash Flow presentation" — column set/order/labels/title now match the
@@ -1652,9 +1653,11 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
     last?.balanceUsd ?? 0, last?.balanceCdf ?? 0,
   ];
   return {
-    slug: "cash", title: "Faraj Cash Flow", subtitle: unboundedSubtitle("Cash movements and running balances in USD and CDF", from, to, defaulted),
+    // With no Opening Cash Balance the canonical window has no lower bound — label it from the
+    // first real entry (or the shared default when the ledger is empty).
+    slug: "cash", title: "Faraj Cash Flow", subtitle: unboundedSubtitle("Cash movements and running balances in USD and CDF", from ?? ledger[0]?.date ?? resolved.from, to, defaulted),
     generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7],
-    resolvedFrom: from, resolvedTo: to,
+    resolvedFrom: from ?? ledger[0]?.date ?? resolved.from, resolvedTo: to,
   };
 }
 
