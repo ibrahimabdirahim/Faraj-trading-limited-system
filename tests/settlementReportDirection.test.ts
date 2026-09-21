@@ -664,7 +664,7 @@ describe("No display-specific sign transformation exists anywhere — static sou
   test("invertForDisplay, the report mirrors and the customer Math.abs display are all gone", () => {
     const root = path.resolve(import.meta.dirname, "..");
     const read = (f: string) => fs.readFileSync(path.join(root, f), "utf8");
-    assert.doesNotMatch(read("lib/statementReport.ts"), /invertForDisplay/);
+    for (const f of ["lib/statementReport.ts", "lib/statementBuilders.ts"]) assert.doesNotMatch(read(f), /invertForDisplay/);
     assert.doesNotMatch(read("lib/reports.ts"), /OutstandingForReport|2 \* [bc]\.opening(Cdf|Usd) - /);
     assert.doesNotMatch(read("components/reports/StatementLedger.tsx"), /Math\.abs/);
     assert.doesNotMatch(read("app/api/statement/export/route.ts"), /applyCustomerPositiveDisplay|Math\.abs\(c\.closingValue\)/);

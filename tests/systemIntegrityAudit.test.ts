@@ -103,7 +103,7 @@ describe("currency — no hardcoded exchange rate in a calculation", () => {
 describe("read-only features never write", () => {
   test("report, statement, dashboard, costing and balance modules contain no database writes", () => {
     const WRITE = /(prisma|tx|client)\.\w+\.(create|createMany|update|updateMany|delete|deleteMany|upsert)\(/;
-    const readOnly = ["lib/reports.ts", "lib/statementReport.ts", "lib/managementSummary.ts", "lib/dashboardOverview.ts", "lib/metrics.ts", "lib/declarers.ts", "lib/customers.ts", "lib/transport.ts", "lib/stockCosting.ts", "lib/aiContext.ts", "lib/aiTransactionLookup.ts", "lib/aiDataQuality.ts"];
+    const readOnly = ["lib/reports.ts", "lib/statementReport.ts", "lib/statementBuilders.ts", "lib/balanceReportTables.ts", "lib/managementSummary.ts", "lib/dashboardOverview.ts", "lib/metrics.ts", "lib/declarers.ts", "lib/customers.ts", "lib/transport.ts", "lib/stockCosting.ts", "lib/aiContext.ts", "lib/aiTransactionLookup.ts", "lib/aiDataQuality.ts"];
     assert.deepEqual(readOnly.filter((f) => WRITE.test(codeOnly(read(f)))), []);
   });
 

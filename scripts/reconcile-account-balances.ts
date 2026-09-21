@@ -23,9 +23,13 @@
 import { prisma } from "../lib/db";
 import { getSuppliersWithBalances, getSupplierBalanceOnly, getBranchesWithGoodsBalances, getBranchGoodsBalanceOnly, getBranchGoodsDetail } from "../lib/metrics";
 import { getCustomersWithBalances, getCustomerBalanceOnly } from "../lib/customers";
-import { getSupplierStatement, getBranchStatement, getCustomerStatement } from "../lib/statementReport";
-import { getReportTable } from "../lib/reports";
-import { buildLedger } from "../components/branches/accounts/BranchGoodsDetailModal";
+// Every import below is free of Next.js's bundler-only `import "server-only"` marker, so this runs
+// under plain `npx tsx` — the production shell included. They are the SAME functions the app uses:
+// lib/statementReport.ts re-exports statementBuilders, lib/reports.ts's getReportTable dispatches
+// to balanceReportTables, and the Branch pop-up renders branchGoodsLedger's buildLedger.
+import { getSupplierStatement, getBranchStatement, getCustomerStatement } from "../lib/statementBuilders";
+import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable } from "../lib/balanceReportTables";
+import { buildLedger } from "../lib/branchGoodsLedger";
 import { classifyEra } from "./fix-branch-payment-flow-direction";
 
 const FAR_PAST = new Date("2000-01-01"), FAR_FUTURE = new Date("2100-01-01");
@@ -71,7 +75,7 @@ const closing = (statements: { currency: string; closingBalance: number }[] | un
 export async function reconcileSuppliers(): Promise<AccountCheck[]> {
   const [suppliers, list, report] = await Promise.all([
     prisma.supplier.findMany({ include: { openingBalance: true, purchases: { where: { voidedAt: null } }, payments: { where: { status: "approved" } }, goodsSettlements: { where: { status: "approved" } } } }),
-    getSuppliersWithBalances(), getReportTable("outstanding-balance", {}).catch(() => null),
+    getSuppliersWithBalances(), outstandingBalanceTable({}),
   ]);
   const out: AccountCheck[] = [];
   for (const s of suppliers) {
@@ -85,14 +89,14 @@ export async function reconcileSuppliers(): Promise<AccountCheck[]> {
     const l = list.find((x) => x.id === s.id);
     const single = await getSupplierBalanceOnly(s.id);
     const stmt = await getSupplierStatement({ supplierId: s.id, from: FAR_PAST, to: FAR_FUTURE });
-    const rowIndex = report?.rowIds?.indexOf(s.id) ?? -1;
+    const rowIndex = report.rowIds?.indexOf(s.id) ?? -1;
     const check: AccountCheck = {
       kind: "supplier", id: s.id, name: s.name, transactions: s.purchases.length + s.payments.length + s.goodsSettlements.length, expected: bal, mismatches: [],
       sources: {
         "account list": l ? { cdf: l.balanceCdf, usd: l.balanceUsd } : null,
         "single-account reader": { cdf: single.balanceCdf, usd: single.balanceUsd },
         "statement closing": closing(stmt?.statements),
-        ...(report && rowIndex >= 0 ? { "report (Outstanding Balance)": reportPair(report, rowIndex) } : {}),
+        ...(rowIndex >= 0 ? { "report (Outstanding Balance)": reportPair(report, rowIndex) } : {}),
       },
     };
     compare(check); out.push(check);
@@ -112,7 +116,7 @@ function reportPair(table: { columns: string[]; rows: (string | number)[][] }, r
 export async function reconcileBranches(): Promise<AccountCheck[]> {
   const [branches, list, report] = await Promise.all([
     prisma.branch.findMany({ where: { type: "branch" }, include: { goodsOpeningBalance: true, goodsDispatches: { where: { status: "approved" } }, payments: { where: { status: "approved" } }, branchGoodsSettlements: { where: { status: "approved" } }, cashGiven: true } }),
-    getBranchesWithGoodsBalances(undefined, undefined, true), getReportTable("branch-settlement", { includeInactive: true }),
+    getBranchesWithGoodsBalances(undefined, undefined, true), branchSettlementTable({ includeInactive: true }),
   ]);
   const out: AccountCheck[] = [];
   for (const b of branches) {
@@ -152,7 +156,7 @@ export async function reconcileBranches(): Promise<AccountCheck[]> {
 export async function reconcileCustomers(): Promise<AccountCheck[]> {
   const [customers, list, report] = await Promise.all([
     prisma.customer.findMany({ include: { openingBalance: true, sales: { where: { voidedAt: null } }, payments: { where: { status: "approved" } } } }),
-    getCustomersWithBalances(), getReportTable("customer-balance", {}),
+    getCustomersWithBalances(), customerBalanceTable({}),
   ]);
   const out: AccountCheck[] = [];
   for (const c of customers) {

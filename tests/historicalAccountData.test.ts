@@ -120,7 +120,7 @@ describe("1–4: existing (historical) records and new records produce the ident
   });
 
   test("source: no balance calculation branches on a record's age, and no balance column is stored", () => {
-    for (const f of ["lib/metrics.ts", "lib/customers.ts", "lib/statementReport.ts"]) {
+    for (const f of ["lib/metrics.ts", "lib/customers.ts", "lib/statementBuilders.ts"]) {
       const body = read(f);
       assert.doesNotMatch(body, /createdAt\s*[<>]=?\s*(new Date|ERA_|CUTOFF)/, `${f}: no formula switches on when a row was created`);
     }

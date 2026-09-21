@@ -1,0 +1,980 @@
+// Data layer for the two Statement of Account report types (Supplier Statement, Branch
+// Statement) — see app/(app)/reports/page.tsx's StatementWorkspace.
+//
+// A statement is one chronological, running-balance ledger: opening balance (the entity's
+// balance as of just before the selected period, via the SAME canonical fold functions every
+// other Supplier/Branch Accounts screen uses) followed by every transaction dated inside the
+// period, each applied to the running balance with the exact same sign the fold functions use
+// internally, so the closing balance can never disagree with foldOpeningBalance/
+// foldBranchGoodsBalance's own totals — this file only decomposes those formulas into per-row
+// deltas for display, it never re-derives them.
+//
+// `debit`/`credit` are DISPLAY-ONLY (which column an amount appears in) and are deliberately
+// decoupled from `delta` (the actual signed effect on the running balance) — for BOTH Supplier and
+// Branch (2026-09-07: Supplier's own delta signs were fixed to match foldOpeningBalance's
+// corrected convention, so the two entities now share the exact same shape). A purchase/dispatch
+// is shown under "Debit" for readability (goods received/sent) but SUBTRACTS from the balance
+// (deepens the debt — negative = owed), while a payment/settlement is shown under "Credit" but
+// ADDS (it reduces what's owed, moving the balance toward/through zero regardless of its current
+// sign) — this is foldOpeningBalance/foldBranchGoodsBalance's own confirmed convention
+// ("opening − purchased/dispatched + paid/settled"; see each function's own comment), not a
+// generic accounting debit/credit rule. Never invert this to match a generic "debit adds, credit
+// subtracts" mental model — that was tried and corrected earlier in this codebase specifically
+// because it gave the wrong sign for branch balances, and the identical mistake (payment
+// subtracting instead of adding) was independently found and fixed on the Supplier side too.
+//
+// No `import "server-only"` HERE on purpose (2026-09-21): that marker is resolved only inside the
+// Next.js bundler, so a plain Node process (scripts/reconcile-account-balances.ts, run in the
+// production shell) cannot load a module carrying it. Nothing in this file needs the request
+// context — it reads the database through lib/db and the canonical folds. The APP never imports
+// this file directly: it imports lib/statementReport.ts, which carries the marker and re-exports
+// everything below, so client-bundle protection is exactly what it was.
+import type { Prisma } from "@prisma/client";
+import { prisma } from "./db";
+import { foldOpeningBalance, foldBranchGoodsBalance, resolveDateRange, type DateRangePreset } from "./metrics";
+import { foldDeclarerBalance, purchaseDeclarationFeeTotal } from "./declarers";
+import { foldCustomerBalance } from "./customers";
+import { applyCurrencySettlementDirection, goodsSettlementNativeAmounts, type SettlementDirection } from "./currencySettlementMath";
+import { isSupplierReceiveCash, supplierPaymentAccountSign, branchPaymentAccountSign } from "./accountSigns";
+import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchGoodsSettlementNumber, declarerDispatchNumber, fmtQty, fmt } from "./format";
+
+export { resolveDateRange, type DateRangePreset };
+
+// "receipt" = Supplier Receive Cash: a debit-side movement that is neither goods nor a payment.
+type Kind = "goods" | "payment" | "settlement" | "receipt";
+type Entry = {
+  date: Date; reference: string; description: string; debit: number; credit: number; delta: number; kind: Kind;
+  productName?: string; quantity?: number; unitValue?: number;
+  // Purely informational (2026-09-03) — the transaction's own snapshotted rate (Purchase/
+  // Dispatch/Payment), never fed into delta/debit/credit above, which stay derived from the real
+  // currency-separated amount exactly as before this field existed. Deliberately REQUIRED (not
+  // `?:`), not just typed `| null` — a payment-entry construction once silently omitted this
+  // field entirely (TypeScript let it slide because it was optional), which left a genuinely
+  // cross-currency-settled payment's own stored rate invisible in its own statement row even
+  // though the database had it (fixed 2026-09-06). Requiring it means any future entry-
+  // construction call site that forgets this field fails to COMPILE instead of silently
+  // dropping the rate — pass `exchangeRate: null` explicitly when a transaction type genuinely
+  // has none (e.g. Goods Settlement, which has no exchangeRate column at all).
+  exchangeRate: number | null;
+  // True only for a row that is ONE HALF of a transaction that already has a real, independent
+  // row in BOTH currencies' own entries array — currently: a "both"-direction Payment (see
+  // buildBranchStatement/buildSupplierStatement's payment loops) and, since 2026-09-07, a Goods
+  // Dispatch's native row AND its cross-currency equivalent row (see buildBranchStatement's
+  // dispatch loop — every dispatch now reduces BOTH currencies, mirroring "both" payments).
+  // Optional/falsy for everything else (Purchase, Goods Settlement, every other Payment shape) —
+  // those only ever have a real row in ONE currency, so lib/statementExportRows.ts's combined
+  // cross-currency ledger must still synthesize a "(converted)" reference row for them. Consumed
+  // ONLY by that file's own duplicate-suppression logic (matched by `reference`, scoped to rows
+  // flagged true here) — never affects delta/debit/credit/balance above.
+  dualCurrency?: boolean;
+};
+
+export type StatementRow = {
+  date: Date; reference: string; description: string;
+  debit: number; credit: number; balance: number; kind: Kind;
+  productName?: string; quantity?: number; unitValue?: number;
+  // Required for the same reason as Entry.exchangeRate above — see that field's comment.
+  exchangeRate: number | null;
+  // See Entry.dualCurrency's own comment — carried through unchanged.
+  dualCurrency?: boolean;
+};
+
+export type CurrencyStatement = {
+  currency: "CDF" | "USD";
+  openingBalance: number;
+  rows: StatementRow[];
+  totalGoods: number; totalPayments: number; totalSettlements: number; totalGoodsQuantity: number;
+  // Cash received FROM a supplier (Receive Cash) — its own total so it is never counted as a
+  // purchase or as a payment made. 0 on every statement that has none.
+  totalCashReceived: number;
+  closingBalance: number;
+};
+
+// A purchase/settlement/dispatch header carries one authoritative total (what
+// foldOpeningBalance/foldBranchGoodsBalance actually read) but may have 0..N product lines
+// underneath it. When the lines' own lineTotal figures sum to exactly that header total (always
+// true for settlements/dispatches, true for the overwhelming majority of purchases — see this
+// file's header comment), split into one Entry per product line so the goods are genuinely
+// visible in the ledger, letting the running balance step through per product exactly as the
+// on-screen table shows it. The LAST line absorbs any sub-cent rounding remainder in its DELTA
+// only (never in its displayed debit/credit, which always stays that line's own real lineTotal),
+// so sum(delta) === deltaSign * parentTotal exactly, always — the split can never disagree with
+// the header total by even a fraction of a cent. When lines don't exist or don't reconcile
+// (only possible for a purchase whose totalAmount was manually edited after line entry), fall
+// back to a single row exactly as before, with the goods list folded into the description text
+// instead of invented per-product amounts.
+type LineLike = { productName: string; quantity: number | null; lineTotal: number; unitValue?: number };
+function splitEntriesByLines(
+  lines: LineLike[],
+  parentTotal: number,
+  base: { date: Date; reference: string; description: string; kind: Kind; column: "debit" | "credit"; deltaSign: 1 | -1; exchangeRate: number | null; dualCurrency?: boolean },
+): Entry[] {
+  // A per-product split row's description carries BOTH the transaction type and the product
+  // ("Goods Settlement — Bunga"), same "Type — Goods" convention the no-lines-reconcile fallback
+  // below already uses — so the transaction type is always visibly identifiable on its own,
+  // never silently replaced by the bare product name.
+  const mk = (amount: number, delta: number, extra?: { productName: string; quantity?: number; unitValue?: number }): Entry => ({
+    date: base.date, reference: base.reference, kind: base.kind,
+    description: extra ? `${base.description} — ${extra.productName}` : base.description,
+    debit: base.column === "debit" ? amount : 0,
+    credit: base.column === "credit" ? amount : 0,
+    delta, productName: extra?.productName, quantity: extra?.quantity, unitValue: extra?.unitValue,
+    exchangeRate: base.exchangeRate, dualCurrency: base.dualCurrency,
+  });
+
+  if (lines.length === 0) return [mk(parentTotal, base.deltaSign * parentTotal)];
+
+  const sumLines = lines.reduce((a, l) => a + l.lineTotal, 0);
+  if (Math.abs(sumLines - parentTotal) >= 0.01) {
+    const goodsList = lines.map((l) => `${l.productName || "—"}${l.quantity != null ? ` (${fmtQty(l.quantity)})` : ""}`).join(", ");
+    return [{ ...mk(parentTotal, base.deltaSign * parentTotal), description: `${base.description} — ${goodsList}` }];
+  }
+
+  let allocated = 0;
+  return lines.map((l, i) => {
+    const isLast = i === lines.length - 1;
+    const lineDelta = isLast ? base.deltaSign * (parentTotal - allocated) : base.deltaSign * l.lineTotal;
+    allocated += l.lineTotal;
+    return mk(l.lineTotal, lineDelta, { productName: l.productName || "—", quantity: l.quantity ?? undefined, unitValue: l.unitValue });
+  });
+}
+
+function buildCurrencyStatement(currency: "CDF" | "USD", openingBalance: number, entries: Entry[]): CurrencyStatement {
+  const sorted = [...entries].sort((a, b) => a.date.getTime() - b.date.getTime());
+  let running = openingBalance;
+  const rows: StatementRow[] = sorted.map((e) => {
+    running = running + e.delta;
+    return {
+      date: e.date, reference: e.reference, description: e.description, debit: e.debit, credit: e.credit, balance: running, kind: e.kind,
+      productName: e.productName, quantity: e.quantity, unitValue: e.unitValue, exchangeRate: e.exchangeRate, dualCurrency: e.dualCurrency,
+    };
+  });
+  return {
+    currency, openingBalance, rows,
+    totalGoods: sorted.filter((e) => e.kind === "goods").reduce((a, e) => a + e.debit, 0),
+    totalPayments: sorted.filter((e) => e.kind === "payment").reduce((a, e) => a + e.credit, 0),
+    totalSettlements: sorted.filter((e) => e.kind === "settlement").reduce((a, e) => a + e.credit, 0),
+    totalCashReceived: sorted.filter((e) => e.kind === "receipt").reduce((a, e) => a + e.debit, 0),
+    totalGoodsQuantity: sorted.filter((e) => e.kind === "goods").reduce((a, e) => a + (e.quantity ?? 0), 0),
+    closingBalance: running,
+  };
+}
+
+// Builds the CDF/USD statement list — a currency filter must only ever GUARANTEE that the
+// specifically-requested currency appears (even with zero opening balance and no in-period
+// activity, so the caller sees an explicit "nothing here" rather than silent omission); it must
+// never SUPPRESS the other currency's real history. Fixed 2026-09-05: the filter previously
+// excluded the non-selected currency's statement outright (`wantCdf`/`wantUsd`), which silently
+// dropped a supplier/branch's entire CDF (or USD) transaction history — opening balance, every
+// purchase/payment/settlement/dispatch row, closing balance — the moment the OTHER currency was
+// selected, even though that history was real and relevant to the period. A currency with no
+// opening balance and no in-period activity is still omitted (nothing to say about it, and never
+// merged into the other) UNLESS it's the one the caller explicitly asked for.
+function selectStatements(
+  currencyFilter: "CDF" | "USD" | undefined,
+  openingCdf: number, openingUsd: number, cdfEntries: Entry[], usdEntries: Entry[],
+): CurrencyStatement[] {
+  const out: CurrencyStatement[] = [];
+  if (currencyFilter === "CDF" || openingCdf !== 0 || cdfEntries.length > 0) {
+    out.push(buildCurrencyStatement("CDF", openingCdf, cdfEntries));
+  }
+  if (currencyFilter === "USD" || openingUsd !== 0 || usdEntries.length > 0) {
+    out.push(buildCurrencyStatement("USD", openingUsd, usdEntries));
+  }
+  if (out.length === 0) out.push(buildCurrencyStatement("CDF", 0, []));
+  return out;
+}
+
+// Branch and Customer Statements show the CANONICAL signed balance directly (2026-09-21) — the
+// same number foldBranchGoodsBalance / foldCustomerBalance produce for the account lists, detail
+// pages and reports: NEGATIVE = the branch/customer owes Faraj, goods/sales/cash given SUBTRACT,
+// payments/settlements ADD. The 2026-09-18 display-only mirroring (every delta negated, so the
+// statement closed at 2*opening - canonical) is removed; there is one accounting meaning for a
+// signed balance system-wide, and no statement applies a display-specific sign transformation.
+
+export type SupplierStatement = {
+  supplier: { id: string; name: string; company: string; contactPerson: string; phone: string };
+  from: Date; to: Date; generatedAt: Date;
+  statements: CurrencyStatement[];
+};
+
+// Base fields common to every line-item table; each include below adds its OWN per-unit field
+// name on top (unitCost/unitValue/unitPrice) — these differ per model, so a single shared
+// `select` can't cover all three at once (Prisma rejects an unknown field per model).
+const BASE_LINE_SELECT = { productName: true, quantity: true, lineTotal: true } as const;
+const SUPPLIER_INCLUDE = {
+  // A voided purchase (see voidSupplierPurchase) is excluded here — its financial effect is
+  // reversed, so it never appears as a statement line nor contributes to opening/closing
+  // balance; the underlying row and its void reason stay visible on the Supplier Detail page.
+  purchases: { where: { voidedAt: null }, orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitCost: true } } } },
+  payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
+  // `lines` (2026-09-09) — the goods a settlement covers, with their real Qty/Unit Value, must
+  // still be VISIBLE on the statement (Description/Goods, Qty, Unit Value columns), even though
+  // they never drive the balance-affecting amount anymore (that's always the real
+  // amountCdf/amountUsd below, per the 2026-09-08 dual-currency redesign). See the settlement
+  // loop below for how these are rendered without ever letting an unreconciled line total be
+  // mistaken for the real payment.
+  goodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { productName: true, quantity: true, unitValue: true } } } },
+  openingBalance: true,
+} as const;
+type SupplierWithLedger = Prisma.SupplierGetPayload<{ include: typeof SUPPLIER_INCLUDE }>;
+
+// Builds one supplier's statement from already-fetched relations — shared by getSupplierStatement
+// (one supplier) and getAllSuppliersStatement (every supplier, one batched query) so the two
+// paths can never compute a supplier's ledger differently from each other.
+function buildSupplierStatement(supplier: SupplierWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): SupplierStatement {
+  const opening = foldOpeningBalance(
+    supplier.purchases.filter((p) => p.date < from),
+    supplier.payments.filter((p) => p.date < from),
+    supplier.goodsSettlements.filter((s) => s.date < from),
+    supplier.openingBalance,
+  );
+
+  const cdfEntries: Entry[] = [];
+  const usdEntries: Entry[] = [];
+
+  for (const p of supplier.purchases) {
+    if (p.date < from || p.date >= to) continue;
+    // 2026-09-09: a purchase now also reduces the OTHER currency via its own stored exchangeRate
+    // (never today's rate) — mirrors the exact "both" treatment Branch Goods Dispatch already
+    // gives its own single-currency totalValue (see buildBranchStatement's dispatch loop, same
+    // shared applyCurrencySettlementDirection "both" formula, never a second one). A purchase
+    // carries ONE real native amount (totalAmount/currency — SupplierPurchase has no separate
+    // amountCdf/amountUsd fields), so it's passed through as amountCdf OR amountUsd (whichever
+    // matches p.currency) with the other forced to 0. Degrades to the original
+    // single-currency-only behavior whenever no rate is stored (every historical purchase
+    // recorded with none, and any new one where none was entered) — never fabricates one.
+    const applied = applyCurrencySettlementDirection(p.currency === "CDF" ? p.totalAmount : 0, p.currency === "USD" ? p.totalAmount : 0, "both", p.exchangeRate);
+    const otherAmount = p.currency === "USD" ? applied.cdf : applied.usd;
+    // dualCurrency flags BOTH this purchase's rows (native split lines below AND the equivalent
+    // row, when one exists) so statementExportRows.ts's combined cross-currency ledger recognizes
+    // it already has a real row in BOTH currencies and skips synthesizing a duplicate "(converted)"
+    // reference row — see Entry.dualCurrency's own comment. False whenever there's no stored rate
+    // (otherAmount === 0, no equivalent row pushed at all) — native rows then behave exactly as
+    // before this change, single-currency only.
+    const dualCurrency = otherAmount !== 0;
+    // A purchase's own invoiceNumber is often blank ("—") and NOT guaranteed unique across
+    // different purchases — falling back to a short, genuinely unique id-based tag (same
+    // convention lib/reports.ts's Daily Report Supplier Section already uses via its own
+    // shortRef("PR", p.id) for exactly this case) so dualCurrency's reference-based matching in
+    // statementExportRows.ts can never accidentally pair two unrelated blank-invoice purchases.
+    const ref = p.invoiceNumber || `PR-${p.id.slice(-8).toUpperCase()}`;
+    // Shown under "Debit" (goods received) but SUBTRACTS from the balance — see
+    // foldOpeningBalance (negative = we owe; a purchase deepens that debt), mirroring
+    // foldBranchGoodsBalance's own dispatch-subtracts convention exactly. Native currency keeps
+    // its full per-product split, unchanged.
+    const entries = splitEntriesByLines(p.lines.map((l) => ({ ...l, unitValue: l.unitCost })), p.totalAmount, {
+      date: p.date, reference: ref, description: "Goods Received", kind: "goods", column: "debit", deltaSign: -1,
+      exchangeRate: p.exchangeRate, dualCurrency,
+    });
+    (p.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
+    // Cross-currency equivalent — a single reference row (never split by product line; the
+    // native split above already makes the real per-product detail visible in the purchase's own
+    // currency), pushed as a REAL row into the OTHER currency's own entries array so that
+    // currency's running balance genuinely reflects this purchase too, exactly like a "both"
+    // payment's own second real row.
+    if (otherAmount !== 0) {
+      const otherEntry: Entry = {
+        date: p.date, reference: ref,
+        description: `Goods Received (${p.currency === "USD" ? "CDF" : "USD"} equivalent)`,
+        debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods",
+        exchangeRate: p.exchangeRate, dualCurrency,
+      };
+      (p.currency === "USD" ? cdfEntries : usdEntries).push(otherEntry);
+    }
+  }
+  for (const pay of supplier.payments) {
+    if (pay.date < from || pay.date >= to) continue;
+    const ref = pay.referenceNumber || paymentNumber(pay.seq);
+    // Supplier account convention (see foldOpeningBalance): Purchases = −, Payment = +,
+    // Receive Cash = −, Goods Settlement = +. A Receive Cash (the supplier handing cash TO Faraj)
+    // therefore sits under Debit and SUBTRACTS, exactly like a purchase, through the same canonical
+    // conversion a payment uses — and is never worded as a payment made.
+    if (isSupplierReceiveCash(pay.kind)) {
+      const sign = supplierPaymentAccountSign(pay.kind);
+      const direction: SettlementDirection = pay.usdSettlesCdf && pay.cdfSettlesUsd ? "both" : pay.usdSettlesCdf ? "usd_to_cdf" : pay.cdfSettlesUsd ? "cdf_to_usd" : "none";
+      const applied = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, direction, pay.exchangeRate);
+      const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
+      const label = (native: number, other: string) => (native > 0 ? `Receive Cash (${pay.method})` : `Receive Cash (${pay.method}, ${other} equivalent)`);
+      if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: label(pay.amountCdf, "CDF"), debit: applied.cdf, credit: 0, delta: sign * applied.cdf, kind: "receipt", exchangeRate: pay.exchangeRate, dualCurrency });
+      if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: label(pay.amountUsd, "USD"), debit: applied.usd, credit: 0, delta: sign * applied.usd, kind: "receipt", exchangeRate: pay.exchangeRate, dualCurrency });
+      continue;
+    }
+    const verb = "Payment Made";
+    if (pay.usdSettlesCdf && pay.cdfSettlesUsd) {
+      // "Both" (2026-09-06) — the current, only-user-facing payment model: amountCdf and amountUsd
+      // are both real portions of the SAME payment, each ALSO converting into the other currency,
+      // so both balances move — see applyCurrencySettlementDirection's own "both" comment. This
+      // reuses the two existing booleans (see settleSupplierPayments' matching comment) rather
+      // than a competing formula — same shared function every other kind here already calls.
+      const applied = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "both", pay.exchangeRate);
+      // Rate is never repeated in the description text — the ledger's own dedicated Rate column
+      // (fed by the exchangeRate carried on each entry below) is the ONE authoritative place it's
+      // shown; the description only names the currency/amount that got converted.
+      const cdfDesc = pay.amountUsd > 0 ? `${verb} (${pay.method}, incl. $${pay.amountUsd})` : `${verb} (${pay.method})`;
+      const usdDesc = pay.amountCdf > 0 ? `${verb} (${pay.method}, incl. ${pay.amountCdf} CDF)` : `${verb} (${pay.method})`;
+      // Shown under "Credit" and ADDS to the balance — see foldOpeningBalance (a payment reduces
+      // the debt, moving the balance toward/through zero regardless of its current sign).
+      if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: pay.exchangeRate });
+      if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: pay.exchangeRate });
+    } else if (pay.usdSettlesCdf) {
+      // Mirrors settleSupplierPayments: the whole payment (CDF portion + USD portion converted
+      // via its own stored exchangeRate) reduces Balance CDF only — Balance USD is untouched.
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "usd_to_cdf", pay.exchangeRate).cdf;
+      if (converted !== 0) {
+        // Rate shown only via the dedicated Rate column (exchangeRate below) — never repeated in
+        // the description text.
+        const desc = pay.amountUsd > 0 ? `${verb} (${pay.method}, incl. $${pay.amountUsd})` : `${verb} (${pay.method})`;
+        // exchangeRate carried through so the Rate/Equivalent ledger columns can show the rate
+        // this payment actually converted at — same "purely informational, never fed into
+        // delta/debit/credit" rule this file's header comment already establishes for Goods
+        // Dispatched/Purchase; this was previously dropped here, leaving a genuinely-settled
+        // cross-currency payment's own stored rate invisible in its own statement row.
+        cdfEntries.push({ date: pay.date, reference: ref, description: desc, debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
+      }
+    } else if (pay.cdfSettlesUsd) {
+      // Reverse direction: the whole payment (USD portion + CDF portion converted via exchangeRate)
+      // reduces Balance USD only — Balance CDF is untouched.
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "cdf_to_usd", pay.exchangeRate).usd;
+      if (converted !== 0) {
+        // Rate shown only via the dedicated Rate column (exchangeRate below) — never repeated in
+        // the description text.
+        const desc = pay.amountCdf > 0 ? `${verb} (${pay.method}, incl. ${pay.amountCdf} CDF)` : `${verb} (${pay.method})`;
+        usdEntries.push({ date: pay.date, reference: ref, description: desc, debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
+      }
+    } else {
+      // A plain (non-settling) payment never has a stored rate — see createSupplierPayment,
+      // which only ever populates exchangeRate for the usdSettlesCdf/cdfSettlesUsd branches above.
+      if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `${verb} (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null });
+      if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `${verb} (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: pay.amountUsd, kind: "payment", exchangeRate: null });
+    }
+  }
+  for (const s of supplier.goodsSettlements) {
+    if (s.date < from || s.date >= to) continue;
+    // Shown under "Credit" and ADDS to the balance, exactly like a cash payment — see
+    // foldOpeningBalance (a goods settlement also reduces what we owe).
+    //
+    // 2026-09-08 dual-currency redesign: mirrors the Payment "both" loop above exactly (never a
+    // second formula) — amountCdf/amountUsd are the settlement's REAL, independently-entered
+    // amounts (never one converted into the other), each folded via applyCurrencySettlementDirection's
+    // "both" formula so it also cross-converts into the other currency through the shared rate.
+    // Both rows below reference the SAME goodsSettlementNumber — no double counting, and the two
+    // currencies' entries stay linked to one settlement, exactly like a "both" payment's own
+    // cdfEntries/usdEntries pair. Legacy rows (created before this redesign) carry
+    // amountCdf===amountUsd===0 (the column default) and fall back to the original single-
+    // currency totalValue/currency reading — same fallback settleGoodsSettlements (lib/metrics.ts)
+    // uses for the balance math, so this can never disagree with it.
+    const ref = goodsSettlementNumber(s.seq);
+    const isLegacyRow = s.amountCdf === 0 && s.amountUsd === 0;
+    const amountCdf = isLegacyRow ? (s.currency === "CDF" ? s.totalValue : 0) : s.amountCdf;
+    const amountUsd = isLegacyRow ? (s.currency === "USD" ? s.totalValue : 0) : s.amountUsd;
+    const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", s.exchangeRate);
+    const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
+    const paymentDesc = "Goods Settlement";
+    const pushPaymentRows = (desc: string) => {
+      if (applied.cdf !== 0) cdfEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
+      if (applied.usd !== 0) usdEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
+    };
+    if (s.lines.length === 0) {
+      pushPaymentRows(paymentDesc);
+    } else if (s.lines.length === 1) {
+      // One product: real Qty/Unit Value stay on the SAME row as the real credit — there's no
+      // allocation ambiguity when there's only one line, unlike the multi-product case below.
+      // Unit Value is only ever shown in the goods' OWN pricing currency (s.currency, never the
+      // other side's array) — buildDataRow renders unitValue using the STATEMENT's currency, so
+      // putting a USD-priced unitValue into a CDF row would silently mislabel it as CDF.
+      const l = s.lines[0];
+      const desc = `${paymentDesc} — ${l.productName || "—"}`;
+      if (applied.cdf !== 0) cdfEntries.push({
+        date: s.date, reference: ref, description: desc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency,
+        ...(s.currency === "CDF" ? { productName: l.productName, quantity: l.quantity, unitValue: l.unitValue } : {}),
+      });
+      if (applied.usd !== 0) usdEntries.push({
+        date: s.date, reference: ref, description: desc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency,
+        ...(s.currency === "USD" ? { productName: l.productName, quantity: l.quantity, unitValue: l.unitValue } : {}),
+      });
+    } else {
+      // Multiple products (2026-09-09): a settlement's real amountCdf/amountUsd doesn't
+      // necessarily reconcile with any per-line split (lines are optional/informational since
+      // the 2026-09-08 redesign, never the source of the real payment) — so the real credit can
+      // never be divided across product rows the way splitEntriesByLines does for Purchase. Each
+      // product instead gets its own zero-delta, zero-credit informational row (real Qty/Unit
+      // Value, no balance impact) pushed ONLY into the goods' own pricing currency's array
+      // (s.currency — never mislabeled into the other currency, same rule as the single-product
+      // case above), followed by ONE separate row per affected currency carrying the real
+      // credit — so the running balance only ever moves by the real payment, never by a
+      // fabricated per-product allocation of it.
+      const goodsEntries = s.currency === "USD" ? usdEntries : cdfEntries;
+      for (const l of s.lines) {
+        goodsEntries.push({
+          date: s.date, reference: ref, description: `${paymentDesc} — ${l.productName || "—"}`, debit: 0, credit: 0, delta: 0, kind: "settlement",
+          exchangeRate: s.exchangeRate, dualCurrency, productName: l.productName, quantity: l.quantity, unitValue: l.unitValue,
+        });
+      }
+      pushPaymentRows(paymentDesc);
+    }
+  }
+
+  return {
+    supplier: { id: supplier.id, name: supplier.name, company: supplier.company, contactPerson: supplier.contactPerson, phone: supplier.phone },
+    from, to, generatedAt,
+    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries),
+  };
+}
+
+export async function getSupplierStatement(input: { supplierId: string; from: Date; to: Date; currency?: "CDF" | "USD" }): Promise<SupplierStatement | null> {
+  const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId }, include: SUPPLIER_INCLUDE });
+  if (!supplier) return null;
+  return buildSupplierStatement(supplier, input.from, input.to, input.currency, new Date());
+}
+
+export type AllSuppliersStatement = { from: Date; to: Date; generatedAt: Date; suppliers: SupplierStatement[] };
+
+// No supplier selected = a complete statement for every supplier, each its own clearly separated
+// section — same buildSupplierStatement as the single-supplier path, one batched query instead
+// of N round trips.
+export async function getAllSuppliersStatement(input: { from: Date; to: Date; currency?: "CDF" | "USD" }): Promise<AllSuppliersStatement> {
+  const suppliers = await prisma.supplier.findMany({ orderBy: { name: "asc" }, include: SUPPLIER_INCLUDE });
+  const generatedAt = new Date();
+  return { from: input.from, to: input.to, generatedAt, suppliers: suppliers.map((s) => buildSupplierStatement(s, input.from, input.to, input.currency, generatedAt)) };
+}
+
+// ---- Declarer Statement (2026-09-12, §16-19) — same architecture as Supplier's own statement
+// above, never a second one: opening balance (DeclarerOpeningBalance, folded via the SAME
+// foldDeclarerBalance every other Declarer balance surface uses), Declaration charges (quantity ×
+// declarationFee per purchase line — never the Supplier's own unitCost/totalAmount), and approved
+// Declarer Payments. No Goods Settlement equivalent exists for Declarer.
+//
+// Approved Declarer Dispatches (2026-09-19 — "Declarer Dispatch price missing" fix) ARE now
+// included too, but purely as zero-delta, zero-debit/credit INFORMATIONAL rows (real qty/unit
+// price/currency, no balance impact) — same "real data, no re-derived balance effect" pattern as
+// buildSupplierStatement's own multi-product Goods Settlement rows above. A Dispatch moves goods
+// the Declarer already owns/was already charged for out of Declarer Stock into Central Stock; it
+// creates no new charge and settles nothing, so it must never move the running balance — but the
+// price WAS always sitting on DeclarerDispatchLine.unitCost (a landed-cost snapshot taken at
+// dispatch time, never recalculated — see that column's own schema comment) and simply wasn't
+// being surfaced on this statement at all before this fix.
+const DECLARER_INCLUDE = {
+  purchases: { where: { voidedAt: null }, orderBy: { date: "asc" as const }, include: { supplier: { select: { name: true } }, lines: true } },
+  payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
+  dispatches: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { include: { product: { select: { name: true } } } } } },
+  openingBalance: true,
+} as const;
+type DeclarerWithLedger = Prisma.DeclarerGetPayload<{ include: typeof DECLARER_INCLUDE }>;
+
+export type DeclarerStatement = {
+  declarer: { id: string; name: string; company: string; contactPerson: string; phone: string };
+  from: Date; to: Date; generatedAt: Date;
+  statements: CurrencyStatement[];
+};
+
+function buildDeclarerStatement(declarer: DeclarerWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): DeclarerStatement {
+  const openingFees = declarer.purchases.filter((p) => p.date < from).map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
+  const openingPayments = declarer.payments.filter((p) => p.date < from);
+  const opening = foldDeclarerBalance(openingFees, openingPayments, declarer.openingBalance);
+
+  const cdfEntries: Entry[] = [];
+  const usdEntries: Entry[] = [];
+
+  for (const p of declarer.purchases) {
+    if (p.date < from || p.date >= to) continue;
+    const declTotal = purchaseDeclarationFeeTotal(p.lines);
+    // A purchase with no declaration fee at all (declarerId set but every line's fee is 0 — rare,
+    // but possible) has nothing to show on the Declarer's own statement.
+    if (declTotal === 0) continue;
+    // Same "both" cross-currency treatment as buildSupplierStatement's own purchase loop — a
+    // declaration charge recorded in one currency also reduces the other via the purchase's own
+    // stored exchangeRate, never today's rate.
+    const applied = applyCurrencySettlementDirection(p.currency === "CDF" ? declTotal : 0, p.currency === "USD" ? declTotal : 0, "both", p.exchangeRate);
+    const otherAmount = p.currency === "USD" ? applied.cdf : applied.usd;
+    const dualCurrency = otherAmount !== 0;
+    const ref = p.invoiceNumber || `PR-${p.id.slice(-8).toUpperCase()}`;
+    const lines = p.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: l.quantity * l.declarationFee }));
+    // deltaSign -1 here — same as buildSupplierStatement's own purchase loop (2026-09-14
+    // accounting fix). Declarer's own canonical foldDeclarerBalance (lib/declarers.ts) now uses
+    // the SAME sign relationship as Supplier's foldOpeningBalance: `balance = opening - fees +
+    // paid` (fees SUBTRACT, payments ADD), matching `opening - purchased + paid` exactly — a
+    // declaration charge is money the Declarer owes us, deepening the negative (see
+    // foldDeclarerBalance's own doc comment). Debit/credit COLUMN assignment stays the natural
+    // accounting reading (charge = debit, payment = credit) regardless — this file's own header
+    // comment establishes debit/credit as purely a display choice, decoupled from delta's sign.
+    const entries = splitEntriesByLines(lines, declTotal, {
+      date: p.date, reference: ref, description: `Declaration — ${p.supplier.name}`, kind: "goods", column: "debit", deltaSign: -1,
+      exchangeRate: p.exchangeRate, dualCurrency,
+    });
+    (p.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
+    if (otherAmount !== 0) {
+      const otherEntry: Entry = {
+        date: p.date, reference: ref, description: `Declaration (${p.currency === "USD" ? "CDF" : "USD"} equivalent) — ${p.supplier.name}`,
+        debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods", exchangeRate: p.exchangeRate, dualCurrency,
+      };
+      (p.currency === "USD" ? cdfEntries : usdEntries).push(otherEntry);
+    }
+  }
+
+  for (const pay of declarer.payments) {
+    if (pay.date < from || pay.date >= to) continue;
+    const ref = pay.referenceNumber || paymentNumber(pay.seq);
+    // delta is POSITIVE here (payments ADD — see the purchase loop's comment above for the full
+    // foldDeclarerBalance sign reasoning, 2026-09-14 accounting fix) — shown under the "Credit"
+    // column for the same display-only reason.
+    if (pay.usdSettlesCdf && pay.cdfSettlesUsd) {
+      const applied = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "both", pay.exchangeRate);
+      const cdfDesc = pay.amountUsd > 0 ? `Payment Made (${pay.method}, incl. $${pay.amountUsd})` : `Payment Made (${pay.method})`;
+      const usdDesc = pay.amountCdf > 0 ? `Payment Made (${pay.method}, incl. ${pay.amountCdf} CDF)` : `Payment Made (${pay.method})`;
+      if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: pay.exchangeRate });
+      if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: pay.exchangeRate });
+    } else if (pay.usdSettlesCdf) {
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "usd_to_cdf", pay.exchangeRate).cdf;
+      if (converted !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
+    } else if (pay.cdfSettlesUsd) {
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "cdf_to_usd", pay.exchangeRate).usd;
+      if (converted !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
+    } else {
+      if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null });
+      if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: pay.amountUsd, kind: "payment", exchangeRate: null });
+    }
+  }
+
+  // Approved Dispatches (2026-09-19 fix — "Declarer Dispatch price missing") — one zero-delta
+  // informational row per line: the real quantity/unit price/goods-value/currency show up in the
+  // Qty/Unit Value/Debit columns (this file's own header comment establishes debit/credit as
+  // purely a DISPLAY choice, decoupled from delta — a Dispatch is shown under Debit for the same
+  // "goods movement" readability a Purchase/Branch Dispatch gets, per that comment), but `delta`
+  // stays 0 so it never touches the opening/closing balance: a Dispatch moves goods the Declarer
+  // already owns/was already charged for out of Declarer Stock into Central Stock, creating no
+  // new charge and settling nothing. Pushed into the LINE's own currency array (currency lives on
+  // DeclarerDispatchLine itself, not the dispatch header — unlike BranchGoodsSettlement — since a
+  // single dispatch can carry lines priced in different currencies). exchangeRate is always null
+  // — DeclarerDispatchLine has no rate column of its own, so the Rate/Equivalent columns correctly
+  // show "—" rather than a fabricated one. Deliberately typed `kind: "settlement"`, NOT `"goods"`
+  // — buildCurrencyStatement's own totalGoods/totalGoodsQuantity sum debit/quantity across every
+  // `"goods"`-kind row, which for Declarer means "declaration charges" (the purchase loop above);
+  // folding a Dispatch's debit/quantity into that same total would inflate "Declaration Charges"
+  // with goods that create no charge — same reasoning the multi-product Goods Settlement rows
+  // above already apply by using `"settlement"` instead of `"goods"` (totalSettlements only sums
+  // `credit`, so a `"settlement"`-kind row's `debit` is never summed anywhere).
+  for (const d of declarer.dispatches) {
+    if (d.date < from || d.date >= to) continue;
+    const ref = declarerDispatchNumber(d.seq);
+    for (const l of d.lines) {
+      const entries = l.currency === "USD" ? usdEntries : cdfEntries;
+      entries.push({
+        date: d.date, reference: ref, description: `Goods Dispatched — ${l.product.name}`,
+        debit: l.quantity * l.unitCost, credit: 0, delta: 0, kind: "settlement", exchangeRate: null,
+        productName: l.product.name, quantity: l.quantity, unitValue: l.unitCost,
+      });
+    }
+  }
+
+  return {
+    declarer: { id: declarer.id, name: declarer.name, company: declarer.company, contactPerson: declarer.contactPerson, phone: declarer.phone },
+    from, to, generatedAt,
+    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries),
+  };
+}
+
+export async function getDeclarerStatement(input: { declarerId: string; from: Date; to: Date; currency?: "CDF" | "USD" }): Promise<DeclarerStatement | null> {
+  const declarer = await prisma.declarer.findUnique({ where: { id: input.declarerId }, include: DECLARER_INCLUDE });
+  if (!declarer) return null;
+  return buildDeclarerStatement(declarer, input.from, input.to, input.currency, new Date());
+}
+
+export type AllDeclarersStatement = { from: Date; to: Date; generatedAt: Date; declarers: DeclarerStatement[] };
+
+// No declarer selected = a complete statement for every declarer, each its own clearly separated
+// section — same buildDeclarerStatement as the single-declarer path, one batched query instead of
+// N round trips.
+export async function getAllDeclarersStatement(input: { from: Date; to: Date; currency?: "CDF" | "USD" }): Promise<AllDeclarersStatement> {
+  const declarers = await prisma.declarer.findMany({ orderBy: { name: "asc" }, include: DECLARER_INCLUDE });
+  const generatedAt = new Date();
+  return { from: input.from, to: input.to, generatedAt, declarers: declarers.map((d) => buildDeclarerStatement(d, input.from, input.to, input.currency, generatedAt)) };
+}
+
+// ---- Customer Statement (2026-09-12, §13/§19) — same architecture as Supplier's own statement
+// above, never a second one: opening balance (CustomerOpeningBalance, folded via the SAME
+// foldCustomerBalance every other Customer balance surface uses), Sales (real per-product lines,
+// same splitEntriesByLines treatment as a Supplier Purchase), and approved Customer Payments.
+// Customer follows Supplier's own delta-sign convention exactly (a Sale SUBTRACTS — deepens the
+// receivable — and a Payment ADDS — reduces it), NOT Declarer's negated-payment convention; see
+// foldCustomerBalance's own comment for why. No Goods Settlement equivalent exists for Customer.
+const CUSTOMER_INCLUDE = {
+  sales: { where: { voidedAt: null }, orderBy: { date: "asc" as const }, include: { lines: true } },
+  payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
+  openingBalance: true,
+} as const;
+type CustomerWithLedger = Prisma.CustomerGetPayload<{ include: typeof CUSTOMER_INCLUDE }>;
+
+export type CustomerStatement = {
+  customer: { id: string; name: string; company: string; phone: string; email: string };
+  from: Date; to: Date; generatedAt: Date;
+  statements: CurrencyStatement[];
+};
+
+// Describes one currency-ledger row for a dual-currency Customer Payment (2026-09-14 "customer
+// statement dual-currency presentation" fix). `nativeAmount` is what was actually paid in THIS
+// row's own currency (0 if none of it was); `otherAmount`/`otherCurrency` describe what was
+// actually paid in the OTHER currency, if any. When `nativeAmount` is 0 and `otherAmount` isn't,
+// this row's entire credit is a CONVERTED EFFECT of that other-currency payment — never the
+// customer's own currency handed over — so the description says so outright ("USD $5,000 (CDF
+// Effect)") instead of the ambiguous "incl. $X" phrasing, which reads as a same-currency partial
+// inclusion even when nothing at all was paid natively in this row's currency. A genuine mix
+// (both amounts real and nonzero) keeps the "incl." phrasing, since that IS an accurate partial-
+// inclusion in that case. The Rate/Equivalent columns (buildDataRow, lib/statementExportRows.ts)
+// already carry the numbers — this only fixes the row's own wording, never any amount.
+function describeCustomerPaymentRow(method: string, nativeAmount: number, otherAmount: number, otherCurrency: "CDF" | "USD"): string {
+  const base = `Payment Received (${method})`;
+  if (otherAmount <= 0) return base;
+  const otherLabel = otherCurrency === "USD" ? `$${fmt(otherAmount, 2)}` : `${fmt(otherAmount)} CDF`;
+  if (nativeAmount > 0) return `${base}, incl. ${otherLabel}`;
+  const effectCurrency = otherCurrency === "USD" ? "CDF" : "USD";
+  return `${base} — ${otherLabel} (${effectCurrency} Effect)`;
+}
+
+function buildCustomerStatement(customer: CustomerWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): CustomerStatement {
+  const opening = foldCustomerBalance(
+    customer.sales.filter((s) => s.date < from),
+    customer.payments.filter((p) => p.date < from),
+    customer.openingBalance,
+  );
+
+  const cdfEntries: Entry[] = [];
+  const usdEntries: Entry[] = [];
+
+  for (const s of customer.sales) {
+    if (s.date < from || s.date >= to) continue;
+    const ref = s.referenceNumber || `SAL-${s.id.slice(-8).toUpperCase()}`;
+    // A sale now carries a genuine dual-currency amount directly (2026-09-13 redesign, same
+    // shape as CustomerPayment) — `currency` is only which currency the PRODUCT LINES are priced
+    // in (see CustomerSale's own schema comment), never the sale's sole amount. `lineAmount` is
+    // that currency's own real amount (server-computed from the lines — see
+    // createCustomerSale/resolveCustomerSaleAmounts in app/actions.ts); `otherAmount` is the
+    // OTHER currency's genuinely independent amount, if any was entered (mirrors a Payment's own
+    // dual amounts — usually 0, but never assumed to be).
+    const isLineCdf = s.currency !== "USD";
+    const lineAmount = isLineCdf ? s.amountCdf : s.amountUsd;
+    const otherAmount = isLineCdf ? s.amountUsd : s.amountCdf;
+    const lineArr = isLineCdf ? cdfEntries : usdEntries;
+    const otherArr = isLineCdf ? usdEntries : cdfEntries;
+    // Cross-converted equivalent of EACH side, via the sale's own stored exchangeRate (never
+    // today's) — same shared applyCurrencySettlementDirection "both" formula settleSales
+    // (lib/customers.ts) uses, decomposed here into its two additive halves so each can be
+    // attributed to the right array without double-counting (never a second formula: the sum of
+    // every row pushed below for this sale always equals applyCurrencySettlementDirection's own
+    // applied.cdf/applied.usd exactly).
+    const lineEquivInOther = s.exchangeRate ? (isLineCdf ? lineAmount / s.exchangeRate : lineAmount * s.exchangeRate) : 0;
+    const otherEquivInLine = s.exchangeRate ? (isLineCdf ? otherAmount * s.exchangeRate : otherAmount / s.exchangeRate) : 0;
+    const dualCurrency = otherAmount !== 0 || lineEquivInOther !== 0;
+
+    // Shown under "Debit" (goods/services sold) but SUBTRACTS from the balance — see
+    // foldCustomerBalance (negative = the customer owes Faraj; a sale deepens that receivable),
+    // mirroring foldOpeningBalance's own purchase-subtracts convention exactly. Only the
+    // line-priced currency's own real amount is split across its own product lines — the other
+    // currency's genuine amount (if any) has no per-product detail behind it, same as a
+    // SupplierPurchase's own cross-currency equivalent row.
+    const entries = splitEntriesByLines(s.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: l.lineTotal, unitValue: l.unitPrice })), lineAmount, {
+      date: s.date, reference: ref, description: "Sale", kind: "goods", column: "debit", deltaSign: -1,
+      exchangeRate: s.exchangeRate, dualCurrency,
+    });
+    lineArr.push(...entries);
+    if (lineEquivInOther !== 0) {
+      otherArr.push({
+        date: s.date, reference: ref, description: `Sale (equivalent)`,
+        debit: lineEquivInOther, credit: 0, delta: -lineEquivInOther, kind: "goods", exchangeRate: s.exchangeRate, dualCurrency,
+      });
+    }
+    // A genuinely independent amount in the OTHER currency (rare — most sales are single-currency)
+    // — its own real row, plus its own cross-converted contribution folded into the line-currency
+    // array, so each array's total for this sale exactly equals applied.cdf/applied.usd.
+    if (otherAmount !== 0) {
+      otherArr.push({
+        date: s.date, reference: ref, description: `Sale (additional amount)`,
+        debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods", exchangeRate: s.exchangeRate, dualCurrency: true,
+      });
+      if (otherEquivInLine !== 0) {
+        lineArr.push({
+          date: s.date, reference: ref, description: `Sale (equivalent)`,
+          debit: otherEquivInLine, credit: 0, delta: -otherEquivInLine, kind: "goods", exchangeRate: s.exchangeRate, dualCurrency: true,
+        });
+      }
+    }
+  }
+
+  for (const pay of customer.payments) {
+    if (pay.date < from || pay.date >= to) continue;
+    const ref = pay.referenceNumber || paymentNumber(pay.seq);
+    // Shown under "Credit" and ADDS to the balance — see foldCustomerBalance (a payment reduces
+    // what the customer owes, moving the balance toward/through zero regardless of its current
+    // sign). Same "both" treatment as buildSupplierStatement's own payment loop.
+    //
+    // 2026-09-14 "customer statement dual-currency presentation" fix: a row's own description
+    // must never let a CONVERTED amount read as if it were literally handed over in that
+    // currency. describeCustomerPaymentRow (below) makes that explicit whenever this row's own
+    // native amount (pay.amountCdf for the CDF row, pay.amountUsd for the USD row) is zero — the
+    // entire credit shown is then wholly a cross-currency EFFECT of what was actually paid in the
+    // other currency, never a real amount in this one. Nothing here changes applied.cdf/
+    // applied.usd/delta/credit themselves — those stay exactly what they were (the accounting
+    // math is untouched); only the description text changes.
+    if (pay.usdSettlesCdf && pay.cdfSettlesUsd) {
+      const applied = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "both", pay.exchangeRate);
+      const cdfDesc = describeCustomerPaymentRow(pay.method, pay.amountCdf, pay.amountUsd, "USD");
+      const usdDesc = describeCustomerPaymentRow(pay.method, pay.amountUsd, pay.amountCdf, "CDF");
+      if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: pay.exchangeRate });
+      if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: pay.exchangeRate });
+    } else if (pay.usdSettlesCdf) {
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "usd_to_cdf", pay.exchangeRate).cdf;
+      if (converted !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: describeCustomerPaymentRow(pay.method, pay.amountCdf, pay.amountUsd, "USD"), debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
+    } else if (pay.cdfSettlesUsd) {
+      const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "cdf_to_usd", pay.exchangeRate).usd;
+      if (converted !== 0) usdEntries.push({ date: pay.date, reference: ref, description: describeCustomerPaymentRow(pay.method, pay.amountUsd, pay.amountCdf, "CDF"), debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
+    } else {
+      if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Received (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null });
+      if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Received (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: pay.amountUsd, kind: "payment", exchangeRate: null });
+    }
+  }
+
+  return {
+    customer: { id: customer.id, name: customer.name, company: customer.company, phone: customer.phone, email: customer.email },
+    from, to, generatedAt,
+    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries),
+  };
+}
+
+export async function getCustomerStatement(input: { customerId: string; from: Date; to: Date; currency?: "CDF" | "USD" }): Promise<CustomerStatement | null> {
+  const customer = await prisma.customer.findUnique({ where: { id: input.customerId }, include: CUSTOMER_INCLUDE });
+  if (!customer) return null;
+  return buildCustomerStatement(customer, input.from, input.to, input.currency, new Date());
+}
+
+export type AllCustomersStatement = { from: Date; to: Date; generatedAt: Date; customers: CustomerStatement[] };
+
+// No customer selected = a complete statement for every customer, each its own clearly separated
+// section — same buildCustomerStatement as the single-customer path, one batched query instead of
+// N round trips.
+export async function getAllCustomersStatement(input: { from: Date; to: Date; currency?: "CDF" | "USD" }): Promise<AllCustomersStatement> {
+  const customers = await prisma.customer.findMany({ orderBy: { name: "asc" }, include: CUSTOMER_INCLUDE });
+  const generatedAt = new Date();
+  return { from: input.from, to: input.to, generatedAt, customers: customers.map((c) => buildCustomerStatement(c, input.from, input.to, input.currency, generatedAt)) };
+}
+
+export type BranchStatement = {
+  branch: { id: string; name: string; manager: string };
+  from: Date; to: Date; generatedAt: Date;
+  statements: CurrencyStatement[];
+};
+
+const BRANCH_INCLUDE = {
+  goodsDispatches: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { ...BASE_LINE_SELECT, unitPrice: true } } } },
+  payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
+  // `lines` (2026-09-19 — "make Branch Goods Settlement match Supplier Goods Settlement") —
+  // mirrors SUPPLIER_INCLUDE's own goodsSettlements.lines exactly: the goods a settlement covers,
+  // with their real Qty/Unit Value, must be VISIBLE on the statement, even though they never
+  // drive the balance-affecting amount (that's always the real amountCdf/amountUsd below). Field
+  // is `unitCost` here (BranchGoodsSettlementLine's own column name) rather than Supplier's
+  // `unitValue`, but the same shape/role otherwise — see the settlement loop below.
+  branchGoodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { productName: true, quantity: true, unitCost: true } } } },
+  // "Give Cash" (2026-09-21) — cash Faraj handed to the branch; its own statement rows below.
+  cashGiven: { orderBy: { date: "asc" as const } },
+  goodsOpeningBalance: true,
+} as const;
+type BranchWithLedger = Prisma.BranchGetPayload<{ include: typeof BRANCH_INCLUDE }>;
+
+// Builds one branch's statement from already-fetched relations — shared by getBranchStatement
+// (one branch) and getAllBranchesStatement (every branch, one batched query) so the two paths
+// can never compute a branch's ledger differently from each other.
+function buildBranchStatement(branch: BranchWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): BranchStatement {
+  const opening = foldBranchGoodsBalance(
+    branch.goodsDispatches.filter((d) => d.date < from),
+    branch.payments.filter((p) => p.date < from),
+    branch.goodsOpeningBalance,
+    branch.branchGoodsSettlements.filter((s) => s.date < from),
+    branch.cashGiven.filter((c) => c.date < from),
+  );
+
+  const cdfEntries: Entry[] = [];
+  const usdEntries: Entry[] = [];
+
+  for (const d of branch.goodsDispatches) {
+    if (d.date < from || d.date >= to) continue;
+    const nativeIsUsd = d.currency === "USD";
+    // 2026-09-07: every dispatch now reduces BOTH currencies — its own native amount, PLUS the
+    // converted equivalent in the other currency via its own stored exchangeRate (never today's
+    // rate) — mirroring a "both"-direction Payment exactly (see foldBranchGoodsBalance's own
+    // updated comment). A dispatch only ever carries one real amount, so it's passed through as
+    // amountCdf OR amountUsd (whichever matches its own currency) with the other forced to 0;
+    // "both" then degrades to native effect + converted equivalent, using applyCurrencySettlementDirection
+    // — the exact same shared function, never a second formula.
+    const applied = applyCurrencySettlementDirection(nativeIsUsd ? 0 : d.totalValue, nativeIsUsd ? d.totalValue : 0, "both", d.exchangeRate);
+    const otherAmount = nativeIsUsd ? applied.cdf : applied.usd;
+    // dualCurrency flags BOTH this dispatch's rows (native split lines below AND the equivalent
+    // row, when one exists) so lib/statementExportRows.ts's combined cross-currency ledger can
+    // recognize this dispatch already has a real row in BOTH currencies and skip synthesizing a
+    // second "(converted)" reference row for it — see that file's own primaryDualCurrencyRefs.
+    // False when there's no stored rate (otherAmount === 0, no equivalent row pushed at all) —
+    // the native rows then behave exactly as before this change, single-currency only.
+    const dualCurrency = otherAmount !== 0;
+    // Shown under "Debit" (goods sent out) but SUBTRACTS from the balance — see
+    // foldBranchGoodsBalance (negative = owed; a dispatch deepens the debt). Native currency keeps
+    // its full per-product split, unchanged.
+    const nativeEntries = splitEntriesByLines(d.lines.map((l) => ({ ...l, unitValue: l.unitPrice })), d.totalValue, {
+      date: d.date, reference: branchDispatchNumber(d.seq), description: "Goods Dispatched", kind: "goods", column: "debit", deltaSign: -1,
+      exchangeRate: d.exchangeRate, dualCurrency,
+    });
+    (nativeIsUsd ? usdEntries : cdfEntries).push(...nativeEntries);
+    // Cross-currency equivalent — a single reference row (never split by product line; the native
+    // split above already makes the real per-product detail visible in the dispatch's own
+    // currency), pushed as a REAL row into the OTHER currency's own entries array so that
+    // currency's running balance genuinely reflects this dispatch, exactly like a "both" payment's
+    // own second real row.
+    if (otherAmount !== 0) {
+      const otherEntry: Entry = {
+        date: d.date, reference: branchDispatchNumber(d.seq),
+        description: `Goods Dispatched (${nativeIsUsd ? "CDF" : "USD"} equivalent)`,
+        debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods",
+        exchangeRate: d.exchangeRate, dualCurrency,
+      };
+      (nativeIsUsd ? cdfEntries : usdEntries).push(otherEntry);
+    }
+  }
+  // Give Cash — a SEPARATE transaction, never described as a payment. Shown under Debit and
+  // subtracted from the signed balance exactly like Goods Dispatched (the branch owes more), with
+  // the same "both" effect foldBranchGoodsBalance applies: the real amount in its own currency plus
+  // its equivalent in the other, at this record's own stored rate.
+  for (const g of branch.cashGiven) {
+    if (g.date < from || g.date >= to) continue;
+    const ref = g.referenceNumber || branchCashGivenNumber(g.seq);
+    const applied = applyCurrencySettlementDirection(g.amountCdf, g.amountUsd, "both", g.exchangeRate);
+    const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
+    if (applied.cdf !== 0) cdfEntries.push({ date: g.date, reference: ref, description: g.amountCdf > 0 ? "Give Cash" : "Give Cash (CDF equivalent)", debit: applied.cdf, credit: 0, delta: -applied.cdf, kind: "goods", exchangeRate: g.exchangeRate, dualCurrency });
+    if (applied.usd !== 0) usdEntries.push({ date: g.date, reference: ref, description: g.amountUsd > 0 ? "Give Cash" : "Give Cash (USD equivalent)", debit: applied.usd, credit: 0, delta: -applied.usd, kind: "goods", exchangeRate: g.exchangeRate, dualCurrency });
+  }
+  for (const p of branch.payments) {
+    if (p.date < from || p.date >= to) continue;
+    const ref = p.referenceNumber || branchPaymentNumber(p.seq);
+    // Same fold the server uses (applyCurrencySettlementDirection) — matching foldBranchGoodsBalance
+    // exactly. "both" (2026-09-06, the current payment model) genuinely credits BOTH currencies at
+    // once (amountCdf/amountUsd are both real portions of the SAME payment, each also converting
+    // into the other) — everything else ("none"/legacy usd_to_cdf/cdf_to_usd) still credits at
+    // most one side, exactly as before.
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, p.settlementDirection as SettlementDirection, p.exchangeRate);
+    // Mirrors SupplierPayment's own cross-currency description convention above — a settled
+    // payment's description names the portion that got converted, instead of looking like a
+    // plain same-currency payment.
+    const isBoth = p.settlementDirection === "both";
+    // A Branch Payment is POSITIVE (shown under Credit). The sign comes from
+    // branchPaymentAccountSign (lib/accountSigns.ts) — the same helper foldBranchGoodsBalance uses —
+    // so a historical row that stores "us_to_branch" is the only negative case, shown under Debit.
+    const paymentSign = branchPaymentAccountSign(p.flowDirection);
+    const isReverse = paymentSign < 0;
+    const verb = isReverse ? "Payment Received — reduced balance" : "Payment Received";
+    // Rate is never repeated in the description text — the ledger's own dedicated Rate column
+    // (fed by exchangeRate on each entry below) is the ONE authoritative place it's shown.
+    const cdfDesc = (isBoth && p.amountUsd > 0) || (p.settlementDirection === "usd_to_cdf" && p.amountUsd > 0) ? `${verb} (${p.method}, incl. $${p.amountUsd})` : `${verb} (${p.method})`;
+    const usdDesc = (isBoth && p.amountCdf > 0) || (p.settlementDirection === "cdf_to_usd" && p.amountCdf > 0) ? `${verb} (${p.method}, incl. ${p.amountCdf} CDF)` : `${verb} (${p.method})`;
+    // exchangeRate carried through (null for a plain, non-settling payment — see
+    // createBranchPayment) so the Rate/Equivalent ledger columns can show the rate a genuinely-
+    // settled payment converted at, purely informational — never fed into applied.cdf/applied.usd
+    // above.
+    if (applied.cdf !== 0) cdfEntries.push(isReverse
+      ? { date: p.date, reference: ref, description: cdfDesc, debit: applied.cdf, credit: 0, delta: paymentSign * applied.cdf, kind: "payment", exchangeRate: p.exchangeRate }
+      : { date: p.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: paymentSign * applied.cdf, kind: "payment", exchangeRate: p.exchangeRate });
+    if (applied.usd !== 0) usdEntries.push(isReverse
+      ? { date: p.date, reference: ref, description: usdDesc, debit: applied.usd, credit: 0, delta: paymentSign * applied.usd, kind: "payment", exchangeRate: p.exchangeRate }
+      : { date: p.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: paymentSign * applied.usd, kind: "payment", exchangeRate: p.exchangeRate });
+  }
+  // Goods Settlements (2026-09-14, direction corrected 2026-09-18, made byte-for-byte identical
+  // to buildSupplierStatement's own settlement loop above on 2026-09-19 — "make Branch Goods
+  // Settlement match Supplier Goods Settlement" — never a second/separate formula) — a branch
+  // settling what it owes with physical goods instead of cash. Same shared
+  // applyCurrencySettlementDirection math foldBranchGoodsBalance itself uses for this feature,
+  // and the SAME sign as a forward ("branch_to_us") Payment — shown under Credit, ADDS
+  // unconditionally (reduces debt — deriveBranchPaymentFlowDirection's own corrected rule,
+  // deliberately reused rather than a second formula — see BranchGoodsSettlement.amountCdf's own
+  // schema comment).
+  //
+  // `kind: "settlement"` (not `"goods"`, corrected 2026-09-19) — matches Supplier's own
+  // settlement loop exactly: buildCurrencyStatement's totalSettlements sums `credit` for
+  // `"settlement"`-kind rows only, so a Branch Settlement's real credit was previously invisible
+  // from every summary total (StatementSummaryCards' "Payments Received" card) the instant it was
+  // typed `"goods"` instead — the exact same fix Supplier's own totalSettlements already relies
+  // on. Also now carries real per-product Qty/Unit Value (branchGoodsSettlements.lines, optional/
+  // informational, never the source of the real credit — same rule as Supplier's own lines),
+  // using the identical 0/1/many-lines shape as buildSupplierStatement's settlement loop: 0 lines
+  // -> one plain row; exactly 1 line -> the real credit row itself carries the product's Qty/Unit
+  // Value; 2+ lines -> one zero-delta informational row per product (real Qty/Unit Value, no
+  // balance impact) followed by ONE real credit row per affected currency, so the running balance
+  // only ever moves by the real settlement amount, never a fabricated per-product allocation.
+  for (const s of branch.branchGoodsSettlements) {
+    if (s.date < from || s.date >= to) continue;
+    const ref = branchGoodsSettlementNumber(s.seq);
+    // goodsSettlementNativeAmounts: a historical row with only totalValue/currency still counts,
+    // exactly as foldBranchGoodsBalance counts it.
+    const nativeAmounts = goodsSettlementNativeAmounts(s);
+    const applied = applyCurrencySettlementDirection(nativeAmounts.amountCdf, nativeAmounts.amountUsd, "both", s.exchangeRate);
+    const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
+    const settlementDesc = "Goods Settlement";
+    const pushSettlementRows = (desc: string) => {
+      if (applied.cdf !== 0) cdfEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
+      if (applied.usd !== 0) usdEntries.push({ date: s.date, reference: ref, description: desc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency });
+    };
+    if (s.lines.length === 0) {
+      pushSettlementRows(settlementDesc);
+    } else if (s.lines.length === 1) {
+      // One product: real Qty/Unit Value stay on the SAME row as the real credit — no allocation
+      // ambiguity when there's only one line. Unit Value is only ever shown in the goods' OWN
+      // pricing currency (s.currency), never the other side's array — same rule as Supplier's.
+      const l = s.lines[0];
+      const desc = `${settlementDesc} — ${l.productName || "—"}`;
+      if (applied.cdf !== 0) cdfEntries.push({
+        date: s.date, reference: ref, description: desc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency,
+        ...(s.currency === "CDF" ? { productName: l.productName, quantity: l.quantity, unitValue: l.unitCost } : {}),
+      });
+      if (applied.usd !== 0) usdEntries.push({
+        date: s.date, reference: ref, description: desc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "settlement", exchangeRate: s.exchangeRate, dualCurrency,
+        ...(s.currency === "USD" ? { productName: l.productName, quantity: l.quantity, unitValue: l.unitCost } : {}),
+      });
+    } else {
+      // Multiple products: the real amountCdf/amountUsd doesn't necessarily reconcile with any
+      // per-line split, so each product gets its own zero-delta, zero-credit informational row
+      // (real Qty/Unit Value, no balance impact) pushed ONLY into the goods' own pricing
+      // currency's array, followed by ONE separate row per affected currency carrying the real
+      // credit.
+      const goodsEntries = s.currency === "USD" ? usdEntries : cdfEntries;
+      for (const l of s.lines) {
+        goodsEntries.push({
+          date: s.date, reference: ref, description: `${settlementDesc} — ${l.productName || "—"}`, debit: 0, credit: 0, delta: 0, kind: "settlement",
+          exchangeRate: s.exchangeRate, dualCurrency, productName: l.productName, quantity: l.quantity, unitValue: l.unitCost,
+        });
+      }
+      pushSettlementRows(settlementDesc);
+    }
+  }
+
+  return {
+    branch: { id: branch.id, name: branch.name, manager: branch.manager },
+    from, to, generatedAt,
+    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries),
+  };
+}
+
+export async function getBranchStatement(input: { branchId: string; from: Date; to: Date; currency?: "CDF" | "USD" }): Promise<BranchStatement | null> {
+  const branch = await prisma.branch.findUnique({ where: { id: input.branchId }, include: BRANCH_INCLUDE });
+  if (!branch) return null;
+  return buildBranchStatement(branch, input.from, input.to, input.currency, new Date());
+}
+
+export type AllBranchesStatement = { from: Date; to: Date; generatedAt: Date; branches: BranchStatement[] };
+
+// No branch selected = a complete statement for every branch the caller is allowed to see, each
+// its own clearly separated section — restrictToIds threads a branch-restricted user's own
+// allowed branch IDs straight into this query (mirrors every other branch-scoped query in the
+// app, e.g. branchIdWhere), never applied as an after-the-fact filter.
+export async function getAllBranchesStatement(input: { from: Date; to: Date; currency?: "CDF" | "USD"; restrictToIds?: string[] }): Promise<AllBranchesStatement> {
+  const branches = await prisma.branch.findMany({
+    where: { type: "branch", active: true, ...(input.restrictToIds ? { id: { in: input.restrictToIds } } : {}) },
+    orderBy: { sortOrder: "asc" },
+    include: BRANCH_INCLUDE,
+  });
+  const generatedAt = new Date();
+  return { from: input.from, to: input.to, generatedAt, branches: branches.map((b) => buildBranchStatement(b, input.from, input.to, input.currency, generatedAt)) };
+}

@@ -1,16 +1,16 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getBranchesWithGoodsBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, supplierPaymentStatus, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getOpeningCashBalance, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, supplierPaymentStatus, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances } from "./expenses";
-import { fmt, fmtDate, fmtQty, fmtUsdCell, fmtCdfCell, money, reportNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
+import { fmt, fmtDate, fmtQty, fmtUsdCell, money, reportNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
 import { getConfiguredTimezone } from "./timezone";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { isSupplierReceiveCash, supplierPaymentAccountSign } from "./accountSigns";
+import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, rangeLabel } from "./balanceReportTables";
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
-import { getCustomersWithBalances } from "./customers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 import { getTransportPayableRows, transportNumber } from "./transport";
 import { getDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
@@ -296,7 +296,7 @@ export type ReportTable = {
 // let a builder that defaults its own date range (e.g. "this month" when no filter is given)
 // tell getReportTable what range it actually used, so the Summary section is scoped to match
 // rather than falling back to the raw (absent) filters and reporting all-time totals instead.
-type ReportTableBase = Omit<ReportTable, "documentNo" | "reportingPeriod" | "summary"> & { resolvedFrom?: Date; resolvedTo?: Date };
+export type ReportTableBase = Omit<ReportTable, "documentNo" | "reportingPeriod" | "summary"> & { resolvedFrom?: Date; resolvedTo?: Date };
 
 // A short, readable per-generation document number — not stored, these are regenerated live
 // documents rather than persisted numbered records (same "compute, don't store" philosophy as
@@ -395,10 +395,6 @@ function sum<T extends Record<string, unknown>>(list: T[], key: keyof T): number
   return list.reduce((a, b) => a + (Number(b[key]) || 0), 0);
 }
 
-function rangeLabel(from: Date, to: Date): string {
-  const lastDay = addDays(to, -1);
-  return lastDay.getTime() === from.getTime() ? fmtDate(from) : `${fmtDate(from)} → ${fmtDate(lastDay)}`;
-}
 
 // A handful of report types (purchase/payment/goods-received/company-expense/cash,
 // plus getReportSummaryMetrics itself) previously ran genuinely unbounded — no date filter meant
@@ -1662,66 +1658,7 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
   };
 }
 
-// Delegates to getSuppliersWithBalances (lib/metrics.ts) — the single canonical source for
-// outstanding-balance math — instead of re-deriving purchased-minus-paid inline here.
-// Purchased = balance + paid (algebraically identical to what this used to compute directly).
-//
-// "Days Overdue" is an approximation, not exact per-invoice aging: payments are never allocated
-// to a specific purchase (the balance is one running total per supplier — see lib/metrics.ts),
-// so this can only ever mean "oldest invoice whose due date has passed, for a supplier that
-// still carries any balance" — not "this exact invoice is unpaid". Blank when nothing is overdue
-// by that definition (no balance, or no purchase with a past due date).
-// 2026-09-14 "simplify report summary tables" — the main table is now Supplier + Outstanding
-// Balance only (Company/Opening/Purchases/Payments/Goods Settlements/Days Overdue all dropped);
-// every one of those still lives on that exact supplier's own Statement of Account, reachable
-// per-row via `rowIds` (this row's supplierId) — ReportPreview's EntityBalanceTable renders a
-// "View" link there. The balance itself is still getSuppliersWithBalances' own balanceCdf/
-// balanceUsd, completely unchanged — this only stops also displaying the components it's built
-// from in this one table.
-async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const balances = (await getSuppliersWithBalances()).filter((b) => !filters.supplierId || b.id === filters.supplierId);
-  const columns = ["Supplier", "Outstanding USD", "Outstanding CDF"];
-  const rows = balances.map((b) => [b.name, b.balanceUsd, b.balanceCdf]);
-  const rowIds = balances.map((b) => b.id);
-  const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
-  return {
-    slug: "outstanding-balance", title: "Outstanding Balance Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = Faraj owes the supplier`,
-    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
-  };
-}
 
-// Customer Balance Report — the Faraj General Report's "Customers" drill-down (2026-09-14). Same
-// shape/role as outstandingBalanceTable above (Suppliers' own drill-down), one canonical source
-// (getCustomersWithBalances, lib/customers.ts — the exact function managementSummary.ts already
-// sums for the General Report's own Customers figure, so this report's own Total Outstanding can
-// never disagree with that row).
-//
-// 2026-09-14 "simplify report summary tables" — main table is now Customer + Outstanding Balance
-// only (Company/Sales/Payments/Status all dropped); full detail stays on that customer's own
-// Statement of Account, reachable per-row via `rowIds` (this row's customerId).
-//
-// No date filter — an all-time live snapshot, same "As of {today}" convention
-// outstandingBalanceTable already uses (the General Report itself has no date picker either — see
-// ManagementDashboard.tsx's own comment on why a live snapshot needs none).
-// Shows getCustomersWithBalances' own canonical signed balance directly (2026-09-21 — the
-// 2026-09-18 `2*opening - balance` mirroring is removed): NEGATIVE = the customer owes Faraj, the
-// same number the Customers list, the customer's own Statement and the General Report show.
-async function customerBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const balances = (await getCustomersWithBalances()).filter((c) => !filters.customerId || c.id === filters.customerId);
-  const columns = ["Customer", "Outstanding USD", "Outstanding CDF"];
-  const outstanding = balances.map((c) => ({ cdf: c.balanceCdf, usd: c.balanceUsd }));
-  const rows = balances.map((c, i) => [c.name, fmtUsdCell(outstanding[i].usd), fmtCdfCell(outstanding[i].cdf)]);
-  const rowIds = balances.map((c) => c.id);
-  const totalUsd = outstanding.reduce((a, o) => a + o.usd, 0);
-  const totalCdf = outstanding.reduce((a, o) => a + o.cdf, 0);
-  const totals: (string | number)[] = ["Total", fmtUsdCell(totalUsd), fmtCdfCell(totalCdf)];
-  return {
-    slug: "customer-balance", title: "Customer Balance Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = Faraj owes the customer, Negative = customer owes Faraj`,
-    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
-  };
-}
 
 // Declarer Balance Report — the Faraj General Report's financial (not stock) Declarer drill-down
 // (2026-09-14, new — no aggregate Declarer balance report existed before this). ONE canonical
@@ -1744,48 +1681,6 @@ async function declarerBalanceTable(filters: ReportFilters): Promise<ReportTable
   };
 }
 
-// Branch Accounts' Settlement Report — one canonical source (getBranchesWithGoodsBalances,
-// same function the Branch List/Branch Detail/dispatch/payment forms all read) for the branch's
-// Outstanding goods balance.
-//
-// 2026-09-14 "simplify report summary tables" — main table is now Branch + Outstanding Balance
-// only (Opening/Dispatched/Payments all dropped, in both the unranged AND ranged/period modes —
-// the ranged mode's own Opening(before range)/Period Dispatched/Period Payments detail is the
-// SAME figures a Branch Statement of Account already itemizes in full). Full detail stays on that
-// branch's own Statement of Account, reachable per-row via `rowIds` (this row's branchId). (The
-// itemized goods-dispatch companion section this comment originally described was later removed
-// entirely — see getReportTable's own 2026-09-18 comment below.)
-//
-// No date filter picked: an all-time live snapshot, same convention as Suppliers'
-// outstandingBalanceTable ("As of {today}"). A date filter picked: getBranchesWithGoodsBalances'
-// ranged mode still computes the exact same Opening(before range)/Period Dispatched/Period
-// Payments/Closing derivation buildBranchStatement (lib/statementReport.ts) uses — only the
-// intermediate columns are no longer displayed here, the closing balance itself is identical.
-// Shows getBranchesWithGoodsBalances' own canonical signed balance directly (2026-09-21 — the
-// 2026-09-18 `2*opening - balance` mirroring is removed): NEGATIVE = the branch owes Faraj, the
-// same number the Branch Accounts list and the branch's own Statement show, in both the unranged
-// (live) and ranged (period closing) modes.
-async function branchSettlementTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const ranged = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
-  let balances = await getBranchesWithGoodsBalances(filters.branchIds, ranged, filters.includeInactive);
-  if (filters.branchId) balances = balances.filter((b) => b.id === filters.branchId);
-  const columns = ["Branch", ranged ? "Closing Balance USD" : "Outstanding USD", ranged ? "Closing Balance CDF" : "Outstanding CDF"];
-  const outstanding = balances.map((b) => ({ cdf: b.balanceCdf, usd: b.balanceUsd }));
-  const rows = balances.map((b, i) => [b.name, fmtUsdCell(outstanding[i].usd), fmtCdfCell(outstanding[i].cdf)]);
-  const rowIds = balances.map((b) => b.id);
-  const totalUsd = outstanding.reduce((a, o) => a + o.usd, 0);
-  const totalCdf = outstanding.reduce((a, o) => a + o.cdf, 0);
-  const totals: (string | number)[] = ["Total", fmtUsdCell(totalUsd), fmtCdfCell(totalCdf)];
-  const baseSubtitle = ranged
-    ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period — Positive = Faraj owes the branch, Negative = branch owes Faraj`
-    : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = Faraj owes the branch, Negative = branch owes Faraj`;
-  return {
-    slug: "branch-settlement", title: "Branch Settlement Report",
-    subtitle: filters.includeInactive ? `${baseSubtitle} (includes inactive branches)` : baseSubtitle,
-    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
-    resolvedFrom: ranged?.from, resolvedTo: ranged?.to,
-  };
-}
 
 // Short, readable internal reference for records that don't carry a dedicated reference field
 // of their own (SupplierPurchase and GoodsReceipt) — derived from the record's own id, not a

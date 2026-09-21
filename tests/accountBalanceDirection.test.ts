@@ -20,7 +20,7 @@ import { getSupplierStatement, getBranchStatement, getCustomerStatement } from "
 import { getReportTable } from "../lib/reports";
 import { deriveBranchPaymentFlowDirection, computeBranchPaymentEffect } from "../lib/currencySettlementMath";
 import { SUPPLIER_RECEIVE_CASH, supplierPaymentAccountSign, branchPaymentAccountSign } from "../lib/accountSigns";
-import { buildLedger } from "../components/branches/accounts/BranchGoodsDetailModal";
+import { buildLedger } from "../lib/branchGoodsLedger";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -116,10 +116,10 @@ describe("the canonical sign helpers (lib/accountSigns.ts)", () => {
     };
     for (const d of ["lib", "app", "components"]) walk(d);
     assert.deepEqual(hits, []);
-    for (const f of ["lib/metrics.ts", "lib/statementReport.ts", "lib/reports.ts", "app/actions.ts", "components/suppliers/PaySupplierForm.tsx", "components/suppliers/PaymentsTable.tsx"]) {
+    for (const f of ["lib/metrics.ts", "lib/statementBuilders.ts", "lib/reports.ts", "app/actions.ts", "components/suppliers/PaySupplierForm.tsx", "components/suppliers/PaymentsTable.tsx"]) {
       assert.match(read(f), /supplierPaymentAccountSign\(/, `${f} reads the supplier sign from the helper`);
     }
-    for (const f of ["lib/metrics.ts", "lib/statementReport.ts", "lib/currencySettlementMath.ts", "app/actions.ts", "components/branches/accounts/BranchGoodsDetailModal.tsx"]) {
+    for (const f of ["lib/metrics.ts", "lib/statementBuilders.ts", "lib/currencySettlementMath.ts", "app/actions.ts", "lib/branchGoodsLedger.ts"]) {
       assert.match(read(f), /branchPaymentAccountSign\(/, `${f} reads the branch payment sign from the helper`);
     }
   });
@@ -270,7 +270,7 @@ describe("G — a cross-currency Branch dispatch appears in the transaction hist
   });
 
   test("source: the history never reads the company's current rate and no longer drops other-currency dispatches", () => {
-    const modal = read("components/branches/accounts/BranchGoodsDetailModal.tsx");
+    const modal = read("lib/branchGoodsLedger.ts"); // where the pop-up's buildLedger lives
     assert.doesNotMatch(modal, /d\.currency !== currency \|\|/);
     assert.doesNotMatch(modal, /getCurrentExchangeRate|currentRate|companyRate/);
     assert.match(modal, /"both", d\.exchangeRate\)/);

@@ -189,7 +189,7 @@ describe("Source inspection — every other Declarer Dispatch surface still rend
   });
 
   test("lib/statementReport.ts's DECLARER_INCLUDE now fetches dispatches (the actual fix)", () => {
-    const src = read("lib/statementReport.ts");
+    const src = read("lib/statementBuilders.ts"); // the implementation behind lib/statementReport.ts
     assert.match(src, /dispatches:\s*\{\s*where:\s*\{\s*status:\s*"approved"\s*\}/, "DECLARER_INCLUDE must fetch approved dispatches");
   });
 });
