@@ -184,3 +184,105 @@ describe("real database — three concepts on one product, and the displayed pri
     }
   });
 });
+
+// FINAL CORRECTION (2026-09-22): "available stock" is the ACTUAL CURRENT Central Stock immediately
+// before a receipt — opening + every earlier inflow − every earlier approved outflow, valued at the
+// price in force at that moment — never the Product Opening Stock. Exact case:
+//   opening 0, in 8,400 @ 28,880, out 5,424  → available 2,976 worth 85,946,880
+//   + 1,000 @ 30,000 (30,000,000)            → (85,946,880 + 30,000,000) / (2,976 + 1,000) = 29,161.690140845…
+const EXACT_PRICE = 115_946_880 / 3_976;
+describe("available stock = the actual current Central Stock, never the Opening Stock", () => {
+  test("engine — the exact case: available 2,976 / 85,946,880 after the outflow; + 1,000 @ 30,000 → 29,161.690140845…", () => {
+    const { steps, final } = traceMovingAverageCost([inflow("A", 1, 8_400, 28_880), outflow("A", 2, 5_424), inflow("A", 3, 1_000, 30_000)], "A");
+    const last = steps[steps.length - 1];
+    assert.deepEqual([last.availableQuantity, last.availableStockValue.native, last.newQuantity, last.newStockValue.native], [2_976, 85_946_880, 1_000, 30_000_000]);
+    assert.equal(last.availableQuantity + last.newQuantity, 3_976);
+    assert.equal(last.availableStockValue.native + last.newStockValue.native, 115_946_880);
+    assert.equal(last.price.native, EXACT_PRICE);
+    assert.ok(Math.abs(last.price.native - 29_161.690140845) < 1e-9);
+    assert.deepEqual([final!.quantity, final!.unitCost.native], [3_976, EXACT_PRICE]);
+    // The two WRONG readings this rule forbids — both would have produced 30,000 here:
+    assert.notEqual(last.price.native, 30_000, "Opening Stock (0) + new quantity would have made the new receipt the whole price");
+    assert.notEqual(last.price.native, calculateCentralStockPrice({ availableQuantity: 0, availableStockValue: 0, newQuantity: 1_000, newStockValue: 30_000_000 }));
+  });
+
+  test("engine — opening stock is only the FIRST inflow; the available figure at a later receipt is the running net, not the opening quantity", () => {
+    // opening 500 @ 28,000 (catalog) then 8,400 @ 28,880, 5,424 out, 1,000 @ 30,000
+    const openingEvent: StockCostEvent = { productId: "A", at: -Infinity, order: -Infinity, quantity: 500, cost: { native: 28_000, cdf: 28_000, usd: 28_000 / 2_000 }, source: "opening quantity" };
+    const { steps } = traceMovingAverageCost([openingEvent, inflow("A", 1, 8_400, 28_880), outflow("A", 2, 5_424), inflow("A", 3, 1_000, 30_000)], "A");
+    assert.equal(steps[0].source, "opening quantity");
+    const afterOpeningAndPurchase = (500 * 28_000 + 8_400 * 28_880) / 8_900;
+    const last = steps[2];
+    assert.equal(last.availableQuantity, 500 + 8_400 - 5_424, "3,476 on hand — not the 500 opening, not 8,400");
+    assert.ok(Math.abs(last.availableStockValue.native - 3_476 * afterOpeningAndPurchase) < 1e-6);
+    assert.ok(Math.abs(last.price.native - (3_476 * afterOpeningAndPurchase + 30_000_000) / 4_476) < 1e-9);
+    assert.notEqual(last.availableQuantity, 500);
+  });
+
+  test("engine — partial remaining after several outflows, multiple receipts, decimals, CDF and USD independently", () => {
+    const { steps, final } = traceMovingAverageCost([inflow("A", 1, 100.5, 20_000, 2_000), outflow("A", 2, 30.25), outflow("A", 3, 20), inflow("A", 4, 50, 30_000, 2_000), outflow("A", 5, 10), inflow("A", 6, 0.75, 40_000, 2_000)], "A");
+    const s2 = steps[1], s3 = steps[2];
+    assert.deepEqual([s2.availableQuantity, s2.availableStockValue.native], [50.25, 50.25 * 20_000]);
+    const p2 = (50.25 * 20_000 + 50 * 30_000) / 100.25;
+    assert.equal(s2.price.native, p2);
+    assert.deepEqual([s3.availableQuantity, s3.availableStockValue.native], [90.25, 90.25 * p2]);
+    assert.equal(s3.price.native, (90.25 * p2 + 0.75 * 40_000) / 91);
+    assert.equal(final!.quantity, 91);
+    assert.equal(final!.unitCost.usd, (90.25 * ((50.25 * 10 + 50 * 15) / 100.25) + 0.75 * 20) / 91, "USD walks its own values");
+    assert.equal(final!.unitCost.cdf, final!.unitCost.native);
+  });
+
+  test("real database — opening 0, 8,400 in via an approved declarer dispatch @ 28,880, 5,424 out via approved branch dispatches, then a 1,000 @ 30,000 purchase → displayed 29,161.690140845…", async (t) => {
+    if (!dbAvailable) return t.skip(dbSkipReason);
+    const central = await getCentralBranch();
+    if (!central) return t.skip("no Central Branch configured");
+    const tag = `[test] cspavail ${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const supplier = await prisma.supplier.create({ data: { name: tag } });
+    const declarer = await prisma.declarer.create({ data: { name: `${tag} Prince` } });
+    const driver = await prisma.driver.create({ data: { name: tag, driverNo: "" } });
+    const branch = await prisma.branch.create({ data: { name: `${tag} branch`, type: "branch" } });
+    const product = await prisma.product.create({ data: { name: `${tag} AFRICA`, unit: "Piece", status: "Active", baseCost: 28_854, currency: "CDF", openingQuantity: 0 } });
+    const dispatchOut = async (quantity: number, date: string) => {
+      const d = await prisma.branchGoodsDispatch.create({ data: { branchId: branch.id, warehouseId: central.id, date: new Date(date), currency: "CDF", totalValue: quantity, status: "approved" } });
+      await prisma.stockMovement.create({ data: { branchId: central.id, productId: product.id, type: "dispatch", quantity: -quantity, date: new Date(date), dispatchId: d.id } });
+    };
+    try {
+      // Purchases routed through the declarer (8,400), landed 28,880, then dispatched into Central Stock at that snapshot.
+      await prisma.supplierPurchase.create({ data: { supplierId: supplier.id, declarerId: declarer.id, date: new Date("2026-08-01"), totalAmount: 8_400 * 28_380, currency: "CDF", exchangeRate: 2_290, lines: { create: [{ productId: product.id, productName: "x", quantity: 8_400, unitCost: 28_380, declarationFee: 500, lineTotal: 8_400 * 28_380 }] } } });
+      await prisma.declarerDispatch.create({ data: { declarerId: declarer.id, driverId: driver.id, date: new Date("2026-08-05"), status: "approved", locked: true, lines: { create: [{ productId: product.id, quantity: 8_400, unitCost: 28_880, currency: "CDF" }] } } });
+      await dispatchOut(3_000, "2026-08-06");
+      await dispatchOut(2_424, "2026-08-07");
+      const before = ((await getWarehouseStockRowsForWarehouses([central.id])).get(central.id) ?? []).find((r) => r.productId === product.id)!;
+      assert.deepEqual([before.available, before.unitCost, before.stockValue], [2_976, 28_880, 85_946_880], "current available stock: 8,400 − 5,424 = 2,976 worth 85,946,880 — opening stock is 0");
+      // The new receipt: 1,000 @ 30,000 straight into Central Stock.
+      await prisma.supplierPurchase.create({ data: { supplierId: supplier.id, date: new Date("2026-08-08"), totalAmount: 30_000_000, currency: "CDF", exchangeRate: 2_290, lines: { create: [{ productId: product.id, productName: "x", quantity: 1_000, unitCost: 30_000, lineTotal: 30_000_000 }] } } });
+      const row = ((await getWarehouseStockRowsForWarehouses([central.id])).get(central.id) ?? []).find((r) => r.productId === product.id)!;
+      assert.equal(row.available, 3_976);
+      assert.equal(row.unitCost, EXACT_PRICE, "displayed Central Stock Price = (85,946,880 + 30,000,000) / (2,976 + 1,000)");
+      assert.ok(Math.abs(row.stockValue - 115_946_880) < 1e-6);
+      assert.notEqual(row.unitCost, 30_000, "would be 30,000 if Opening Stock (0) were used as the available stock");
+      assert.notEqual(row.unitCost, 28_854, "never the Product Base Cost");
+      // The trace shows the four inputs of the final step, from the same loader the screen uses.
+      const rate = (await getCurrentExchangeRate())?.rate ?? null;
+      const events = await getCentralStockCostEvents(central.id, [{ id: product.id, baseCost: 28_854, currency: "CDF", openingQuantity: 0 }], rate);
+      const { steps, outflows } = traceMovingAverageCost(events, product.id);
+      assert.deepEqual(steps.map((s) => [s.source, s.availableQuantity, s.availableStockValue.native, s.newQuantity, s.newStockValue.native, s.price.native]), [
+        ["declarer dispatch (snapshotted landed cost)", 0, 0, 8_400, 242_592_000, 28_880],
+        ["supplier purchase (own unit cost)", 2_976, 85_946_880, 1_000, 30_000_000, EXACT_PRICE],
+      ]);
+      assert.deepEqual(outflows.map((o) => o.quantity).sort((a, b) => a - b), [-3_000, -2_424]);
+      // The Central Stock report and the dashboard read the same figure.
+      assert.ok(Math.abs(Number((await getReportTable("central-stock", {})).rows.find((r) => String(r[0]).includes(tag))![2]) - 115_946_880) < 1e-6);
+    } finally {
+      await prisma.stockMovement.deleteMany({ where: { productId: product.id } });
+      await prisma.branchGoodsDispatch.deleteMany({ where: { branchId: branch.id } });
+      await prisma.declarerDispatch.deleteMany({ where: { declarerId: declarer.id } });
+      await prisma.supplierPurchase.deleteMany({ where: { supplierId: supplier.id } });
+      await prisma.product.delete({ where: { id: product.id } });
+      await prisma.declarer.delete({ where: { id: declarer.id } });
+      await prisma.driver.delete({ where: { id: driver.id } });
+      await prisma.branch.delete({ where: { id: branch.id } });
+      await prisma.supplier.delete({ where: { id: supplier.id } });
+    }
+  });
+});
