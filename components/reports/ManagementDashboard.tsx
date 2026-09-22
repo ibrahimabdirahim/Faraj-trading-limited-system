@@ -74,12 +74,14 @@ export default function ManagementDashboard({
     { ...usdRow("declarerStock", "Declarer Stock", usd.declarerStock, "/reports/inventory?slug=declarer-stock&auto=1", true) },
     { ...usdRow("expenses", "Expenses", usd.expenses, "/reports/operations?slug=company-expense&auto=1", true), gate: canExpense },
     { ...usdRow("cash", "Cash", usd.cash, "/reports/operations?slug=cash&auto=1", true) },
+    // 2026-09-22 "System-wide Transport integration" — see generalTable's own comment (lib/reports.ts).
+    { ...usdRow("transport", "Transport", usd.transport, "/reports/operations?slug=transport&auto=1", true), gate: canSuppliers },
   ];
   const allRows = rows.filter((r) => r.gate ?? true);
   // Variance — a plain USD sum-check across every row this viewer can actually SEE (unchanged
   // from before this fix: a permission-gated row was never counted for a viewer who can't see
   // it). Deliberately NOT usd.variance directly — that figure (getGeneralReportUsd) always sums
-  // all eight categories regardless of viewer permission, exactly matching generalTable's own
+  // all nine categories regardless of viewer permission, exactly matching generalTable's own
   // export-path Variance (lib/reports.ts), which has never been permission-aware either.
   const varianceUsd = allRows.reduce((a, r) => a + r.value, 0);
 

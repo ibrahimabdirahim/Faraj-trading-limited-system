@@ -50,7 +50,7 @@ import { runSystemHealthCheck } from "@/lib/healthCheck";
 import { BRANCH_PAYMENT_SOURCE, resolveBranchPaymentLink, recomputeLinkedDailyReportTotals, syncApprovalToLinkedPayments, syncApprovalToLinkedReport, createLinkedBranchPaymentForReport, dailyReportCashUpdateData } from "@/lib/branchDailyLink";
 import { recentSubmitWindow, DUPLICATE_SUBMIT_ERROR } from "@/lib/dedup";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
-import { getTransportPayableRows } from "@/lib/transport";
+import { getTransportPayableRows, getTransportOpeningBalances, transportPaymentAmountError, buildTransporterStatement } from "@/lib/transport";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
 // so a lock takes effect immediately here too, without needing a separate check. Redirects
@@ -1780,6 +1780,15 @@ export async function createTransportPayment(input: TransportPaymentInput) {
   let p;
   try {
     p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.transportId, async (tx) => {
+      // Recomputed INSIDE the lock (never trust the client's own outstanding figure) so two
+      // near-simultaneous payments against the same obligation can never both pass the check and
+      // combine into an overpayment — the one explicit rule that differs from Supplier/Branch
+      // Payment, which deliberately allow overshooting into a credit (see
+      // transportPaymentAmountError's own comment, lib/transport.ts).
+      const existingPaid = (await tx.transportPayment.aggregate({ where: { transportId: input.transportId }, _sum: { amount: true } }))._sum.amount ?? 0;
+      const outstanding = transport.amount - existingPaid;
+      const amountError = transportPaymentAmountError(input.amount, outstanding);
+      if (amountError) throw new RejectedError(amountError);
       const dup = await tx.transportPayment.findFirst({
         where: { transportId: input.transportId, amount: input.amount, currency: input.currency, createdAt: { gte: recentSubmitWindow() } },
       });
@@ -1797,7 +1806,80 @@ export async function createTransportPayment(input: TransportPaymentInput) {
   }
   await audit(user.id, "create", "TransportPayment", `Transport payment recorded — ${transport.transporterName || "no transporter"} · ${money(p.amount, p.currency as "CDF" | "USD")}`);
   revalidateSuppliers();
+  revalidatePath("/finance");
   return { ok: true, id: p.id };
+}
+
+// Hard delete (never a soft-delete/void flag on TransportPayment — see its own schema comment: no
+// pending/approved lifecycle, immediately effective on creation), same convention as
+// deleteBranchCashGiven/deleteSupplierPayment for a payment model with no approval lifecycle of its
+// own. Reversing a payment restores the obligation's outstanding balance and Available Cash by the
+// same amount, automatically — both are computed live (getTransportPayableRows / getCashLedger),
+// never stored, so deleting the row IS the reversal; there is no separate figure to roll back.
+export async function deleteTransportPayment(id: string, password: string) {
+  const user = await requirePermission("suppliers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const p = await prisma.transportPayment.findUnique({ where: { id }, include: { transport: true } });
+  if (!p) return { ok: false, error: "Transport payment not found." };
+  await prisma.transportPayment.delete({ where: { id } });
+  await audit(user.id, "delete", "TransportPayment", `Transport payment deleted — ${p.transport.transporterName || "no transporter"} · ${money(p.amount, p.currency as "CDF" | "USD")} · ${fmtDate(p.date)}`);
+  revalidateSuppliers();
+  revalidatePath("/finance");
+  return { ok: true };
+}
+
+// ---- Transport Opening Balance (2026-09-22) ----
+// One row per currency (TransportOpeningBalance.currency is @unique) — upsert, same convention as
+// setBranchGoodsOpeningBalance/saveExpenseOpeningBalance. Gated under "suppliers" (the same module
+// every other Transport action uses), "edit" (not "create") to match this app's own convention
+// that adjusting a starting balance is an edit to the account, not a new transaction — mirrors
+// setBranchGoodsOpeningBalance's own permission choice exactly.
+export type TransportOpeningBalanceInput = { currency: string; amount: number; effectiveDate: string; notes?: string };
+
+function transportOpeningBalanceSnapshot(row: { currency: string; amount: number; effectiveDate: Date; notes: string }) {
+  return { currency: row.currency, amount: row.amount, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
+}
+
+export async function saveTransportOpeningBalance(input: TransportOpeningBalanceInput) {
+  const user = await requirePermission("suppliers", "edit");
+  if (input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
+  const amount = Number(input.amount);
+  // Always "amount owed to transporters" — never a signed figure (see the model's own schema
+  // comment for why this deliberately differs from OpeningCashBalance/BranchOpeningBalance).
+  if (!Number.isFinite(amount) || amount < 0) return { ok: false, error: "Enter a valid amount (0 or more)." };
+  if (!input.effectiveDate) return { ok: false, error: "Effective date is required." };
+  const effectiveDate = parseBusinessDate(input.effectiveDate);
+  const notes = input.notes || "";
+
+  const existing = await prisma.transportOpeningBalance.findUnique({ where: { currency: input.currency } });
+  const row = await prisma.transportOpeningBalance.upsert({
+    where: { currency: input.currency },
+    create: { currency: input.currency, amount, effectiveDate, notes, createdById: user.id },
+    update: { amount, effectiveDate, notes, updatedById: user.id },
+  });
+  await auditChange(
+    user.id, existing ? "update" : "create", "TransportOpeningBalance",
+    `Transport Opening Balance (${input.currency}): ${money(amount, input.currency as "CDF" | "USD")} · effective ${input.effectiveDate}`,
+    existing ? transportOpeningBalanceSnapshot(existing) : null,
+    transportOpeningBalanceSnapshot({ currency: input.currency, amount, effectiveDate, notes }),
+  );
+  revalidateSuppliers();
+  return { ok: true, id: row.id };
+}
+
+export async function getTransportOpeningBalancesAction() {
+  await requirePermission("suppliers", "view");
+  return getTransportOpeningBalances();
+}
+
+// A single transporter's own statement (2026-09-22 "System-wide Transport integration", §24) —
+// reads the SAME getTransportPayableRows every other Transport surface reads, then folds it with
+// buildTransporterStatement (lib/transport.ts) — never a second query or a second ledger formula.
+export async function getTransporterStatementAction(transporterName: string) {
+  await requirePermission("suppliers", "view");
+  if (!transporterName.trim()) return [];
+  const rows = await getTransportPayableRows();
+  return buildTransporterStatement(transporterName, rows);
 }
 
 export async function getTransportPayable() {

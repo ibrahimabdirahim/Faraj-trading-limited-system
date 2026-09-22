@@ -9,6 +9,7 @@ import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirecti
 import { fmt, fmtDateInput, endOfBusinessDate } from "./format";
 import { eligibleSinceOpening } from "./openingEligibility";
 import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, openingBalanceSign } from "./accountSigns";
+import { transportNumber } from "./transport";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
@@ -2359,7 +2360,7 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
   // itself (the obligation) is never a row here — it moves no cash.
   const transportPayments = (filters.branchId || filters.supplierId) ? [] : await prisma.transportPayment.findMany({
     where: { ...dateWhere },
-    include: { transport: { select: { transporterName: true } } },
+    include: { transport: { select: { seq: true, transporterName: true } } },
   });
 
   // Give Cash — the SAME rows getBranchCashGivenTotal sums for getAvailableCash, so this ledger
@@ -2483,7 +2484,7 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     // Outflow — same direction as Supplier/Declarer Payment. Single-currency row (see
     // TransportPayment.currency), so exactly one of outCdf/outUsd is set.
     entries.push({
-      date: tp.date, type: "Transport Payment", description: `Cash to Transporter — ${tp.transport.transporterName || "Transport"}`,
+      date: tp.date, type: "Transport Payment", description: `Cash to Transporter — ${tp.transport.transporterName || "Not assigned"} (${transportNumber(tp.transport.seq)})`,
       inCdf: 0, outCdf: tp.currency === "CDF" ? tp.amount : 0, inUsd: 0, outUsd: tp.currency === "USD" ? tp.amount : 0,
     });
   }

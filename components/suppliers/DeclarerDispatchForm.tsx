@@ -15,8 +15,8 @@ import { transportInCurrency } from "./TransactionProductLines";
 type Declarer = { id: string; name: string };
 type Driver = { id: string; name: string; driverNo: string; status: string; notes: string };
 type StockOption = { productId: string; productName: string; unit: string; available: number; landedCost: number; currency: string };
-// transportCost — this line's own transport (a line amount, in the Transport currency above the
-// table). Never part of the goods value/unit cost, which stay server-derived.
+// transportCost — this line's own transport (a line amount, in transportDraft's own currency —
+// see TransportSection.tsx). Never part of the goods value/unit cost, which stay server-derived.
 type Line = { productId: string; quantity: string; transportCost: string };
 type EditingDispatch = {
   id: string; declarerId: string; driverId: string | null; date: string; arrivalDate: string | null;
@@ -212,7 +212,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                 })()}
               </div>
 
-              {canRecordTransport && <TransportSection existing={dispatch?.transports} draft={transportDraft} onChange={setTransportDraft} />}
+              {canRecordTransport && <TransportSection existing={dispatch?.transports} />}
 
               <div className="field-row">
                 <div className="fg"><label className="field-label">Dispatch Date</label>

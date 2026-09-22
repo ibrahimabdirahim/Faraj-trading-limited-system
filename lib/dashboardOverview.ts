@@ -13,6 +13,7 @@ import {
   type WarehouseStockRow, type BranchStockRow,
 } from "./distribution";
 import type { CurrencyAmount } from "./managementSummary";
+import { getTransportBalance } from "./transport";
 
 // Dashboard "Business Command Center" redesign (2026-09-16) — a superset of
 // lib/managementSummary.ts's getManagementSummary: PURE COMPOSITION over the exact same canonical
@@ -30,6 +31,10 @@ export type DashboardOverview = {
   declarers: CurrencyAmount & { count: number };
   cash: CurrencyAmount;
   expenses: CurrencyAmount;
+  // 2026-09-22 "System-wide Transport integration" — money owed to transporters, signed like
+  // Suppliers (negative = Faraj owes) — getTransportBalance, lib/transport.ts (Opening Balance +
+  // every obligation's own outstanding). `count` = obligations not yet fully paid.
+  transport: CurrencyAmount & { count: number };
   centralStock: CurrencyAmount & { units: number };
   declarerStock: CurrencyAmount & { units: number };
   branchStock: CurrencyAmount & { units: number };
@@ -54,7 +59,7 @@ function addAmounts(a: CurrencyAmount, b: CurrencyAmount): CurrencyAmount {
 // re-running the underlying queries more than once per request, as long as they pass the same
 // `branchIds` argument.
 export const getDashboardOverview = cache(async (branchIds?: string[]): Promise<DashboardOverview> => {
-  const [supplierBalances, branchBalances, customerBalances, declarerBalances, declarerStockAll, declarerStockByDeclarer, centralBranch, expenses, overallCash, productStockLevels] = await Promise.all([
+  const [supplierBalances, branchBalances, customerBalances, declarerBalances, declarerStockAll, declarerStockByDeclarer, centralBranch, expenses, overallCash, productStockLevels, transport] = await Promise.all([
     getSuppliersWithBalances(),
     getBranchesWithGoodsBalances(branchIds),
     getCustomersWithBalances(),
@@ -65,6 +70,7 @@ export const getDashboardOverview = cache(async (branchIds?: string[]): Promise<
     getApprovedCompanyExpensesTotal(),
     getOverallCashCollected(),
     getProductStockLevels(),
+    getTransportBalance(),
   ]);
 
   // Branch Stock — same set of branches getBranchesWithGoodsBalances just returned (never a
@@ -124,6 +130,7 @@ export const getDashboardOverview = cache(async (branchIds?: string[]): Promise<
     declarers: { ...declarers, count: declarerBalances.filter((d) => d.balanceCdf !== 0 || d.balanceUsd !== 0).length },
     cash: { cdf: cash.cdf, usd: cash.usd },
     expenses: { cdf: expenses.cdf, usd: expenses.usd },
+    transport: { cdf: transport.cdf, usd: transport.usd, count: transport.count },
     centralStock, declarerStock, branchStock,
     totalStockValue: addAmounts(addAmounts(centralStock, declarerStock), branchStock),
     lowStockCount, deficitStockCount,

@@ -25,7 +25,7 @@ type PdfLayout = {
 type ExportFormat = "csv" | "excel" | "pdf" | "print";
 
 export default function ExportToolbar({
-  filename, title, columns, rows, fetchRows, pdfLayout, formats,
+  filename, title, columns, rows, fetchRows, pdfLayout, formats, singleLabel,
 }: {
   filename: string;
   title?: string;
@@ -43,6 +43,11 @@ export default function ExportToolbar({
   // that wants a specific subset (e.g. Print/PDF/Excel with no CSV) passes its own list; the
   // underlying download()/print mechanism is unchanged either way.
   formats?: ExportFormat[];
+  // Overrides the single shown format's own label (e.g. "CSV" -> "Export Summary") — only applied
+  // when `formats` resolves to exactly one entry, so a caller exporting a small one-off figure
+  // (the Transport Balance Summary) can present it as ONE clearly-named button rather than a
+  // generic "CSV" one. Every existing caller omits this and is unaffected.
+  singleLabel?: string;
 }) {
   const shown = formats ?? ["csv", "excel", "pdf", "print"];
   const [busy, setBusy] = useState<"csv" | "excel" | "pdf" | null>(null);
@@ -88,11 +93,12 @@ export default function ExportToolbar({
     }
   }
 
+  const label = (fallback: string) => (shown.length === 1 && singleLabel ? singleLabel : fallback);
   const BUTTONS: Record<ExportFormat, ReactNode> = {
-    csv: <button key="csv" className="btn" disabled={busy !== null} onClick={() => download("csv")}>{busy === "csv" ? "Exporting…" : "CSV"}</button>,
-    excel: <button key="excel" className="btn" disabled={busy !== null} onClick={() => download("excel")}>{busy === "excel" ? "Exporting…" : "Excel"}</button>,
-    pdf: <button key="pdf" className="btn" disabled={busy !== null} onClick={() => download("pdf")}>{busy === "pdf" ? "Exporting…" : "PDF"}</button>,
-    print: <button key="print" className="btn" onClick={() => window.print()}><Icon name="file" size={14} className="ico" />Print</button>,
+    csv: <button key="csv" className="btn" disabled={busy !== null} onClick={() => download("csv")}>{busy === "csv" ? "Exporting…" : label("CSV")}</button>,
+    excel: <button key="excel" className="btn" disabled={busy !== null} onClick={() => download("excel")}>{busy === "excel" ? "Exporting…" : label("Excel")}</button>,
+    pdf: <button key="pdf" className="btn" disabled={busy !== null} onClick={() => download("pdf")}>{busy === "pdf" ? "Exporting…" : label("PDF")}</button>,
+    print: <button key="print" className="btn" onClick={() => window.print()}><Icon name="file" size={14} className="ico" />{label("Print")}</button>,
   };
 
   return (

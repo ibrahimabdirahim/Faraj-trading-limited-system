@@ -10,6 +10,7 @@ import { getAllDeclarerStockRows, getDeclarersWithBalances, getDeclarerBalancesA
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { convertOneWay } from "./currencySettlementMath";
+import { getTransportBalance } from "./transport";
 
 export type CurrencyAmount = { cdf: number; usd: number };
 
@@ -51,6 +52,13 @@ export type ManagementSummary = {
   // The company's current spendable cash (getAvailableCash(getOverallCashCollected()),
   // lib/metrics.ts) — the SAME figure the Finance page and Dashboard show, never re-derived.
   cash: CurrencyAmount;
+  // 2026-09-22 "System-wide Transport integration" — money owed to transporters, signed the same
+  // way suppliers is (negative = Faraj owes) — getTransportBalance, lib/transport.ts (itself
+  // Opening Balance + every obligation's own outstanding, never re-derived here). NEVER scoped to
+  // `range` — Transport has no historical-balance-as-of-a-past-date reconstruction, same
+  // limitation this file's own header comment already documents for Central Stock/Declarer
+  // Stock/Expenses/Cash.
+  transport: CurrencyAmount;
 };
 
 // `branchIds` (optional) narrows the Branches card to a branch-restricted viewer's own assigned
@@ -68,7 +76,7 @@ export type ManagementSummary = {
 // the live, current-state figure regardless of what period is selected; callers must label them
 // "as of today" whenever a period is active so this isn't mistaken for period-scoped data.
 export async function getManagementSummary(branchIds?: string[], range?: { from: Date; to: Date }): Promise<ManagementSummary> {
-  const [supplierBalances, branchBalances, customerBalances, declarerBalances, declarerStock, centralBranch, expenses, overallCash] = await Promise.all([
+  const [supplierBalances, branchBalances, customerBalances, declarerBalances, declarerStock, centralBranch, expenses, overallCash, transport] = await Promise.all([
     range ? getSupplierBalancesAsOf(range.to) : getSuppliersWithBalances(),
     getBranchesWithGoodsBalances(branchIds, range),
     range ? getCustomerBalancesAsOf(range.to) : getCustomersWithBalances(),
@@ -77,6 +85,7 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
     getCentralBranch(),
     getApprovedCompanyExpensesTotal(),
     getOverallCashCollected(),
+    getTransportBalance(),
   ]);
   const [centralStockRows, cash] = await Promise.all([
     centralBranch ? getWarehouseStockRowsForWarehouses([centralBranch.id]) : Promise.resolve(new Map()),
@@ -107,12 +116,13 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
     declarerStock: { cdf: declarerStock.totalValueCdf, usd: declarerStock.totalValueUsd },
     expenses: { cdf: expenses.cdf, usd: expenses.usd },
     cash: { cdf: cash.cdf, usd: cash.usd },
+    transport: { cdf: transport.cdf, usd: transport.usd },
   };
 }
 
 export type GeneralReportUsd = {
   suppliers: number; branches: number; customers: number; declarers: number;
-  centralStock: number; declarerStock: number; expenses: number; cash: number; variance: number;
+  centralStock: number; declarerStock: number; expenses: number; cash: number; transport: number; variance: number;
 };
 
 // Faraj General Report — USD-only presentation (2026-09-19 "General Report — USD Only" fix).
@@ -148,11 +158,15 @@ export async function getGeneralReportUsd(summary: ManagementSummary): Promise<G
   const declarerStock = summary.declarerStock.usd;
   const expenses = toUsd(summary.expenses);
   const cash = toUsd(summary.cash);
+  // Transport has no per-transaction historical rate concept either (Transport.exchangeRate
+  // doesn't exist — it's single-currency, see its own schema comment) — same current-rate
+  // fallback as Expenses/Cash above, never a hardcoded or fabricated rate.
+  const transport = toUsd(summary.transport);
   return {
-    suppliers, branches, customers, declarers, centralStock, declarerStock, expenses, cash,
+    suppliers, branches, customers, declarers, centralStock, declarerStock, expenses, cash, transport,
     // Variance — a plain USD sum-check across every row above, never a new accounting rule (same
     // "dimensionally consistent to sum, never raw CDF added to USD" reasoning generalTable's own
     // pre-2026-09-19 comment already established).
-    variance: suppliers + branches + customers + declarers + centralStock + declarerStock + expenses + cash,
+    variance: suppliers + branches + customers + declarers + centralStock + declarerStock + expenses + cash + transport,
   };
 }

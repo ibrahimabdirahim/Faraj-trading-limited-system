@@ -35,6 +35,10 @@ after(async () => {
 
 const uniq = () => `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
+// Strips `//` comments before a "this markup is gone" check — a comment is allowed to explain
+// WHY something was removed (and so may legitimately still say its old name in prose); only the
+// live code must not.
+const code = (p: string) => read(p).replace(/^\s*\/\/.*$/gm, "");
 const DATE = new Date("2026-09-21T00:00:00.000Z");
 const META = { transporterName: "Kambale Transport", currency: "CDF" };
 type LineSpec = { name: string; qty: number; price: number; transport: number };
@@ -266,10 +270,20 @@ describe("wiring", () => {
   const section = read("components/suppliers/TransportSection.tsx");
   const actions = read("app/actions.ts");
 
-  test("no global transport COST input exists; the section is identity only (transporter + currency)", () => {
+  test("no global transport COST input exists; TransportSection itself no longer renders Transporter/Transport currency inputs at all (2026-09-22 — removed from both forms, now managed only via the dedicated Transport workflow)", () => {
     assert.doesNotMatch(section, /amount: string|draft\.amount|Transport cost/);
-    assert.match(section, /Transporter \(optional\)/);
-    assert.match(section, /Transport currency/);
+    const sectionCode = code("components/suppliers/TransportSection.tsx");
+    assert.doesNotMatch(sectionCode, /Transporter \(optional\)/, "the Transporter input was removed from the Purchase/Declarer Dispatch forms");
+    assert.doesNotMatch(sectionCode, /Transport currency/, "the Transport currency SELECT was removed");
+    assert.doesNotMatch(sectionCode, /<input|<select/, "no editable input remains in this component at all");
+    assert.match(section, /export default function TransportSection\(\{ existing = \[\] \}: \{ existing\?: ExistingTransport\[\] \}\)/, "the component no longer takes draft/onChange — it has nothing left to edit");
+  });
+
+  test("the identity (transporterName + currency) still exists as PLAIN STATE in both forms — only the picker UI was removed, not the underlying data the line-allocated Transport record is saved with", () => {
+    assert.match(purchaseForm, /const \[transportDraft, setTransportDraft\] = useState<TransportDraft>\(transportDraftFrom\(purchase\?\.transports, purchase\?\.currency \?\? "CDF"\)\);/);
+    assert.match(dispatchForm, /const \[transportDraft, setTransportDraft\] = useState<TransportDraft>\(transportDraftFrom\(dispatch\?\.transports, "CDF"\)\);/);
+    assert.match(purchaseForm, /<TransportSection existing=\{purchase\?\.transports\} \/>/, "TransportSection is no longer handed draft/onChange — there is nothing left in it to control");
+    assert.match(dispatchForm, /<TransportSection existing=\{dispatch\?\.transports\} \/>/);
   });
 
   test("Purchase: Transport is an editable column of the products table, bound to each line's own state", () => {

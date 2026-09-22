@@ -45,6 +45,8 @@ model User {
   purchasesVoided                   SupplierPurchase[]          @relation("SupplierPurchaseVoidedBy")
   transportsCreated                 Transport[]                 @relation("TransportCreatedBy")
   transportPaymentsCreated          TransportPayment[]          @relation("TransportPaymentCreatedBy")
+  transportOpeningBalancesCreated   TransportOpeningBalance[]   @relation("TransportOpeningBalanceCreatedBy")
+  transportOpeningBalancesUpdated   TransportOpeningBalance[]   @relation("TransportOpeningBalanceUpdatedBy")
   paymentsCreated                   SupplierPayment[]
   declarerPaymentsCreated           DeclarerPayment[]
   declarerDispatchesCreated         DeclarerDispatch[]          @relation("DeclarerDispatchCreatedBy")
@@ -1518,6 +1520,37 @@ model TransportPayment {
 
   @@index([transportId])
   @@index([date])
+}
+
+// A company-wide starting Transport balance (2026-09-22 "Transport Opening Balance") — amount
+// already owed to transporters before any Transport obligation recorded in Faraj OS existed, the
+// Transport counterpart to OpeningCashBalance/BranchGoodsOpeningBalance/ExpenseOpeningBalance
+// above: this app's Transport history does not necessarily start from zero. One row PER CURRENCY
+// (currency is `@unique`, enforcing "at most one per currency" at the database level — a stronger
+// guarantee than OpeningCashBalance's own app-layer-only singleton check, and the same per-currency
+// shape ExpenseOpeningBalance uses) since Transport itself is always single-currency, never a
+// blended amountCdf+amountUsd pair (see Transport's own schema comment) — "25,000 CDF owed" and
+// "$500 owed" are two independent rows, not two fields on one row. Read ONLY by
+// lib/transport.ts's foldTransportTotals — added to the sum of every Transport obligation's own
+// outstanding balance (in that same currency) to produce the Transport page's/report's single
+// "Total Outstanding" figure; never attributed to any individual Transport row (a per-row
+// "Transport Opening Balance" column always reads 0 — see foldTransportTotals' own comment for why
+// duplicating it across rows would overstate the total). amount may be 0 (no starting balance in
+// that currency) but is never negative — always "amount owed to transporters", not a signed figure
+// (deliberately unlike OpeningCashBalance/BranchOpeningBalance's signed amounts, which represent a
+// cash POSITION that can be a deficit; a transport opening balance is only ever framed as a debt).
+model TransportOpeningBalance {
+  id            String   @id @default(cuid())
+  currency      String   @unique // CDF | USD
+  amount        Float    @default(0)
+  effectiveDate DateTime
+  notes         String   @default("")
+  createdById   String?
+  createdBy     User?    @relation("TransportOpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById   String?
+  updatedBy     User?    @relation("TransportOpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 }
 
 // A descriptive breakdown of a SupplierPurchase's total — never blended into

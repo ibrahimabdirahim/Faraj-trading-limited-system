@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createTransportPayment } from "@/app/actions";
 import { todayInZone, money } from "@/lib/format";
+import { transportPaymentAmountError, transportNumber } from "@/lib/transport";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
@@ -14,9 +15,12 @@ const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 // Supplier/Declarer/Branch/Customer Payment (see TransportPayment's own schema comment). The
 // payment currency is fixed to the Transport's own currency (server-validated in
 // createTransportPayment) — never a separate currency picker here, so a payment can never
-// silently record against the wrong currency.
-export default function RecordTransportPaymentForm({ transportId, transporterName, currency, outstanding, tz }: {
-  transportId: string; transporterName: string; currency: "CDF" | "USD"; outstanding: number; tz: string;
+// silently record against the wrong currency. Unlike Supplier/Branch Payment, a Transport Payment
+// may NEVER exceed the remaining outstanding (transportPaymentAmountError, lib/transport.ts) — the
+// SAME pure check createTransportPayment enforces server-side, run here first only so the user
+// sees the rejection before ever submitting, never a second/looser rule.
+export default function RecordTransportPaymentForm({ transportId, transportSeq, transporterName, transportCost, paidSoFar, currency, outstanding, tz }: {
+  transportId: string; transportSeq: number; transporterName: string; transportCost: number; paidSoFar: number; currency: "CDF" | "USD"; outstanding: number; tz: string;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -32,10 +36,15 @@ export default function RecordTransportPaymentForm({ transportId, transporterNam
     setAmount(outstanding > 0 ? String(outstanding) : ""); setDate(todayInZone(tz)); setMethod("Cash"); setReferenceNumber(""); setNotes("");
   }
 
+  const amountNum = parseNum(amount);
+  // Client-side only — shown as the user types, never the sole guard (createTransportPayment
+  // recomputes the true outstanding, inside the same advisory lock, before ever writing a row).
+  const liveError = amount !== "" ? transportPaymentAmountError(amountNum, outstanding) : null;
+
   async function save() {
     setError(null);
-    const amountNum = parseNum(amount);
-    if (amountNum <= 0) { setError("Payment amount must be greater than zero."); return; }
+    const validationError = transportPaymentAmountError(amountNum, outstanding);
+    if (validationError) { setError(validationError); return; }
     setSaving(true);
     try {
       const res = await createTransportPayment({ transportId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined });
@@ -55,23 +64,32 @@ export default function RecordTransportPaymentForm({ transportId, transporterNam
 
   return (
     <>
-      <button type="button" className="btn" onClick={() => setOpen(true)}>Record Transport Payment</button>
+      <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}>Pay Transport</button>
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 440 }}>
-            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>Record Transport Payment</h3>
+          <div className="modal" style={{ maxWidth: 460 }}>
+            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>Pay Transport</h3>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
-              <div className="notice" style={{ margin: "0 0 16px" }}>
-                <Icon name="info" className="ico" size={18} />
-                <div>{transporterName} — Outstanding: <b>{money(outstanding, currency)}</b></div>
+              <div className="review-block" style={{ marginBottom: 16 }}>
+                <div className="review-line"><span className="rl">Transport obligation</span><span className="rv" style={{ fontFamily: "var(--mono)" }}>{transportNumber(transportSeq)}</span></div>
+                <div className="review-line"><span className="rl">Transporter</span><span className="rv">{transporterName}</span></div>
+                <div className="review-line"><span className="rl">Transport cost</span><span className="rv num">{money(transportCost, currency)}</span></div>
+                <div className="review-line"><span className="rl">Already paid</span><span className="rv num">{money(paidSoFar, currency)}</span></div>
+                <div className="review-line" style={{ borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 4 }}>
+                  <span className="rl" style={{ fontWeight: 700 }}>Remaining outstanding</span>
+                  <span className="rv num" style={{ fontWeight: 700 }}>{money(outstanding, currency)}</span>
+                </div>
               </div>
               <div className="field-row">
-                <div className="fg"><label className="field-label">Amount paid</label>
-                  <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>
+                <div className="fg"><label className="field-label">Payment amount</label>
+                  <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div>
+                  {liveError && <p style={{ color: "var(--crit)", fontSize: 11.5, marginTop: 4 }}>{liveError}</p>}
+                </div>
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Payment date</label>
                   <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
               </div>
+              <div className="fg" style={{ maxWidth: 140, marginBottom: 10 }}><label className="field-label">Currency</label><input className="field" value={currency} disabled /></div>
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment method</label>
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
@@ -81,7 +99,7 @@ export default function RecordTransportPaymentForm({ transportId, transporterNam
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Record payment"}</button></div>
+            <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving || !!liveError} onClick={save}>{saving ? "Saving…" : "Confirm Payment"}</button></div>
           </div>
         </div>
       )}

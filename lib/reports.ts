@@ -12,7 +12,7 @@ import { isSupplierReceiveCash, supplierPaymentAccountSign } from "./accountSign
 import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, rangeLabel } from "./balanceReportTables";
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
-import { getTransportPayableRows, transportNumber } from "./transport";
+import { getTransportPayableRows, transportNumber, getTransportOpeningBalances, foldTransportTotals } from "./transport";
 import { getDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
 
 // Distinguishes "requested a branch you're not authorized for" from every other error inside
@@ -507,6 +507,12 @@ async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
     { label: "Declarer Stock", usd: usd.declarerStock },
     { label: "Expenses", usd: usd.expenses },
     { label: "Cash", usd: usd.cash },
+    // 2026-09-22 "System-wide Transport integration" — Transport Opening Balance + every
+    // obligation's own outstanding, signed like Suppliers (negative = Faraj owes) — the SAME
+    // getTransportBalance (lib/transport.ts) the Dashboard's Financial Position panel reads, never
+    // scoped to `range` (Transport, like Central Stock/Declarer Stock/Expenses/Cash above, has no
+    // historical-balance-as-of-a-past-date reconstruction).
+    { label: "Transport", usd: usd.transport },
   ];
   const rows: (string | number)[][] = rowDefs.map((r) => [r.label, fmtUsdCell(r.usd)]);
   // fmtDate reads UTC getters — safe only on an already business-date-anchored Date (like
@@ -515,7 +521,7 @@ async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
   // "Master Date Architecture" audit).
   const todayLabel = fmtDate(startOfToday(await getConfiguredTimezone()));
   const subtitle = range
-    ? `Suppliers/Branches/Customers/Declarers — ${rangeLabel(range.from, range.to)}; Central Stock/Declarer Stock/Expenses/Cash as of today (${todayLabel})`
+    ? `Suppliers/Branches/Customers/Declarers — ${rangeLabel(range.from, range.to)}; Central Stock/Declarer Stock/Expenses/Cash/Transport as of today (${todayLabel})`
     : `Current financial and inventory position — as of ${todayLabel}`;
   return {
     slug: "general", title: "Faraj General Report", subtitle,
@@ -1139,10 +1145,22 @@ async function transportTable(filters: ReportFilters): Promise<ReportTableBase> 
     t.payments.map((p) => `${fmtDate(p.date)} · ${money(p.amount, p.currency as "CDF" | "USD")} · ${p.method}${p.referenceNumber ? ` · ${p.referenceNumber}` : ""}`).join("; ") || "—",
   ]);
   const sum = (pick: (t: (typeof transports)[number]) => number, cur: "USD" | "CDF") => transports.reduce((a, t) => a + side(t, pick(t), cur), 0);
+  // The Transport page's own "Totals (including opening balance)" bar reads foldTransportTotals —
+  // the SAME helper — so the two can never disagree. Only folded in for the company-wide view: a
+  // report scoped to one supplier/declarer is a slice of the company's obligations, and the
+  // Transport Opening Balance (a single company-wide, per-currency fact) does not belong to any
+  // one of them — see TransportOpeningBalance's own schema comment.
+  const scoped = !!(filters.supplierId || filters.declarerId);
+  const openingBalances = scoped ? [] : await getTransportOpeningBalances();
+  const outstandingByCurrency = new Map(foldTransportTotals(transports, openingBalances).map((t) => [t.currency, t.outstanding]));
+  const outstandingTotal = (cur: "USD" | "CDF") => outstandingByCurrency.get(cur) ?? 0;
+  const openingNote = scoped || openingBalances.every((o) => o.amount === 0)
+    ? ""
+    : ` — Outstanding totals include the company Transport Opening Balance (${openingBalances.map((o) => money(o.amount, o.currency)).join(" · ")})`;
   return {
-    slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted),
+    slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted) + openingNote,
     generatedAt: new Date(), columns, rows, rowIds: transports.map((t) => t.id),
-    totals: ["Total", "", "", "", "", sum((t) => t.amount, "USD"), sum((t) => t.amount, "CDF"), sum((t) => t.paid, "USD"), sum((t) => t.paid, "CDF"), sum((t) => t.outstanding, "USD"), sum((t) => t.outstanding, "CDF"), "", transports.reduce((a, t) => a + t.payments.length, 0), ""],
+    totals: ["Total", "", "", "", "", sum((t) => t.amount, "USD"), sum((t) => t.amount, "CDF"), sum((t) => t.paid, "USD"), sum((t) => t.paid, "CDF"), outstandingTotal("USD"), outstandingTotal("CDF"), "", transports.reduce((a, t) => a + t.payments.length, 0), ""],
     numericCols: [5, 6, 7, 8, 9, 10, 12],
     resolvedFrom: from, resolvedTo: to,
   };

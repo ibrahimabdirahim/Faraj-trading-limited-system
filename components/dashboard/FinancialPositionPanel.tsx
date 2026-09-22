@@ -29,6 +29,10 @@ export default function FinancialPositionPanel({
     ...(canBranches ? [{ label: "Branch Balances", cdf: overview.branches.cdf, usd: overview.branches.usd, href: "/reports/operations?slug=branch-settlement&auto=1" }] : []),
     ...(canCustomers ? [{ label: "Customer Receivables", cdf: overview.customers.cdf, usd: overview.customers.usd, href: "/reports/operations?slug=customer-balance&auto=1" }] : []),
     ...(canDeclarers ? [{ label: "Declarer Balances", cdf: overview.declarers.cdf, usd: overview.declarers.usd, href: "/reports/operations?slug=declarer-balance&auto=1" }] : []),
+    // 2026-09-22 "System-wide Transport integration" — gated the same as Supplier Payables
+    // (Transport lives under the "suppliers" permission module — see createTransport's own
+    // comment, app/actions.ts).
+    ...(canSuppliers ? [{ label: "Transport Payable", cdf: overview.transport.cdf, usd: overview.transport.usd, href: "/reports/operations?slug=transport&auto=1" }] : []),
   ];
   const net = rows.reduce((a, r) => ({ cdf: a.cdf + r.cdf, usd: a.usd + r.usd }), { cdf: 0, usd: 0 });
 

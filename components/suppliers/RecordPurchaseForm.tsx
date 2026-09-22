@@ -249,7 +249,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 )}
               </div>
 
-              {canRecordTransport && <TransportSection existing={purchase?.transports} draft={transportDraft} onChange={setTransportDraft} />}
+              {canRecordTransport && <TransportSection existing={purchase?.transports} />}
 
               <TransactionProductLines
                 lines={lines}

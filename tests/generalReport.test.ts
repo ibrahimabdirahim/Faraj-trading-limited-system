@@ -57,7 +57,9 @@ after(async () => {
   await disconnectExchangeRateLock();
 });
 
-const EXPECTED_LABELS = ["Suppliers", "Branches", "Customers", "Declarers", "Central Stock", "Declarer Stock", "Expenses", "Cash"];
+// 2026-09-22 "System-wide Transport integration" added "Transport" as a 9th row (signed like
+// Suppliers — negative = Faraj owes transporters) — see generalTable's own comment, lib/reports.ts.
+const EXPECTED_LABELS = ["Suppliers", "Branches", "Customers", "Declarers", "Central Stock", "Declarer Stock", "Expenses", "Cash", "Transport"];
 
 // Suppliers/Branches/Customers/Declarers/Central Stock/Declarer Stock/Expenses/Cash are all live,
 // unscoped, company-wide aggregates — the full test suite runs hundreds of OTHER tests
@@ -80,7 +82,7 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
     const table = await getReportTable("general", {});
     const labels = table.rows.map((r) => String(r[0]));
-    assert.deepEqual(labels, EXPECTED_LABELS, "General Report must show exactly these 8 rows, in this order, nothing split");
+    assert.deepEqual(labels, EXPECTED_LABELS, "General Report must show exactly these 9 rows, in this order, nothing split");
     for (const label of labels) {
       assert.doesNotMatch(label, /FC|CDF|Combined|equivalent/i, `label "${label}" must not carry any FC/CDF/Combined/equivalent wording`);
     }
@@ -134,7 +136,7 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
     const rate = await getCurrentExchangeRate();
     const fixtureSummary: ManagementSummary = {
       suppliers: { cdf: 0, usd: 0 }, branches: { cdf: 0, usd: 0 }, customers: { cdf: 0, usd: 0 }, declarers: { cdf: 0, usd: 0 },
-      centralStock: { cdf: 0, usd: 0 }, declarerStock: { cdf: 0, usd: 0 },
+      centralStock: { cdf: 0, usd: 0 }, declarerStock: { cdf: 0, usd: 0 }, transport: { cdf: 0, usd: 0 },
       cash: { cdf: 4_530_000, usd: 812.5 }, expenses: { cdf: 1_275_000, usd: 90 },
     };
     const result = await getGeneralReportUsd(fixtureSummary);
