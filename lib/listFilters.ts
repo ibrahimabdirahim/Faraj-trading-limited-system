@@ -12,6 +12,7 @@ import { parseBusinessDate, endOfBusinessDate } from "./format";
 // caller cannot obtain a where clause for a branch-owned table without its authorization scope.
 // Text matching is a case-insensitive substring match; from/to are a closed business-date range.
 
+export type BranchCashGivenExportFilters = { q?: string; from?: string; to?: string; branchId?: string };
 export type BranchGoodsDispatchExportFilters = { q?: string; status?: string; from?: string; to?: string };
 export type BranchGoodsSettlementExportFilters = { q?: string; status?: string; from?: string; to?: string };
 export type CustomerPaymentsExportFilters = { q?: string; from?: string; to?: string; status?: string };
@@ -20,7 +21,13 @@ export type DailyReportsExportFilters = { q?: string; branchId?: string; status?
 export type DeclarerPaymentsExportFilters = { q?: string; from?: string; to?: string; status?: string };
 export type GoodsReceivedExportFilters = { q?: string };
 export type GoodsSettlementsExportFilters = { q?: string; status?: string; from?: string; to?: string };
-export type SupplierPaymentsExportFilters = { q?: string; from?: string; to?: string; status?: string };
+// `kind` (2026-09-22) — SupplierPayment.kind, "payment" | "receive_cash". Pay Supplier and Receive
+// Cash are two completely separate lists/exports built on the SAME model; every caller that reads
+// SupplierPayment for either of those two screens passes its own fixed `kind` here so the two
+// transaction types can never mix on screen, in "Load more", in a total, or in an exported file.
+// Optional only so callers unrelated to that split (there are none left after 2026-09-22, kept for
+// type-safety on a filters object built incrementally) aren't forced to supply it.
+export type SupplierPaymentsExportFilters = { q?: string; from?: string; to?: string; status?: string; kind?: "payment" | "receive_cash" };
 export type SupplierPurchasesExportFilters = { q?: string; from?: string; to?: string };
 
 // ONE filter definition shared by getDailyReportsPage (the on-screen list) and getDailyReportsExportData
@@ -34,6 +41,24 @@ export function dailyReportsWhere(filters: DailyReportsExportFilters, access: Br
     ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
     ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { branch: { manager: { contains: filters.q, mode: "insensitive" } } }, { createdBy: { name: { contains: filters.q, mode: "insensitive" } } }] } : {}),
+  };
+}
+
+// ONE filter definition shared by getBranchCashGivenPage (the on-screen list) and
+// getBranchCashGivenExportData (totals + export). BranchCashGiven ("Give Cash" — Faraj handing
+// cash TO a branch) is its own Prisma model, physically separate from BranchPayment (2026-09-21
+// "Branch Payment — add Give Cash") — so unlike SupplierPayment's `kind` column, there is no
+// discriminator to scope here: every row this builder can ever match already IS a Give Cash
+// transaction, never a Branch Payment. 2026-09-22 "Branch Payment vs Give Cash — completely
+// separate lists": brings Give Cash's own list up to the same filtering standard the rest of the
+// app's lists already have (it previously had none at all — no search, no date range, no branch
+// filter, no server-verified totals, no "Load more" past its capped initial 300).
+export function branchCashGivenWhere(filters: BranchCashGivenExportFilters, access: BranchAccess): Prisma.BranchCashGivenWhereInput {
+  return {
+    ...branchWhere(access),
+    ...(filters.branchId && filters.branchId !== "all" ? { branchId: filters.branchId } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
+    ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
 }
 
@@ -77,6 +102,9 @@ export function supplierPurchasesWhere(filters: SupplierPurchasesExportFilters):
 export function supplierPaymentsWhere(filters: SupplierPaymentsExportFilters, access: BranchAccess): Prisma.SupplierPaymentWhereInput {
   return {
     ...branchWhere(access),
+    // Scopes to exactly one SupplierPayment.kind when the caller is one of the two split
+    // Pay Supplier / Receive Cash screens — see this type's own comment on `kind` above.
+    ...(filters.kind ? { kind: filters.kind } : {}),
     ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
     ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] } : {}),

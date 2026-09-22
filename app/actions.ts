@@ -27,7 +27,7 @@ import { getDispatchProductOptions, getProductStockStats, getProductTransactionH
 import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
-import { dailyReportsWhere, goodsSettlementsWhere, branchGoodsDispatchesWhere, supplierPurchasesWhere, supplierPaymentsWhere, declarerPaymentsWhere, goodsReceivedWhere, customerSalesWhere, customerPaymentsWhere, branchGoodsSettlementsWhere, type BranchGoodsDispatchExportFilters, type BranchGoodsSettlementExportFilters, type CustomerPaymentsExportFilters, type CustomerSalesExportFilters, type DailyReportsExportFilters, type DeclarerPaymentsExportFilters, type GoodsReceivedExportFilters, type GoodsSettlementsExportFilters, type SupplierPaymentsExportFilters, type SupplierPurchasesExportFilters } from "@/lib/listFilters";
+import { dailyReportsWhere, goodsSettlementsWhere, branchGoodsDispatchesWhere, branchCashGivenWhere, supplierPurchasesWhere, supplierPaymentsWhere, declarerPaymentsWhere, goodsReceivedWhere, customerSalesWhere, customerPaymentsWhere, branchGoodsSettlementsWhere, type BranchCashGivenExportFilters, type BranchGoodsDispatchExportFilters, type BranchGoodsSettlementExportFilters, type CustomerPaymentsExportFilters, type CustomerSalesExportFilters, type DailyReportsExportFilters, type DeclarerPaymentsExportFilters, type GoodsReceivedExportFilters, type GoodsSettlementsExportFilters, type SupplierPaymentsExportFilters, type SupplierPurchasesExportFilters } from "@/lib/listFilters";
 import { syncLineTransport, validateLineTransport, lineTransportTotal, carryOverLineTransport, LineTransportError, type LineTransportMeta, type LineTransportResult } from "@/lib/lineTransport";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
@@ -3383,7 +3383,7 @@ export async function getBranchPaymentsPage(offset: number, filters: BranchPayme
   // A filtered list has to be filtered BEFORE it is paged (the two merged sources can't be
   // pre-limited without knowing which rows will match), so it reads the same full merged set the
   // totals/export already read for the same filters; the unfiltered list is unchanged.
-  const hasFilters = !!(filters.q || filters.from || filters.to || (filters.status && filters.status !== "all"));
+  const hasFilters = !!(filters.q || filters.from || filters.to || (filters.status && filters.status !== "all") || (filters.branchId && filters.branchId !== "all"));
   const merged = hasFilters
     ? (await fetchMergedBranchPayments(access, SUPPLIER_LIST_EXPORT_CAP)).filter((r) => branchPaymentMatches(r, filters))
     : await fetchMergedBranchPayments(access, offset + BRANCH_PAYMENT_PAGE_SIZE + 1);
@@ -3395,6 +3395,7 @@ export async function getBranchPaymentsPage(offset: number, filters: BranchPayme
 // ONE filter predicate shared by getBranchPaymentsPage (the on-screen list) and
 // getBranchPaymentsExportData (totals + export).
 function branchPaymentMatches(r: BranchPaymentMergedRow, filters: BranchPaymentsExportFilters): boolean {
+  if (filters.branchId && filters.branchId !== "all" && r.branchId !== filters.branchId) return false;
   if (filters.status && filters.status !== "all" && r.status !== filters.status) return false;
   if (filters.q && !`${r.branchName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(filters.q.toLowerCase())) return false;
   if (filters.from && parseBusinessDate(r.date) < parseBusinessDate(filters.from)) return false;
@@ -3402,7 +3403,7 @@ function branchPaymentMatches(r: BranchPaymentMergedRow, filters: BranchPayments
   return true;
 }
 
-export type BranchPaymentsExportFilters = { q?: string; status?: string; from?: string; to?: string };
+export type BranchPaymentsExportFilters = { q?: string; status?: string; from?: string; to?: string; branchId?: string };
 
 // The full-filtered-dataset counterpart to getBranchPaymentsPage above — used by
 // BranchPaymentsTable for both its totals row and its Export toolbar. Reference (Daily Report)
@@ -3422,6 +3423,48 @@ export async function getBranchPaymentsExportData(filters: BranchPaymentsExportF
     totalCdf, totalUsd,
     rows: filtered.map((r) => ({ seq: r.seq, date: r.date, branchName: r.branchName, amountCdf: r.amountCdf, amountUsd: r.amountUsd, settlementDirection: r.settlementDirection as SettlementDirection, flowDirection: r.flowDirection, exchangeRate: r.exchangeRate, method: r.method, referenceNumber: r.referenceNumber, status: r.status, createdByName: r.createdByName, isReference: r.isReference })),
   };
+}
+
+// "Load more"/totals/export for Give Cash (BranchCashGiven) — 2026-09-22 "Branch Payment vs Give
+// Cash — completely separate lists". BranchCashGiven is its own Prisma model (never merged with
+// BranchPayment anywhere — see fetchMergedBranchPayments above, which only ever reads
+// branchPayment/dailyReport), so this query can structurally never return a Branch Payment row.
+// Same Page/ExportData pair shape as getBranchGoodsSettlementsPage/ExportData — a single-model
+// list needs no merge step the way Branch Payments does.
+export async function getBranchCashGivenPage(offset: number, filters: BranchCashGivenExportFilters = {}) {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const given = await prisma.branchCashGiven.findMany({
+    where: branchCashGivenWhere(filters, access),
+    orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true },
+    skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
+  });
+  const hasMore = given.length > SUPPLIER_LIST_PAGE_SIZE;
+  const items = given.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((g) => ({
+    id: g.id, seq: g.seq, branchId: g.branchId, branchName: g.branch.name, date: fmtDateInput(g.date),
+    amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate,
+    method: g.method, referenceNumber: g.referenceNumber, notes: g.notes, createdByName: g.createdBy?.name ?? "—",
+  }));
+  return { items, hasMore };
+}
+
+// The full-filtered-dataset counterpart to getBranchCashGivenPage above — used by
+// BranchCashGivenTable for both its totals row and its Export toolbar, same convention as every
+// other list's *ExportData action (never just the currently-loaded page(s)).
+export async function getBranchCashGivenExportData(filters: BranchCashGivenExportFilters = {}): Promise<{
+  totalCdf: number; totalUsd: number;
+  rows: { seq: number; date: string; branchName: string; amountCdf: number; amountUsd: number; exchangeRate: number | null; method: string; referenceNumber: string; createdByName: string }[];
+}> {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const where = branchCashGivenWhere(filters, access);
+  const given = await prisma.branchCashGiven.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true }, take: SUPPLIER_LIST_EXPORT_CAP });
+  let totalCdf = 0, totalUsd = 0;
+  const rows = given.map((g) => {
+    totalCdf += g.amountCdf; totalUsd += g.amountUsd;
+    return { seq: g.seq, date: fmtDateInput(g.date), branchName: g.branch.name, amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate, method: g.method, referenceNumber: g.referenceNumber, createdByName: g.createdBy?.name ?? "—" };
+  });
+  return { totalCdf, totalUsd, rows };
 }
 
 // Safety ceiling for full-dataset export/total queries only — a single deliberate export click,
@@ -3473,9 +3516,13 @@ export async function getSupplierPaymentsExportData(filters: SupplierPaymentsExp
   const payments = await prisma.supplierPayment.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, createdBy: true, branch: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = payments.map((p) => {
-    // Net of cash received back (Receive Cash = −), matching the list's own footer.
-    const sign = supplierPaymentAccountSign(p.kind);
-    totalCdf += sign * p.amountCdf; totalUsd += sign * p.amountUsd;
+    // `where` above already scopes to exactly one SupplierPayment.kind (see supplierPaymentsWhere,
+    // lib/listFilters.ts — every caller of this function passes its own fixed `kind`), so this is
+    // simply the total amount paid/received for THAT kind, never netted against the other one —
+    // there is nothing of the other kind in `payments` to net against (2026-09-22 "Pay Supplier vs
+    // Receive Cash — completely separate lists"; before the split this summed a signed amount, using
+    // the account-sign helper, to net a Receive Cash off a mixed total).
+    totalCdf += p.amountCdf; totalUsd += p.amountUsd;
     return { seq: p.seq, date: fmtDateInput(p.date), supplierName: p.supplier.name, amountCdf: p.amountCdf, amountUsd: p.amountUsd, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, branchName: p.branch?.name ?? null, status: p.status, createdByName: p.createdBy?.name ?? "—", kind: p.kind };
   });
   return { totalCdf, totalUsd, rows };

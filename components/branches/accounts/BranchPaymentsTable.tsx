@@ -22,7 +22,7 @@ import BranchPaymentDetailModal from "./BranchPaymentDetailModal";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const PAGE_SIZE = 300;
-const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all" };
+const FILTER_DEFAULTS = { q: "", from: "", to: "", status: "all", branchId: "all" };
 
 type Branch = { id: string; name: string };
 
@@ -159,22 +159,23 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
 }) {
   // useLoadMore gives "Load more" pagination past the page's own capped initial query (both
   // merged sources were previously hard-capped at 300 with no way to see the rest).
-  const [{ q, from, to, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
+  const [{ q, from, to, status, branchId }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<BranchPaymentRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: fetchBranchPaymentsPage,
     // Active filters go to the server too, so a search reaches rows not loaded into the browser yet.
-    filters: q || from || to || status !== "all" ? { q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined } : null,
+    filters: q || from || to || status !== "all" || branchId !== "all" ? { q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined, branchId: branchId !== "all" ? branchId : undefined } : null,
   });
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !`${r.branchName} ${r.referenceNumber} ${r.method}`.toLowerCase().includes(q.toLowerCase())) return false;
     if (status !== "all" && r.status !== status) return false;
+    if (branchId !== "all" && r.branchId !== branchId) return false;
     // Plain string comparison — r.date/from/to are all "YYYY-MM-DD"; never round-tripped
     // through Date for this, so no timezone can ever shift which side of the boundary a row
     // falls on.
     if (from && r.date < from) return false;
     if (to && r.date > to) return false;
     return true;
-  }), [rows, q, status, from, to]);
+  }), [rows, q, status, branchId, from, to]);
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
   const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
@@ -191,11 +192,11 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
   useEffect(() => {
     let cancelled = false;
     const t = setTimeout(async () => {
-      const data = await getBranchPaymentsExportData({ q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined });
+      const data = await getBranchPaymentsExportData({ q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined, branchId: branchId !== "all" ? branchId : undefined });
       if (!cancelled) setServerTotals({ totalCdf: data.totalCdf, totalUsd: data.totalUsd });
     }, 250);
     return () => { cancelled = true; clearTimeout(t); };
-  }, [q, status, from, to]);
+  }, [q, status, branchId, from, to]);
   const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
   const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
@@ -212,7 +213,7 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
   });
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching the Supplier tables' own established pattern.
-  const fetchAllExportRows = () => getBranchPaymentsExportData({ q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined }).then((data) =>
+  const fetchAllExportRows = () => getBranchPaymentsExportData({ q: q || undefined, status: status !== "all" ? status : undefined, from: from || undefined, to: to || undefined, branchId: branchId !== "all" ? branchId : undefined }).then((data) =>
     data.rows.map((r) => {
       const eff = effectsOf(r);
       return [r.isReference ? "—" : branchPaymentNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", eff.usd, eff.cdf, directionLabel(r.flowDirection), r.method || "—", r.referenceNumber || "—", r.status, r.createdByName];
@@ -223,7 +224,7 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
     return <EmptyState icon="coins" title="No branch payments yet" description="Record a payment from a branch to reduce its outstanding balance." />;
   }
 
-  const active = !!(q || from || to || status !== "all");
+  const active = !!(q || from || to || status !== "all" || branchId !== "all");
   return (
     <>
       <div className="card" style={{ padding: 16, marginBottom: 16 }}>
@@ -239,6 +240,10 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
           <div className="fg" style={{ minWidth: 140 }}>
             <label className="field-label">End date</label>
             <input type="date" className="field" value={to} onChange={(e) => setFilter("to", e.target.value)} />
+          </div>
+          <div className="fg" style={{ minWidth: 160 }}>
+            <label className="field-label">Branch</label>
+            <EntityFilter value={branchId} onChange={(v) => setFilter("branchId", v)} allLabel="All branches" options={branches.map((b) => ({ value: b.id, label: b.name }))} />
           </div>
           <div className="fg" style={{ minWidth: 140 }}>
             <label className="field-label">Status</label>

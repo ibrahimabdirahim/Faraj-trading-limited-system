@@ -190,6 +190,20 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
   return maps;
 }
 
+// THE canonical per-product Central Stock QUANTITY (2026-09-22): the live getWarehouseStockMaps
+// figure for the ONE Central Branch PLUS Product.openingQuantity (a product-level starting figure
+// that has never been attributed to any location — see its schema comment). Every user-facing
+// Central Stock number is this sum: the Inventory page's Central Stock table
+// (getWarehouseStockRowsForWarehouses), the Product Detail modal / Products low-stock list
+// (getProductStockStats.totalWarehouseQty) and the Dashboard KPI (getWarehouseStockTotal). Pure
+// quantity — no cost, price, currency or valuation of any kind enters here. Any guard that asks
+// "how much is actually available in Central Stock right now?" must read THIS, never the raw map
+// alone: the raw map is missing openingQuantity, which is exactly how checkPurchaseStockReduction
+// below used to block deleting a 1-unit purchase from a product whose screen showed 1 unit.
+export function centralStockQuantity(centralStockMap: Map<string, number>, product: { id: string; openingQuantity: number }): number {
+  return (centralStockMap.get(product.id) ?? 0) + product.openingQuantity;
+}
+
 // Checks whether editing or voiding a SupplierPurchase would drive any affected product's
 // Central Stock OR Declarer Stock negative (2026-09-11: extended to cover both — a purchase now
 // contributes to exactly one of the two, never both at once, see getWarehouseStockMaps' own
@@ -226,13 +240,26 @@ export async function checkPurchaseStockReduction(
   if (centralReducing.length > 0) {
     const centralBranch = await getCentralBranch(client);
     if (centralBranch) {
-      const stockMaps = await getWarehouseStockMaps([centralBranch.id], client);
+      const [stockMaps, products] = await Promise.all([
+        getWarehouseStockMaps([centralBranch.id], client),
+        client.product.findMany({ where: { id: { in: centralReducing.map(([productId]) => productId) } }, select: { id: true, name: true, unit: true, openingQuantity: true } }),
+      ]);
       const current = stockMaps.get(centralBranch.id) ?? new Map<string, number>();
+      // Voiding ("Delete purchase" in the UI) hands over no new lines at all; an edit hands over
+      // the replacement lines. Only the wording differs — the rule is identical.
+      const removing = newLines.length === 0;
       for (const [productId, delta] of centralReducing) {
-        const onHand = current.get(productId) ?? 0;
-        if (onHand + delta < 0) {
-          const product = await client.product.findUnique({ where: { id: productId }, select: { name: true } });
-          return `Cannot save this change — ${product?.name ?? "a product"} would go negative in Central Stock (available: ${onHand}, this change would remove ${-delta}). Some of this purchase's stock has likely already been dispatched to branches.`;
+        const product = products.find((p) => p.id === productId) ?? { id: productId, name: "a product", unit: "", openingQuantity: 0 };
+        // The SAME figure the Central Stock screen shows for this product (see centralStockQuantity)
+        // minus what this change removes. Allowed at exactly zero; blocked only when genuinely
+        // negative. The tolerance is only for IEEE float residue on decimal quantities (e.g. 0.3 −
+        // 0.1 − 0.2), never a business rounding — a real −1 is still −1.
+        const onHand = centralStockQuantity(current, product);
+        const after = onHand + delta;
+        if (after < -1e-9) {
+          const qty = (n: number) => fmt(n, Number.isInteger(n) ? 0 : 2);
+          const unit = product.unit ? ` ${product.unit}` : "";
+          return `Cannot ${removing ? "delete" : "save"} this purchase — ${product.name} would have ${qty(after)}${unit} in Central Stock (available: ${qty(onHand)}, this change would remove ${qty(-delta)}). Some of this purchase's stock has likely already been dispatched to branches.`;
         }
       }
     }
@@ -295,7 +322,9 @@ export type WarehouseStockRow = {
 //    goods — without this, stock received this way stayed at the catalog price forever.
 //  - anything with no cost data at all (opening quantity, unlinked receipts, positive
 //    adjustments, Branch Goods Settlement returns): Product.baseCost, as before.
-async function getCentralStockCostEvents(centralBranchId: string, products: { id: string; baseCost: number; currency: string; openingQuantity: number }[], rate: number | null): Promise<StockCostEvent[]> {
+// Exported for the read-only trace (scripts/trace-central-stock-price.ts) and tests — the SAME
+// loader the screens use, so a trace can never disagree with what is displayed.
+export async function getCentralStockCostEvents(centralBranchId: string, products: { id: string; baseCost: number; currency: string; openingQuantity: number }[], rate: number | null): Promise<StockCostEvent[]> {
   const [receipts, committed, movements, purchaseLines, declarerLines, settlementLines] = await Promise.all([
     prisma.stockReceipt.findMany({
       where: { branchId: centralBranchId, OR: [{ goodsReceiptId: null }, { goodsReceipt: { status: "approved" } }] },
@@ -341,12 +370,12 @@ async function getCentralStockCostEvents(centralBranchId: string, products: { id
   };
 
   const events: StockCostEvent[] = [];
-  const push = (productId: string | null, quantity: number | null | undefined, date: Date, createdAt: Date | null, cost?: StockUnitCost) => {
+  const push = (productId: string | null, quantity: number | null | undefined, date: Date, createdAt: Date | null, source: string, cost?: StockUnitCost) => {
     if (!productId || !quantity || !productById.has(productId)) return;
-    events.push({ productId, at: date.getTime(), order: (createdAt ?? date).getTime(), quantity, cost: quantity > 0 ? (cost ?? catalogCost(productId)) : undefined });
+    events.push({ productId, at: date.getTime(), order: (createdAt ?? date).getTime(), quantity, cost: quantity > 0 ? (cost ?? catalogCost(productId)) : undefined, source: quantity > 0 && !cost ? `${source} (no cost of its own — catalog base cost)` : source });
   };
 
-  for (const p of products) if (p.openingQuantity) events.push({ productId: p.id, at: -Infinity, order: -Infinity, quantity: p.openingQuantity, cost: catalogCost(p.id) });
+  for (const p of products) if (p.openingQuantity) events.push({ productId: p.id, at: -Infinity, order: -Infinity, quantity: p.openingQuantity, cost: catalogCost(p.id), source: "opening quantity (catalog base cost)" });
   for (const r of receipts) {
     let cost: StockUnitCost | undefined;
     const productCurrency = productById.get(r.productId)?.currency;
@@ -362,19 +391,19 @@ async function getCentralStockCostEvents(centralBranchId: string, products: { id
       const lotPrice = (value: number) => calculateCentralStockPrice({ availableQuantity: 0, availableStockValue: 0, newQuantity: qty, newStockValue: value });
       if (qty > 0) cost = { native: lotPrice(sum.native), cdf: lotPrice(sum.cdf), usd: lotPrice(sum.usd) };
     }
-    push(r.productId, r.quantity, r.date, null, cost);
+    push(r.productId, r.quantity, r.date, null, cost ? "goods received (linked purchase price)" : "goods received", cost);
   }
-  for (const r of committed) push(r.productId, r.quantitySent ? -r.quantitySent : 0, r.distribution.date, r.distribution.createdAt);
-  for (const m of movements) push(m.productId, m.quantity, m.dispatch?.date ?? m.date, m.dispatch?.createdAt ?? null);
+  for (const r of committed) push(r.productId, r.quantitySent ? -r.quantitySent : 0, r.distribution.date, r.distribution.createdAt, "distribution (out)");
+  for (const m of movements) push(m.productId, m.quantity, m.dispatch?.date ?? m.date, m.dispatch?.createdAt ?? null, m.dispatch ? "branch dispatch (out)" : "stock adjustment");
   for (const l of purchaseLines) {
     const productCurrency = l.productId ? productById.get(l.productId)?.currency : undefined;
-    if (productCurrency) push(l.productId, l.quantity, l.purchase.date, l.purchase.createdAt, costFrom(l.unitCost, l.purchase.currency, productCurrency, l.purchase.exchangeRate ?? null));
+    if (productCurrency) push(l.productId, l.quantity, l.purchase.date, l.purchase.createdAt, "supplier purchase (own unit cost)", costFrom(l.unitCost, l.purchase.currency, productCurrency, l.purchase.exchangeRate ?? null));
   }
   for (const l of declarerLines) {
     const productCurrency = productById.get(l.productId)?.currency;
-    if (productCurrency) push(l.productId, l.quantity, l.dispatch.date, l.dispatch.createdAt, costFrom(l.unitCost, l.currency, productCurrency));
+    if (productCurrency) push(l.productId, l.quantity, l.dispatch.date, l.dispatch.createdAt, "declarer dispatch (snapshotted landed cost)", costFrom(l.unitCost, l.currency, productCurrency));
   }
-  for (const l of settlementLines) push(l.productId, l.quantity, l.settlement.date, l.settlement.createdAt);
+  for (const l of settlementLines) push(l.productId, l.quantity, l.settlement.date, l.settlement.createdAt, "branch goods settlement (return)");
   return events;
 }
 
@@ -407,7 +436,7 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
     const stockMap = stockMaps.get(id) ?? new Map();
     const isCentral = centralBranch?.id === id;
     result.set(id, products.map((p) => {
-      const available = (stockMap.get(p.id) ?? 0) + (isCentral ? p.openingQuantity : 0);
+      const available = isCentral ? centralStockQuantity(stockMap, p) : (stockMap.get(p.id) ?? 0);
       const average = isCentral ? averages.get(p.id) : undefined;
       // No costed history at all (or not the Central Branch): catalog cost, the other currency via
       // today's company rate — 0 when none is configured, never fabricated.

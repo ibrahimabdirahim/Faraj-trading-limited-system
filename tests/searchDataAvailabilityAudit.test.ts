@@ -183,6 +183,16 @@ describe("wiring: every paginated list sends its filters to the server and sorts
 
   test("each table passes its active filters into useLoadMore", () => {
     for (const [file] of [...TABLES, ["components/branches/accounts/BranchPaymentsTable.tsx"]]) {
+      // PaymentsTable.tsx (2026-09-22) is permanently scoped to ONE SupplierPayment.kind for its
+      // whole lifetime — Pay Supplier vs Receive Cash, see its own `kind` prop — so `kind` is
+      // ALWAYS part of its filters object, never behind the same "only send filters when one is
+      // active" ternary every other table uses below. Without this, a plain "Load more" past page
+      // 1 (see useLoadMore's own no-active-filter path) would drop the kind scope entirely and
+      // start mixing the other transaction type back in.
+      if (file === "components/suppliers/PaymentsTable.tsx") {
+        assert.match(read(file), /fetchPage: \w+,\n\s+filters: \{ kind, q: .+ \},/, `${file} must always send its fixed kind to the server`);
+        continue;
+      }
       assert.match(read(file), /fetchPage: \w+,\n[^\n]*\n\s+filters: .+ \? \{ .+ \} : null,/, `${file} must send filters to the server`);
     }
   });

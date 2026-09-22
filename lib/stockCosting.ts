@@ -5,7 +5,7 @@
 //   receipt:  P_new = (availableStockValue + newStockValue) / (availableQuantity + newQuantity)
 //             — calculateCentralStockPrice (lib/centralStockPrice.ts), the ONE place the formula is
 //             written; here availableStockValue = Q_available × P_current and newStockValue =
-//             Q_in × P_in
+//             Q_in × P_in — VALUES and QUANTITIES, never an average of two unit prices
 //   outflow:  quantity drops, P_current is unchanged (stock leaves AT the current average —
 //             weighted average, never FIFO/LIFO)
 //
@@ -14,6 +14,9 @@
 // Each product is walked independently, in business-date order. The same quantity sequence is
 // valued three times (product's native currency, CDF, USD) — each inflow carries its own
 // already-converted per-unit cost, so currencies are never averaged against each other here.
+// Nothing in this file reads a Product Base Cost, a Declarer Unit Cost, an average landed
+// purchase cost or a last purchase price: an inflow's cost is whatever the loader attached to
+// THAT event (its own purchase line, its own dispatch snapshot, …).
 
 import { calculateCentralStockPrice } from "./centralStockPrice";
 
@@ -28,13 +31,26 @@ export type StockCostEvent = {
   quantity: number;
   // Per-unit cost of an inflow. Ignored for outflows.
   cost?: StockUnitCost;
+  // Where the event came from ("purchase", "declarer dispatch", …) — label only, for the trace.
+  source?: string;
 };
 
 export type MovingAverageCost = { quantity: number; unitCost: StockUnitCost };
 
+// One inflow's four formula inputs and the price they produced — the audit trail behind a
+// Central Stock Price, so any displayed price can be read back to its actual rows.
+export type CentralStockPriceStep = {
+  at: number; order: number; source: string;
+  availableQuantity: number; availableStockValue: StockUnitCost;
+  newQuantity: number; newUnitCost: StockUnitCost; newStockValue: StockUnitCost;
+  price: StockUnitCost;
+};
+
 const DAY_MS = 86_400_000;
 
-export function computeMovingAverageCosts(events: StockCostEvent[]): Map<string, MovingAverageCost> {
+// The one walk. `onInflow` (trace only) receives every inflow's inputs and result; the numbers
+// it reports are exactly the ones fed to calculateCentralStockPrice — not recomputed.
+function walkMovingAverage(events: StockCostEvent[], onInflow?: (productId: string, step: CentralStockPriceStep) => void): Map<string, MovingAverageCost> {
   const sorted = [...events].sort((a, b) =>
     Math.floor(a.at / DAY_MS) - Math.floor(b.at / DAY_MS) || a.order - b.order || b.quantity - a.quantity);
   const result = new Map<string, MovingAverageCost>();
@@ -46,14 +62,36 @@ export function computeMovingAverageCosts(events: StockCostEvent[]): Map<string,
       // Nothing on hand (or oversold) — there is no existing value to average against, so the
       // incoming price IS the new price.
       const onHand = Math.max(0, s.quantity);
+      const availableStockValue: StockUnitCost = { native: onHand * s.unitCost.native, cdf: onHand * s.unitCost.cdf, usd: onHand * s.unitCost.usd };
+      const newStockValue: StockUnitCost = { native: e.quantity * cost.native, cdf: e.quantity * cost.cdf, usd: e.quantity * cost.usd };
       // Available stock is valued at the current price; the new stock at its own incoming price.
-      const blend = (current: number, incoming: number) => calculateCentralStockPrice({
-        availableQuantity: onHand, availableStockValue: onHand * current, newQuantity: e.quantity, newStockValue: e.quantity * incoming, currentPrice: current,
+      const blend = (current: number, availableValue: number, newValue: number) => calculateCentralStockPrice({
+        availableQuantity: onHand, availableStockValue: availableValue, newQuantity: e.quantity, newStockValue: newValue, currentPrice: current,
       });
-      s.unitCost = { native: blend(s.unitCost.native, cost.native), cdf: blend(s.unitCost.cdf, cost.cdf), usd: blend(s.unitCost.usd, cost.usd) };
+      const price: StockUnitCost = {
+        native: blend(s.unitCost.native, availableStockValue.native, newStockValue.native),
+        cdf: blend(s.unitCost.cdf, availableStockValue.cdf, newStockValue.cdf),
+        usd: blend(s.unitCost.usd, availableStockValue.usd, newStockValue.usd),
+      };
+      onInflow?.(e.productId, { at: e.at, order: e.order, source: e.source ?? "stock in", availableQuantity: onHand, availableStockValue, newQuantity: e.quantity, newUnitCost: cost, newStockValue, price });
+      s.unitCost = price;
     }
     s.quantity += e.quantity;
     result.set(e.productId, s);
   }
   return result;
+}
+
+export function computeMovingAverageCosts(events: StockCostEvent[]): Map<string, MovingAverageCost> {
+  return walkMovingAverage(events);
+}
+
+// The same walk, reporting every inflow of ONE product (all products' events are walked, so the
+// order/interleaving is identical to what the screens compute). `final` is exactly what
+// computeMovingAverageCosts returns for that product.
+export function traceMovingAverageCost(events: StockCostEvent[], productId: string): { steps: CentralStockPriceStep[]; outflows: StockCostEvent[]; final: MovingAverageCost | undefined } {
+  const steps: CentralStockPriceStep[] = [];
+  const result = walkMovingAverage(events, (id, step) => { if (id === productId) steps.push(step); });
+  const outflows = events.filter((e) => e.productId === productId && e.quantity < 0);
+  return { steps, outflows, final: result.get(productId) };
 }

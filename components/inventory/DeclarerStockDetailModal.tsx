@@ -48,10 +48,9 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
                   <span className="rl" style={{ fontWeight: 700 }}>= Current Stock</span>
                   <span className="rv num" style={{ fontWeight: 700, color: detail.quantity < 0 ? "var(--crit)" : undefined }}>{fmt(detail.quantity)} {detail.unit}</span>
                 </div>
-                {/* Unit Cost = the product's Base Cost (lib/declarerStockCost.ts); Stock Value = quantity × it.
-                    The average landed purchase cost below is informational — what these goods really cost. */}
-                <div className="review-line"><span className="rl">Unit Cost{detail.unitCostSource === "product-base-cost" ? " (Product Base Cost)" : " (no Base Cost set — landed cost used)"}</span><span className="rv num">{unitMoney(detail.unitCost, cur(detail.currency))}</span></div>
-                <div className="review-line"><span className="rl">Avg Landed Purchase Cost (info)</span><span className="rv num t-sub">{unitMoney(detail.landedCost, cur(detail.landedCurrency))}</span></div>
+                {/* Unit Cost = this declarer's Average Landed Purchase Cost of this product
+                    (lib/declarerStockCost.ts) — server value; Stock Value = quantity × it. */}
+                <div className="review-line"><span className="rl">Unit Cost{detail.unitCostSource === "no-purchase-history" ? " (no purchase history — 0)" : " (Avg Landed Purchase Cost)"}</span><span className="rv num">{unitMoney(detail.unitCost, cur(detail.currency))}</span></div>
                 <div className="review-line"><span className="rl">Stock Value</span><span className="rv num" style={{ fontWeight: 700 }}>{money(detail.stockValue, cur(detail.currency))}</span></div>
               </div>
 

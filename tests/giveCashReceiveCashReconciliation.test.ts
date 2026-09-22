@@ -237,9 +237,14 @@ describe("§15/§16 — one canonical source, no second formula", () => {
       }
     };
     for (const d of ["lib", "app", "components"]) walk(d);
-    // metrics = balances + cash; search and the payments page = display only. (The statement reads it
-    // through the branch relation; app/actions.ts only writes it and runs the duplicate guard.)
-    assert.deepEqual(hits.sort(), ["app/(app)/branches/accounts/payments/page.tsx", "lib/metrics.ts", "lib/search.ts"].sort(), "no other module reads Give Cash on its own");
+    // metrics = balances + cash; search and the payments page = display only. app/actions.ts holds
+    // both the write/duplicate-guard path AND (2026-09-22 "Branch Payment vs Give Cash —
+    // completely separate lists") getBranchCashGivenPage/getBranchCashGivenExportData — the
+    // "Load more"/totals/export counterpart to the payments page's own initial display query, same
+    // category as it (list + sum the raw stored amounts for presentation), never a second balance
+    // or Available Cash formula — those still live exclusively in lib/metrics.ts. (The statement
+    // reads it through the branch relation.)
+    assert.deepEqual(hits.sort(), ["app/(app)/branches/accounts/payments/page.tsx", "app/actions.ts", "lib/metrics.ts", "lib/search.ts"].sort(), "no other module reads Give Cash on its own");
     const schema = read("database/prisma/schema.prisma");
     assert.doesNotMatch(schema, /model (GiveCashTransaction|CashFlowTransaction|CashMovement)\b/, "no parallel cash-flow record exists");
     assert.doesNotMatch(read("lib/reports.ts"), /branchCashGiven|getBranchCashGivenTotal/, "reports reach it only through getAvailableCash / getCashLedger / the balance sources");

@@ -8,6 +8,7 @@ import BranchAccountsTabs from "@/components/branches/accounts/BranchAccountsTab
 import RecordBranchPaymentForm from "@/components/branches/accounts/RecordBranchPaymentForm";
 import BranchPaymentsTable, { type BranchPaymentRow } from "@/components/branches/accounts/BranchPaymentsTable";
 import BranchCashGivenTable, { type BranchCashGivenRow } from "@/components/branches/accounts/BranchCashGivenTable";
+import PaymentsTypeSwitch from "@/components/suppliers/PaymentsTypeSwitch";
 import AccessDenied from "@/components/shared/AccessDenied";
 
 export const dynamic = "force-dynamic";
@@ -94,12 +95,29 @@ export default async function BranchPaymentsPage() {
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Branch Payment</div><div className="page-sub">Payments received from a branch, reducing its outstanding balance</div></div>
-        <div className="head-actions">{canCreate && <RecordBranchPaymentForm branches={branches} tz={tz} />}{canCreate && <RecordBranchPaymentForm branches={branches} tz={tz} mode="give-cash" />}</div>
+        <div><div className="page-title">Branch Payments</div><div className="page-sub">Payments received from branches (reduce what they owe) and cash given to branches (increases it) — one list at a time</div></div>
       </div>
       <BranchAccountsTabs />
-      <BranchPaymentsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} />
-      <BranchCashGivenTable rows={cashGivenRows} canDelete={canDelete} />
+      {/* Branch Payment | Give Cash (2026-09-22) — two switchable tabs instead of two tables stacked
+          down the page. Each tab owns its action button, its own table instance and its own already
+          type-scoped data (BranchPayment rows vs BranchCashGiven rows — two different Prisma models,
+          fetched separately above; never one merged list). `unmountInactive`: only the active tab's
+          table is in the page at all, so the other never renders or fetches its totals. */}
+      <PaymentsTypeSwitch
+        unmountInactive idPrefix="branch-payments" label="Branch transaction type"
+        tabs={[
+          {
+            key: "branch-payment", label: "Branch Payment",
+            action: canCreate ? <RecordBranchPaymentForm branches={branches} tz={tz} /> : null,
+            panel: <BranchPaymentsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} />,
+          },
+          {
+            key: "give-cash", label: "Give Cash",
+            action: canCreate ? <RecordBranchPaymentForm branches={branches} tz={tz} mode="give-cash" /> : null,
+            panel: <BranchCashGivenTable rows={cashGivenRows} branches={branches} canDelete={canDelete} canExport={canExport} />,
+          },
+        ]}
+      />
     </>
   );
 }

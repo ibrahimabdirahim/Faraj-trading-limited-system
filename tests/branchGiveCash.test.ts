@@ -16,6 +16,9 @@ import { foldBranchGoodsBalance, getBranchGoodsBalanceOnly, getBranchesWithGoods
 import { foldCustomerBalance } from "../lib/customers";
 import { computeBranchCashGivenEffect, computeBranchPaymentEffect, deriveBranchPaymentFlowDirection, applyCurrencySettlementDirection } from "../lib/currencySettlementMath";
 import { getBranchStatement } from "../lib/statementReport";
+import { branchCashGivenWhere } from "../lib/listFilters";
+import { branchWhere, type BranchAccess } from "../lib/branchAccess";
+import { branchPaymentAccountSign, branchGiveCashAccountSign } from "../lib/accountSigns";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -244,9 +247,15 @@ describe("UI: one form, two modes; Branch Payment unchanged", () => {
   const form = read("components/branches/accounts/RecordBranchPaymentForm.tsx");
   const page = read("app/(app)/branches/accounts/payments/page.tsx");
 
-  test("the page shows both actions, gated by the same create permission, and lists Give Cash in its own card", () => {
-    assert.match(page, /\{canCreate && <RecordBranchPaymentForm branches=\{branches\} tz=\{tz\} \/>\}\{canCreate && <RecordBranchPaymentForm branches=\{branches\} tz=\{tz\} mode="give-cash" \/>\}/);
-    assert.match(page, /<BranchCashGivenTable rows=\{cashGivenRows\} canDelete=\{canDelete\} \/>/);
+  test("the page shows both actions, gated by the same create permission, and lists Give Cash in its own tab", () => {
+    // 2026-09-22: Branch Payment | Give Cash are two switchable tabs (PaymentsTypeSwitch), each
+    // owning its own action button — no longer two buttons in the head and two stacked tables.
+    assert.match(page, /key: "branch-payment", label: "Branch Payment",\n\s+action: canCreate \? <RecordBranchPaymentForm branches=\{branches\} tz=\{tz\} \/> : null,/);
+    assert.match(page, /key: "give-cash", label: "Give Cash",\n\s+action: canCreate \? <RecordBranchPaymentForm branches=\{branches\} tz=\{tz\} mode="give-cash" \/> : null,/);
+    // 2026-09-22 "Branch Payment vs Give Cash — completely separate lists": BranchCashGivenTable
+    // now gets the same branches/canExport it needs for its own Branch filter and export toolbar
+    // (previously it had neither) — still its own card, still never merged into BranchPaymentsTable.
+    assert.match(page, /<BranchCashGivenTable rows=\{cashGivenRows\} branches=\{branches\} canDelete=\{canDelete\} canExport=\{canExport\} \/>/);
     assert.match(page, /prisma\.branchCashGiven\.findMany\(\{ where: branchWhere\(access\),/, "branch-scoped like the payments");
   });
 
@@ -260,6 +269,166 @@ describe("UI: one form, two modes; Branch Payment unchanged", () => {
     assert.match(form, /: computeBranchPaymentEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\);/);
     assert.match(form, /giveCash \? await createBranchCashGiven\(input\)/);
     assert.match(form, /await createBranchPayment\(input\)/);
+  });
+});
+
+// Regression tests for "Fix the Branch transaction UI so Branch Payment and Give Cash are
+// completely separated across the entire system" (2026-09-22) — the same separation standard
+// applied to Pay Supplier/Receive Cash (tests/supplierReceiveCash.test.ts), but here Branch
+// Payment and Give Cash were ALREADY two physically separate Prisma models (BranchPayment vs
+// BranchCashGiven — never a shared `kind` column the way SupplierPayment has), so items A–L below
+// hold BY CONSTRUCTION: neither getBranchPaymentsPage/getBranchPaymentsExportData nor
+// getBranchCashGivenPage/getBranchCashGivenExportData ever query the other model. The real gap
+// this ticket closes is that Give Cash previously had NO server-side search/date/branch filtering,
+// no "Load more" past its capped initial 300, and no export at all — brought up to parity here.
+describe("2026-09-22: Branch Payment and Give Cash — completely separate lists, filters, totals and exports", () => {
+  test("A–D (real database, two branches): a Branch Payment is found ONLY by the Branch Payment query; a Give Cash is found ONLY by the Give Cash query", async (t) => {
+    if (!dbAvailable) return t.skip(dbSkipReason);
+    const [a, b] = [await makeBranch("split-A"), await makeBranch("split-B")];
+    try {
+      const payment = await prisma.branchPayment.create({ data: { branchId: a.id, date: day(2), amountCdf: 1_000_000, amountUsd: 0, flowDirection: deriveBranchPaymentFlowDirection(), status: "approved" } });
+      const given = await prisma.branchCashGiven.create({ data: { branchId: b.id, date: day(2), amountCdf: 1_000_000, amountUsd: 0 } });
+      const access: BranchAccess = { allBranches: true };
+
+      // A/D: the Branch Payment query (mirrors fetchMergedBranchPayments' own real-source half).
+      const payments = await prisma.branchPayment.findMany({ where: branchWhere(access) });
+      assert.ok(payments.some((p) => p.id === payment.id), "A: the Branch Payment is found");
+      assert.ok(!payments.some((p) => p.id === given.id), "D: a Give Cash id never appears — different table entirely");
+
+      // C/B: the canonical Give Cash builder this ticket adds.
+      const givenRows = await prisma.branchCashGiven.findMany({ where: branchCashGivenWhere({}, access) });
+      assert.ok(givenRows.some((g) => g.id === given.id), "C: the Give Cash is found");
+      assert.ok(!givenRows.some((g) => g.id === payment.id), "B: a Branch Payment id never appears — different table entirely");
+    } finally {
+      await cleanup([a.id, b.id]);
+    }
+  });
+
+  test("branchCashGivenWhere: search, date range and branch filter all combine (AND), scoped by access, across multiple branches", async (t) => {
+    if (!dbAvailable) return t.skip(dbSkipReason);
+    const [a, b] = [await makeBranch("filter-A"), await makeBranch("filter-B")];
+    try {
+      const inRange = await prisma.branchCashGiven.create({ data: { branchId: a.id, date: day(5), amountCdf: 500_000, amountUsd: 0, referenceNumber: "GC-MATCH" } });
+      const otherDate = await prisma.branchCashGiven.create({ data: { branchId: a.id, date: day(20), amountCdf: 500_000, amountUsd: 0, referenceNumber: "GC-OTHERDATE" } });
+      const otherBranch = await prisma.branchCashGiven.create({ data: { branchId: b.id, date: day(5), amountCdf: 500_000, amountUsd: 0, referenceNumber: "GC-OTHERBRANCH" } });
+      const access: BranchAccess = { allBranches: true };
+
+      const byBranch = await prisma.branchCashGiven.findMany({ where: branchCashGivenWhere({ branchId: a.id }, access) });
+      assert.deepEqual(byBranch.map((g) => g.id).sort(), [inRange.id, otherDate.id].sort(), "branch filter scopes to exactly that branch");
+
+      const byDate = await prisma.branchCashGiven.findMany({ where: branchCashGivenWhere({ from: "2026-09-05", to: "2026-09-05" }, access) });
+      assert.deepEqual(byDate.map((g) => g.id).sort(), [inRange.id, otherBranch.id].sort(), "date range is inclusive and independent of branch");
+
+      const byBoth = await prisma.branchCashGiven.findMany({ where: branchCashGivenWhere({ branchId: a.id, from: "2026-09-05", to: "2026-09-05" }, access) });
+      assert.deepEqual(byBoth.map((g) => g.id), [inRange.id], "branch + date range combine (AND)");
+
+      const byQ = await prisma.branchCashGiven.findMany({ where: branchCashGivenWhere({ q: "gc-match" }, access) });
+      assert.deepEqual(byQ.map((g) => g.id), [inRange.id], "search matches reference number, case-insensitively");
+
+      const restricted: BranchAccess = { allBranches: false, branchIds: [a.id] };
+      const scoped = await prisma.branchCashGiven.findMany({ where: branchCashGivenWhere({}, restricted) });
+      assert.ok(scoped.every((g) => g.branchId === a.id), "a branch-restricted user never sees another branch's Give Cash, even unfiltered");
+    } finally {
+      await cleanup([a.id, b.id]);
+    }
+  });
+
+  test("E/F (real database, two branches): totals are computed independently per list — Give Cash never appears in the Branch Payment total, and vice versa", async (t) => {
+    if (!dbAvailable) return t.skip(dbSkipReason);
+    const [a, b] = [await makeBranch("totals-A"), await makeBranch("totals-B")];
+    try {
+      await prisma.branchPayment.create({ data: { branchId: a.id, date: day(2), amountCdf: 3_000_000, amountUsd: 0, flowDirection: deriveBranchPaymentFlowDirection(), status: "approved" } });
+      await prisma.branchCashGiven.create({ data: { branchId: b.id, date: day(2), amountCdf: 7_000_000, amountUsd: 0 } });
+      // Scoped to this test's own two branches — the shared test database also holds real seeded
+      // branches with their own payments, which must never leak into these sums.
+      const access: BranchAccess = { allBranches: false, branchIds: [a.id, b.id] };
+
+      // Same aggregation getBranchCashGivenExportData does — a plain sum, nothing from the other model.
+      const givenTotal = (await prisma.branchCashGiven.findMany({ where: branchCashGivenWhere({}, access) })).reduce((sum, g) => sum + g.amountCdf, 0);
+      assert.equal(givenTotal, 7_000_000, "F: Give Cash total is exactly the Give Cash amount, never +3,000,000 from the Branch Payment");
+
+      const paymentTotal = (await prisma.branchPayment.findMany({ where: branchWhere(access) })).reduce((sum, p) => sum + p.amountCdf, 0);
+      assert.equal(paymentTotal, 3_000_000, "E: Branch Payment total is exactly the Branch Payment amount, never +7,000,000 from Give Cash");
+    } finally {
+      await cleanup([a.id, b.id]);
+    }
+  });
+
+  test("G–L (source inspection): the SAME canonical action powers the on-screen total, CSV, Excel, PDF and Print for each list — never a second, divergent filter", () => {
+    const paymentsTable = read("components/branches/accounts/BranchPaymentsTable.tsx");
+    const cashGivenTable = read("components/branches/accounts/BranchCashGivenTable.tsx");
+    // ExportToolbar (components/shared/ExportToolbar.tsx) drives CSV/Excel/PDF from ONE `fetchRows`
+    // callback and Print from the on-screen DOM — so a table only needs ONE server call wired into
+    // ONE ExportToolbar to guarantee all four formats agree with the screen and with each other.
+    assert.match(paymentsTable, /fetchAllExportRows = \(\) => getBranchPaymentsExportData\(/, "Branch Payment export re-reads via the canonical action, not the loaded page(s)");
+    assert.match(paymentsTable, /<ExportToolbar filename="branch-payments" title="Branch Payments" columns=\{exportColumns\} rows=\{exportRows\} fetchRows=\{fetchAllExportRows\} \/>/);
+    assert.match(cashGivenTable, /fetchAllExportRows = \(\) => getBranchCashGivenExportData\(/, "Give Cash export re-reads via its own canonical action, not the loaded page(s)");
+    assert.match(cashGivenTable, /<ExportToolbar filename="branch-cash-given" title="Cash Given to Branches" columns=\{exportColumns\} rows=\{exportRows\} fetchRows=\{fetchAllExportRows\} \/>/);
+    // The two exports can never accidentally read each other's data — different action names,
+    // different Prisma models underneath (getBranchPaymentsExportData -> fetchMergedBranchPayments
+    // -> branchPayment/dailyReport only; getBranchCashGivenExportData -> branchCashGiven only).
+    assert.doesNotMatch(cashGivenTable, /getBranchPaymentsExportData|getBranchPaymentsPage/);
+    assert.doesNotMatch(paymentsTable, /getBranchCashGivenExportData|getBranchCashGivenPage/);
+    const actions = read("app/actions.ts");
+    const givenPage = actions.slice(actions.indexOf("export async function getBranchCashGivenPage("));
+    assert.doesNotMatch(givenPage.slice(0, givenPage.indexOf("\n}\n")), /branchPayment\.|dailyReport\./, "getBranchCashGivenPage never touches Branch Payment or Daily Report tables");
+    const givenExport = actions.slice(actions.indexOf("export async function getBranchCashGivenExportData("));
+    assert.doesNotMatch(givenExport.slice(0, givenExport.indexOf("\n}\n")), /branchPayment\.|dailyReport\./, "getBranchCashGivenExportData never touches Branch Payment or Daily Report tables");
+  });
+
+  test("§6/§9: both lists filter by Search, Start/End date and Branch — the Branch Payment list also keeps its existing Status filter (Give Cash has no status field: it is never pending, it takes effect immediately)", () => {
+    const paymentsTable = read("components/branches/accounts/BranchPaymentsTable.tsx");
+    const cashGivenTable = read("components/branches/accounts/BranchCashGivenTable.tsx");
+    for (const table of [paymentsTable, cashGivenTable]) {
+      assert.match(table, /<label className="field-label">Search<\/label>/);
+      assert.match(table, /<label className="field-label">Start date<\/label>/);
+      assert.match(table, /<label className="field-label">End date<\/label>/);
+      assert.match(table, /<label className="field-label">Branch<\/label>/);
+      assert.match(table, /<EntityFilter value=\{branchId\} onChange=\{\(v\) => setFilter\("branchId", v\)\} allLabel="All branches" options=\{branches\.map/);
+    }
+    assert.match(paymentsTable, /<label className="field-label">Status<\/label>/);
+    assert.doesNotMatch(cashGivenTable, /"Status"/, "no Status filter invented for a model that has no status column");
+  });
+
+  test("M: the Branch Statement still includes both a Branch Payment and a Give Cash, each with its correct existing sign — this task is presentation/filter separation only", async (t) => {
+    if (!dbAvailable) return t.skip(dbSkipReason);
+    const a = await makeBranch("stmt-both");
+    try {
+      await prisma.branchCashGiven.create({ data: { branchId: a.id, date: day(2), amountCdf: 1_000_000, amountUsd: 0 } });
+      await prisma.branchPayment.create({ data: { branchId: a.id, date: day(3), amountCdf: 400_000, amountUsd: 0, flowDirection: deriveBranchPaymentFlowDirection(), status: "approved" } });
+      const statement = await getBranchStatement({ branchId: a.id, from: OPENING_DATE, to: new Date("2026-12-31T00:00:00.000Z"), currency: "CDF" });
+      const cdf = statement!.statements.find((s) => s.currency === "CDF")!;
+      assert.ok(cdf.rows.some((r) => r.description === "Give Cash"), "Give Cash still appears in the canonical statement");
+      assert.ok(cdf.rows.some((r) => /payment/i.test(r.description)), "Branch Payment still appears in the canonical statement");
+      assert.equal(cdf.closingBalance, (await getBranchGoodsBalanceOnly(a.id)).balanceCdf, "closing balance is still the one canonical fold, reflecting both");
+    } finally {
+      await cleanup([a.id]);
+    }
+  });
+
+  test("N: the Branch Balance formula is unchanged — Opening + Goods Dispatched + Cash Given − Branch Payments − Goods Settlements", () => {
+    // Same identity the schema/accountSigns comments state; this test exists so a future change to
+    // the formula's sign wiring (never its list/filter presentation) fails loudly here too.
+    assert.equal(branchGiveCashAccountSign(), 1, "Give Cash = +");
+    assert.equal(branchPaymentAccountSign("branch_to_us"), -1, "Branch Payment = − (current/standard rows)");
+    const g = (v: number) => ({ amountCdf: v, amountUsd: 0, date: day(2) });
+    const p = (v: number) => ({ amountCdf: v, amountUsd: 0, date: day(3), flowDirection: "branch_to_us", settlementDirection: "none" as const, exchangeRate: null });
+    const folded = foldBranchGoodsBalance([{ totalValue: 2_000_000, currency: "CDF", date: day(1), exchangeRate: null }], [p(500_000)], null, [], [g(1_000_000)]);
+    assert.equal(folded.balanceCdf, 2_000_000 + 1_000_000 - 500_000, "opening(0) + dispatched + given − paid, settlements(0)");
+  });
+
+  test("O: Cash Flow is unchanged — Give Cash is still an outflow and Branch Payment is still an inflow, read from the same one ledger", async (t) => {
+    if (!dbAvailable) return t.skip(dbSkipReason);
+    const a = await makeBranch("cashflow-unchanged");
+    try {
+      const start = await ledgerNet(a.id);
+      await prisma.branchCashGiven.create({ data: { branchId: a.id, date: day(2), amountCdf: 2_000_000, amountUsd: 0 } });
+      await prisma.branchPayment.create({ data: { branchId: a.id, date: day(3), amountCdf: 800_000, amountUsd: 0, flowDirection: deriveBranchPaymentFlowDirection(), status: "approved" } });
+      const end = await ledgerNet(a.id);
+      assert.equal(end.cdf - start.cdf, -2_000_000 + 800_000, "Give Cash OUT, Branch Payment IN — the exact same ledger as before this ticket");
+    } finally {
+      await cleanup([a.id]);
+    }
   });
 });
 

@@ -44,7 +44,7 @@ async function main() {
       for (const x of dispatched) console.log(`    ${fmtDateInput(x.dispatch.date)} dispatch ${x.dispatch.id} [${x.dispatch.status}] qty ${x.quantity} @ snapshot unitCost ${x.unitCost} ${x.currency}`);
       const row = (await getDeclarerStockRows(d.id)).find((r) => r.productId === p.id);
       console.log(row
-        ? `  WHAT THE APP SHOWS: quantity ${row.quantity} | Unit Cost (landedCost) ${row.landedCost} ${row.currency} = supplier ${row.supplierPrice} + fee ${row.declarationFee} | stockValue(native) ${row.stockValue} | stockValueCdf ${row.stockValueCdf} (÷ qty = ${row.quantity ? row.stockValueCdf / row.quantity : 0}) | stockValueUsd ${row.stockValueUsd}\n  vs Product baseCost ${p.baseCost} ${p.currency}  (difference ${row.landedCost - p.baseCost})`
+        ? `  WHAT THE APP SHOWS: quantity ${row.quantity} | Declarer Unit Cost = Avg Landed Purchase Cost ${row.unitCost} ${row.currency} (= supplier ${row.supplierPrice} + fee ${row.declarationFee}; source ${row.unitCostSource}) | stockValue(native) ${row.stockValue} | stockValueCdf ${row.stockValueCdf} (÷ qty = ${row.quantity ? row.stockValueCdf / row.quantity : 0}) | stockValueUsd ${row.stockValueUsd}\n  vs Product baseCost ${p.baseCost} ${p.currency} — a separate value, NOT the unit cost (base − unit = ${p.baseCost - row.unitCost})`
         : "  (this declarer holds no stock of this product)");
     }
   }

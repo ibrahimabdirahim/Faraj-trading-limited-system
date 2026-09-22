@@ -272,9 +272,10 @@ describe("UI: one form, two modes; both buttons in the page header", () => {
   const page = read("app/(app)/suppliers/payments/page.tsx");
   const table = read("components/suppliers/PaymentsTable.tsx");
 
-  test("Pay Supplier and Receive Cash sit together in the header action slot, behind the same create permission", () => {
-    assert.match(page, /supplierAction=\{canCreate \? <><PaySupplierForm suppliers=\{activeSuppliers\} branches=\{branches\} tz=\{tz\} \/><PaySupplierForm suppliers=\{activeSuppliers\} branches=\{branches\} tz=\{tz\} mode="receive-cash" \/><\/> : null\}/);
-    assert.match(read("components/suppliers/PaymentsTypeSwitch.tsx"), /\{tab === "supplier" \? supplierAction : declarerAction\}/);
+  test("Pay Supplier and Receive Cash are two separate tabs, each behind the same create permission (2026-09-22: completely separate lists, not one mixed table)", () => {
+    assert.match(page, /key: "pay-supplier", label: "Pay Supplier",\n\s+action: canCreate \? <PaySupplierForm suppliers=\{activeSuppliers\} branches=\{branches\} tz=\{tz\} \/> : null,/);
+    assert.match(page, /key: "receive-cash", label: "Receive Cash",\n\s+action: canCreate \? <PaySupplierForm suppliers=\{activeSuppliers\} branches=\{branches\} tz=\{tz\} mode="receive-cash" \/> : null,/);
+    assert.match(read("components/suppliers/PaymentsTypeSwitch.tsx"), /\{tabs\.find\(\(t\) => t\.key === tab\)\?\.action\}/);
   });
 
   test("Receive Cash mode has its own title, button, labels; the preview and the pay mode are exactly what they were", () => {
@@ -290,22 +291,37 @@ describe("UI: one form, two modes; both buttons in the page header", () => {
     assert.match(form, /kind: receiveCash \? \("receive_cash" as const\) : \("payment" as const\)/);
   });
 
-  test("history distinguishes the two: a Receive Cash tag in the list, a Type column in every export and in the Payment Report", () => {
-    assert.match(table, /\{r\.kind === "receive_cash" && <span className="tag neutral"[^>]*>Receive Cash<\/span>\}/);
-    assert.match(table, /"Status", "User", "Type"\];/);
-    assert.equal(table.split("typeLabel(r.kind)").length - 1, 2, "on-screen export and full export");
-    assert.match(read("lib/reports.ts"), /isSupplierReceiveCash\(p\.kind\) \? "Receive Cash" : "Pay Supplier",/);
+  test("2026-09-22: Pay Supplier and Receive Cash are completely separate lists — PaymentsTable is scoped by a `kind` prop, never a mixed table with a badge; the Payment Report (a separate, intentionally-combined report) still names/nets the two", () => {
+    assert.match(table, /kind: "payment" \| "receive_cash";/, "the table only ever renders ONE kind at a time");
+    assert.match(table, /const isReceiveCash = kind === "receive_cash";/);
+    // No inline "Receive Cash" tag any more — that was the old mixed-table's only distinction
+    // between the two kinds; with fully separate tables/tabs it would be pure redundancy.
+    assert.doesNotMatch(table, /<span className="tag neutral"[^>]*>Receive Cash<\/span>/);
+    // No "Type" column either — every row an instance of this table renders is already the same
+    // kind, on screen and in every export (CSV/Excel/PDF/Print all render from the same `sorted`/
+    // `exportRows`/`fetchAllExportRows`, none of which include a kind/type column any more).
+    assert.doesNotMatch(table, /"Type"/);
+    assert.doesNotMatch(table, /typeLabel/);
+    assert.match(read("lib/reports.ts"), /isSupplierReceiveCash\(p\.kind\) \? "Receive Cash" : "Pay Supplier",/, "the SEPARATE Payment Report may still combine + label both kinds — out of scope for this split");
   });
 });
 
 describe("the same sign on every other supplier surface", () => {
-  test("payments list: a Receive Cash's balance-effect columns are negative and the footer / export totals are net of it", () => {
+  test("payments list: a Receive Cash's balance-effect columns are still negative (the accounting formula is unchanged); the footer / export totals are now scoped per kind, never netted (2026-09-22: the two kinds no longer share one list to net within)", () => {
     const table = read("components/suppliers/PaymentsTable.tsx");
+    // The per-row USD/CDF Effect columns still use the exact same canonical, correctly-signed
+    // calculation as before the split — only which ROWS a table instance ever sees has changed.
     assert.match(table, /const sign = supplierPaymentAccountSign\(r\.kind\);\n  return \{ cdf: sign \* applied\.cdf, usd: sign \* applied\.usd \};/);
-    assert.match(table, /a \+ supplierPaymentAccountSign\(r\.kind\) \* r\.amountCdf, 0\)/);
+    // The footer/on-screen total is now the plain amount for THIS kind — nothing left to net
+    // against, since a Receive Cash row can never appear in the Pay Supplier table or vice versa.
+    assert.match(table, /a \+ r\.amountCdf, 0\)/);
+    assert.match(table, /a \+ r\.amountUsd, 0\)/);
+    assert.doesNotMatch(table, /supplierPaymentAccountSign\(r\.kind\) \* r\.amountCdf/, "the footer total no longer nets a Receive Cash off a mixed sum");
     const actions = read("app/actions.ts");
     const exp = actions.slice(actions.indexOf("export async function getSupplierPaymentsExportData("));
-    assert.match(exp.slice(0, exp.indexOf("\n}\n")), /const sign = supplierPaymentAccountSign\(p\.kind\);\n    totalCdf \+= sign \* p\.amountCdf; totalUsd \+= sign \* p\.amountUsd;/, "server totals match the on-screen footer");
+    const body = exp.slice(0, exp.indexOf("\n}\n"));
+    assert.match(body, /totalCdf \+= p\.amountCdf; totalUsd \+= p\.amountUsd;/, "server totals match the on-screen footer — the plain amount for whichever kind `where` was scoped to");
+    assert.doesNotMatch(body, /supplierPaymentAccountSign/, "no sign/netting left once the query is already scoped to one kind");
   });
 
   test("Payment Report and the Supplier activity report show a Receive Cash negative, name it, and net it out of 'Total Paid'", () => {

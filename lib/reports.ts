@@ -728,11 +728,9 @@ async function centralStockTable(filters: ReportFilters): Promise<ReportTableBas
 // carries this row's productId so ReportPreview's StockValueTable can still link "View" to that
 // product's own detail. Stock Value split into its own USD/CDF column exactly like
 // centralStockTable above.
-// 2026-09-18 "Final Stock Currency Report Structure + Historical FX Valuation" — same treatment as
-// centralStockTable above: each row's USD/CDF cells are its own real stockValueUsd/stockValueCdf
-// (getDeclarerStockRows, lib/declarers.ts — converted using each purchase's own historical
-// exchange rate where applicable, opening stock at the current rate where no historical rate
-// exists), no more "≈" today's-rate estimate.
+// Each row's USD/CDF cells are its own stockValueUsd/stockValueCdf (getDeclarerStockRows,
+// lib/declarers.ts): quantity × that declarer's Average Landed Purchase Cost — exact in the unit
+// cost's own currency, the other currency at the current company rate (lib/declarerStockCost.ts).
 async function declarerStockTable(filters: ReportFilters): Promise<ReportTableBase> {
   const declarers = await prisma.declarer.findMany({
     where: filters.declarerId ? { id: filters.declarerId } : {},
@@ -759,7 +757,7 @@ async function declarerStockTable(filters: ReportFilters): Promise<ReportTableBa
   const totals: (string | number)[] = ["Total", totalUsd, totalCdf];
   return {
     slug: "declarer-stock", title: "Declarer Stock Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, per declarer (${declarerIds.size} declarer${declarerIds.size === 1 ? "" : "s"}, ${productIds.size} product${productIds.size === 1 ? "" : "s"}) — FC stock converted at its own purchase's historical exchange rate where applicable`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, per declarer (${declarerIds.size} declarer${declarerIds.size === 1 ? "" : "s"}, ${productIds.size} product${productIds.size === 1 ? "" : "s"}) — valued at each declarer's average landed purchase cost`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }

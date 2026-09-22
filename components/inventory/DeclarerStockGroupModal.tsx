@@ -54,7 +54,7 @@ export default function DeclarerStockGroupModal({
                       <td className="t-name">{r.productName}</td>
                       <td><span className="prod-cat">{r.category ?? "—"}</span></td>
                       <td className="num" style={r.deficit ? { color: "var(--crit)", fontWeight: 700 } : undefined}>{fmt(r.quantity)} {r.unit}{r.deficit ? " (Deficit)" : ""}</td>
-                      {/* Declarer Unit Cost = the product's Base Cost (lib/declarerStockCost.ts) — server value. */}
+                      {/* Declarer Unit Cost = this declarer's Average Landed Purchase Cost (lib/declarerStockCost.ts) — server value. */}
                       <td className="num t-sub">{unitMoney(r.unitCost, r.currency as "CDF" | "USD")}</td>
                       <td className="num" style={{ fontWeight: 640 }}>
                         <div>{fmt(r.stockValueCdf)} FC</div>

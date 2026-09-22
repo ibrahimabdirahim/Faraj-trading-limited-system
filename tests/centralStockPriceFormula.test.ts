@@ -151,10 +151,15 @@ describe("ONE formula, ONE engine, ONE reader — nothing else derives a Central
     assert.match(code("lib/distribution.ts"), /export async function getLatestPurchasePriceByProduct\(/);
   });
 
-  test("Declarer Stock is a separate pool: its landed cost is NOT the Central Stock Price, and its unit cost is the product Base Cost (lib/declarerStockCost.ts)", () => {
+  test("Declarer Stock is a separate pool: its unit cost is its own Average Landed Purchase Cost (lib/declarerStockCost.ts), never routed through the Central Stock Price", () => {
     const declarers = read("lib/declarers.ts");
     assert.match(declarers, /NOT the Central Stock Price \(lib\/centralStockPrice\.ts\) and deliberately not routed through it/);
-    assert.doesNotMatch(code("lib/declarers.ts"), /calculateCentralStockPrice|t\.value \/ t\.quantity/);
+    assert.doesNotMatch(code("lib/declarers.ts"), /calculateCentralStockPrice|computeMovingAverageCosts/);
+    assert.match(code("lib/declarers.ts"), /const landed = getDeclarerAverageLandedPurchaseCost\(/, "per declarer + product, the one canonical helper");
+    // The company-wide Declarer Stock row (getAllDeclarerStockRows) blends several declarers'
+    // OWN averages as total value ÷ total quantity — a consolidation of already-final figures,
+    // not a price engine; it is the only place that division appears.
+    assert.equal(code("lib/declarers.ts").split("t.value / t.quantity").length - 1, 1);
     assert.doesNotMatch(code("lib/declarerStockCost.ts"), /calculateCentralStockPrice|computeMovingAverageCosts/, "the two rules never call each other");
   });
 });

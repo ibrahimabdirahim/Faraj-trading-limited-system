@@ -235,6 +235,9 @@ describe("one authoritative calculation", () => {
     assert.doesNotMatch(src, /purchaseQtyRemaining|declarerQtyRemaining|export async function getPurchaseCostByProductBothCurrencies/);
   });
   test("quantity still comes from getWarehouseStockMaps — stock movement rules are untouched", () => {
-    assert.match(src, /const available = \(stockMap\.get\(p\.id\) \?\? 0\) \+ \(isCentral \? p\.openingQuantity : 0\);/);
+    // 2026-09-22: the same arithmetic ((raw map) + openingQuantity on the Central Branch), now
+    // through the ONE centralStockQuantity helper the purchase-deletion guard reads too.
+    assert.match(src, /const available = isCentral \? centralStockQuantity\(stockMap, p\) : \(stockMap\.get\(p\.id\) \?\? 0\);/);
+    assert.match(src, /export function centralStockQuantity\(centralStockMap: Map<string, number>, product: \{ id: string; openingQuantity: number \}\): number \{\n  return \(centralStockMap\.get\(product\.id\) \?\? 0\) \+ product\.openingQuantity;/);
   });
 });
