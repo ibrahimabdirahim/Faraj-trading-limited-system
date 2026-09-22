@@ -97,11 +97,14 @@ describe("the production scenario — a transaction dated before the Opening Cas
     }
   });
 
-  test("the future-dated payment counts from its own business date — the window's end is 'tomorrow', computed in the business timezone", async () => {
+  test("the future-dated payment counts from its own business date — the window's end is 'tomorrow', computed in the business timezone", async (t) => {
+    assert.match(read("lib/metrics.ts"), /const today = startOfToday\(tz\);\n  return \{ from: opening && opening\.effectiveDate <= today \? opening\.effectiveDate : null, to: addDays\(today, 1\) \};/);
+    // getCanonicalCashWindow reads the Opening Cash Balance + configured timezone — a real
+    // database read, so (like every other DB assertion here) it is skipped where none exists (CI).
+    if (!dbAvailable) return t.skip(dbSkipReason);
     const w = await getCanonicalCashWindow();
     assert.equal(w.to.getTime() % 86_400_000, 0, "UTC-midnight-anchored business date — no hour offsets");
     assert.ok(w.to.getTime() - Date.now() <= 86_400_000 + 3 * 3_600_000 && w.to.getTime() > Date.now() - 86_400_000);
-    assert.match(read("lib/metrics.ts"), /const today = startOfToday\(tz\);\n  return \{ from: opening && opening\.effectiveDate <= today \? opening\.effectiveDate : null, to: addDays\(today, 1\) \};/);
   });
 });
 
