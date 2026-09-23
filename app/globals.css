@@ -2172,6 +2172,67 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
   .mbn-item{font-size:9px}
 }
 
+/* ============ INSTALLED-APP SHELL: iPhone + Android (2026-09-23) ============
+   Additive to the ≤768px "MOBILE-FIRST COMPACT APP SHELL" block above — same fixed topbar /
+   scrollable .content / fixed bottom nav, now (1) sized with dynamic viewport units so the iOS
+   and Android URL bars never leave a dead band, (2) padded with env(safe-area-inset-*) for the
+   iPhone status area, home indicator and landscape notch and for Android gesture/3-button bars
+   (nothing hard-coded per device — the OS reports the insets), (3) keyboard-aware, (4) touch-first.
+   Every rule here is gated to ≤768px, so tablet and desktop rendering is untouched. */
+@media (max-width:768px){
+  html{-webkit-text-size-adjust:100%}
+  body{-webkit-tap-highlight-color:transparent}
+  /* iOS Safari zooms the page when a focused control's font-size is under 16px — the single
+     biggest cause of "viewport jumping" in mobile forms. Applies to every real control (wizard
+     steps, filters, search, login); visual density elsewhere is unchanged. */
+  input:not([type="checkbox"]):not([type="radio"]),select,textarea{font-size:16px}
+  /* ---- Fixed header: status-area aware, notch aware in landscape ---- */
+  .topbar{
+    height:calc(var(--mobile-topbar-h) + env(safe-area-inset-top));
+    padding-top:env(safe-area-inset-top);
+    padding-left:max(14px, env(safe-area-inset-left)); padding-right:max(14px, env(safe-area-inset-right));
+    background:var(--surface);
+  }
+  .topbar .icon-btn,.topbar .mobile-nav-btn{min-width:44px;min-height:44px}
+  /* ---- The ONE scroll container: dynamic viewport minus the two fixed bars ---- */
+  .content, .content:has(.dash-fit){
+    height:calc(100vh - var(--mobile-topbar-h) - env(safe-area-inset-top) - var(--mobile-bottomnav-h) - env(safe-area-inset-bottom));
+    height:calc(100dvh - var(--mobile-topbar-h) - env(safe-area-inset-top) - var(--mobile-bottomnav-h) - env(safe-area-inset-bottom));
+    margin-top:calc(var(--mobile-topbar-h) + env(safe-area-inset-top));
+    padding-left:max(12px, env(safe-area-inset-left)); padding-right:max(12px, env(safe-area-inset-right));
+    overscroll-behavior:contain; overflow-x:hidden;
+  }
+  /* ---- Fixed bottom navigation: home-indicator + landscape-notch aware, 44px targets ---- */
+  .mobile-bottom-nav{
+    padding-left:env(safe-area-inset-left); padding-right:env(safe-area-inset-right);
+    padding-bottom:env(safe-area-inset-bottom);
+  }
+  .mbn-item{min-height:44px}
+  /* ---- Keyboard: while a field inside the app is focused, the bottom nav steps out of the way
+     so it can never sit over the active input on either platform; it returns on blur. ---- */
+  .app:has(.content input:focus, .content textarea:focus, .content select:focus) .mobile-bottom-nav{display:none}
+  /* ---- Drawer + modals: safe areas, dynamic height ---- */
+  .sidebar{padding-top:calc(18px + env(safe-area-inset-top))}
+  .overlay{padding-top:calc(16px + env(safe-area-inset-top)); padding-bottom:calc(16px + env(safe-area-inset-bottom)); padding-left:max(12px, env(safe-area-inset-left)); padding-right:max(12px, env(safe-area-inset-right))}
+  .modal-lg{max-height:calc(100vh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); max-height:calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
+  .fai-modal{height:100dvh; padding-top:env(safe-area-inset-top)}
+  /* ---- Touch-first: pressed feedback instead of hover; no hover-only affordances ---- */
+  .btn:active,.icon-btn:active,.mbn-item:active,.nav-item:active,.bm-qa:active,.bm-chip:active,.mini-btn:active{transform:scale(.97); opacity:.9}
+  .btn,.icon-btn,.mini-btn,.bm-chip,.bm-qa{touch-action:manipulation}
+  /* ---- Phone landscape: keep the bars compact so content still gets most of the height ---- */
+  @media (orientation:landscape) and (max-height:500px){
+    :root{--mobile-topbar-h:48px; --mobile-bottomnav-h:50px}
+    .mbn-item{font-size:9px}
+  }
+}
+/* Login page (no app shell): fills the dynamic viewport and respects the insets when launched
+   standalone, so the form is never hidden behind the status bar or home indicator. */
+@media (max-width:640px){
+  .login2-shell{min-height:100vh; min-height:100dvh}
+  .login2-left{padding-top:calc(24px + env(safe-area-inset-top)); padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+}
+
+
 /* ============ PUBLIC LANDING PAGE (app/page.tsx, components/marketing/*) ============
    Public marketing surface only — reuses the app's existing tokens (--brand/--text/--surface/
    --border/--shadow/etc.) for visual consistency with the authenticated product, but every class
