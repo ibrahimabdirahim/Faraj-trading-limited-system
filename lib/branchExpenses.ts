@@ -10,7 +10,7 @@
 // fix). Distinct from CompanyExpense ("General Expenses" — lib/expenses.ts) — never blended
 // together (see BranchExpense's own schema comment).
 import { prisma } from "./db";
-import { fmtDateInput, reportNumber, money } from "./format";
+import { fmtDateInput, reportNumber, money, branchExpenseNumber } from "./format";
 
 // The Daily Report Expense step never had a controlled category list before this fix (just a
 // free-text description) — this fixed list is new, per the "reporting-only" ticket's own
@@ -24,9 +24,35 @@ export function normalizeBranchExpenseCategory(category: string): BranchExpenseC
   return (BRANCH_EXPENSE_CATEGORIES as readonly string[]).includes(category) ? (category as BranchExpenseCategory) : "Other";
 }
 
+// A raw expense line as the Daily Report wizard/edit modal submits it.
+export type BranchExpenseLineInput = { category: string; description?: string; amount: number; currency: string };
+export type BranchExpenseLine = { category: BranchExpenseCategory; description: string; amount: number; currency: "CDF" | "USD" };
+
+// THE one rule for which submitted lines become BranchExpense rows — shared by createDailyReport,
+// updateDailyReport (app/actions.ts) and the wizard's own Review step, so what the user is shown
+// before submitting is exactly what gets saved. A line counts when it has a positive amount; the
+// description is OPTIONAL and defaults to the category name (2026-09-23 "Fix Branch Expense
+// reporting-only workflow": the previous `description && amount` filter silently dropped every
+// line entered as just "Transport · 500" once the category picker made a free-text description
+// redundant — the Review total still counted them, the submission saved none). Returns an error
+// for an invalid currency instead of guessing one.
+export function normalizeBranchExpenseLines(lines: BranchExpenseLineInput[]): { ok: true; lines: BranchExpenseLine[] } | { ok: false; error: string } {
+  const out: BranchExpenseLine[] = [];
+  for (const l of lines) {
+    const amount = Number(l.amount) || 0;
+    if (amount <= 0) continue;
+    if (l.currency !== "CDF" && l.currency !== "USD") return { ok: false, error: "Expense currency must be CDF or USD." };
+    const category = normalizeBranchExpenseCategory(l.category);
+    out.push({ category, description: (l.description ?? "").trim() || category, amount, currency: l.currency });
+  }
+  return { ok: true, lines: out };
+}
+
 export type BranchExpenseRow = {
-  id: string; date: string; branchId: string; branchName: string;
+  id: string; seq: number; number: string; date: string; branchId: string; branchName: string;
   dailyReportId: string; dailyReportNumber: string;
+  // The parent Daily Report's own status — a Branch Expense has no lifecycle of its own.
+  reportStatus: "pending" | "approved";
   category: string; description: string; amount: number; currency: string;
   reportedByName: string;
 };
@@ -57,8 +83,9 @@ export async function getBranchExpenseRows(filters: BranchExpenseFilters = {}): 
     .filter((e) => !filters.currency || e.currency === filters.currency)
     .filter((e) => !filters.q || `${e.description} ${e.report.branch.name} ${e.category}`.toLowerCase().includes(filters.q.toLowerCase()))
     .map((e) => ({
-      id: e.id, date: fmtDateInput(e.report.date), branchId: e.report.branchId, branchName: e.report.branch.name,
+      id: e.id, seq: e.seq, number: branchExpenseNumber(e.seq), date: fmtDateInput(e.report.date), branchId: e.report.branchId, branchName: e.report.branch.name,
       dailyReportId: e.reportId, dailyReportNumber: reportNumber(e.report.branch.name, e.report.date),
+      reportStatus: e.report.status === "approved" ? "approved" : "pending",
       category: e.category, description: e.description, amount: e.amount, currency: e.currency,
       reportedByName: e.report.createdBy?.name ?? "—",
     }));

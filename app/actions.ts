@@ -27,7 +27,7 @@ import { getDispatchProductOptions, getProductStockStats, getProductTransactionH
 import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
-import { dailyReportsWhere, goodsSettlementsWhere, branchGoodsDispatchesWhere, branchCashGivenWhere, supplierPurchasesWhere, supplierPaymentsWhere, declarerPaymentsWhere, goodsReceivedWhere, customerSalesWhere, customerPaymentsWhere, branchGoodsSettlementsWhere, type BranchCashGivenExportFilters, type BranchGoodsDispatchExportFilters, type BranchGoodsSettlementExportFilters, type CustomerPaymentsExportFilters, type CustomerSalesExportFilters, type DailyReportsExportFilters, type DeclarerPaymentsExportFilters, type GoodsReceivedExportFilters, type GoodsSettlementsExportFilters, type SupplierPaymentsExportFilters, type SupplierPurchasesExportFilters } from "@/lib/listFilters";
+import { dailyReportsWhere, goodsSettlementsWhere, branchGoodsDispatchesWhere, branchCashGivenWhere, supplierPurchasesWhere, supplierPaymentsWhere, declarerPaymentsWhere, goodsReceivedWhere, customerSalesWhere, customerPaymentsWhere, branchGoodsSettlementsWhere, branchToBranchWhere, type BranchToBranchExportFilters, type BranchCashGivenExportFilters, type BranchGoodsDispatchExportFilters, type BranchGoodsSettlementExportFilters, type CustomerPaymentsExportFilters, type CustomerSalesExportFilters, type DailyReportsExportFilters, type DeclarerPaymentsExportFilters, type GoodsReceivedExportFilters, type GoodsSettlementsExportFilters, type SupplierPaymentsExportFilters, type SupplierPurchasesExportFilters } from "@/lib/listFilters";
 import { syncLineTransport, validateLineTransport, lineTransportTotal, carryOverLineTransport, LineTransportError, type LineTransportMeta, type LineTransportResult } from "@/lib/lineTransport";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
@@ -36,7 +36,7 @@ import {
   notifyUsers, resolveAdminTierUserIds, getUnreadCount, getNotificationHistoryPage, markRead, markAllRead,
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
-import { fmt, fmtDate, fmtDateInput, fmtQty, money, paymentNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate, warehouseDisplayName } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, money, paymentNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate, warehouseDisplayName } from "@/lib/format";
 import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp } from "@/lib/timezone";
 import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type OperationStat } from "@/lib/perfMonitor";
 export type { PerfEntry, OperationStat };
@@ -47,11 +47,13 @@ import { revalidatePath } from "next/cache";
 import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, getDeclarerStatement, getAllDeclarersStatement, getCustomerStatement, getAllCustomersStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset, type AllBranchesStatement } from "@/lib/statementReport";
 import { saveStatementSnapshot, type StatementFilters } from "@/lib/statementHistory";
 import { runSystemHealthCheck } from "@/lib/healthCheck";
+import { fetchMergedBranchPayments, type BranchPaymentMergedRow } from "@/lib/branchPaymentsList";
+import { fetchBranchTransfers, type BranchTransferRow } from "@/lib/branchTransfers";
 import { BRANCH_PAYMENT_SOURCE, resolveBranchPaymentLink, recomputeLinkedDailyReportTotals, syncApprovalToLinkedPayments, syncApprovalToLinkedReport, createLinkedBranchPaymentForReport, dailyReportCashUpdateData } from "@/lib/branchDailyLink";
 import { recentSubmitWindow, DUPLICATE_SUBMIT_ERROR } from "@/lib/dedup";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
 import { getTransportPayableRows, getTransportOpeningBalances, transportPaymentAmountError, buildTransporterStatement } from "@/lib/transport";
-import { normalizeBranchExpenseCategory } from "@/lib/branchExpenses";
+import { normalizeBranchExpenseLines } from "@/lib/branchExpenses";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
 // so a lock takes effect immediately here too, without needing a separate check. Redirects
@@ -161,8 +163,9 @@ export type ReportInput = {
 
 export async function createDailyReport(input: ReportInput) {
   const user = await requirePermission("daily-reports", "create");
-  const badExpenseCurrency = input.expenses.some((e) => e.description && e.amount && e.currency !== "CDF" && e.currency !== "USD");
-  if (badExpenseCurrency) return { ok: false, error: "Expense currency must be CDF or USD." };
+  // ONE rule for which lines are saved (description optional) — see normalizeBranchExpenseLines.
+  const expenseLines = normalizeBranchExpenseLines(input.expenses);
+  if (!expenseLines.ok) return { ok: false, error: expenseLines.error };
   const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
   if (!branch) return { ok: false, error: "Branch not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
@@ -217,7 +220,7 @@ export async function createDailyReport(input: ReportInput) {
           note: input.note || "",
           status: "pending",
           createdById: user.id,
-          expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ category: normalizeBranchExpenseCategory(e.category), description: e.description, amount: e.amount, currency: e.currency })) },
+          expenses: { create: expenseLines.lines },
         },
         include: { branch: true },
       });
@@ -381,8 +384,8 @@ export type UpdateReportInput = {
 export async function updateDailyReport(input: UpdateReportInput) {
   const admin = await requirePermission("daily-reports", "edit");
   if ((input.cashCdf || 0) < 0 || (input.cashUsd || 0) < 0) return { ok: false, error: "Cash amounts can't be negative." };
-  const badExpenseCurrency = input.expenses.some((e) => e.description && e.amount && e.currency !== "CDF" && e.currency !== "USD");
-  if (badExpenseCurrency) return { ok: false, error: "Expense currency must be CDF or USD." };
+  const expenseLines = normalizeBranchExpenseLines(input.expenses);
+  if (!expenseLines.ok) return { ok: false, error: expenseLines.error };
   const existing = await prisma.dailyReport.findUnique({ where: { id: input.id }, include: { branch: true, branchPayments: { select: { id: true } } } });
   if (!existing) return { ok: false, error: "Report not found." };
   if (existing.deletedAt) return { ok: false, error: "This report is in the Trash — restore it first." };
@@ -414,7 +417,9 @@ export async function updateDailyReport(input: UpdateReportInput) {
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
       await tx.branchExpense.deleteMany({ where: { reportId: input.id } });
-      await tx.branchExpense.createMany({ data: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ reportId: input.id, category: normalizeBranchExpenseCategory(e.category), description: e.description, amount: e.amount, currency: e.currency })) });
+      // Delete-and-recreate keeps the reporting-only rows exactly in sync with the edited report
+      // (§13) — never a second copy alongside the old lines.
+      await tx.branchExpense.createMany({ data: expenseLines.lines.map((l) => ({ reportId: input.id, ...l })) });
     });
   } catch (err) {
     if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
@@ -3404,60 +3409,9 @@ export async function getBranchGoodsDispatchesExportData(filters: BranchGoodsDis
   return { totalCdf, totalUsd, rows };
 }
 
-// Branch Payments merges TWO sources into one chronological list — real BranchPayment rows and
-// read-only "reference" DailyReport rows (Flow A two-way visibility, see the payments page's own
-// comment) — so pagination can't use a single-model cursor the way every other "Load more" table
-// in this app does. Shared here so the page's own initial query and every paginated/exported
-// page agree on exactly the same row shape and merge/sort rule.
-type BranchPaymentMergedRow = {
-  id: string; version: number; seq: number; branchId: string; branchName: string; date: string;
-  amountCdf: number; amountUsd: number;
-  settlementDirection: string; flowDirection: string; exchangeRate: number | null;
-  method: string; referenceNumber: string; notes: string;
-  status: string; locked: boolean; createdByName: string;
-  reportingStatus: "approved" | "pending" | null; isReference: boolean;
-};
-
-async function fetchMergedBranchPayments(access: BranchAccess, take: number): Promise<BranchPaymentMergedRow[]> {
-  const [payments, referenceReports] = await Promise.all([
-    prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true, dailyReport: { select: { status: true } } }, take }),
-    // "reference" rows exist purely so a genuinely manually-typed report (no real BranchPayment
-    // behind it at all — the branch's ONLY record of that day's cash) stays visible here for
-    // context. A report the Daily Report wizard's own Branch Payment step created (2026-09-19
-    // "Daily Report Stock Receipt + Branch Payment Flow") already has a REAL, linked BranchPayment
-    // row — which the `payments` query above already returns — so it must be excluded here
-    // (`branchPayments: { none: {} }`), or the exact same transaction would appear twice on this
-    // screen: once as the real payment, once again as a reference row with the same amount. See
-    // the CRITICAL NO-DUPLICATION RULE ticket (2026-09-19) — "Never duplicate the payment in
-    // Branch Payments," no carve-out for totals already excluding it.
-    prisma.dailyReport.findMany({
-      where: { deletedAt: null, source: { not: BRANCH_PAYMENT_SOURCE }, branchPayments: { none: {} }, ...branchWhere(access) },
-      orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true }, take,
-    }),
-  ]);
-  const rows: BranchPaymentMergedRow[] = payments.map((p) => ({
-    id: p.id, version: p.version, seq: p.seq, branchId: p.branchId, branchName: p.branch.name, date: fmtDateInput(p.date),
-    amountCdf: p.amountCdf, amountUsd: p.amountUsd,
-    settlementDirection: p.settlementDirection, flowDirection: p.flowDirection, exchangeRate: p.exchangeRate,
-    method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
-    status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
-    reportingStatus: p.dailyReport ? (p.dailyReport.status === "approved" ? "approved" : "pending") : null,
-    isReference: false,
-  }));
-  for (const r of referenceReports) {
-    rows.push({
-      id: r.id, version: r.version, seq: 0, branchId: r.branchId, branchName: r.branch.name, date: fmtDateInput(r.date),
-      amountCdf: r.cashCdf, amountUsd: r.cashUsd, settlementDirection: "none", flowDirection: "branch_to_us", exchangeRate: null,
-      method: "", referenceNumber: "", notes: r.note,
-      status: r.status, locked: r.locked, createdByName: r.createdBy?.name ?? "—",
-      reportingStatus: null, isReference: true,
-    });
-  }
-  // id as the final key, so "Load more" slices of this merged list never skip or repeat a row
-  // that shares its date with others.
-  rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-  return rows;
-}
+// fetchMergedBranchPayments/BranchPaymentMergedRow live in lib/branchPaymentsList.ts (2026-09-23
+// "Fix duplicate Branch Payment display") so the Branch Payments page's own initial query and the
+// "Load more"/totals/export below read the exact same function — never a second copy of the query.
 
 // The "Load more" counterpart to the Branch Payments page's own hard-capped (take: 300, on EACH
 // of the two merged sources) initial query. Re-fetches BOTH sources up to `offset + PAGE_SIZE`
@@ -6009,11 +5963,13 @@ export async function getBranchPaymentBalanceContext(paymentId: string): Promise
       payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
       branchGoodsSettlements: { where: { status: "approved", date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } },
       cashGiven: { where: { date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
+      transfersOut: { where: { status: "approved", date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
+      transfersIn: { where: { status: "approved", date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       goodsOpeningBalance: true,
     },
   });
   if (!branch) return null;
-  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance, branch.branchGoodsSettlements, branch.cashGiven);
+  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance, branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn);
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, (payment.settlementDirection ?? "none") as SettlementDirection, payment.exchangeRate);
   // Same flowDirection sign as foldBranchGoodsBalance itself (lib/metrics.ts) — never a second
   // formula for which way this specific payment moves the balance.
@@ -6815,11 +6771,13 @@ export async function getBranchGoodsSettlementBalanceContext(settlementId: strin
       payments: { where: { status: "approved", date: { lte: settlement.date } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
       branchGoodsSettlements: { where: { status: "approved", date: { lte: settlement.date }, id: { not: settlementId } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } },
       cashGiven: { where: { date: { lte: settlement.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
+      transfersOut: { where: { status: "approved", date: { lte: settlement.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
+      transfersIn: { where: { status: "approved", date: { lte: settlement.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       goodsOpeningBalance: true,
     },
   });
   if (!branch) return null;
-  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance, branch.branchGoodsSettlements, branch.cashGiven);
+  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance, branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn);
   const effect = computeBranchGoodsSettlementEffect(before.balanceCdf, before.balanceUsd, settlement.amountCdf, settlement.amountUsd, settlement.exchangeRate);
   return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: effect.afterCdf, afterUsd: effect.afterUsd };
 }
@@ -8424,4 +8382,134 @@ export async function getGoalOptionsForTasks() {
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const goals = await getGoalList(access.allBranches ? null : access.branchIds, {});
   return goals.map((g) => ({ id: g.id, name: g.name }));
+}
+
+// ---- Branch-to-Branch Payment (2026-09-23) ----
+// ONE canonical BranchToBranchPayment per transfer (see its own schema comment) — never a
+// BranchPayment for each side, never a Give Cash. Same permission tier, branch-access check,
+// amount/rate validation, advisory-lock duplicate guard and pending -> approved lifecycle as a
+// Branch Payment; the accounting effect (both balances, via foldBranchGoodsBalance's transfer
+// terms) applies exactly once, on approval. No Cash Ledger / Available Cash effect at all — value
+// moved between two branch accounts, none of it through Head Office cash.
+
+export type BranchToBranchInput = {
+  fromBranchId: string; toBranchId: string; date: string; amountCdf: number; amountUsd: number; exchangeRate: number;
+  method: string; referenceNumber: string; notes: string;
+};
+
+export async function createBranchToBranchPayment(input: BranchToBranchInput) {
+  const user = await requirePermission("branches", "create");
+  const amountCdf = Number(input.amountCdf) || 0;
+  const amountUsd = Number(input.amountUsd) || 0;
+  const exchangeRate = Number(input.exchangeRate) || 0;
+  if (!input.fromBranchId || !input.toBranchId) return { ok: false, error: "Select both branches." };
+  if (input.fromBranchId === input.toBranchId) return { ok: false, error: "The two branches must be different." };
+  const amountError = validateBothCurrencyPaymentAmounts(amountCdf, amountUsd, exchangeRate);
+  if (amountError) return { ok: false, error: amountError };
+  const [from, to] = await Promise.all([prisma.branch.findUnique({ where: { id: input.fromBranchId } }), prisma.branch.findUnique({ where: { id: input.toBranchId } })]);
+  if (!from || !to) return { ok: false, error: "Branch not found." };
+  for (const id of [input.fromBranchId, input.toBranchId]) {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, id);
+    if (branchError) return branchError;
+  }
+  const date = parseBusinessDate(input.date);
+  let t;
+  try {
+    t = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.fromBranchId, async (tx) => {
+      const dup = await tx.branchToBranchPayment.findFirst({ where: { fromBranchId: input.fromBranchId, toBranchId: input.toBranchId, date, amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } } });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      return tx.branchToBranchPayment.create({
+        data: {
+          fromBranchId: input.fromBranchId, toBranchId: input.toBranchId, date, amountCdf, amountUsd, exchangeRate,
+          method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
+        },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  await audit(user.id, "create", "BranchToBranchPayment", `${branchToBranchNumber(t.seq)}: ${from.name} → ${to.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)} @ ${exchangeRate} · ${fmtDate(t.date)}${t.referenceNumber ? ` · ref ${t.referenceNumber}` : ""} (pending)`);
+  revalidateBranchAccounts();
+  return { ok: true, id: t.id };
+}
+
+export async function approveBranchToBranchPayment(id: string) {
+  const user = await requirePermission("branches", "approve");
+  const existing = await prisma.branchToBranchPayment.findUnique({ where: { id }, include: { fromBranch: true, toBranch: true } });
+  if (!existing) return { ok: false, error: "Transfer not found." };
+  for (const bid of [existing.fromBranchId, existing.toBranchId]) {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, bid);
+    if (branchError) return branchError;
+  }
+  let before = { from: { balanceCdf: 0, balanceUsd: 0 }, to: { balanceCdf: 0, balanceUsd: 0 } };
+  try {
+    // Locked on the FROM branch's goods-balance key (the same LOCK.BRANCH_GOODS_BALANCE a Branch
+    // Payment approval takes) — one transaction, applied exactly once.
+    await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.fromBranchId, async (tx) => {
+      const current = await tx.branchToBranchPayment.findUnique({ where: { id } });
+      if (!current) throw new RejectedError("Transfer not found.");
+      if (current.status === "approved") throw new RejectedError("This transfer was already approved.");
+      before = { from: await getBranchGoodsBalanceOnly(current.fromBranchId, tx), to: await getBranchGoodsBalanceOnly(current.toBranchId, tx) };
+      const claim = await tx.branchToBranchPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedById: user.id, approvedAt: new Date(), version: { increment: 1 } } });
+      if (claim.count === 0) throw new RejectedError("This transfer was already approved by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  const [afterFrom, afterTo] = await Promise.all([getBranchGoodsBalanceOnly(existing.fromBranchId), getBranchGoodsBalanceOnly(existing.toBranchId)]);
+  await audit(user.id, "approve", "BranchToBranchPayment",
+    `${branchToBranchNumber(existing.seq)}: ${existing.fromBranch.name} → ${existing.toBranch.name} · ${describeBranchPaymentAmounts(existing.amountCdf, existing.amountUsd)} · ${existing.fromBranch.name} ${money(before.from.balanceCdf, "CDF")} → ${money(afterFrom.balanceCdf, "CDF")} · ${existing.toBranch.name} ${money(before.to.balanceCdf, "CDF")} → ${money(afterTo.balanceCdf, "CDF")}`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+export async function unapproveBranchToBranchPayment(id: string) {
+  const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branchToBranchPayment.findUnique({ where: { id }, include: { fromBranch: true, toBranch: true } });
+  if (!existing) return { ok: false, error: "Transfer not found." };
+  for (const bid of [existing.fromBranchId, existing.toBranchId]) {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, bid);
+    if (branchError) return branchError;
+  }
+  await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.fromBranchId, async (tx) => {
+    await tx.branchToBranchPayment.update({ where: { id }, data: { status: "pending", locked: false, approvedById: null, approvedAt: null, version: { increment: 1 } } });
+  });
+  await audit(user.id, "unapprove", "BranchToBranchPayment", `${branchToBranchNumber(existing.seq)}: ${existing.fromBranch.name} → ${existing.toBranch.name} · ${describeBranchPaymentAmounts(existing.amountCdf, existing.amountUsd)}`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+// Pending only — an approved transfer must be unapproved first (same asymmetry as Branch Payment).
+export async function deleteBranchToBranchPayment(id: string, password: string) {
+  const user = await requirePermission("branches", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.branchToBranchPayment.findUnique({ where: { id }, include: { fromBranch: true, toBranch: true } });
+  if (!existing) return { ok: false, error: "Transfer not found." };
+  if (existing.status === "approved") return { ok: false, error: "Unapprove this transfer before deleting it." };
+  for (const bid of [existing.fromBranchId, existing.toBranchId]) {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, bid);
+    if (branchError) return branchError;
+  }
+  await prisma.branchToBranchPayment.delete({ where: { id } });
+  await audit(user.id, "delete", "BranchToBranchPayment", `${branchToBranchNumber(existing.seq)}: ${existing.fromBranch.name} → ${existing.toBranch.name} · ${describeBranchPaymentAmounts(existing.amountCdf, existing.amountUsd)} · ${fmtDate(existing.date)}`);
+  revalidateBranchAccounts();
+  return { ok: true };
+}
+
+export async function getBranchToBranchPage(offset: number, filters: BranchToBranchExportFilters = {}): Promise<{ items: BranchTransferRow[]; hasMore: boolean }> {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const rows = await fetchBranchTransfers(filters, access, { skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1 });
+  return { items: rows.slice(0, SUPPLIER_LIST_PAGE_SIZE), hasMore: rows.length > SUPPLIER_LIST_PAGE_SIZE };
+}
+
+export async function getBranchToBranchExportData(filters: BranchToBranchExportFilters = {}): Promise<{ totalCdf: number; totalUsd: number; rows: BranchTransferRow[] }> {
+  const user = await requirePermission("branches", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const rows = await fetchBranchTransfers(filters, access, { take: SUPPLIER_LIST_EXPORT_CAP });
+  let totalCdf = 0, totalUsd = 0;
+  for (const r of rows) { totalCdf += r.amountCdf; totalUsd += r.amountUsd; }
+  return { totalCdf, totalUsd, rows };
 }

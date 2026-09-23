@@ -289,8 +289,8 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
                   </td>
                   <td className="t-sub">{r.isReference ? "—" : (r.referenceNumber || "—")}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
-                  <td className="t-sub" title={r.isReference ? "This is the branch's own Daily Report activity, shown here for visibility — edit/approve it from Daily Reports" : "Whether this payment also counts toward this branch/day's Daily Report and, once approved, the Dashboard"}>
-                    {r.isReference ? "Via Daily Report" : r.reportingStatus === "approved" ? "Reported · Approved" : r.reportingStatus === "pending" ? "Reported · Pending" : "—"}
+                  <td className="t-sub" title={r.isReference ? "A Daily Report with no Branch Payment behind it, shown here for visibility only — never a transaction; edit/approve it from Daily Reports" : r.reportingStatus ? "This payment was recorded through its branch's Daily Report — the Daily Report references this one transaction, it is not a second one" : "Not part of any Daily Report"}>
+                    {r.isReference ? "Daily Report only (no payment)" : r.reportingStatus === "approved" ? "Via Daily Report · Approved" : r.reportingStatus === "pending" ? "Via Daily Report · Pending" : "—"}
                   </td>
                   <td className="t-sub">{r.createdByName}</td>
                   <td>{!r.isReference && <RowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} tz={tz} />}</td>

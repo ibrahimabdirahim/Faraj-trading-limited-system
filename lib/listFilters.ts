@@ -164,3 +164,19 @@ export function branchGoodsSettlementsWhere(filters: BranchGoodsSettlementExport
     ...(filters.q ? { OR: [{ branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };
 }
+
+// Branch-to-Branch Payment (2026-09-23) — ONE row per transfer, visible to anyone who can see
+// EITHER branch (a restricted user sees transfers touching any of their branches). `branchId`
+// narrows to transfers where that branch is on either side.
+export type BranchToBranchExportFilters = { q?: string; status?: string; from?: string; to?: string; branchId?: string };
+export function branchToBranchWhere(filters: BranchToBranchExportFilters, access: BranchAccess): Prisma.BranchToBranchPaymentWhereInput {
+  const scope: Prisma.BranchToBranchPaymentWhereInput[] = [];
+  if (!access.allBranches) scope.push({ OR: [{ fromBranchId: { in: access.branchIds } }, { toBranchId: { in: access.branchIds } }] });
+  if (filters.branchId && filters.branchId !== "all") scope.push({ OR: [{ fromBranchId: filters.branchId }, { toBranchId: filters.branchId }] });
+  if (filters.q) scope.push({ OR: [{ fromBranch: { name: { contains: filters.q, mode: "insensitive" } } }, { toBranch: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }, { method: { contains: filters.q, mode: "insensitive" } }] });
+  return {
+    ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
+    ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
+    ...(scope.length ? { AND: scope } : {}),
+  };
+}

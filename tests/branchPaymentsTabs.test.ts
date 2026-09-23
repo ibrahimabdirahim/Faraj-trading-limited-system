@@ -65,12 +65,13 @@ describe("tab strip — selection and keyboard", () => {
 describe("the Branch Payments page", () => {
   const page = read("app/(app)/branches/accounts/payments/page.tsx");
 
-  test("uses the tab strip with Branch Payment FIRST (default) and Give Cash second, unmounting the inactive one — no stacked tables", () => {
+  test("uses the tab strip with Branch Payment FIRST (default), Give Cash second and Branch to Branch Payment third, unmounting the inactive ones — no stacked tables", () => {
     assert.match(page, /<PaymentsTypeSwitch\n\s+unmountInactive idPrefix="branch-payments"/);
-    const bp = page.indexOf('key: "branch-payment", label: "Branch Payment"'), gc = page.indexOf('key: "give-cash", label: "Give Cash"');
-    assert.ok(bp > 0 && gc > bp, "Branch Payment tab is listed first, so it is the default");
+    const bp = page.indexOf('key: "branch-payment", label: "Branch Payment"'), gc = page.indexOf('key: "give-cash", label: "Give Cash"'), b2b = page.indexOf('key: "branch-to-branch", label: "Branch to Branch Payment"');
+    assert.ok(bp > 0 && gc > bp && b2b > gc, "Branch Payment tab is listed first (default), then Give Cash, then Branch to Branch Payment");
     assert.equal((page.match(/<BranchPaymentsTable /g) ?? []).length, 1);
     assert.equal((page.match(/<BranchCashGivenTable /g) ?? []).length, 1);
+    assert.equal((page.match(/<BranchToBranchPaymentsTable /g) ?? []).length, 1, "the third tab has its own table, inside the same switch");
     assert.doesNotMatch(page, /<\/BranchPaymentsTable>|<BranchPaymentsTable[^]*?\/>\s*<BranchCashGivenTable/, "the two tables are no longer siblings stacked in the page body");
     assert.doesNotMatch(page, /className="head-actions"/, "the create buttons moved into their own tab's action slot");
   });
@@ -78,7 +79,11 @@ describe("the Branch Payments page", () => {
   test("5–9: each tab's table is fed its own model's rows and keeps its own filters/totals/exports", () => {
     assert.match(page, /panel: <BranchPaymentsTable rows=\{rows\} branches=\{branches\}/);
     assert.match(page, /panel: <BranchCashGivenTable rows=\{cashGivenRows\} branches=\{branches\} canDelete=\{canDelete\} canExport=\{canExport\} \/>/);
-    assert.match(page, /const rows: BranchPaymentRow\[\] = payments\.map\(/, "Branch Payment rows come from prisma.branchPayment");
+    // 2026-09-23 "Fix duplicate Branch Payment display": rows come from THE shared loader
+    // (lib/branchPaymentsList.ts — prisma.branchPayment plus payment-less reference reports),
+    // never from a page-local copy of that query.
+    assert.match(page, /const rows: BranchPaymentRow\[\] = merged\.map\(/, "Branch Payment rows come from fetchMergedBranchPayments");
+    assert.match(page, /fetchMergedBranchPayments\(access, 300\)/);
     assert.match(page, /const cashGivenRows: BranchCashGivenRow\[\] = cashGiven\.map\(/, "Give Cash rows come from prisma.branchCashGiven");
     const bpTable = read("components/branches/accounts/BranchPaymentsTable.tsx");
     const gcTable = read("components/branches/accounts/BranchCashGivenTable.tsx");

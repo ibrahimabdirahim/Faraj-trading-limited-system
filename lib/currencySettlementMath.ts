@@ -1,4 +1,4 @@
-import { branchPaymentAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchGoodsDispatchAccountSign, customerSaleAccountSign, customerPaymentAccountSign } from "./accountSigns";
+import { branchPaymentAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchGoodsDispatchAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, customerSaleAccountSign, customerPaymentAccountSign } from "./accountSigns";
 
 // Shared cross-currency payment-settlement math — no "server-only" import, so both server code
 // (lib/metrics.ts's balance calculations) and client components (payment forms' live previews)
@@ -108,6 +108,19 @@ export function computeBranchDispatchEffect(beforeCdf: number, beforeUsd: number
 // Branch Goods Settlement: − (it reduces what the branch owes, like a payment).
 export function computeBranchGoodsSettlementEffect(beforeCdf: number, beforeUsd: number, amountCdf: number, amountUsd: number, exchangeRate: number | null) {
   return applyEffect({ cdf: beforeCdf, usd: beforeUsd }, branchGoodsSettlementAccountSign(), applyCurrencySettlementDirection(amountCdf, amountUsd, "both", exchangeRate));
+}
+// Branch-to-Branch Payment (2026-09-23): ONE amount, applied to BOTH branches through the same
+// "both" conversion at the transfer's own rate — FROM side −, TO side + (lib/accountSigns.ts).
+// THE calculation the form's live preview, the server's before/after context and
+// foldBranchGoodsBalance's transfersOut/transfersIn terms all share, so none can disagree.
+export function computeBranchToBranchEffect(
+  from: { cdf: number; usd: number }, to: { cdf: number; usd: number },
+  amountCdf: number, amountUsd: number, exchangeRate: number | null,
+): { applied: { cdf: number; usd: number }; fromAfterCdf: number; fromAfterUsd: number; toAfterCdf: number; toAfterUsd: number } {
+  const applied = applyCurrencySettlementDirection(amountCdf, amountUsd, "both", exchangeRate);
+  const fromAfter = applyEffect(from, branchTransferOutAccountSign(), applied);
+  const toAfter = applyEffect(to, branchTransferInAccountSign(), applied);
+  return { applied, fromAfterCdf: fromAfter.afterCdf, fromAfterUsd: fromAfter.afterUsd, toAfterCdf: toAfter.afterCdf, toAfterUsd: toAfter.afterUsd };
 }
 // Customer Sale: +.   Customer Payment: −.
 export function computeCustomerSaleEffect(beforeCdf: number, beforeUsd: number, applied: { cdf: number; usd: number }) {

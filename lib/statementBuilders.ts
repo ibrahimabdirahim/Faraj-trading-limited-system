@@ -35,9 +35,9 @@ import { foldOpeningBalance, foldBranchGoodsBalance, resolveDateRange, type Date
 import { foldDeclarerBalance, purchaseDeclarationFeeTotal } from "./declarers";
 import { foldCustomerBalance } from "./customers";
 import { applyCurrencySettlementDirection, goodsSettlementNativeAmounts, type SettlementDirection } from "./currencySettlementMath";
-import { isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, customerSaleAccountSign, customerPaymentAccountSign } from "./accountSigns";
+import { isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, customerSaleAccountSign, customerPaymentAccountSign } from "./accountSigns";
 import { eligibleSinceOpening } from "./openingEligibility";
-import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchGoodsSettlementNumber, declarerDispatchNumber, fmtQty, fmt } from "./format";
+import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, declarerDispatchNumber, fmtQty, fmt } from "./format";
 
 export { resolveDateRange, type DateRangePreset };
 
@@ -805,6 +805,10 @@ const BRANCH_INCLUDE = {
   branchGoodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { productName: true, quantity: true, unitCost: true } } } },
   // "Give Cash" (2026-09-21) — cash Faraj handed to the branch; its own statement rows below.
   cashGiven: { orderBy: { date: "asc" as const } },
+  // Branch-to-Branch Payments (2026-09-23) — the ONE transfer row appears on BOTH branches'
+  // statements (Credit on the FROM side, Debit on the TO side), same reference on each.
+  transfersOut: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { toBranch: { select: { name: true } } } },
+  transfersIn: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { fromBranch: { select: { name: true } } } },
   goodsOpeningBalance: true,
 } as const;
 type BranchWithLedger = Prisma.BranchGetPayload<{ include: typeof BRANCH_INCLUDE }>;
@@ -820,17 +824,22 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
     payments: eligibleSinceOpening(branchLedger.payments, branchLedger.goodsOpeningBalance),
     branchGoodsSettlements: eligibleSinceOpening(branchLedger.branchGoodsSettlements, branchLedger.goodsOpeningBalance),
     cashGiven: eligibleSinceOpening(branchLedger.cashGiven, branchLedger.goodsOpeningBalance),
+    transfersOut: eligibleSinceOpening(branchLedger.transfersOut, branchLedger.goodsOpeningBalance),
+    transfersIn: eligibleSinceOpening(branchLedger.transfersIn, branchLedger.goodsOpeningBalance),
   };
   // Account signs (lib/accountSigns.ts): Goods Dispatched +, Give Cash +, Branch Payment −, Goods
-  // Settlement − — positive = the branch owes Faraj. Column placement (Debit/Credit) is unchanged;
-  // only `delta` carries the sign.
+  // Settlement −, Transfer out −, Transfer in + — positive = the branch owes Faraj. Column
+  // placement (Debit/Credit) is unchanged; only `delta` carries the sign.
   const dispatchSign = branchGoodsDispatchAccountSign(), giveSign = branchGiveCashAccountSign(), settlementSign = branchGoodsSettlementAccountSign();
+  const outSign = branchTransferOutAccountSign(), inSign = branchTransferInAccountSign();
   const opening = foldBranchGoodsBalance(
     branch.goodsDispatches.filter((d) => d.date < from),
     branch.payments.filter((p) => p.date < from),
     branch.goodsOpeningBalance,
     branch.branchGoodsSettlements.filter((s) => s.date < from),
     branch.cashGiven.filter((c) => c.date < from),
+    branch.transfersOut.filter((t) => t.date < from),
+    branch.transfersIn.filter((t) => t.date < from),
   );
 
   const cdfEntries: Entry[] = [];
@@ -889,6 +898,28 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
     const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
     if (applied.cdf !== 0) cdfEntries.push({ date: g.date, reference: ref, description: g.amountCdf > 0 ? "Give Cash" : "Give Cash (CDF equivalent)", debit: applied.cdf, credit: 0, delta: giveSign * applied.cdf, kind: "goods", exchangeRate: g.exchangeRate, dualCurrency });
     if (applied.usd !== 0) usdEntries.push({ date: g.date, reference: ref, description: g.amountUsd > 0 ? "Give Cash" : "Give Cash (USD equivalent)", debit: applied.usd, credit: 0, delta: giveSign * applied.usd, kind: "goods", exchangeRate: g.exchangeRate, dualCurrency });
+  }
+  // Branch-to-Branch Payment — ONE transaction referenced by the SAME B2B number on both branches'
+  // statements. FROM side: shown under Credit, reduces what this branch owes ("→ other branch");
+  // TO side: shown under Debit, increases it ("← other branch"). Same "both" effect
+  // foldBranchGoodsBalance applies, at the transfer's own stored rate. Never a payment, never Give Cash.
+  for (const t of branch.transfersOut) {
+    if (t.date < from || t.date >= to) continue;
+    const ref = t.referenceNumber || branchToBranchNumber(t.seq);
+    const applied = applyCurrencySettlementDirection(t.amountCdf, t.amountUsd, "both", t.exchangeRate);
+    const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
+    const desc = `Branch-to-Branch Payment → ${t.toBranch.name}`;
+    if (applied.cdf !== 0) cdfEntries.push({ date: t.date, reference: ref, description: t.amountCdf > 0 ? desc : `${desc} (CDF equivalent)`, debit: 0, credit: applied.cdf, delta: outSign * applied.cdf, kind: "payment", exchangeRate: t.exchangeRate, dualCurrency });
+    if (applied.usd !== 0) usdEntries.push({ date: t.date, reference: ref, description: t.amountUsd > 0 ? desc : `${desc} (USD equivalent)`, debit: 0, credit: applied.usd, delta: outSign * applied.usd, kind: "payment", exchangeRate: t.exchangeRate, dualCurrency });
+  }
+  for (const t of branch.transfersIn) {
+    if (t.date < from || t.date >= to) continue;
+    const ref = t.referenceNumber || branchToBranchNumber(t.seq);
+    const applied = applyCurrencySettlementDirection(t.amountCdf, t.amountUsd, "both", t.exchangeRate);
+    const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
+    const desc = `Branch-to-Branch Payment ← ${t.fromBranch.name}`;
+    if (applied.cdf !== 0) cdfEntries.push({ date: t.date, reference: ref, description: t.amountCdf > 0 ? desc : `${desc} (CDF equivalent)`, debit: applied.cdf, credit: 0, delta: inSign * applied.cdf, kind: "goods", exchangeRate: t.exchangeRate, dualCurrency });
+    if (applied.usd !== 0) usdEntries.push({ date: t.date, reference: ref, description: t.amountUsd > 0 ? desc : `${desc} (USD equivalent)`, debit: applied.usd, credit: 0, delta: inSign * applied.usd, kind: "goods", exchangeRate: t.exchangeRate, dualCurrency });
   }
   for (const p of branch.payments) {
     if (p.date < from || p.date >= to) continue;

@@ -57,6 +57,16 @@ export function branchGiveCashAccountSign(): 1 | -1 {
 export function branchGoodsSettlementAccountSign(): 1 | -1 {
   return -1;
 }
+// Branch-to-Branch Payment (2026-09-23) — ONE transaction, two sides: the FROM branch has handed
+// value over, so what it owes goes DOWN (−, like a payment); the TO branch has received it, so
+// what it owes goes UP (+, like goods dispatched). 11,000,000 − 2,850,000 = 8,150,000 from;
+// −2,500,000 + 2,850,000 = 350,000 to. Never clamped.
+export function branchTransferOutAccountSign(): 1 | -1 {
+  return -1;
+}
+export function branchTransferInAccountSign(): 1 | -1 {
+  return 1;
+}
 // A Branch Payment REDUCES what the branch owes: NEGATIVE. Every new and edited payment stores
 // "branch_to_us" (deriveBranchPaymentFlowDirection, currencySettlementMath). A stored
 // "us_to_branch" is a per-row historical fact (see BranchPayment.flowDirection's schema comment and

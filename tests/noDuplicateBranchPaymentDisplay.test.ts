@@ -9,14 +9,16 @@
 // once as the real payment, once again as a reference row with the same amount. Fixed by adding
 // `branchPayments: { none: {} }` to the reference-row query.
 //
-// fetchMergedBranchPayments itself is private and permission-gated (not callable directly from a
-// plain test — see dailyReportStockReceiptAndPayment.test.ts's own header comment for this
-// codebase's established convention) — these tests replicate its exact query shape.
+// 2026-09-23 "Fix duplicate Branch Payment display": fetchMergedBranchPayments now lives in
+// lib/branchPaymentsList.ts and is called DIRECTLY here — an earlier version of this file
+// re-implemented its query shape instead, which is exactly how the Branch Payments page's own
+// hand-copied initial query drifted from the fixed one without any test noticing.
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "../lib/db";
+import { fetchMergedBranchPayments } from "../lib/branchPaymentsList";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -53,13 +55,10 @@ async function cleanupBranch(branchId: string) {
   await prisma.branch.delete({ where: { id: branchId } });
 }
 
-// Exact replica of fetchMergedBranchPayments' two queries (app/actions.ts), post-fix.
+// The REAL loader the page, "Load more", totals and export all use — scoped to one test branch.
 async function mergedRowsFor(branchId: string) {
-  const [payments, referenceReports] = await Promise.all([
-    prisma.branchPayment.findMany({ where: { branchId } }),
-    prisma.dailyReport.findMany({ where: { branchId, deletedAt: null, source: { not: "Branch Payment" }, branchPayments: { none: {} } } }),
-  ]);
-  return { payments, referenceReports };
+  const rows = await fetchMergedBranchPayments({ allBranches: false, branchIds: [branchId] }, 300);
+  return { payments: rows.filter((r) => !r.isReference), referenceReports: rows.filter((r) => r.isReference) };
 }
 
 describe("Branch Payments screen — a wizard-linked payment appears exactly once, never as a duplicate reference row", () => {
@@ -129,7 +128,7 @@ describe("Branch Payments screen — a wizard-linked payment appears exactly onc
         data: { branchId: branch.id, date: new Date("2026-02-15"), amountCdf: 5_000_000, amountUsd: 0, exchangeRate: 2290, flowDirection: "branch_to_us", settlementDirection: "both", createdById: manager.id, dailyReportId: report.id },
       });
       const { payments, referenceReports } = await mergedRowsFor(branch.id);
-      const totalCdf = payments.reduce((a, p) => a + p.amountCdf, 0) + referenceReports.reduce((a, r) => a + r.cashCdf, 0);
+      const totalCdf = payments.reduce((a, p) => a + p.amountCdf, 0) + referenceReports.reduce((a, r) => a + r.amountCdf, 0);
       assert.equal(totalCdf, 5_000_000, "the merged view's combined total must equal the real cash exactly once, never 10,000,000");
     } finally {
       await prisma.user.delete({ where: { id: manager.id } });
@@ -138,13 +137,22 @@ describe("Branch Payments screen — a wizard-linked payment appears exactly onc
   });
 });
 
-describe("Source inspection — the fix is actually wired into fetchMergedBranchPayments", () => {
+describe("Source inspection — ONE loader, wired into both the page and the actions", () => {
   const read = (rel: string) => fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
 
   test("fetchMergedBranchPayments' reference-report query excludes reports that already have a linked BranchPayment", () => {
-    const src = read("app/actions.ts");
-    const fnStart = src.indexOf("async function fetchMergedBranchPayments");
-    const fnBody = src.slice(fnStart, fnStart + 2200);
-    assert.match(fnBody, /branchPayments:\s*\{\s*none:\s*\{\}\s*\}/, "the reference-row query must exclude reports with any linked BranchPayment");
+    const src = read("lib/branchPaymentsList.ts");
+    assert.match(src, /branchPayments:\s*\{\s*none:\s*\{\}\s*\}/, "the reference-row query must exclude reports with any linked BranchPayment");
+  });
+
+  test("the Branch Payments page and app/actions.ts both import that one function — neither runs its own dailyReport reference query", () => {
+    const page = read("app/(app)/branches/accounts/payments/page.tsx");
+    const actions = read("app/actions.ts");
+    assert.match(page, /import \{ fetchMergedBranchPayments \} from "@\/lib\/branchPaymentsList"/);
+    assert.match(page, /fetchMergedBranchPayments\(access, 300\)/);
+    assert.doesNotMatch(page, /prisma\.dailyReport\.findMany/, "the page must not carry its own copy of the reference-row query again");
+    assert.doesNotMatch(page, /prisma\.branchPayment\.findMany/, "nor its own copy of the payments query");
+    assert.match(actions, /import \{ fetchMergedBranchPayments, type BranchPaymentMergedRow \} from "@\/lib\/branchPaymentsList"/);
+    assert.doesNotMatch(actions, /async function fetchMergedBranchPayments/, "no private second definition in the actions file");
   });
 });

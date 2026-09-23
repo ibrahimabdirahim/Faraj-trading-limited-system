@@ -2,12 +2,15 @@ import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import { fmtDateInput } from "@/lib/format";
-import { BRANCH_PAYMENT_SOURCE } from "@/lib/branchDailyLink";
+import { fetchMergedBranchPayments } from "@/lib/branchPaymentsList";
 import { getConfiguredTimezone } from "@/lib/timezone";
 import BranchAccountsTabs from "@/components/branches/accounts/BranchAccountsTabs";
 import RecordBranchPaymentForm from "@/components/branches/accounts/RecordBranchPaymentForm";
 import BranchPaymentsTable, { type BranchPaymentRow } from "@/components/branches/accounts/BranchPaymentsTable";
 import BranchCashGivenTable, { type BranchCashGivenRow } from "@/components/branches/accounts/BranchCashGivenTable";
+import BranchToBranchPaymentsTable from "@/components/branches/accounts/BranchToBranchPaymentsTable";
+import RecordBranchToBranchPaymentForm from "@/components/branches/accounts/RecordBranchToBranchPaymentForm";
+import { fetchBranchTransfers } from "@/lib/branchTransfers";
 import PaymentsTypeSwitch from "@/components/suppliers/PaymentsTypeSwitch";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -34,57 +37,20 @@ export default async function BranchPaymentsPage() {
     getConfiguredTimezone(),
     getBranchAccess(user.id, user.roleRef?.key),
   ]);
-  const [payments, branches, referenceReports, cashGiven] = await Promise.all([
-    prisma.branchPayment.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true, dailyReport: { select: { status: true } } }, take: 300 }),
+  // THE same fetchMergedBranchPayments "Load more"/totals/export read (lib/branchPaymentsList.ts)
+  // — one BranchPayment = one row, with "Via Daily Report" carried on that canonical row. Until
+  // 2026-09-23 this page ran its own hand-copied twin of that query, which lacked the shared
+  // function's `branchPayments: { none: {} }` exclusion and so listed a wizard-submitted report's
+  // single real payment twice on first load (BP-xxxx, then again as a "Via Daily Report" row).
+  const [merged, transfers, branches, cashGiven] = await Promise.all([
+    fetchMergedBranchPayments(access, 300),
+    // Branch-to-Branch Payments (2026-09-23) — THE same loader "Load more"/totals/export/print read.
+    fetchBranchTransfers({}, access, { take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
-    // Two-way visibility (Flow A): a genuinely manually-typed Daily Report ("WhatsApp" source,
-    // i.e. not itself already rolled up from a Branch Payment — those already appear above via
-    // their own real, linked BranchPayment row) shown here as a READ-ONLY reference, never a
-    // second real transaction — see this file's own CurrencySettlement-adjacent design notes and
-    // BRANCH_PAYMENT_SOURCE in lib/branchDailyLink.ts. No edit/delete/approve action renders for
-    // these in BranchPaymentsTable; that only ever happens from Daily Reports.
-    prisma.dailyReport.findMany({
-      where: { deletedAt: null, source: { not: BRANCH_PAYMENT_SOURCE }, ...branchWhere(access) },
-      orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true }, take: 300,
-    }),
     // "Give Cash" records — same branch scoping as the payments above; their own card below.
     prisma.branchCashGiven.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true }, take: 300 }),
   ]);
-
-  const rows: BranchPaymentRow[] = payments.map((p) => ({
-    // fmtDateInput (2026-09-16: now UTC calendar-date getters, matching parseBusinessDate's own
-    // UTC-anchored storage — see createBranchPayment's own `parseBusinessDate(input.date)`,
-    // lib/format.ts) — deterministic regardless of the server's ambient timezone. This used to be
-    // local-getter-based, reading back a local-midnight write (`new Date(input.date +
-    // "T00:00:00")`) — safe only as long as read and write happened to run under the same
-    // ambient timezone. That silently broke once Branch Payment started linking to Daily Reports
-    // by branch+date: editing a payment WITHOUT touching its date field could resubmit a shifted
-    // date, look like a genuine date change, and spawn a duplicate linked report instead of
-    // updating the real one. Found live via this feature's own edit test; root-caused and fixed
-    // at the write layer (see docs/DATE_TIME_ARCHITECTURE.md) rather than patched again here.
-    id: p.id, version: p.version, seq: p.seq, branchId: p.branchId, branchName: p.branch.name, date: fmtDateInput(p.date),
-    amountCdf: p.amountCdf, amountUsd: p.amountUsd,
-    settlementDirection: p.settlementDirection as BranchPaymentRow["settlementDirection"], flowDirection: p.flowDirection, exchangeRate: p.exchangeRate,
-    method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
-    status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
-    // Absent when this payment isn't part of that day's Daily Report reporting at all — see
-    // BranchPayment.dailyReportId's own comment for the (rare, disclosed) cases that stay unlinked.
-    reportingStatus: p.dailyReport ? (p.dailyReport.status === "approved" ? "approved" : "pending") : null,
-    isReference: false,
-  }));
-
-  for (const r of referenceReports) {
-    rows.push({
-      id: r.id, version: r.version, seq: 0, branchId: r.branchId, branchName: r.branch.name, date: fmtDateInput(r.date),
-      amountCdf: r.cashCdf, amountUsd: r.cashUsd, settlementDirection: "none", flowDirection: "branch_to_us", exchangeRate: null,
-      method: "", referenceNumber: "", notes: r.note,
-      status: r.status, locked: r.locked, createdByName: r.createdBy?.name ?? "—",
-      reportingStatus: null, isReference: true,
-    });
-  }
-  // Same date-then-id order as fetchMergedBranchPayments (app/actions.ts), so "Load more" continues
-  // exactly where this first page stops.
-  rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  const rows: BranchPaymentRow[] = merged.map((r) => ({ ...r, settlementDirection: r.settlementDirection as BranchPaymentRow["settlementDirection"] }));
 
   const cashGivenRows: BranchCashGivenRow[] = cashGiven.map((g) => ({
     id: g.id, seq: g.seq, branchId: g.branchId, branchName: g.branch.name, date: fmtDateInput(g.date),
@@ -95,7 +61,7 @@ export default async function BranchPaymentsPage() {
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Branch Payments</div><div className="page-sub">Payments received from branches (reduce what they owe) and cash given to branches (increases it) — one list at a time</div></div>
+        <div><div className="page-title">Branch Payments</div><div className="page-sub">Payments received from branches, cash given to branches, and transfers between branches — one list at a time</div></div>
       </div>
       <BranchAccountsTabs />
       {/* Branch Payment | Give Cash (2026-09-22) — two switchable tabs instead of two tables stacked
@@ -115,6 +81,13 @@ export default async function BranchPaymentsPage() {
             key: "give-cash", label: "Give Cash",
             action: canCreate ? <RecordBranchPaymentForm branches={branches} tz={tz} mode="give-cash" /> : null,
             panel: <BranchCashGivenTable rows={cashGivenRows} branches={branches} canDelete={canDelete} canExport={canExport} />,
+          },
+          // Branch to Branch Payment (2026-09-23) — its own model (BranchToBranchPayment), its own
+          // table, its own form; ONE transaction per transfer, both balance effects derived from it.
+          {
+            key: "branch-to-branch", label: "Branch to Branch Payment",
+            action: canCreate ? <RecordBranchToBranchPaymentForm branches={branches} tz={tz} /> : null,
+            panel: <BranchToBranchPaymentsTable rows={transfers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />,
           },
         ]}
       />

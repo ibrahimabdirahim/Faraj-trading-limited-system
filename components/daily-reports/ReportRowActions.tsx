@@ -54,7 +54,7 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport, r
     try {
       const res = await updateDailyReport({
         id: row.id, version: row.version, cashCdf: parseNum(cashCdf), cashUsd: parseNum(cashUsd), note,
-        expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ category: e.category, description: e.description, amount: parseNum(e.amount), currency: e.currency })),
+        expenses: expenses.filter((e) => parseNum(e.amount) > 0).map((e) => ({ category: e.category, description: e.description, amount: parseNum(e.amount), currency: e.currency })),
       });
       if (res.ok) { setEdit(false); toast("Report updated", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
       else setError(res.error ?? "Could not save changes.");
@@ -127,6 +127,11 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport, r
                 <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
                 <div className="review-line"><span className="rl">Cash CDF</span><span className="rv num">{fmt(row.cashCdf)} FC</span></div>
                 <div className="review-line"><span className="rl">Cash USD</span><span className="rv num">${fmt(row.cashUsd)}</span></div>
+                {/* Reference only — the cash above IS the linked Branch Payment (one canonical
+                    transaction, approved from Branches → Payments); this line never creates one. */}
+                {row.linkedPaymentCount > 0 && (
+                  <div className="review-line"><span className="rl">Branch Payment</span><span className="rv">{row.linkedPaymentCount === 1 ? "1 linked payment" : `${row.linkedPaymentCount} linked payments`} · {row.status === "approved" ? "Approved" : "Pending"} · see Branches → Payments</span></div>
+                )}
                 <div className="review-line"><span className="rl">Branch Expenses (reporting only)</span><span className="rv num">{fmt(row.expCdf)} FC{row.expUsd ? ` + $${fmt(row.expUsd)}` : ""}</span></div>
                 <div className="review-line"><span className="rl">Status</span><span className="rv">{row.status === "approved" ? "Approved · Locked" : "Pending review"}</span></div>
                 <div className="review-line"><span className="rl">Created by</span><span className="rv">{row.createdByName}</span></div>
@@ -192,7 +197,7 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport, r
               {expenses.map((ex, i) => (
                 <div className="exp-line" key={i}>
                   <select className="field" style={{ padding: 8 }} value={ex.category} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, category: e.target.value } : x))}>{BRANCH_EXPENSE_CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select>
-                  <input className="field" placeholder="Description" value={ex.description} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, description: e.target.value } : x))} />
+                  <input className="field" placeholder="Description (optional)" value={ex.description} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, description: e.target.value } : x))} />
                   <div className="cur-input"><span className="pre">{ex.currency === "USD" ? "$" : "FC"}</span><input className="num" placeholder="0" value={ex.amount} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, amount: e.target.value } : x))} /></div>
                   <select className="field" style={{ padding: 8 }} value={ex.currency} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, currency: e.target.value } : x))}><option>CDF</option><option>USD</option></select>
                   <button className="rm-line" onClick={() => setExpenses((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>

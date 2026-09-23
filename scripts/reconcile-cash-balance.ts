@@ -24,7 +24,7 @@ const single = (currency: string, amount: number, sign: 1 | -1): Pair => ({ cdf:
 // Every row that can move company cash, with its signed effect — no date filter at all.
 export async function loadAllCashRows(): Promise<CashRow[]> {
   const [reports, supplierPayments, branchPayments, companyExpenses, conversions, declarerPayments, customerPayments, transportPayments, cashGiven] = await Promise.all([
-    prisma.dailyReport.findMany({ where: { status: "approved", deletedAt: null }, include: { branch: { select: { name: true } }, expenses: true } }),
+    prisma.dailyReport.findMany({ where: { status: "approved", deletedAt: null }, include: { branch: { select: { name: true } } } }),
     prisma.supplierPayment.findMany({ where: { status: "approved" }, include: { supplier: { select: { name: true } } } }),
     prisma.branchPayment.findMany({ where: { status: "approved" }, include: { branch: { select: { name: true } }, dailyReport: { select: { status: true, deletedAt: true } } } }),
     prisma.companyExpense.findMany({ where: { status: "approved" }, include: { category: { select: { name: true } } } }),
@@ -36,9 +36,9 @@ export async function loadAllCashRows(): Promise<CashRow[]> {
   ]);
   const rows: CashRow[] = [];
   for (const r of reports) {
-    let cdf = r.cashCdf, usd = r.cashUsd;
-    for (const e of r.expenses) { if (e.currency === "USD") usd -= e.amount; else cdf -= e.amount; }
-    rows.push({ type: "Daily Report (cash − its expenses)", id: r.id, date: r.date, ref: r.branch.name, cdf, usd });
+    // Branch Expenses (BranchExpense) are REPORTING ONLY (2026-09-22) — never subtracted from cash
+    // here, exactly as getCashLedger no longer subtracts them. A report's cash effect is its cash.
+    rows.push({ type: "Daily Report (cash)", id: r.id, date: r.date, ref: r.branch.name, cdf: r.cashCdf, usd: r.cashUsd });
   }
   for (const p of supplierPayments) {
     // CASH direction (not the account sign): a Receive Cash is cash IN, a Supplier Payment cash OUT.

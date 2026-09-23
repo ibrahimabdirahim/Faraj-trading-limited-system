@@ -200,9 +200,20 @@ export function branchPaymentNumber(seq: number): string {
   return `BP-${1000 + seq}`;
 }
 
+// Branch Expense reference ("BE-0001") — a reporting-only record's display id, built from
+// BranchExpense.seq; exists purely for traceability to/from its Daily Report.
+export function branchExpenseNumber(seq: number): string {
+  return `BE-${String(seq).padStart(4, "0")}`;
+}
+
 // "Give Cash" (BranchCashGiven) — its own series, so it can never be read as a Branch Payment.
 export function branchCashGivenNumber(seq: number): string {
   return `GC-${1000 + seq}`;
+}
+
+// Branch-to-Branch Payment reference ("B2B-0001") — ONE transaction seen from both branches.
+export function branchToBranchNumber(seq: number): string {
+  return `B2B-${String(seq).padStart(4, "0")}`;
 }
 
 // Human-facing Branch Goods Settlement reference ("BGS-1004") — same convention as
