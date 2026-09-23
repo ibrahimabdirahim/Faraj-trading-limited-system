@@ -7,6 +7,7 @@ import {
 } from "./metrics";
 import { getCompanyExpenseBreakdown, getCompanyExpenseSeries } from "./expenses";
 import { hasPermission } from "./permissions";
+import type { BranchAccess } from "./branchAccess";
 
 // Same "% change vs the prior equivalent period" formula already used for each branch's
 // trendPct in getBranchComparison — applied here to whole-company KPI cards.
@@ -14,8 +15,16 @@ function deltaPct(value: number, previousValue: number): number {
   return previousValue ? ((value - previousValue) / previousValue) * 100 : (value > 0 ? 100 : 0);
 }
 
-export async function getDashboardFilteredData(userId: string, from: Date, to: Date, label: string) {
+// `access` (2026-09-23 "Dashboard permissions audit") — the caller's own branch scope from
+// getBranchAccess, REQUIRED: every branch-owned figure here (branch comparison, cash collected,
+// missing reports, company expenses) is narrowed to the branches the user may see, exactly as the
+// /branches, /reports-daily and /finance/expenses pages already narrow their own lists. An admin-
+// tier user (allBranches) gets the company-wide figures, unchanged. Module permissions still decide
+// masking below (finance:view, expense-management:view) — this adds the branch dimension, never a
+// second permission concept.
+export async function getDashboardFilteredData(userId: string, from: Date, to: Date, label: string, access: BranchAccess) {
   const prev = previousPeriod(from, to);
+  const restrict = access.allBranches ? undefined : access.branchIds;
 
   const [
     branchRows, cashCollected, cashCollectedPrev, cashCollectedSeries,
@@ -28,15 +37,15 @@ export async function getDashboardFilteredData(userId: string, from: Date, to: D
     // all-time and fetched separately (see app/(app)/page.tsx's TopBranchesSection) — it must
     // NOT move when this filter changes (see getAllTimeBranchPerformance's own comment in
     // lib/metrics.ts), so it isn't part of this refetch-on-filter-change bundle at all.
-    getBranchComparison(from, to),
-    getCashCollectedInRange(from, to),
-    getCashCollectedInRange(prev.from, prev.to),
-    getCashCollectedSeries(),
-    getMissingReportsSummary(from, to),
-    getMissingReportsSummary(prev.from, prev.to),
-    getCompanyExpenseBreakdown(from, to),
-    getCompanyExpenseBreakdown(prev.from, prev.to),
-    getCompanyExpenseSeries(),
+    getBranchComparison(from, to, restrict),
+    getCashCollectedInRange(from, to, restrict),
+    getCashCollectedInRange(prev.from, prev.to, restrict),
+    getCashCollectedSeries(restrict),
+    getMissingReportsSummary(from, to, undefined, restrict),
+    getMissingReportsSummary(prev.from, prev.to, undefined, restrict),
+    getCompanyExpenseBreakdown(from, to, restrict),
+    getCompanyExpenseBreakdown(prev.from, prev.to, restrict),
+    getCompanyExpenseSeries(restrict),
     hasPermission(userId, "finance", "view"),
     hasPermission(userId, "expense-management", "view"),
   ]);

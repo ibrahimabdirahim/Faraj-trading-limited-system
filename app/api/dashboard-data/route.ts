@@ -1,6 +1,7 @@
 import { jsonNoStore } from "@/lib/apiResponse";
 import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";
+import { getBranchAccess } from "@/lib/branchAccess";
 import { resolveDateRange, type DateRangePreset } from "@/lib/metrics";
 import { getDashboardFilteredData } from "@/lib/dashboardData";
 import { getConfiguredTimezone } from "@/lib/timezone";
@@ -26,6 +27,10 @@ export async function GET(req: Request) {
   const customTo = sp.get("to") ?? undefined;
 
   const { from, to, label } = resolveDateRange(preset, await getConfiguredTimezone(), customFrom, customTo);
-  const data = await getDashboardFilteredData(user.id, from, to, label);
+  // Same branch scope the server-rendered first load applies (see app/(app)/dashboard/page.tsx) —
+  // this route is reachable directly, so it must never return figures for branches the caller
+  // cannot see through the corresponding module page.
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const data = await getDashboardFilteredData(user.id, from, to, label, access);
   return jsonNoStore(data);
 }

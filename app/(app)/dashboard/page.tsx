@@ -7,7 +7,7 @@ import {
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone, formatLocalDateLabel, getGreeting } from "@/lib/timezone";
 import { checkPageAccess, hasPermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
-import { getBranchAccess } from "@/lib/branchAccess";
+import { getBranchAccess, type BranchAccess } from "@/lib/branchAccess";
 import { getDashboardTaskPanel } from "@/lib/tasks";
 import { getDashboardFilteredData } from "@/lib/dashboardData";
 import { getDashboardOverview, getRecentActivityFeed, type DashboardOverview } from "@/lib/dashboardOverview";
@@ -38,20 +38,21 @@ export const dynamic = "force-dynamic";
 // needs to reach DashboardFilteredSection too) — same getSmartAlerts/getDashboardTaskPanel calls
 // the old standalone TasksRemindersSection used to make, just relocated here.
 async function FilteredDashboardSection({
-  userId, roleKey, submitted, totalBranches, heroSlot, overview, canSuppliers, canBranches, canInventory, tz,
+  userId, roleKey, branchAccess, submitted, totalBranches, heroSlot, overview, canSuppliers, canBranches, canInventory, tz,
 }: {
-  userId: string; roleKey: string | null | undefined; submitted: number; totalBranches: number;
+  userId: string; roleKey: string | null | undefined; branchAccess: BranchAccess; submitted: number; totalBranches: number;
   heroSlot: React.ReactNode; overview: DashboardOverview;
   canSuppliers: boolean; canBranches: boolean; canInventory: boolean; tz: string;
 }) {
   const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
   const { from, to, label } = resolveDateRange("today", tz);
-  const [data, overallCash, canViewFinance, canViewTasks, branchAccess] = await Promise.all([
-    getDashboardFilteredData(userId, from, to, label),
+  const [data, overallCash, canViewFinance, canViewTasks] = await Promise.all([
+    // Branch-scoped to the caller (2026-09-23 "Dashboard permissions audit") — see
+    // getDashboardFilteredData's own comment; the /api/dashboard-data refetch applies the same scope.
+    getDashboardFilteredData(userId, from, to, label, branchAccess),
     getOverallCashCollected(),
     hasPermission(userId, "finance", "view"),
     hasPermission(userId, "tasks", "view"),
-    getBranchAccess(userId, roleKey),
   ]);
   // getAvailableCash only needs `overallCash` (wave 1, above); taskPanel/smartAlerts only need
   // `branchAccess`/`canViewTasks` (also wave 1) — none of the three depends on either of the
@@ -86,9 +87,11 @@ async function FilteredDashboardSection({
 // align-items:stretch then equalizes them exactly, see that rule's own comment); its "View All"
 // expansion renders every remaining row at full height too (no internal scrollbar — see that
 // component's own comment), so the card, and the page, simply grow taller, never clipping a row.
-async function TopBranchesSection({ userId, tz }: { userId: string; tz: string }) {
+async function TopBranchesSection({ userId, branchIds, tz }: { userId: string; branchIds: string[] | undefined; tz: string }) {
   const [rows, canViewFinance, canViewBranchDetail] = await Promise.all([
-    getAllTimeBranchPerformance(),
+    // Only the branches this user may see (2026-09-23 "Dashboard permissions audit") — the same
+    // restrictToBranchIds the /branches page passes; undefined (admin tier / all branches) = all.
+    getAllTimeBranchPerformance(branchIds),
     hasPermission(userId, "finance", "view"),
     hasPermission(userId, "branches", "view"),
   ]);
@@ -151,16 +154,24 @@ export default async function DashboardPage() {
     return <Workspace user={user} data={data} tz={workspaceTz} />;
   }
 
+  // The caller's branch scope (2026-09-23 "Dashboard permissions audit") — resolved ONCE here and
+  // threaded into every branch-owned figure on this page (overview branch balances/stock, counts,
+  // the filtered KPI section, Top Performing Branches), exactly as /branches and
+  // /branches/accounts already scope themselves. Admin tier / "All Branches" = undefined = all.
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const branchIds = access.allBranches ? undefined : access.branchIds;
   const [settings, submitted, totalBranches, tz, overview, canSuppliers, canBranches, canCustomers, canInventory, canAuditLog, canExpense] = await withPerf("navigation:dashboard", () => Promise.all([
     getSettings(),
-    getSubmittedTodayCount(),
-    getActiveBranchCount(),
+    getSubmittedTodayCount(branchIds),
+    getActiveBranchCount(branchIds),
     getConfiguredTimezone(),
     // All-time point-in-time snapshot shared by the KPI row (Supplier/Branch Outstanding, Total
     // Stock Value) and the Financial Position / Outstanding Money / Inventory Position panels
     // below — fetched exactly once here (getDashboardOverview is cache()-wrapped as a safety net,
     // but every consumer on this page receives it as a plain prop, never refetches it itself).
-    getDashboardOverview(),
+    // Branch balances / branch stock inside it are narrowed to `branchIds`; supplier, customer,
+    // declarer and cash figures are company-wide by nature and stay gated by their module's view.
+    getDashboardOverview(branchIds),
     hasPermission(user.id, "suppliers", "view"),
     hasPermission(user.id, "branches", "view"),
     hasPermission(user.id, "customers", "view"),
@@ -182,7 +193,7 @@ export default async function DashboardPage() {
     <div className="dash-fit">
       <Suspense fallback={<TitleRowSkeleton />}>
         <FilteredDashboardSection
-          userId={user.id} roleKey={user.roleRef?.key} submitted={submitted} totalBranches={totalBranches}
+          userId={user.id} roleKey={user.roleRef?.key} branchAccess={access} submitted={submitted} totalBranches={totalBranches}
           heroSlot={<DashboardHero companyName={settings.companyName} userName={user.name} greeting={greeting} dateLabel={dateLabel} tz={tz} />}
           overview={overview} canSuppliers={canSuppliers} canBranches={canBranches} canInventory={canInventory} tz={tz}
         />
@@ -204,7 +215,7 @@ export default async function DashboardPage() {
           a viewer without audit-log:view gets Top Branches alone, full width, same as before. */}
       <div className={`dash-content-row r2${canAuditLog ? " split" : ""}`}>
         <Suspense fallback={<BranchRankingSkeleton />}>
-          <TopBranchesSection userId={user.id} tz={tz} />
+          <TopBranchesSection userId={user.id} branchIds={branchIds} tz={tz} />
         </Suspense>
         {canAuditLog && (
           <Suspense fallback={null}>

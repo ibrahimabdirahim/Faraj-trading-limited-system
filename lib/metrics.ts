@@ -168,13 +168,17 @@ export const getRecentActivity = cache(async () => {
 // Cheap, direct counts for the dashboard hero's "Reports Submitted Today" progress bar —
 // deliberately NOT derived from getBranchMetrics() (which computes a lot more than this one
 // number) so the hero can render before the heavier widgets below it resolve.
-export const getSubmittedTodayCount = cache(async (): Promise<number> => {
+// `restrictToBranchIds` (2026-09-23 "Dashboard permissions audit") — the caller's own branch
+// scope (getBranchAccess), same "undefined = all, array = only these" convention as
+// getBranchComparison/getAllTimeBranchPerformance, so a branch-restricted user's Dashboard counts
+// only their own branches. Every pre-existing caller passes nothing and is unchanged.
+export const getSubmittedTodayCount = cache(async (restrictToBranchIds?: string[]): Promise<number> => {
   const today = startOfToday(await getConfiguredTimezone());
-  return prisma.dailyReport.count({ where: { date: today, deletedAt: null } });
+  return prisma.dailyReport.count({ where: { date: today, deletedAt: null, ...(restrictToBranchIds ? { branchId: { in: restrictToBranchIds } } : {}) } });
 });
 
-export const getActiveBranchCount = cache(async (): Promise<number> => {
-  return prisma.branch.count({ where: { type: "branch", active: true } });
+export const getActiveBranchCount = cache(async (restrictToBranchIds?: string[]): Promise<number> => {
+  return prisma.branch.count({ where: { type: "branch", active: true, ...(restrictToBranchIds ? { id: { in: restrictToBranchIds } } : {}) } });
 });
 
 // The catalog count Faraj AI's inventory section reuses for "which products do we have" style
@@ -716,13 +720,18 @@ export const getOverallCashCollected = cache(async (): Promise<{ cashCdf: number
 // scoped to an arbitrary [from,to) range instead of all-time — the Dashboard's "Cash Collected"
 // KPI, which moves with the global date filter (unlike Available Cash, a running balance that
 // never does).
-export async function getCashCollectedInRange(from: Date, to: Date): Promise<{ cashCdf: number; cashUsd: number }> {
+// `restrictToBranchIds` (2026-09-23 "Dashboard permissions audit") — scopes both the reports and
+// the orphaned-payment term to the caller's own branches (orphanedBranchPaymentsByBranch, the same
+// per-branch calculation getBranchComparison already uses); undefined = company-wide, as before.
+export async function getCashCollectedInRange(from: Date, to: Date, restrictToBranchIds?: string[]): Promise<{ cashCdf: number; cashUsd: number }> {
   const [agg, orphaned] = await Promise.all([
     prisma.dailyReport.aggregate({
-      where: { status: "approved", deletedAt: null, date: { gte: from, lt: to } },
+      where: { status: "approved", deletedAt: null, date: { gte: from, lt: to }, ...(restrictToBranchIds ? { branchId: { in: restrictToBranchIds } } : {}) },
       _sum: { cashCdf: true, cashUsd: true },
     }),
-    getOrphanedBranchPaymentsTotal({ from, to }),
+    restrictToBranchIds
+      ? orphanedBranchPaymentsByBranch(restrictToBranchIds, { from, to }).then((m) => { let cdf = 0, usd = 0; for (const v of m.values()) { cdf += v.cdf; usd += v.usd; } return { cdf, usd }; })
+      : getOrphanedBranchPaymentsTotal({ from, to }),
   ]);
   return { cashCdf: (agg._sum.cashCdf ?? 0) + orphaned.cdf, cashUsd: (agg._sum.cashUsd ?? 0) + orphaned.usd };
 }
@@ -797,10 +806,10 @@ export async function trailingWeekRange(): Promise<{ start: Date; end: Date }> {
 // 7-day trailing daily series of approved cash collected, per currency — the Cash Collected
 // KPI's two sparklines (CDF and USD are two separate cards with two separate trends, never
 // combined into one number — same convention as everywhere else in this app).
-export async function getCashCollectedSeries(): Promise<{ cdf: number[]; usd: number[] }> {
+export async function getCashCollectedSeries(restrictToBranchIds?: string[]): Promise<{ cdf: number[]; usd: number[] }> {
   const { start, end } = await trailingWeekRange();
   const reports = await prisma.dailyReport.findMany({
-    where: { status: "approved", deletedAt: null, date: { gte: start, lt: end } },
+    where: { status: "approved", deletedAt: null, date: { gte: start, lt: end }, ...(restrictToBranchIds ? { branchId: { in: restrictToBranchIds } } : {}) },
     select: { date: true, cashCdf: true, cashUsd: true },
   });
   return { cdf: bucketByDay(reports, start, (r) => r.cashCdf), usd: bucketByDay(reports, start, (r) => r.cashUsd) };

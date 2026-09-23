@@ -103,9 +103,13 @@ export type CompanyExpenseBreakdown = { totalCdf: number; totalUsd: number; byCa
 // One query serving both the Dashboard's "Today's Expenses" KPI (totalCdf/totalUsd) and the
 // Expense Breakdown chart (byCategory) for the same [from,to) range — approved CompanyExpense
 // only, same boundary as getExpenseManagementDashboardSummary's fixed-window figures.
-export async function getCompanyExpenseBreakdown(from: Date, to: Date): Promise<CompanyExpenseBreakdown> {
+// `branchIds` (2026-09-23 "Dashboard permissions audit") — the caller's authorized branches,
+// exactly the same `branchId: { in }` scope getCompanyExpenses applies for the Expenses page
+// (a branch-restricted user never sees a branchId=null company-wide expense either); undefined =
+// company-wide, as before.
+export async function getCompanyExpenseBreakdown(from: Date, to: Date, branchIds?: string[]): Promise<CompanyExpenseBreakdown> {
   const rows = await prisma.companyExpense.findMany({
-    where: { status: "approved", date: { gte: from, lt: to } },
+    where: { status: "approved", date: { gte: from, lt: to }, ...(branchIds ? { branchId: { in: branchIds } } : {}) },
     include: { category: true },
   });
   const byCategoryId = new Map<string, ExpenseBreakdownRow>();
@@ -144,10 +148,10 @@ export async function getCompanyExpensePaymentTypeBreakdown(from: Date, to: Date
 
 // 7-day trailing daily series of approved company-expense CDF totals — the Today's Expenses
 // KPI's sparkline. Mirrors getCashCollectedSeries's bucketByDay pattern in lib/metrics.ts.
-export async function getCompanyExpenseSeries(): Promise<number[]> {
+export async function getCompanyExpenseSeries(branchIds?: string[]): Promise<number[]> {
   const { start, end } = await trailingWeekRange();
   const rows = await prisma.companyExpense.findMany({
-    where: { status: "approved", date: { gte: start, lt: end } },
+    where: { status: "approved", date: { gte: start, lt: end }, ...(branchIds ? { branchId: { in: branchIds } } : {}) },
     select: { date: true, amount: true, currency: true },
   });
   return bucketByDay(rows, start, (r) => (r.currency === "USD" ? 0 : r.amount));

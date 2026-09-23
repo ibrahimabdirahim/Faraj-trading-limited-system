@@ -14,7 +14,8 @@ const HARD_EXPIRY = 60 * 60 * 24 * 30;
 // getCurrentUser() bumps lastActivityAt on every call to track idle time — but a single page
 // load can call it many times (layout, page, every server action's requirePermission). Only
 // actually writing when it's gone stale by more than this keeps idle-timeout accuracy well
-// within the 4-minute warning / 5-minute logout granularity while skipping most of the writes.
+// within the 59-minute warning / 60-minute logout granularity (lib/idleTimeout.ts) while
+// skipping most of the writes.
 const ACTIVITY_WRITE_THROTTLE_MS = 60 * 1000;
 
 // Next.js only allows cookies() to be mutated from a Server Action, Route Handler, or
@@ -58,6 +59,31 @@ export async function createSession(userId: string, remember = true) {
   });
 }
 
+export type SessionInvalidReason = "expired" | "idle" | "locked";
+export type SessionValidity = { ok: true } | { ok: false; reason: SessionInvalidReason };
+
+// THE actual "is this session still good" decision — a plain, pure function (no cookies, no
+// database write) so it's directly unit-testable against fabricated timestamps instead of only
+// being re-implemented in a test or requiring a real hour of wall-clock time to exercise. Checked
+// in this exact order by getCurrentUser() below, unchanged from before this function was
+// extracted: hard absolute expiry first (Session.expiresAt — a real cap regardless of activity,
+// see HARD_EXPIRY's own comment), then the sliding idle timeout (IDLE_LOGOUT_MS,
+// lib/idleTimeout.ts — the "1 hour of inactivity" the login session is supposed to allow), then
+// account lock/deactivation (must win even against a session that was already open when it
+// happened). An idle session is never "refreshed back to life" by this check alone — it only
+// ever reports true/false against the CURRENT lastActivityAt; only real, fresh activity (which
+// updates lastActivityAt in the database, see below) can keep a session alive.
+export function evaluateSessionValidity(
+  session: { expiresAt: Date; lastActivityAt: Date; user: { active: boolean; locked: boolean } },
+  now: Date,
+): SessionValidity {
+  if (session.expiresAt < now) return { ok: false, reason: "expired" };
+  const idleFor = now.getTime() - session.lastActivityAt.getTime();
+  if (idleFor > IDLE_LOGOUT_MS) return { ok: false, reason: "idle" };
+  if (!session.user.active || session.user.locked) return { ok: false, reason: "locked" };
+  return { ok: true };
+}
+
 // Memoized per request (React's cache()) — the layout, the page, and every server action on
 // the same request each call this, and without memoization every one of them would re-run the
 // session+user+role query (and the activity-timestamp write below) from scratch.
@@ -69,42 +95,33 @@ export const getCurrentUser = cache(async () => {
     where: { token },
     include: { user: { include: { roleRef: true } } },
   });
-  // No matching row (already deleted/never existed) or hard-expired — either way, this token
-  // is dead. Clearing the cookie here (not just in the idle-timeout/lock branches below)
-  // matters a lot once proxy.ts is in the picture: it fast-paths on cookie *presence* alone,
-  // so a stale cookie left behind here would otherwise make every request look
-  // "authenticated" to the proxy while every page keeps redirecting to /os — a loop.
+  // No matching row (already deleted/never existed) — dead token. Clearing the cookie here (not
+  // just in the invalid-session branch below) matters a lot once proxy.ts is in the picture: it
+  // fast-paths on cookie *presence* alone, so a stale cookie left behind here would otherwise
+  // make every request look "authenticated" to the proxy while every page keeps redirecting to
+  // /os — a loop.
   if (!session) {
     await clearSessionCookie(jar);
     return null;
   }
-  if (session.expiresAt < new Date()) {
+
+  const now = new Date();
+  const validity = evaluateSessionValidity(session, now);
+  // Whether it's a hard expiry, the 1-hour idle timeout, or a lock/deactivation that landed
+  // while the session was open — every case is a dead session: delete the row (so it can never
+  // be resurrected by a later request replaying the same cookie) and clear the cookie. Several
+  // call sites previously didn't re-check active/locked themselves (e.g. /api/products,
+  // /api/search, touchSession), which meant a locked-out user could keep using those until their
+  // session separately expired — checking it here, once, covers every caller for free.
+  if (!validity.ok) {
     await prisma.session.delete({ where: { token } });
     await clearSessionCookie(jar);
     return null;
   }
 
-  const idleFor = Date.now() - session.lastActivityAt.getTime();
-  if (idleFor > IDLE_LOGOUT_MS) {
-    await prisma.session.delete({ where: { token } });
-    await clearSessionCookie(jar);
-    return null;
-  }
-
-  // A lock or deactivation must take effect immediately, even against a session that was
-  // already open when it happened — checked here, once, so every caller of getCurrentUser()
-  // (every page, every server action, every API route) gets this for free, instead of each
-  // one having to remember to re-check active/locked itself. Several call sites previously
-  // didn't (e.g. /api/products, /api/search, touchSession), which meant a locked-out user
-  // could keep using those until their session separately expired.
-  if (!session.user.active || session.user.locked) {
-    await prisma.session.delete({ where: { token } });
-    await clearSessionCookie(jar);
-    return null;
-  }
-
+  const idleFor = now.getTime() - session.lastActivityAt.getTime();
   if (idleFor > ACTIVITY_WRITE_THROTTLE_MS) {
-    await prisma.session.update({ where: { token }, data: { lastActivityAt: new Date() } });
+    await prisma.session.update({ where: { token }, data: { lastActivityAt: now } });
   }
   return session.user;
 });
