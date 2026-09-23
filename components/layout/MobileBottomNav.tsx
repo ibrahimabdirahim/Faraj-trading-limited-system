@@ -31,9 +31,9 @@ const ITEMS: { href: string; label: string; icon: typeof LayoutDashboard; module
 // Settings/Logout — never the company-wide list.
 const BRANCH_MANAGER_ITEMS: typeof ITEMS = [
   { href: "/branch-manager/dashboard", label: "Dashboard", icon: LayoutDashboard, module: "dashboard" },
-  { href: "/branch-manager/my-branch", label: "My Branch", icon: Building2, module: "branches" },
+  { href: "/branch-manager/my-branch", label: "My Branch", icon: Building2, module: "dashboard" },
   { href: "/branch-manager/daily-reports", label: "Reports", icon: ClipboardList, module: "daily-reports" },
-  { href: "/branch-manager/transactions", label: "Transactions", icon: ArrowLeftRight, module: "branches" },
+  { href: "/branch-manager/transactions", label: "Transactions", icon: ArrowLeftRight, module: "dashboard" },
 ];
 
 export default function MobileBottomNav({ permissions, pending, roleKey }: { permissions: PermissionMap; pending: number; roleKey?: string | null }) {

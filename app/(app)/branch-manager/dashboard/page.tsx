@@ -24,7 +24,7 @@ function Skeleton() {
     <div className="bm-page" aria-busy="true">
       <div className="skel skel-line" style={{ width: 280, height: 26 }} />
       <div className="card skel" style={{ height: 130 }} />
-      <div className="bm-kpi-row">{[0, 1, 2, 3, 4].map((i) => <div key={i} className="card skel" style={{ height: 96 }} />)}</div>
+      <div className="bm-kpi-row bm-kpi-row-4">{[0, 1, 2, 3].map((i) => <div key={i} className="card skel" style={{ height: 96 }} />)}</div>
       <div className="bm-row-mid">{[0, 1, 2].map((i) => <div key={i} className="card skel" style={{ height: 300 }} />)}</div>
       <div className="bm-row-bottom">{[0, 1].map((i) => <div key={i} className="card skel" style={{ height: 240 }} />)}</div>
     </div>
@@ -50,7 +50,7 @@ async function DashboardBody({ userId, roleKey, userName }: { userId: string; ro
         <div className="bm-greet-date"><div>{formatLocalDateLabel(tz)}</div><div className="bm-muted">Business Date · <LiveClock tz={tz} /></div></div>
       </div>
       <WidgetErrorBoundary><BranchHero name={data.branch.name} notes={data.branch.notes} active={data.branch.active} /></WidgetErrorBoundary>
-      <WidgetErrorBoundary><BranchKpiRow kpis={data.kpis} rank={data.rank} latestReport={data.latestReport} /></WidgetErrorBoundary>
+      <WidgetErrorBoundary><BranchKpiRow kpis={data.kpis} rank={data.rank} latestReport={data.latestReport} showCash={false} /></WidgetErrorBoundary>
       <div className="bm-row-mid">
         <WidgetErrorBoundary><LatestActivityPanel activity={data.activity} /></WidgetErrorBoundary>
         <WidgetErrorBoundary><BranchPerformanceChart performance={data.performance} branchActive={data.branch.active} /></WidgetErrorBoundary>

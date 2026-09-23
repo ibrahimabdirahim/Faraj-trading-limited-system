@@ -116,12 +116,14 @@ const NAV: { group: string; items: { href: string; label: string; icon?: LucideI
 // branch server-side (lib/branchManagerAccess.ts). Direct URL access to any other module stays
 // exactly as protected as before by that module's own checkPageAccess — this list changes what
 // is offered, never what is authorized. Settings (self-service "My Account") and Logout live in
-// the footer, per the design.
+// the footer, per the design. `module` here is only the restricted-dim indicator and mirrors each
+// page's own guard: My Branch and Transactions show the assigned branch's data under
+// dashboard:view (2026-09-23 "My Branch access audit"), never the Admin Branches module's grant.
 export const BRANCH_MANAGER_NAV: { href: string; label: string; icon: LucideIcon; color: string; module: Module; badgeKey?: string }[] = [
   { href: "/branch-manager/dashboard", label: "Dashboard", icon: LayoutDashboard, color: "var(--brand)", module: "dashboard" },
-  { href: "/branch-manager/my-branch", label: "My Branch", icon: Building2, color: "var(--info)", module: "branches" },
+  { href: "/branch-manager/my-branch", label: "My Branch", icon: Building2, color: "var(--info)", module: "dashboard" },
   { href: "/branch-manager/daily-reports", label: "Daily Reports", icon: ClipboardList, color: "var(--info)", module: "daily-reports", badgeKey: "pending" },
-  { href: "/branch-manager/transactions", label: "Transactions", icon: ArrowLeftRight, color: "var(--good)", module: "branches" },
+  { href: "/branch-manager/transactions", label: "Transactions", icon: ArrowLeftRight, color: "var(--good)", module: "dashboard" },
 ];
 
 function BranchManagerSidebar({ userName, role, pending, companyName, companyLogo, permissions }: { userName: string; role: string; pending: number; companyName: string; companyLogo: string; permissions: PermissionMap }) {

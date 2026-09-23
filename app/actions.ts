@@ -5937,8 +5937,13 @@ export async function setBranchGoodsOpeningBalance(input: BranchGoodsOpeningBala
 // Branch Accounts screen reads (getBranchGoodsBalanceOnly), never a separate calculation. A
 // Server Action is directly callable with any branchId regardless of what the branch dropdown
 // offers client-side, so this re-checks access itself — same pattern as getBranchDetail.
+// Gate (2026-09-23 "Branch Manager Daily Report balance parity"): "branches:view" as before, OR
+// "daily-reports:create" — the Daily Report wizard's Step 2 (embedded Goods Dispatched form) and
+// Step 3 (Branch Payment banner) call THIS action for the balance, and a Branch Manager account
+// whose Branches-module view was switched off saw "…" / no banner because both callers swallow a
+// rejected promise. Own-branch scoping below is unchanged: any other branch still yields zeros.
 export async function getBranchGoodsBalanceForForm(branchId: string) {
-  const user = await requirePermission("branches", "view");
+  const { user } = await requireBranchDispatchRecorder("view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   if (!canAccessBranch(access, branchId)) return { balanceCdf: 0, balanceUsd: 0, currentRate: null };
   const [balance, rate] = await Promise.all([getBranchGoodsBalanceOnly(branchId), getCurrentExchangeRate()]);
@@ -6113,10 +6118,12 @@ async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
   return { date: parseBusinessDate(input.date), lines, totalValue, branch, warehouse };
 }
 
-// Who may record / edit a Goods Dispatched DRAFT (2026-09-23 "Branch Manager Daily Report — Stock
-// In step correction"): the existing "branches:create" / "branches:edit" holders exactly as before,
-// PLUS a "daily-reports:create" holder — the Branch Manager — because the Daily Report's Step 2
-// ("Stock In") renders this same RecordBranchDispatchForm and saves through these same two actions.
+// Who may record / edit a Goods Dispatched DRAFT — and read the live Outstanding Balance the
+// forms display (2026-09-23 "Branch Manager Daily Report — Stock In step correction" + "balance
+// parity"): the existing "branches:view" / "branches:create" / "branches:edit" holders exactly as
+// before, PLUS a "daily-reports:create" holder — the Branch Manager — because the Daily Report's
+// Step 2 ("Stock In") renders this same RecordBranchDispatchForm, Step 3 shows the same balance
+// banner, and both save/read through these same actions.
 // Same precedent as confirmBranchGoodsDispatchReceipt and the report's linked Branch Payment: the
 // permission the manager already holds to submit their own report, never a widened "branches:*"
 // grant (ROLE_DEFAULTS is untouched). Everything else stays exactly as it was: the own-branch
@@ -6124,7 +6131,7 @@ async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
 // branches:approve can approve, a draft never enters the balance fold (getBranchesWithGoodsBalances
 // reads status "approved" only) nor warehouse stock until approved, and a daily-reports-only
 // recorder may edit ONLY a draft they created themselves (`viaDailyReport`).
-async function requireBranchDispatchRecorder(action: "create" | "edit"): Promise<{ user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>; viaDailyReport: boolean }> {
+async function requireBranchDispatchRecorder(action: "view" | "create" | "edit"): Promise<{ user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>; viaDailyReport: boolean }> {
   const user = await getCurrentUser();
   if (!user) redirect("/os");
   if (await hasPermission(user.id, "branches", action)) return { user, viaDailyReport: false };

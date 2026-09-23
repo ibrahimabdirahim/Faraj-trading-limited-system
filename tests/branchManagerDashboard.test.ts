@@ -108,7 +108,7 @@ describe("§1 the branch is the authenticated user's own assignment — never a 
     // Every /branch-manager/* page runs the ONE guard: auth + module permission → role → own branch.
     const guard = read("lib/branchManagerAccess.ts");
     assert.match(guard, /checkPageAccess\(module, action\)/); assert.match(guard, /!== BRANCH_MANAGER_ROLE_KEY\) redirect\("\/dashboard"\)/); assert.match(guard, /getSingleAssignedBranch\(user\.id, user\.roleRef\?\.key\)/);
-    for (const [pg, mod] of [["dashboard", "dashboard"], ["my-branch", "branches"], ["daily-reports", "daily-reports"], ["transactions", "branches"]] as const) {
+    for (const [pg, mod] of [["dashboard", "dashboard"], ["my-branch", "dashboard"], ["daily-reports", "daily-reports"], ["transactions", "dashboard"]] as const) {
       const src = read(`app/(app)/branch-manager/${pg}/page.tsx`);
       assert.match(src, new RegExp(`requireBranchManagerPage\\("${mod}", "view"\\)`), `${pg} guards ${mod}:view`);
       assert.match(src, /if \(!allowed\) return <AccessDenied/, `${pg} renders AccessDenied when unauthorized`);
@@ -335,6 +335,7 @@ describe("§5 access, routing and Quick Actions are enforced on the server", () 
     } finally { await cleanup(f); }
   });
   test("Sidebar: the Branch Manager nav is EXACTLY Dashboard / My Branch / Daily Reports / Transactions (+ Settings, Logout in the footer), selected by the server-side role", () => {
+    assert.deepEqual(BRANCH_MANAGER_NAV.map((i) => i.module), ["dashboard", "dashboard", "daily-reports", "dashboard"], "own-branch pages never key off the Admin Branches module");
     assert.deepEqual(BRANCH_MANAGER_NAV.map((i) => [i.label, i.href]), [
       ["Dashboard", "/branch-manager/dashboard"], ["My Branch", "/branch-manager/my-branch"], ["Daily Reports", "/branch-manager/daily-reports"], ["Transactions", "/branch-manager/transactions"],
     ]);
@@ -398,7 +399,7 @@ describe("§6 no mock data, no duplicate formulas, loading/error states", () => 
     assert.match(css, /\.bm-kpi-row\{display:grid;grid-template-columns:repeat\(5,1fr\)/);
     assert.match(css, /@media \(max-width:1200px\)\{\.bm-kpi-row\{grid-template-columns:repeat\(3,1fr\)\}/);
     assert.match(css, /@media \(max-width:900px\)\{\.bm-row-mid,\.bm-row-bottom\{grid-template-columns:1fr\}/);
-    assert.match(css, /@media \(max-width:560px\)\{\.bm-kpi-row\{grid-template-columns:1fr\}/);
+    assert.match(css, /@media \(max-width:560px\)\{\.bm-kpi-row,\.bm-kpi-row-4\{grid-template-columns:1fr\}/);
   });
 });
 
@@ -487,14 +488,14 @@ describe("§8 Branch Manager MOBILE UI — same data, phone layout (320–430px)
   test("KPI cards: 2-up (Balance|Cash, Goods|Report) with Rank full width at phone width; single column at ≤360px; no page-level horizontal scroll", () => {
     const c = css();
     const m640 = c.slice(c.indexOf("@media (max-width:640px){\n  .bm-desktop-only"));
-    assert.match(m640, /\.bm-kpi-row\{grid-template-columns:1fr 1fr;gap:8px\}/);
-    assert.match(m640, /\.bm-kpi-row > :nth-child\(5\),\.bm-kpi-row > \.bm-kpi-span3\{grid-column:1 \/ -1\}/, "5th card (Your Branch Rank) spans the row");
+    assert.match(m640, /\.bm-kpi-row,\.bm-kpi-row-4\{grid-template-columns:1fr 1fr;gap:8px\}/);
+    assert.match(m640, /\.bm-kpi-row > :last-child,\.bm-kpi-row > \.bm-kpi-span3,\.bm-kpi-row > \.bm-kpi-span2\{grid-column:1 \/ -1\}/, "last card (Your Branch Rank) spans the row");
     assert.match(m640, /\.bm-row-mid,\.bm-row-bottom\{grid-template-columns:1fr/);
     assert.match(m640, /\.bm-hero\{padding:16px 16px;min-height:0;flex-direction:column/);
     assert.match(m640, /\.bm-bars\{height:160px/); assert.match(m640, /\.bm-bar-label\{font-size:10\.5px/);
     assert.match(m640, /\.bm-page\{gap:10px;min-width:0;max-width:100%\}/);
     assert.match(m640, /\.bm-chips\{overflow-x:auto;flex-wrap:nowrap/, "chips scroll inside their own strip, never the page");
-    assert.match(c, /@media \(max-width:360px\)\{\s*\.bm-kpi-row\{grid-template-columns:1fr\}/);
+    assert.match(c, /@media \(max-width:360px\)\{\s*\.bm-kpi-row,\.bm-kpi-row-4\{grid-template-columns:1fr\}/);
     assert.match(c, /html:has\(\.app\), html:has\(\.app\) body\{height:100%; overflow:hidden\}/, "existing shell: .content is the only scroll container");
   });
   test("Recent Transactions / Transactions page render mobile cards from the SAME rows as the desktop table (no second fetch), with a real details chevron", () => {
@@ -601,5 +602,21 @@ describe("§9 SCOPE: the Branch Manager UI wraps the EXISTING Daily Report workf
     assert.match(body("confirmBranchGoodsDispatchReceipt"), /requirePermission\(/, "Confirm Received keeps its own guard");
     const bm = roleDefaultMap("branch_manager");
     assert.deepEqual({ v: bm["daily-reports"].view, c: bm["daily-reports"].create, e: bm["daily-reports"].edit, a: bm["daily-reports"].approve }, { v: true, c: true, e: true, a: false }, "role defaults: approve removed 2026-09-23 (Branch Manager cannot approve), the rest unchanged");
+  });
+});
+
+describe("§10 Branch Manager Dashboard shows no Available Cash card (2026-09-23 final UI fix)", () => {
+  test("dashboard renders four cards — Outstanding Balance, Goods on Hand, Last Daily Report, Your Branch Rank — with the cash card removed, not replaced; My Branch and the Admin Dashboard keep theirs", () => {
+    const page = read("app/(app)/branch-manager/dashboard/page.tsx");
+    assert.match(page, /<BranchKpiRow kpis=\{data\.kpis\} rank=\{data\.rank\} latestReport=\{data\.latestReport\} showCash=\{false\} \/>/);
+    assert.match(page, /className="bm-kpi-row bm-kpi-row-4">\{\[0, 1, 2, 3\]\.map/, "skeleton has four cards too");
+    const row = read("components/branch-manager/BranchKpiRow.tsx");
+    assert.match(row, /\{showCash && \(\s*<Kpi icon="finance" tone="info" label="Available Cash">/, "the card exists only behind showCash");
+    for (const label of ["Outstanding Balance", "Goods on Hand", "Last Daily Report", "Your Branch Rank"]) assert.match(row, new RegExp(`label="${label}"`), label);
+    assert.doesNotMatch(row, /label="(Cash Flow|Revenue|Sales|Profit)"/, "nothing replaced the cash card");
+    assert.match(read("app/(app)/branch-manager/my-branch/page.tsx"), /<BranchKpiRow kpis=\{data\.kpis\} rank=\{data\.rank\} latestReport=\{data\.latestReport\} \/>/, "My Branch: default showCash");
+    assert.match(read("lib/branchManagerDashboard.ts"), /viewFinance \? getAvailableCash\(\) : Promise\.resolve\(null\)/, "loader and canonical cash chain untouched");
+    assert.match(read("components/dashboard/DashboardFilteredSection.tsx"), /Available Cash/, "Admin Dashboard still carries Available Cash");
+    assert.match(read("app/globals.css"), /\.bm-kpi-row-4\{grid-template-columns:repeat\(4,1fr\)\}/);
   });
 });

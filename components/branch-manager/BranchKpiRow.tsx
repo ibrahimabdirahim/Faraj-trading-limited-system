@@ -17,35 +17,41 @@ function Kpi({ icon, tone, label, children }: { icon: string; tone: string; labe
   );
 }
 
-// Five KPI cards — every figure straight from the loader's canonical sources (see
+// KPI cards — every figure straight from the loader's canonical sources (see
 // lib/branchManagerDashboard.ts). No section ever shows a fabricated 0: a failed section shows
 // the Retry notice, a masked one (no finance:view) says so.
-export default function BranchKpiRow({ kpis, rank, latestReport }: { kpis: Section<BranchManagerKpis>; rank: Section<BranchManagerRank>; latestReport: Section<BranchManagerLatestReport> }) {
+// `showCash` (2026-09-23 "final UI fix"): the Branch Manager DASHBOARD no longer shows the
+// Available Cash card at all — Outstanding Balance · Goods on Hand · Last Daily Report · Your
+// Branch Rank only. My Branch keeps it. The loader and the canonical cash chain are untouched;
+// this is presentation only.
+export default function BranchKpiRow({ kpis, rank, latestReport, showCash = true }: { kpis: Section<BranchManagerKpis>; rank: Section<BranchManagerRank>; latestReport: Section<BranchManagerLatestReport>; showCash?: boolean }) {
   return (
-    <div className="bm-kpi-row">
+    <div className={`bm-kpi-row${showCash ? "" : " bm-kpi-row-4"}`}>
       {kpis.ok ? (
         <>
           <Kpi icon="coins" tone="good" label="Outstanding Balance">
             <div className="bm-kpi-val num">{fmt(kpis.data.balanceCdf)} CDF</div>
             <div className="bm-kpi-sub num">${fmt(kpis.data.balanceUsd, 2)} USD</div>
           </Kpi>
-          <Kpi icon="finance" tone="info" label="Available Cash">
-            {kpis.data.availableCash ? (
-              <>
-                <div className="bm-kpi-val num">{fmt(kpis.data.availableCash.cdf)} CDF</div>
-                <div className="bm-kpi-sub num">${fmt(kpis.data.availableCash.usd, 2)} USD</div>
-              </>
-            ) : (
-              <div className="bm-kpi-sub">Requires Finance access</div>
-            )}
-          </Kpi>
+          {showCash && (
+            <Kpi icon="finance" tone="info" label="Available Cash">
+              {kpis.data.availableCash ? (
+                <>
+                  <div className="bm-kpi-val num">{fmt(kpis.data.availableCash.cdf)} CDF</div>
+                  <div className="bm-kpi-sub num">${fmt(kpis.data.availableCash.usd, 2)} USD</div>
+                </>
+              ) : (
+                <div className="bm-kpi-sub">Requires Finance access</div>
+              )}
+            </Kpi>
+          )}
           <Kpi icon="inventory" tone="warn" label="Goods on Hand">
             <div className="bm-kpi-val num">{fmt(kpis.data.goodsUnits)} items</div>
             <div className="bm-kpi-sub num">Est. value: {fmt(kpis.data.stockValueCdf)} CDF{kpis.data.stockValueUsd ? ` · $${fmt(kpis.data.stockValueUsd, 2)}` : ""}</div>
           </Kpi>
         </>
       ) : (
-        <div className="bm-kpi-span3"><WidgetError /></div>
+        <div className={showCash ? "bm-kpi-span3" : "bm-kpi-span2"}><WidgetError /></div>
       )}
       {latestReport.ok ? (
         <Kpi icon="report" tone="purple" label="Last Daily Report">

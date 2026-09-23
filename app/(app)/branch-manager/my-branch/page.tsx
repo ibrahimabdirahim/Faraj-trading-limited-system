@@ -14,6 +14,13 @@ import { NoBranchAssigned } from "@/components/branch-manager/NoBranchAssigned";
 
 export const dynamic = "force-dynamic";
 
+// Access (2026-09-23 "My Branch access audit"): this page shows the SAME assigned-branch data as
+// the Branch Manager Dashboard through the same loader, so it follows the same permission —
+// dashboard:view — never the Admin Branches module's branches:view, which the Branch Manager
+// workspace deliberately does not expose (and which an account may have switched off). The role
+// check and the ONE assigned branch (requireBranchManagerPage → getSingleAssignedBranch) are
+// unchanged; the loader re-asserts the branch against getBranchAccess.
+
 function Skeleton() {
   return (
     <div className="bm-page" aria-busy="true">
@@ -55,8 +62,8 @@ async function Body({ userId, roleKey }: { userId: string; roleKey: string | nul
 }
 
 export default async function MyBranchPage() {
-  const { user, allowed } = await requireBranchManagerPage("branches", "view");
-  if (!allowed) return <AccessDenied module="Branches" />;
+  const { user, allowed } = await requireBranchManagerPage("dashboard", "view");
+  if (!allowed) return <AccessDenied module="Dashboard" />;
   return (
     <>
       <PageHeader title="My Branch" subtitle="Your branch's current position, information and latest activity." />

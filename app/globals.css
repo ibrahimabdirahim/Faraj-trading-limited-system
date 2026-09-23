@@ -2468,6 +2468,9 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 .bm-kpi-row{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
 .bm-kpi{display:flex;gap:12px;align-items:flex-start;padding:14px}
 .bm-kpi-span3{grid-column:span 3}
+.bm-kpi-span2{grid-column:span 2}
+/* Branch Manager Dashboard (no Available Cash card): four equal cards. */
+.bm-kpi-row-4{grid-template-columns:repeat(4,1fr)}
 .bm-kpi-ico{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;flex:none;background:var(--brand-soft);color:var(--brand)}
 .bm-kpi.tone-good .bm-kpi-ico{background:var(--good-soft);color:var(--good)}
 .bm-kpi.tone-info .bm-kpi-ico{background:var(--info-soft,var(--brand-soft));color:var(--info,var(--brand))}
@@ -2519,9 +2522,9 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
 .bm-report-actions{display:flex;gap:8px;margin-top:auto}
 .bm-report-actions .btn{flex:1;justify-content:center}
 .bm-footer{padding:14px 18px;display:flex;justify-content:space-between;align-items:center;font-style:italic;font-weight:600;font-size:14px}
-@media (max-width:1200px){.bm-kpi-row{grid-template-columns:repeat(3,1fr)}.bm-kpi-span3{grid-column:span 3}.bm-row-mid{grid-template-columns:1fr 1fr}.bm-row-mid > :last-child{grid-column:span 2}}
-@media (max-width:900px){.bm-row-mid,.bm-row-bottom{grid-template-columns:1fr}.bm-row-mid > :last-child{grid-column:auto}.bm-kpi-row{grid-template-columns:1fr 1fr}.bm-kpi-span3{grid-column:span 2}.bm-hero{flex-direction:column;align-items:flex-start;padding:16px}.bm-hero-title{font-size:22px}.bm-report-grid{grid-template-columns:1fr}}
-@media (max-width:560px){.bm-kpi-row{grid-template-columns:1fr}.bm-kpi-span3{grid-column:auto}.bm-greet-date{text-align:left}.bm-bars{height:150px}.bm-tx table{font-size:12px}}
+@media (max-width:1200px){.bm-kpi-row{grid-template-columns:repeat(3,1fr)}.bm-kpi-row-4{grid-template-columns:repeat(2,1fr)}.bm-kpi-span3{grid-column:span 3}.bm-kpi-span2{grid-column:span 2}.bm-row-mid{grid-template-columns:1fr 1fr}.bm-row-mid > :last-child{grid-column:span 2}}
+@media (max-width:900px){.bm-row-mid,.bm-row-bottom{grid-template-columns:1fr}.bm-row-mid > :last-child{grid-column:auto}.bm-kpi-row,.bm-kpi-row-4{grid-template-columns:1fr 1fr}.bm-kpi-span3,.bm-kpi-span2{grid-column:span 2}.bm-hero{flex-direction:column;align-items:flex-start;padding:16px}.bm-hero-title{font-size:22px}.bm-report-grid{grid-template-columns:1fr}}
+@media (max-width:560px){.bm-kpi-row,.bm-kpi-row-4{grid-template-columns:1fr}.bm-kpi-span3,.bm-kpi-span2{grid-column:auto}.bm-greet-date{text-align:left}.bm-bars{height:150px}.bm-tx table{font-size:12px}}
 /* Branch Manager workspace shell (2026-09-23): dark navy sidebar per the design — scoped to
    .sidebar-bm so the admin sidebar's own rules above are untouched. */
 .sidebar-bm{--bm-navy:#0F2540;--bm-navy-2:#15304F;background:linear-gradient(180deg,var(--bm-navy),var(--bm-navy-2));border-right-color:rgba(255,255,255,.08);color:#E8EEF6}
@@ -2591,8 +2594,8 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
   .bm-hero-title{font-size:22px;flex-wrap:wrap;gap:8px}
   .bm-hero-quote{margin-top:8px;font-size:12.5px}
   .bm-hero-badge{display:none}
-  .bm-kpi-row{grid-template-columns:1fr 1fr;gap:8px}
-  .bm-kpi-row > :nth-child(5),.bm-kpi-row > .bm-kpi-span3{grid-column:1 / -1}
+  .bm-kpi-row,.bm-kpi-row-4{grid-template-columns:1fr 1fr;gap:8px}
+  .bm-kpi-row > :last-child,.bm-kpi-row > .bm-kpi-span3,.bm-kpi-row > .bm-kpi-span2{grid-column:1 / -1}
   .bm-kpi{padding:12px;gap:10px}
   .bm-kpi-ico{width:34px;height:34px}
   .bm-kpi-val{font-size:16px;word-break:break-word}
@@ -2617,7 +2620,7 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
   .bm-info{grid-template-columns:1fr 1fr}
 }
 @media (max-width:360px){
-  .bm-kpi-row{grid-template-columns:1fr}
+  .bm-kpi-row,.bm-kpi-row-4{grid-template-columns:1fr}
   .bm-qa-grid{grid-template-columns:1fr}
   .bm-report-grid,.bm-report-card-grid,.bm-info,.bm-tx-card-detail{grid-template-columns:1fr}
   .bm-tx-card summary{flex-wrap:wrap}

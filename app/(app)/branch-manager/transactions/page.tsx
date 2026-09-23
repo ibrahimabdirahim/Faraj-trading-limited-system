@@ -9,6 +9,13 @@ import BranchTransactionsTable from "@/components/branch-manager/BranchTransacti
 import { NoBranchAssigned } from "@/components/branch-manager/NoBranchAssigned";
 
 export const dynamic = "force-dynamic";
+
+// Access (2026-09-23 "My Branch access audit"): this page shows the SAME assigned-branch data as
+// the Branch Manager Dashboard through the same loader, so it follows the same permission —
+// dashboard:view — never the Admin Branches module's branches:view, which the Branch Manager
+// workspace deliberately does not expose (and which an account may have switched off). The role
+// check and the ONE assigned branch (requireBranchManagerPage → getSingleAssignedBranch) are
+// unchanged; the loader re-asserts the branch against getBranchAccess.
 const LIMIT = 100;
 
 // /branch-manager/transactions — ONLY the authenticated manager's branch's own transactions
@@ -17,8 +24,8 @@ const LIMIT = 100;
 // FILTERS only (date range, type, status, reference search) — never a branch id; the branch is
 // always the user's own assignment resolved server-side.
 export default async function BranchManagerTransactionsPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; kind?: string; status?: string; q?: string }> }) {
-  const { allowed, branch } = await requireBranchManagerPage("branches", "view");
-  if (!allowed) return <AccessDenied module="Transactions" />;
+  const { allowed, branch } = await requireBranchManagerPage("dashboard", "view");
+  if (!allowed) return <AccessDenied module="Dashboard" />;
   if (!branch) return <NoBranchAssigned />;
   const sp = await searchParams;
   // Whitelisted, validated filter values only — anything else falls back to "no filter".
