@@ -113,14 +113,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <input type="checkbox" id="mobile-nav" className="mobile-nav-check" aria-hidden="true" />
       <label htmlFor="mobile-nav" className="mobile-nav-backdrop" aria-hidden="true" />
       <div className="app">
-        <Sidebar userName={user.name} role={user.roleRef.name} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} />
+        <Sidebar userName={user.name} role={user.roleRef.name} roleKey={user.roleRef?.key} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} />
         <div className="main">
           <Topbar userName={user.name} role={user.roleRef.name} unreadNotifications={unreadNotifications} canCreateReport={permissions["daily-reports"].create} companyName={settings.companyName} />
           <div className="content">{children}</div>
         </div>
         {/* Mobile-only (see .mobile-bottom-nav in globals.css) — always mounted, hidden via CSS
             above the mobile breakpoint so there's no layout shift crossing it. */}
-        <MobileBottomNav permissions={permissions} pending={pending} />
+        <MobileBottomNav permissions={permissions} pending={pending} roleKey={user.roleRef?.key} />
         <ToastHost />
         <ReportWizard branches={branches} tz={tz} />
         <IdleTimeoutMonitor />

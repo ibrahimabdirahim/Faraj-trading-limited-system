@@ -34,7 +34,9 @@ describe("approval side is separate and permission-gated", () => {
   test("the panel is rendered on the OTHER side, and only when the viewer already holds daily-reports:approve", () => {
     assert.match(table, /\{canApprove && <DailyReportApprovalPanel rows=\{rows\} \/>\}/);
     assert.match(table, /<div className="dr-submission">/);
-    assert.match(read("app/(app)/reports-daily/page.tsx"), /canApprove=\{permissions\["daily-reports"\]\.approve\}/);
+    // 2026-09-23 "Branch Manager cannot approve": the same effective permission, through the one hard
+    // role rule (canApproveDailyReports) that approveReport itself applies server-side.
+    assert.match(read("app/(app)/reports-daily/page.tsx"), /canApprove=\{canApproveDailyReports\(user\.roleRef\?\.key, permissions\["daily-reports"\]\.approve\)\}/);
   });
 
   test("it reuses the existing approve action and the existing view modal — no new approval path", () => {

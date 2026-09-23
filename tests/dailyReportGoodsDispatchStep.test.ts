@@ -162,7 +162,10 @@ describe("TEST 14–17: one transaction, same backend, no duplicates", () => {
     const fn = actions.slice(actions.indexOf("export async function createBranchGoodsDispatch("), actions.indexOf("function branchGoodsDispatchSnapshot"));
     assert.match(fn, /recentSubmitWindow\(\)/);
     assert.match(fn, /DUPLICATE_SUBMIT_ERROR/);
-    assert.match(fn, /requirePermission\("branches", "create"\)/);
+    // 2026-09-23 "Branch Manager Daily Report — Stock In step": the gate is requireBranchDispatchRecorder
+    // ("branches:create" OR "daily-reports:create", then the unchanged own-branch check).
+    assert.match(fn, /requireBranchDispatchRecorder\("create"\)/);
+    assert.match(fn, /checkBranchAccess\(user\.id, user\.roleRef\?\.key, v\.branch\.id\)/);
   });
 
   test("17 / 18-reopen: the report's dispatch is found by its branch + business date, and reopening loads that draft instead of creating another", () => {
@@ -183,11 +186,17 @@ describe("TEST 14–17: one transaction, same backend, no duplicates", () => {
     assert.doesNotMatch(fn, /branchGoodsDispatch\.create|stockReceipt\.create|stockMovement\.create/);
   });
 
-  test("permissions are not widened: the form only appears for users who already hold branches:create", () => {
+  test("the form appears for exactly the users the save actions accept: daily-reports:create (the wizard's own gate) + own branch — no role default was widened", () => {
+    // 2026-09-23 "Branch Manager Daily Report — Stock In step": a Branch Manager (daily-reports:create,
+    // no branches:create) now gets this same form; the save path's gate is requireBranchDispatchRecorder.
     const fn = actions.slice(actions.indexOf("export async function getDailyReportDispatchFormContext("), actions.indexOf("// The Branch Manager's own receipt acknowledgement"));
-    assert.match(fn, /if \(!\(await hasPermission\(user\.id, "branches", "create"\)\)\) return denied;/);
+    assert.match(fn, /requirePermission\("daily-reports", "create"\)/);
+    assert.doesNotMatch(fn, /hasPermission\(user\.id, "branches", "create"\)/);
     assert.match(fn, /checkBranchAccess\(user\.id, user\.roleRef\?\.key, branchId\)/);
     assert.match(wizard, /!dispatchContext\.canDispatch \?/);
+    const helper = actions.slice(actions.indexOf("async function requireBranchDispatchRecorder("), actions.indexOf("export async function createBranchGoodsDispatch("));
+    assert.match(helper, /hasPermission\(user\.id, "branches", action\)/); assert.match(helper, /hasPermission\(user\.id, "daily-reports", "create"\)/);
+    assert.match(helper, /throw new Error\("You do not have permission to do this\."\)/);
   });
 });
 

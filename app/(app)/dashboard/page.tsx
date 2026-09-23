@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { redirect } from "next/navigation";
 import {
   resolveDateRange, getOverallCashCollected, getAvailableCash,
   getSubmittedTodayCount, getActiveBranchCount,
@@ -149,6 +150,10 @@ function TitleRowSkeleton() {
 // reports — this removal is dashboard-presentation-only.
 export default async function DashboardPage() {
   const { user, allowed } = await checkPageAccess("dashboard", "view");
+  // Branch Managers get their own branch-scoped dashboard (2026-09-23); every other role keeps
+  // this page exactly as before. The role check is server-side, on the authenticated user's
+  // stored role — never a client hint.
+  if (user.roleRef?.key === "branch_manager") redirect("/branch-manager/dashboard");
   if (!allowed) {
     const [data, workspaceTz] = await Promise.all([getWorkspaceData(user.id), getConfiguredTimezone()]);
     return <Workspace user={user} data={data} tz={workspaceTz} />;

@@ -150,11 +150,14 @@ describe("Branch Manager permission — deliberately unchanged", () => {
     assert.deepEqual([...(ROLE_DEFAULTS.branch_manager.branches ?? [])], ["view"]);
   });
 
-  test("Daily Report Step 2 has no authorization of its own — it is the canonical action's 'branches:create' or nothing", () => {
+  test("Daily Report Step 2 has no authorization of its own — it mirrors the canonical action's gate (requireBranchDispatchRecorder: branches:create OR daily-reports:create, then own branch)", () => {
+    // 2026-09-23 "Branch Manager Daily Report — Stock In step": daily-reports:create joined the gate so
+    // the Branch Manager's Step 2 is the real Goods Dispatched form; ROLE_DEFAULTS.branch_manager.branches
+    // is still ["view"] (asserted above).
     const ctx = actions.slice(actions.indexOf("export async function getDailyReportDispatchFormContext("), actions.indexOf("export async function confirmBranchGoodsDispatchReceipt("));
-    assert.match(ctx, /hasPermission\(user\.id, "branches", "create"\)/);
+    assert.match(ctx, /requirePermission\("daily-reports", "create"\)/);
     const create = actions.slice(actions.indexOf("export async function createBranchGoodsDispatch("), actions.indexOf("function branchGoodsDispatchSnapshot"));
-    assert.match(create, /requirePermission\("branches", "create"\)/);
+    assert.match(create, /requireBranchDispatchRecorder\("create"\)/);
     // Code only — the wizard's own comments legitimately NAME the action it delegates to.
     const wizardCode = read("components/daily-reports/ReportWizard.tsx").split("\n").filter((l) => !/^\s*(\/\/|\*|\{\/\*)/.test(l)).join("\n");
     assert.doesNotMatch(wizardCode, /createBranchGoodsDispatch/);

@@ -101,6 +101,12 @@ export function formatLocalWeekday(tz: string): string {
 export function formatLocalLongDate(tz: string): string {
   return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: tz }).format(new Date());
 }
+// "September 2026" — a month heading for a given instant (e.g. a UTC-midnight-anchored business
+// date such as the first of the month), resolved in `tz`. Added 2026-09-23 for the Branch Manager
+// Dashboard's "Branch Performance (This Month)" panel; lives here for the same reason as the two above.
+export function formatLocalMonthLabel(date: Date, tz: string): string {
+  return new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: tz }).format(date);
+}
 
 export function getGreeting(tz: string): string {
   const hour = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(new Date()));

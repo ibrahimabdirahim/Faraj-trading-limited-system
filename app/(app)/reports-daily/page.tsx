@@ -2,7 +2,7 @@ import { prisma } from "@/lib/db";
 import { startOfToday } from "@/lib/metrics";
 import { getConfiguredTimezone, formatLocalDateTime } from "@/lib/timezone";
 import { getEffectivePermissions, checkPageAccess } from "@/lib/permissions";
-import { canExportReports } from "@/lib/permissionTypes";
+import { canExportReports, canApproveDailyReports } from "@/lib/permissionTypes";
 import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
 import DailyReportsTable from "@/components/daily-reports/DailyReportsTable";
@@ -47,7 +47,7 @@ export default async function DailyReportsPage() {
       canEdit={permissions["daily-reports"].edit}
       canDelete={permissions["daily-reports"].delete}
       canExport={canExportReports(user.roleRef?.key)}
-      canApprove={permissions["daily-reports"].approve}
+      canApprove={canApproveDailyReports(user.roleRef?.key, permissions["daily-reports"].approve)}
       missing={missing}
       pendingToday={pendingToday}
       trashedCount={trashedCount}

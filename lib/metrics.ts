@@ -1593,6 +1593,9 @@ export type BranchGoodsBalance = {
   dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number;
   // Cash given to the branch ("Give Cash") — increases outstanding, like dispatchedCdf/Usd.
   givenCdf: number; givenUsd: number;
+  // Goods Settlements (reduce outstanding) — straight from the fold, exposed (2026-09-23 Branch
+  // Manager Dashboard's "Branch Performance" panel) so no caller has to re-sum settlements itself.
+  settledCdf: number; settledUsd: number;
   openingCdf: number; openingUsd: number; openingEffectiveDate: string | null; openingNote: string;
 };
 
@@ -1643,10 +1646,10 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
   });
   return branches.map((b) => {
     if (!range) {
-      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, openingCdf, openingUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance, b.branchGoodsSettlements, b.cashGiven, b.transfersOut, b.transfersIn);
+      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, settledCdf, settledUsd, openingCdf, openingUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance, b.branchGoodsSettlements, b.cashGiven, b.transfersOut, b.transfersIn);
       return {
         id: b.id, name: b.name, manager: b.manager,
-        balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd,
+        balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, settledCdf, settledUsd,
         openingCdf, openingUsd, // account convention (positive = owes), straight from the fold
         openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ? fmtDateInput(b.goodsOpeningBalance.effectiveDate) : null, openingNote: b.goodsOpeningBalance?.notes ?? "",
       };
@@ -1674,6 +1677,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
       balanceCdf: closing.balanceCdf, balanceUsd: closing.balanceUsd,
       dispatchedCdf: closing.dispatchedCdf, dispatchedUsd: closing.dispatchedUsd,
       paidCdf: closing.paidCdf, paidUsd: closing.paidUsd, givenCdf: closing.givenCdf, givenUsd: closing.givenUsd,
+      settledCdf: closing.settledCdf, settledUsd: closing.settledUsd,
       openingCdf: opening.balanceCdf, openingUsd: opening.balanceUsd,
       openingEffectiveDate: fmtDateInput(range.from), openingNote: b.goodsOpeningBalance?.notes ?? "",
     };

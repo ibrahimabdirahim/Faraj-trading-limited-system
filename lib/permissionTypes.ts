@@ -59,6 +59,17 @@ export function canExportReports(roleKey: string | null | undefined): boolean {
 // this module, not instead of it.
 export const MONTHLY_PROFIT_ROLE_KEYS: RoleKey[] = ["super_admin", "general_admin"];
 
+// Daily Report approval — and its reverse, unlock (approveReport / unlockReport in app/actions.ts)
+// — is NEVER available to the Branch Manager role (2026-09-23), regardless of the effective
+// permission map: the role default above carries no "approve", and even an explicit per-user
+// UserPermission override is ignored here. Every other role follows its effective permission
+// exactly as before. The server actions call this first; the pages use it only to decide what to
+// render (never as the security boundary).
+export const DAILY_REPORT_APPROVAL_BLOCKED_ROLE_KEYS: RoleKey[] = ["branch_manager"];
+export function canApproveDailyReports(roleKey: string | null | undefined, effectiveApprove: boolean): boolean {
+  return effectiveApprove && !(DAILY_REPORT_APPROVAL_BLOCKED_ROLE_KEYS as string[]).includes(roleKey ?? "");
+}
+
 export function canManageMonthlyProfit(roleKey: string | null | undefined): boolean {
   return !!roleKey && (MONTHLY_PROFIT_ROLE_KEYS as string[]).includes(roleKey);
 }
@@ -82,7 +93,11 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
   it_admin: Object.fromEntries(ALL_MODULES.map((m) => [m, ALL_ACTIONS])),
   branch_manager: {
     "dashboard": ["view"],
-    "daily-reports": ["view", "create", "edit", "approve"],
+    // NO "approve" (2026-09-23 "Branch Manager cannot approve Daily Reports"): a Branch Manager
+    // submits their own report; an authorized approver (admin tier / a role holding
+    // daily-reports:approve) approves it. Enforced again as a hard role rule server-side
+    // (canApproveDailyReports below) so a per-user override can never reintroduce it.
+    "daily-reports": ["view", "create", "edit"],
     "products": ["view"],
     "inventory": ["view", "edit"],
     "branches": ["view"],

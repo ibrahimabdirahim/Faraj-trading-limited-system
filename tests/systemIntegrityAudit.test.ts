@@ -27,7 +27,9 @@ const fnBody = (name: string) => exportedActions().find((a) => a.name === name)!
 describe("permissions — every server action authorizes server-side", () => {
   test("every exported action in app/actions.ts performs its own auth check (or delegates to one that does)", () => {
     // requireSuperAdmin = requireUser + role === "super_admin" (the destructive reset actions).
-    const AUTH = /requirePermission\(|requireUser\(|requireSuperAdmin\(|getCurrentUser\(/;
+    // requireBranchDispatchRecorder (2026-09-23) = getCurrentUser + branches:create/edit OR
+    // daily-reports:create, for the two Goods Dispatch save actions the Daily Report's Step 2 uses.
+    const AUTH = /requirePermission\(|requireUser\(|requireSuperAdmin\(|getCurrentUser\(|requireBranchDispatchRecorder\(/;
     // Thin wrappers whose ONLY statement is a call to another exported, authorized action.
     const delegates: Record<string, string> = { getBranchGoodsBalanceForSettlementForm: "getBranchGoodsBalanceForForm" };
     const all = exportedActions();

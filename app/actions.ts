@@ -6,7 +6,7 @@ import { prisma } from "@/lib/db";
 import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
 import { setSetting } from "@/lib/settings";
-import { requirePermission, hasPermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, canManageMonthlyProfit, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
+import { requirePermission, hasPermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, canManageMonthlyProfit, canApproveDailyReports, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
@@ -259,26 +259,27 @@ export type { StockReceiptDispatchLine, StockReceiptDispatchRow } from "@/lib/di
 
 // Daily Report Step 2 ("Stock In") renders the SAME RecordBranchDispatchForm as Branches → Goods
 // Dispatched, saving through the SAME createBranchGoodsDispatch/updateBranchGoodsDispatch. This
-// only loads what that form needs. canDispatch mirrors createBranchGoodsDispatch's own
-// "branches:create" gate — a user without it never sees the form (permissions are unchanged, not
-// widened for the wizard). `existing` is this user's own still-draft dispatch for this exact
-// branch + business date, so reopening the wizard edits that one instead of creating a second.
+// only loads what that form needs. canDispatch mirrors those two actions' own gate
+// (requireBranchDispatchRecorder): "branches:create" OR — since 2026-09-23, so a Branch Manager's
+// Step 2 is this form rather than the receipt-confirmation list — "daily-reports:create", which the
+// requirePermission below already guarantees; plus the own-branch check. `existing` is this user's
+// OWN still-draft dispatch for this exact branch + business date (the only draft a
+// daily-reports-only recorder may edit — see updateBranchGoodsDispatch), so reopening the wizard
+// edits that one instead of creating a second.
 export async function getDailyReportDispatchFormContext(branchId: string, date: string) {
   const user = await requirePermission("daily-reports", "create");
   const denied = { canDispatch: false as const };
   if (!branchId || !date) return denied;
-  if (!(await hasPermission(user.id, "branches", "create"))) return denied;
   if (await checkBranchAccess(user.id, user.roleRef?.key, branchId)) return denied;
-  const [products, canCreateProduct, canEdit, draft] = await Promise.all([
+  const [products, canCreateProduct, draft] = await Promise.all([
     getDispatchProductOptions(),
     hasPermission(user.id, "products", "create"),
-    hasPermission(user.id, "branches", "edit"),
     prisma.branchGoodsDispatch.findFirst({
       where: { branchId, date: parseBusinessDate(date), status: "draft", createdById: user.id },
       orderBy: { createdAt: "desc" }, include: { lines: true },
     }),
   ]);
-  const existing = draft && canEdit ? {
+  const existing = draft ? {
     id: draft.id, version: draft.version, branchId: draft.branchId, date: fmtDateInput(draft.date), currency: draft.currency, notes: draft.notes, exchangeRate: draft.exchangeRate,
     lines: draft.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice })),
   } : null;
@@ -325,6 +326,9 @@ export async function confirmBranchGoodsDispatchReceipt(ids: string[]): Promise<
 
 export async function approveReport(id: string) {
   const user = await requirePermission("daily-reports", "approve");
+  // Hard role rule (2026-09-23): a Branch Manager can never approve — even with a per-user
+  // "approve" override — checked before anything is read or written. See canApproveDailyReports.
+  if (!canApproveDailyReports(user.roleRef?.key, true)) return { ok: false, error: "Branch Managers cannot approve Daily Reports — an authorized approver must approve it." };
   const existing = await prisma.dailyReport.findUnique({ where: { id }, select: { branchId: true } });
   if (!existing) return { ok: false, error: "Report not found." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
@@ -354,6 +358,9 @@ export async function approveReport(id: string) {
 // audited way to make an already-finalized report editable/deletable again.
 export async function unlockReport(id: string) {
   const admin = await requirePermission("daily-reports", "edit");
+  // Unlock is the reverse of approval (approved → pending) — the same hard role rule applies
+  // (2026-09-23): a Branch Manager can neither approve nor un-approve a Daily Report.
+  if (!canApproveDailyReports(admin.roleRef?.key, true)) return { ok: false, error: "Branch Managers cannot unlock an approved Daily Report — ask an authorized approver." };
   const existing = await prisma.dailyReport.findUnique({ where: { id }, select: { branchId: true } });
   if (!existing) return { ok: false, error: "Report not found." };
   const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
@@ -6106,8 +6113,27 @@ async function validateBranchDispatchInput(input: BranchGoodsDispatchInput) {
   return { date: parseBusinessDate(input.date), lines, totalValue, branch, warehouse };
 }
 
+// Who may record / edit a Goods Dispatched DRAFT (2026-09-23 "Branch Manager Daily Report — Stock
+// In step correction"): the existing "branches:create" / "branches:edit" holders exactly as before,
+// PLUS a "daily-reports:create" holder — the Branch Manager — because the Daily Report's Step 2
+// ("Stock In") renders this same RecordBranchDispatchForm and saves through these same two actions.
+// Same precedent as confirmBranchGoodsDispatchReceipt and the report's linked Branch Payment: the
+// permission the manager already holds to submit their own report, never a widened "branches:*"
+// grant (ROLE_DEFAULTS is untouched). Everything else stays exactly as it was: the own-branch
+// checkBranchAccess still runs right after in both actions, the record is still a DRAFT that only
+// branches:approve can approve, a draft never enters the balance fold (getBranchesWithGoodsBalances
+// reads status "approved" only) nor warehouse stock until approved, and a daily-reports-only
+// recorder may edit ONLY a draft they created themselves (`viaDailyReport`).
+async function requireBranchDispatchRecorder(action: "create" | "edit"): Promise<{ user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>; viaDailyReport: boolean }> {
+  const user = await getCurrentUser();
+  if (!user) redirect("/os");
+  if (await hasPermission(user.id, "branches", action)) return { user, viaDailyReport: false };
+  if (await hasPermission(user.id, "daily-reports", "create")) return { user, viaDailyReport: true };
+  throw new Error("You do not have permission to do this.");
+}
+
 export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput) {
-  const user = await requirePermission("branches", "create");
+  const { user } = await requireBranchDispatchRecorder("create");
   const v = await validateBranchDispatchInput(input);
   if ("error" in v) return { ok: false, error: v.error };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
@@ -6150,10 +6176,11 @@ function branchGoodsDispatchSnapshot(row: { branchId: string; warehouseId: strin
 }
 
 export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput & { id: string; version: number }) {
-  const user = await requirePermission("branches", "edit");
+  const { user, viaDailyReport } = await requireBranchDispatchRecorder("edit");
   const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id: input.id }, include: { lines: true } });
   if (!existing) return { ok: false, error: "Dispatch not found." };
   if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected dispatches can be edited." };
+  if (viaDailyReport && existing.createdById !== user.id) return { ok: false, error: "You can only edit a draft dispatch you recorded yourself." };
   const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (existingBranchError) return existingBranchError;
   const v = await validateBranchDispatchInput(input);

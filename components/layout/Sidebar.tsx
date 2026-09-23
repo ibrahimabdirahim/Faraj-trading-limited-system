@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, ClipboardList, Boxes, Building2, Handshake, ShoppingBag,
   Wallet, Receipt, BarChart3, FileBarChart, Users, History, Settings as SettingsIcon, Target,
-  Truck, Coins, CheckSquare,
+  Truck, Coins, CheckSquare, ArrowLeftRight, LogOut,
   type LucideIcon,
 } from "lucide-react";
 import Icon from "@/components/shared/Icon";
@@ -108,10 +108,86 @@ const NAV: { group: string; items: { href: string; label: string; icon?: LucideI
   ] },
 ];
 
-export default function Sidebar({ userName, role, pending, companyName, companyLogo, permissions }: { userName: string; role: string; pending: number; companyName: string; companyLogo: string; permissions: PermissionMap }) {
+// Branch Manager workspace nav (2026-09-23 "Branch Manager Dashboard") — deliberately FOUR items,
+// nothing company-wide: "Manage MY branch", not "manage the entire company". This is a separate,
+// role-selected list (chosen server-side from the authenticated user's stored role in
+// app/(app)/layout.tsx and rendered INSTEAD of NAV — not NAV with items hidden by CSS). Every
+// destination is one of the /branch-manager/* pages, each of which re-derives the user's own
+// branch server-side (lib/branchManagerAccess.ts). Direct URL access to any other module stays
+// exactly as protected as before by that module's own checkPageAccess — this list changes what
+// is offered, never what is authorized. Settings (self-service "My Account") and Logout live in
+// the footer, per the design.
+export const BRANCH_MANAGER_NAV: { href: string; label: string; icon: LucideIcon; color: string; module: Module; badgeKey?: string }[] = [
+  { href: "/branch-manager/dashboard", label: "Dashboard", icon: LayoutDashboard, color: "var(--brand)", module: "dashboard" },
+  { href: "/branch-manager/my-branch", label: "My Branch", icon: Building2, color: "var(--info)", module: "branches" },
+  { href: "/branch-manager/daily-reports", label: "Daily Reports", icon: ClipboardList, color: "var(--info)", module: "daily-reports", badgeKey: "pending" },
+  { href: "/branch-manager/transactions", label: "Transactions", icon: ArrowLeftRight, color: "var(--good)", module: "branches" },
+];
+
+function BranchManagerSidebar({ userName, role, pending, companyName, companyLogo, permissions }: { userName: string; role: string; pending: number; companyName: string; companyLogo: string; permissions: PermissionMap }) {
+  const path = usePathname();
+  const initials = userName.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+  const active = activeHref(path, BRANCH_MANAGER_NAV.map((it) => it.href));
+  return (
+    <aside className="sidebar sidebar-bm">
+      {/* Mobile drawer close (≤1080px only, see .bm-drawer-close) — toggles the same #mobile-nav
+          checkbox the hamburger and backdrop already use. */}
+      <label htmlFor="mobile-nav" className="bm-drawer-close" aria-label="Close navigation menu"><Icon name="x" size={20} /></label>
+      <Link href="/branch-manager/dashboard" className="brand" title="Go to Dashboard">
+        <div className="brand-mark" style={companyLogo ? { padding: 0, overflow: "hidden", background: "var(--surface-2)" } : undefined}>
+          {companyLogo ? <img src={companyLogo} alt={companyName} style={{ width: "100%", height: "100%", objectFit: "contain" }} /> : "F"}
+        </div>
+        <div><div className="brand-name">Faraj&nbsp;OS</div><div className="brand-sub">Simple. Focused. Growth.</div></div>
+      </Link>
+      <nav>
+        {BRANCH_MANAGER_NAV.map((it) => {
+          const restricted = !permissions[it.module]?.view;
+          return (
+            <Link key={it.href} href={it.href} className={`nav-item ${it.href === active ? "active" : ""}`} style={restricted ? { opacity: 0.5 } : undefined} title={restricted ? "Access restricted — click to see what's needed" : undefined} onClick={closeMobileNav}>
+              <it.icon className="ico" size={18} strokeWidth={2} style={{ "--nav-icon-color": it.color } as React.CSSProperties} />
+              <span className="nav-item-text">{it.label}</span>
+              {restricted && <Icon name="lock" size={12} style={{ marginLeft: "auto" }} />}
+              {!restricted && it.badgeKey === "pending" && pending > 0 && <span className="nav-badge">{pending}</span>}
+            </Link>
+          );
+        })}
+      </nav>
+      <div className="sidebar-foot bm-foot">
+        {/* /settings renders "My Account" (own password) for every authenticated user; the
+            company-wide sections inside it stay behind settings:view exactly as before. */}
+        <Link href="/settings" className={`nav-item ${matchesRoute(path, "/settings") ? "active" : ""}`} onClick={closeMobileNav}>
+          <SettingsIcon className="ico" size={18} strokeWidth={2} style={{ "--nav-icon-color": "var(--muted)" } as React.CSSProperties} />
+          <span className="nav-item-text">Settings</span>
+        </Link>
+        {/* User Profile — the authenticated user's own name/role (from the session), opening the
+            same self-service My Account section. */}
+        <Link href="/settings#account" className="admin" onClick={closeMobileNav} title="My account">
+          <div className="avatar">{initials}</div>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="admin-name">{userName}</div>
+            <div className="admin-role">{role}</div>
+          </div>
+          <Icon name="chevronDown" size={14} style={{ transform: "rotate(-90deg)", opacity: 0.7 }} />
+        </Link>
+        <form action={logout}>
+          <button className="nav-item" type="submit" title="Sign out" aria-label="Sign out">
+            <LogOut className="ico" size={18} strokeWidth={2} style={{ "--nav-icon-color": "var(--crit)" } as React.CSSProperties} />
+            <span className="nav-item-text">Logout</span>
+          </button>
+        </form>
+      </div>
+    </aside>
+  );
+}
+
+export default function Sidebar({ userName, role, roleKey, pending, companyName, companyLogo, permissions }: { userName: string; role: string; roleKey?: string | null; pending: number; companyName: string; companyLogo: string; permissions: PermissionMap }) {
   const path = usePathname();
   const initials = userName.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
   const active = activeHref(path, NAV.flatMap((g) => g.items.map((it) => it.href)));
+  // Role-selected on the server (the layout passes the authenticated user's stored role key):
+  // Branch Managers get the four-item branch workspace nav; every other role keeps the full NAV
+  // below, byte-for-byte unchanged.
+  if (roleKey === "branch_manager") return <BranchManagerSidebar userName={userName} role={role} pending={pending} companyName={companyName} companyLogo={companyLogo} permissions={permissions} />;
   return (
     <aside className="sidebar">
       <Link href="/dashboard" className="brand" title="Go to Dashboard">
