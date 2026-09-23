@@ -278,10 +278,14 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
                 <Icon name="info" className="ico" size={16} />
                 <div>Reporting only — these amounts do not affect the branch balance or cash balance.</div>
               </div>
+              {/* Category · Amount · Currency · remove (2026-09-23): the free-text description input
+                  was removed from this row — the category IS the description (the server's
+                  normalizeBranchExpenseLines already defaults a blank description to the category
+                  name, unchanged). `description` stays in the line state as "" so the submitted
+                  payload shape and the server contract are exactly as before. */}
               {expenses.map((ex, i) => (
-                <div className="exp-line" key={i}>
+                <div className="exp-line exp-line-nodesc" key={i}>
                   <select className="field" style={{ padding: 8 }} value={ex.category} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, category: e.target.value } : x))}>{BRANCH_EXPENSE_CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select>
-                  <input className="field" placeholder="Description (optional)" value={ex.description} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, description: e.target.value } : x))} />
                   <div className="cur-input"><span className="pre">{ex.currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="numeric" placeholder="0" value={ex.amount} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, amount: e.target.value } : x))} /></div>
                   <select className="field" style={{ padding: 8 }} value={ex.currency} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, currency: e.target.value } : x))}><option>CDF</option><option>USD</option></select>
                   <button className="rm-line" onClick={() => setExpenses((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>

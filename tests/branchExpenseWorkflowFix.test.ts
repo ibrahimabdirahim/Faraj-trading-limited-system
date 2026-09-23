@@ -75,8 +75,12 @@ describe("the root cause — one shared rule for which lines are saved", () => {
       const src = read(f);
       assert.doesNotMatch(src, /e\.description && e\.amount/, `${f}: no description-required filter`);
       assert.match(src, /parseNum\(e\.amount\) > 0/, `${f}: any line with an amount is submitted`);
-      assert.match(src, /placeholder="Description \(optional\)"/, `${f}: the field says it's optional`);
     }
+    // 2026-09-23 "Remove Description field from Daily Report Expenses": the wizard row no longer
+    // renders the input at all (description stays "" → the normalizer's category default); the
+    // edit modal keeps its optional field for existing records.
+    assert.doesNotMatch(read("components/daily-reports/ReportWizard.tsx"), /placeholder="Description \(optional\)"/, "wizard: no description input");
+    assert.match(read("components/daily-reports/ReportRowActions.tsx"), /placeholder="Description \(optional\)"/, "edit modal: the field says it's optional");
   });
 });
 
