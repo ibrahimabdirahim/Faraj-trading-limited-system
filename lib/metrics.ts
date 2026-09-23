@@ -114,8 +114,10 @@ export async function getBranchMetrics(restrictToBranchIds?: string[]): Promise<
       reportedToday: !!report,
       status: report ? (report.status === "approved" ? "approved" : "pending") : "missing",
       cashCdf, cashUsd,
+      // expCdf/expUsd are the branch's own REPORTED expenses — reporting-only (2026-09-22 "Branch
+      // Expenses must be reporting-only"), shown for context but never subtracted from profitCdf.
       expCdf: exp.cdf, expUsd: exp.usd,
-      profitCdf: Math.max(0, cashCdf - exp.cdf),
+      profitCdf: cashCdf,
       lastReport: lastReportDateByBranch.get(b.id) ?? null,
       weeklyValUsd: weeklyValByBranch.get(b.id) ?? null, monthlyValUsd: monthlyValByBranch.get(b.id) ?? null,
     };
@@ -399,8 +401,10 @@ export const getBranchComparison = cache(async (from: Date, to: Date, restrictTo
     return {
       id: b.id, name: b.name, manager: b.manager, color: b.color, rank: 0,
       revenueCdf: curRevenueCdf, revenueUsd: curRevenueUsd,
+      // Reporting-only (2026-09-22 "Branch Expenses must be reporting-only") — shown for context,
+      // never subtracted from profitCdf.
       expenseCdf: cur.expenseCdf, expenseUsd: cur.expenseUsd,
-      profitCdf: Math.max(0, curRevenueCdf - cur.expenseCdf),
+      profitCdf: curRevenueCdf,
       productsReceivedQty: branchReceipts.reduce((a, r) => a + r.quantity, 0),
       productsReceivedCount: new Set(branchReceipts.map((r) => r.productId)).size,
       reportsSubmitted: curReports.length,
@@ -492,8 +496,10 @@ export const getAllTimeBranchPerformance = cache(async (restrictToBranchIds?: st
     return {
       id: b.id, name: b.name, manager: b.manager, color: b.color, rank: 0,
       revenueCdf, revenueUsd,
+      // Reporting-only (2026-09-22 "Branch Expenses must be reporting-only") — shown for context,
+      // never subtracted from profitCdf.
       expenseCdf: cur.expenseCdf, expenseUsd: cur.expenseUsd,
-      profitCdf: Math.max(0, revenueCdf - cur.expenseCdf),
+      profitCdf: revenueCdf,
       productsReceivedQty: branchReceipts.reduce((a, r) => a + r.quantity, 0),
       productsReceivedCount: new Set(branchReceipts.map((r) => r.productId)).size,
       reportsSubmitted: branchReports.length,
@@ -862,13 +868,15 @@ export async function getBranchDetail(branchId: string): Promise<BranchDetail | 
     id: branch.id, name: branch.name, manager: branch.manager, color: branch.color, notes: branch.notes,
     status: todayReport ? (todayReport.status === "approved" ? "approved" : "pending") : "missing",
     revenueCdf: todayRevenueCdf, revenueUsd: todayRevenueUsd,
+    // Reporting-only (2026-09-22 "Branch Expenses must be reporting-only") — shown for context,
+    // never subtracted from profitCdf.
     expenseCdf: exp.cdf, expenseUsd: exp.usd,
-    profitCdf: todayRevenueCdf - exp.cdf,
+    profitCdf: todayRevenueCdf,
     productsReceivedQty: receipts.reduce((a, r) => a + r.quantity, 0),
     inventoryWeeklyUsd: weeklyVal?.valueUsd ?? null,
     inventoryMonthlyUsd: monthlyVal?.valueUsd ?? null,
-    weekly: { revenueCdf: weeklyRange.revenueCdf, expenseCdf: weeklyRange.expenseCdf, profitCdf: weeklyRange.revenueCdf - weeklyRange.expenseCdf },
-    monthly: { revenueCdf: monthlyRange.revenueCdf, expenseCdf: monthlyRange.expenseCdf, profitCdf: monthlyRange.revenueCdf - monthlyRange.expenseCdf },
+    weekly: { revenueCdf: weeklyRange.revenueCdf, expenseCdf: weeklyRange.expenseCdf, profitCdf: weeklyRange.revenueCdf },
+    monthly: { revenueCdf: monthlyRange.revenueCdf, expenseCdf: monthlyRange.expenseCdf, profitCdf: monthlyRange.revenueCdf },
     lastReportAt: lastReport?.createdAt ?? null,
     history,
     activity: activityRows.map((a) => ({ id: a.id, action: a.action, entity: a.entity, detail: a.detail, userName: a.user?.name ?? "System", createdAt: a.createdAt })),
@@ -989,7 +997,7 @@ function settleGoodsSettlements(rows: { totalValue: number; currency: string; am
 // already gives a Branch Goods Dispatch's own single-currency totalValue. Degrades to the
 // original single-currency-only behavior whenever exchangeRate is null (every historical
 // purchase recorded with no rate, and any new one where none was entered) — never fabricates one.
-// Previously this used the generic sumByCurrency helper (still used for Expense/CompanyExpense
+// Previously this used the generic sumByCurrency helper (still used for CompanyExpense
 // totals, which genuinely stay single-currency by design) — that silently dropped a purchase's
 // cross-currency effect entirely, the root cause of a USD purchase never touching Supplier
 // Outstanding CDF (and vice versa).
@@ -1935,22 +1943,13 @@ export const getBranchCashGivenTotal = cache(async (): Promise<{ cdf: number; us
   return { cdf: sum._sum.amountCdf ?? 0, usd: sum._sum.amountUsd ?? 0 };
 });
 
-// All-time expenses on *approved* reports only — mirrors getOverallCashCollected's
-// approved-only boundary, so Overall Available Cash and Overall Total Cash Collected are
-// computed over the exact same set of reports.
-export async function getAllTimeApprovedExpenses(): Promise<{ cdf: number; usd: number }> {
-  const rows = await prisma.expense.findMany({
-    where: { report: { status: "approved", deletedAt: null } },
-    select: { amount: true, currency: true },
-  });
-  return sumByCurrency(rows);
-}
-
 // All-time approved Expense Management (Head Office / company) expenses — the "Other Company
-// Expenses" term in getAvailableCash below. Distinct from getAllTimeApprovedExpenses above,
-// which is branch-level Daily Report expenses; this is company-wide spend that never belongs
-// to any one branch's day. A CompanyExpense only counts once approved (see approveCompanyExpense
-// in app/actions.ts) — draft/submitted/rejected/cancelled rows contribute nothing.
+// Expenses" term in getAvailableCash below. This is company-wide spend that never belongs to any
+// one branch's day — distinct from Branch Expenses (BranchExpense — see its own schema comment),
+// which are reporting-only and deliberately have no equivalent "all-time total feeding Available
+// Cash" helper (see lib/branchExpenses.ts for their own, non-accounting totals). A CompanyExpense
+// only counts once approved (see approveCompanyExpense in app/actions.ts) — draft/submitted/
+// rejected/cancelled rows contribute nothing.
 export async function getApprovedCompanyExpensesTotal(): Promise<{ cdf: number; usd: number }> {
   const rows = await prisma.companyExpense.findMany({
     where: { status: "approved" },
@@ -2163,18 +2162,16 @@ export async function getAvailableCash(overallCash?: { cashCdf: number; cashUsd:
   return { cdf, usd };
 }
 
-// `branchId` narrows to one branch (branchRunningBalanceBefore below); omitted, this sums
-// approved Daily Report net cash (revenue minus that report's own expenses)
-// across EVERY branch — reused by getAvailableCash above for its own effectiveDate-bounded sum,
-// rather than a second, separately-maintained formula for the same "approved reports' net cash
-// in a date window" computation.
+// `branchId` narrows to one branch (branchRunningBalanceBefore below); omitted, this sums approved
+// Daily Report revenue (cashCdf/cashUsd) across EVERY branch. Branch Expenses are deliberately
+// NOT subtracted here (2026-09-22 "Branch Expenses must be reporting-only") — they're the
+// branch's own reported spending, reporting data only, never a real cash outflow this function
+// (or anything it feeds — branchRunningBalanceBefore, the daily Branch Statement's opening/closing
+// cash) is allowed to net off.
 async function branchNetApprovedCash(branchId: string | undefined, dateWhere: { gte?: Date; lt?: Date }): Promise<{ cdf: number; usd: number }> {
-  const reports = await prisma.dailyReport.findMany({ where: { ...(branchId ? { branchId } : {}), status: "approved", deletedAt: null, date: dateWhere }, include: { expenses: true } });
+  const reports = await prisma.dailyReport.findMany({ where: { ...(branchId ? { branchId } : {}), status: "approved", deletedAt: null, date: dateWhere }, select: { cashCdf: true, cashUsd: true } });
   let cdf = 0, usd = 0;
-  for (const r of reports) {
-    cdf += r.cashCdf; usd += r.cashUsd;
-    for (const e of r.expenses) { if (e.currency === "USD") usd -= e.amount; else cdf -= e.amount; }
-  }
+  for (const r of reports) { cdf += r.cashCdf; usd += r.cashUsd; }
   return { cdf, usd };
 }
 
@@ -2258,7 +2255,7 @@ export async function getBranchOpeningPositionForMonthlyProfit(branchId: string,
 // ---- Cash Ledger ----
 
 export type CashLedgerRow = {
-  date: Date; type: "Opening Balance" | "Revenue" | "Expense" | "Supplier Payment" | "Branch Payment" | "Company Expense" | "Currency Conversion" | "Declarer Payment" | "Customer Payment" | "Transport Payment" | "Give Cash" | "Receive Cash"; description: string;
+  date: Date; type: "Opening Balance" | "Revenue" | "Supplier Payment" | "Branch Payment" | "Company Expense" | "Currency Conversion" | "Declarer Payment" | "Customer Payment" | "Transport Payment" | "Give Cash" | "Receive Cash"; description: string;
   inCdf: number; outCdf: number; inUsd: number; outUsd: number;
   balanceCdf: number; balanceUsd: number;
 };
@@ -2300,7 +2297,7 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
 
   const reports = await prisma.dailyReport.findMany({
     where: { status: "approved", deletedAt: null, ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },
-    include: { branch: true, expenses: true },
+    include: { branch: true },
   });
   const payments = await prisma.supplierPayment.findMany({
     where: { status: "approved", ...dateWhere, ...(filters.supplierId ? { supplierId: filters.supplierId } : {}) },
@@ -2393,14 +2390,13 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     }
   }
 
+  // Branch Expenses (r.expenses — BranchExpense rows) are deliberately NEVER a ledger row here
+  // (2026-09-22 "Branch Expenses must be reporting-only") — they're the branch's own reported
+  // spending, not a real cash movement, so Cash Flow must not show them as a cash-out. See
+  // BranchExpense's own schema comment; the Branch Expenses reporting view (lib/branchExpenses.ts)
+  // is the correct place to see this data.
   for (const r of reports) {
     entries.push({ date: r.date, type: "Revenue", description: `Cash from Branch — ${r.branch.name}`, inCdf: r.cashCdf, outCdf: 0, inUsd: r.cashUsd, outUsd: 0 });
-    for (const e of r.expenses) {
-      entries.push({
-        date: r.date, type: "Expense", description: e.description ? `Expense — ${e.description}` : "Expense",
-        inCdf: 0, outCdf: e.currency === "CDF" ? e.amount : 0, inUsd: 0, outUsd: e.currency === "USD" ? e.amount : 0,
-      });
-    }
   }
   for (const p of payments) {
     // One payment can move both currencies at once — a single ledger row with both outCdf

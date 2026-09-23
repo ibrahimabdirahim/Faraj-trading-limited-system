@@ -392,18 +392,19 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
       })))
     );
 
-    // Expenses are children of Daily Reports (no separate module/page) — gated on the same
-    // permission, surfaced under the Finance page where they're actually shown.
+    // Branch Expenses (BranchExpense — reporting only, see its own schema comment) are children
+    // of Daily Reports (no separate creation path) — gated on the same permission, surfaced under
+    // the Expenses page's own "Branch Expenses" tab where they're actually shown.
     tasks.push(
-      prisma.expense.findMany({
+      prisma.branchExpense.findMany({
         where: { report: { deletedAt: null, ...branchWhere(access) }, ...keywordWhere(keywords, (k) => [{ description: ci(k) }]) },
         include: { report: { include: { branch: true } } },
         orderBy: { report: { createdAt: "desc" } },
         take: TAKE,
       }).then((rows) => rows.map((e) => ({
-        module: "Expenses", id: e.id, title: e.description || "Expense",
-        subtitle: `${e.report.branch.name} · ${e.currency} ${e.amount}`,
-        createdAt: e.report.createdAt, status: e.report.status, href: "/finance",
+        module: "Branch Expenses", id: e.id, title: e.description || "Branch Expense",
+        subtitle: `${e.report.branch.name} · ${e.category} · ${e.currency} ${e.amount}`,
+        createdAt: e.report.createdAt, status: e.report.status, href: "/finance/expenses?tab=branch",
         rank: rankOf(e.description, keywords, e.report.createdAt),
       })))
     );

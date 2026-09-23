@@ -10,9 +10,10 @@ import { fmt, money, todayInZone, unitMoney } from "@/lib/format";
 import RecordBranchDispatchForm, { type DispatchFormHandle, type DispatchSummary } from "@/components/branches/accounts/RecordBranchDispatchForm";
 import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import { BRANCH_EXPENSE_CATEGORIES } from "@/lib/branchExpenses";
 
 type Branch = { id: string; name: string; manager: string };
-type Expense = { description: string; amount: string; currency: string };
+type Expense = { category: string; description: string; amount: string; currency: string };
 
 type DispatchContext = Awaited<ReturnType<typeof getDailyReportDispatchFormContext>>;
 
@@ -29,7 +30,7 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
   const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
   const [date, setDate] = useState(todayInZone(tz));
   const [note, setNote] = useState("");
-  const [expenses, setExpenses] = useState<Expense[]>([{ description: "", amount: "", currency: "CDF" }]);
+  const [expenses, setExpenses] = useState<Expense[]>([{ category: "Other", description: "", amount: "", currency: "CDF" }]);
 
   // Step 2 — Stock In: the EXACT Goods Dispatched form from Branches → Goods Dispatched
   // (RecordBranchDispatchForm, embedded) — never a second form. Continue calls its own submit(),
@@ -61,7 +62,7 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
 
   const reset = useCallback(() => {
     setStep(0); setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz));
-    setNote(""); setExpenses([{ description: "", amount: "", currency: "CDF" }]);
+    setNote(""); setExpenses([{ category: "Other", description: "", amount: "", currency: "CDF" }]);
     setDispatchCtx(null); setDispatchSummary(null); setAdvancing(false); setReceiptRows([]);
     setAmountCdf(""); setAmountUsd(""); setExchangeRate(""); setMethod("Cash"); setReferenceNumber(""); setPaymentNotes("");
     setBalanceData(null); setPaymentError(null);
@@ -137,7 +138,7 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
       const res = await createDailyReport({
         branchId, date, note,
         payment: hasPayment ? { amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes: paymentNotes } : undefined,
-        expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: parseNum(e.amount), currency: e.currency })),
+        expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ category: e.category, description: e.description, amount: parseNum(e.amount), currency: e.currency })),
       });
       if (res.ok) {
         setOpen(false);
@@ -271,15 +272,20 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
           {step === 3 && (
             <>
               <label className="field-label">Expenses today</label>
+              <div className="notice" style={{ marginBottom: 10 }}>
+                <Icon name="info" className="ico" size={16} />
+                <div>Reporting only — these amounts do not affect the branch balance or cash balance.</div>
+              </div>
               {expenses.map((ex, i) => (
                 <div className="exp-line" key={i}>
+                  <select className="field" style={{ padding: 8 }} value={ex.category} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, category: e.target.value } : x))}>{BRANCH_EXPENSE_CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select>
                   <input className="field" placeholder="Expense description" value={ex.description} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, description: e.target.value } : x))} />
                   <div className="cur-input"><span className="pre">{ex.currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="numeric" placeholder="0" value={ex.amount} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, amount: e.target.value } : x))} /></div>
                   <select className="field" style={{ padding: 8 }} value={ex.currency} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, currency: e.target.value } : x))}><option>CDF</option><option>USD</option></select>
                   <button className="rm-line" onClick={() => setExpenses((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
                 </div>
               ))}
-              <button className="add-line" onClick={() => setExpenses((p) => [...p, { description: "", amount: "", currency: "CDF" }])}><Icon name="plus" size={15} stroke={2.2} />Add another expense</button>
+              <button className="add-line" onClick={() => setExpenses((p) => [...p, { category: "Other", description: "", amount: "", currency: "CDF" }])}><Icon name="plus" size={15} stroke={2.2} />Add another expense</button>
               <label className="field-label" style={{ marginTop: 16 }}>Notes</label>
               <textarea className="field" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Any comment about today's report…" />
             </>
@@ -331,9 +337,19 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
                 )}
               </div>
 
-              <label className="field-label">Expenses</label>
+              <label className="field-label">Branch Expenses</label>
               <div className="review-block">
-                <div className="review-line"><span className="rl">Total</span><span className="rv num">{fmt(expTotalCdf)} FC{expTotalUsd ? ` + $${fmt(expTotalUsd)}` : ""} · {expenses.filter((e) => e.description && e.amount).length} item(s)</span></div>
+                {expenses.filter((e) => e.description && e.amount).map((e, i) => (
+                  <div className="review-line" key={i}><span className="rl">{e.category} — {e.description}</span><span className="rv num">{e.currency === "USD" ? "$" : ""}{fmt(parseNum(e.amount))}{e.currency === "CDF" ? " FC" : ""}</span></div>
+                ))}
+                <div className="review-line" style={{ borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 4 }}>
+                  <span className="rl" style={{ fontWeight: 700 }}>Total Branch Expenses</span>
+                  <span className="rv num" style={{ fontWeight: 700 }}>{fmt(expTotalCdf)} FC{expTotalUsd ? ` + $${fmt(expTotalUsd)}` : ""}</span>
+                </div>
+              </div>
+              <div className="notice" style={{ margin: "10px 0 0" }}>
+                <Icon name="info" className="ico" size={16} />
+                <div>Reporting only — does not affect branch balance or cash balance.</div>
               </div>
 
               <div className="notice" style={{ background: "var(--good-soft)", borderColor: "color-mix(in srgb,var(--good) 30%,transparent)", margin: "14px 0 0" }}>

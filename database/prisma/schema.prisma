@@ -329,7 +329,7 @@ model DailyReport {
 
   receipts            StockReceipt[]
   receiptLines        DailyReportReceiptLine[]
-  expenses            Expense[]
+  expenses            BranchExpense[]
   // Branch Payments that rolled their amount into THIS report's cashCdf/cashUsd instead of
   // creating a second, competing daily-activity record for the same branchId+date — see
   // BranchPayment.dailyReportId's own comment for the full linking design. One report can have
@@ -406,10 +406,22 @@ model StockReceipt {
   @@index([branchId, date])
 }
 
-model Expense {
+// A branch's own reported spending for one Daily Report — entered in the wizard's Expenses step
+// (2026-09-22 "Branch Expenses must be reporting-only"). REPORTING DATA ONLY: this model's
+// amount/currency must never be summed into Available Cash, the Cash Ledger, a Branch/Supplier/
+// Customer Statement's balance, Branch Balance, or any Profit figure — it means "the branch says
+// it spent this," nothing more. Distinct from CompanyExpense ("General Expenses" — real Head
+// Office accounting spend, unaffected by this rule, still deducts from Available Cash once
+// approved). category is a fixed display list (BRANCH_EXPENSE_CATEGORIES, lib/branchExpenses.ts)
+// rather than a relation to ExpenseCategory — that model's approval/accounting workflow belongs
+// to CompanyExpense alone, and a lightweight reporting tag has no reason to join into it.
+// "Reported By"/"Daily Report" are read from the parent DailyReport (createdBy, reportNumber()) —
+// never duplicated onto this row.
+model BranchExpense {
   id          String      @id @default(cuid())
   reportId    String
   report      DailyReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  category    String      @default("Other")
   description String
   amount      Float
   currency    String      @default("CDF")

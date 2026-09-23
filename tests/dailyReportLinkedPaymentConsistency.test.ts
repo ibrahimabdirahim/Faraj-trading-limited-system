@@ -47,7 +47,7 @@ async function makeUser(name: string) {
 }
 async function cleanupBranch(branchId: string) {
   await prisma.branchPayment.deleteMany({ where: { branchId } });
-  await prisma.expense.deleteMany({ where: { report: { branchId } } });
+  await prisma.branchExpense.deleteMany({ where: { report: { branchId } } });
   await prisma.dailyReport.deleteMany({ where: { branchId } });
   await prisma.branch.delete({ where: { id: branchId } });
 }

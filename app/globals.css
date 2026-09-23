@@ -461,7 +461,7 @@ tbody tr:hover td{background:var(--surface-2)}
 .cur-input .pre{padding:9px 12px;background:var(--surface-2);font-weight:700;font-size:12px;
   display:flex;align-items:center;border-right:1px solid var(--border);color:var(--muted)}
 .cur-input input{border:none;background:none;padding:9px 12px;font-size:15px;font-weight:600;outline:none;color:var(--text);width:100%;font-variant-numeric:tabular-nums}
-.exp-line{display:grid;grid-template-columns:1fr 130px 80px 34px;gap:8px;margin-bottom:8px;align-items:center}
+.exp-line{display:grid;grid-template-columns:120px 1fr 130px 80px 34px;gap:8px;margin-bottom:8px;align-items:center}
 /* Goods Settlement line rows (RecordGoodsSettlementForm) — Product, Qty, Unit Value, and a
    read-only computed Total (Quantity × Unit Value), calculated live client-side for display;
    the server independently recalculates and stores the authoritative total on submit. */
@@ -725,7 +725,7 @@ tbody tr:hover td{background:var(--surface-2)}
   .mobile-nav-check:checked ~ .app .sidebar{display:flex}
   .kpis,.mini-stats{grid-template-columns:repeat(2,1fr)}
   .dash{grid-template-columns:1fr}
-  .search{display:none} .set-grid{grid-template-columns:1fr} .exp-line{grid-template-columns:1fr 1fr 60px 30px}
+  .search{display:none} .set-grid{grid-template-columns:1fr} .exp-line{grid-template-columns:1fr 1fr 1fr 60px 30px}
 }
 
 /* ============ RESPONSIVE POLISH — content padding / modals / table density / touch ============ */

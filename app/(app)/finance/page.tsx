@@ -104,10 +104,13 @@ export default async function FinancePage() {
   const tm = sum(thisMonth), pm = sum(prevMonth);
   const growth = (c: number, p: number) => (p ? ((c - p) / p) * 100 : c > 0 ? 100 : 0);
 
+  // No "Net profit" row (2026-09-22 "Branch Expenses must be reporting-only") — Branch Expenses
+  // (tm.exp/pm.exp, from the Daily Report's own Expense step) are reporting-only and never
+  // subtracted from cash collected, so a net figure here would just restate "Cash collected"
+  // under a misleading label. "Branch expenses reported" is shown purely for context.
   const rows: [string, string, number][] = [
     ["Cash collected", compact(tm.rev), growth(tm.rev, pm.rev)],
-    ["Expenses", compact(tm.exp), growth(tm.exp, pm.exp)],
-    ["Net profit", compact(tm.rev - tm.exp), growth(tm.rev - tm.exp, pm.rev - pm.exp)],
+    ["Branch expenses reported", compact(tm.exp), growth(tm.exp, pm.exp)],
   ];
 
   // Opening Cash Balance + the Available Cash figures it feeds into (see lib/metrics.ts —
@@ -118,8 +121,10 @@ export default async function FinancePage() {
   ]));
   const availableCash = await getAvailableCash(overallCash);
 
-  const exportColumns = ["Day", "Cash Collected (CDF)", "Expenses (CDF)", "Net Profit (CDF)"];
-  const exportRows = days.map((d) => [d.label, d.rev, d.exp, d.rev - d.exp]);
+  // No "Net Profit" column (2026-09-22 "Branch Expenses must be reporting-only") — see the
+  // `rows`/mini-stats comment above for why that figure would just restate Cash Collected.
+  const exportColumns = ["Day", "Cash Collected (CDF)", "Branch Expenses Reported (CDF)"];
+  const exportRows = days.map((d) => [d.label, d.rev, d.exp]);
 
   return (
     <>
@@ -128,7 +133,7 @@ export default async function FinancePage() {
         subtitle="Cash collection · profit & loss · daily, weekly and monthly summaries"
         actions={<>
           <Link href="/finance/expenses" className="btn"><Icon name="coins" className="ico" size={15} />Expenses</Link>
-          {canExport && <ExportToolbar filename="finance-summary" title="Finance — Weekly Profit & Loss" columns={exportColumns} rows={exportRows} />}
+          {canExport && <ExportToolbar filename="finance-summary" title="Finance — Weekly Cash & Branch Expenses" columns={exportColumns} rows={exportRows} />}
         </>}
       />
 
@@ -186,11 +191,11 @@ export default async function FinancePage() {
         <SummaryCard icon={<Icon name="coins" size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Cash today" compact={false}>
           <div className="kpi-val">{compact(todayRev)}<span className="unit">CDF · {access.allBranches ? "all branches" : "your branch(es)"}</span></div>
         </SummaryCard>
-        <SummaryCard icon={<Icon name="alert" size={15} />} iconBg="var(--warn-soft)" iconColor="var(--warn)" label="Expenses today" compact={false}>
-          <div className="kpi-val">{compact(todayExp)}<span className="unit">CDF · recorded</span></div>
-        </SummaryCard>
-        <SummaryCard icon={<Icon name="trendUp" size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Net profit today" compact={false}>
-          <div className="kpi-val">{compact(todayRev - todayExp)}<span className="unit">CDF · cash − expenses</span></div>
+        {/* Reporting-only (2026-09-22 "Branch Expenses must be reporting-only") — never subtracted
+            from Cash today; no "Net profit today" card, since with nothing left to subtract it
+            would just restate Cash today under a different label. */}
+        <SummaryCard icon={<Icon name="alert" size={15} />} iconBg="var(--warn-soft)" iconColor="var(--warn)" label="Branch expenses reported today" compact={false}>
+          <div className="kpi-val">{compact(todayExp)}<span className="unit">CDF · reporting only</span></div>
         </SummaryCard>
         <SummaryCard icon={<Icon name="chart" size={15} />} iconBg="var(--surface-2)" iconColor="var(--cdf)" label="This month" compact={false}>
           <div className="kpi-val">{compact(tm.rev)}<span className="unit">CDF · {thisMonth.length} report(s)</span></div>
@@ -202,9 +207,9 @@ export default async function FinancePage() {
 
       <div className="grid" style={{ gridTemplateColumns: "1.6fr 1fr", gap: 16 }}>
         <div className="card">
-          <div className="card-head"><div><h3>Profit &amp; loss — this week</h3><div className="sub">Revenue vs expenses, CDF</div></div></div>
+          <div className="card-head"><div><h3>Cash collected vs branch expenses reported — this week</h3><div className="sub">Two independent series, CDF — branch expenses are reporting-only, never netted against cash</div></div></div>
           <div className="chart-wrap"><AreaChart series={[{ data: days.map((d) => d.rev), color: "var(--good)" }, { data: days.map((d) => d.exp), color: "var(--warn)" }]} labels={days.map((d) => d.label)} /></div>
-          <div className="legend"><span><i style={{ background: "var(--good)" }} />Revenue</span><span><i style={{ background: "var(--warn)" }} />Expenses</span></div>
+          <div className="legend"><span><i style={{ background: "var(--good)" }} />Cash collected</span><span><i style={{ background: "var(--warn)" }} />Branch expenses reported</span></div>
         </div>
         <div className="card">
           <div className="card-head"><div><h3>Month vs previous</h3><div className="sub">{monthYearAbbr(today)} vs {monthYearAbbr(prevMonthStart)}</div></div></div>

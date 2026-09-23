@@ -45,7 +45,7 @@ export type DailyReportRow = {
   approvedAtLabel?: string | null;
   approvedAtMs?: number | null;
   note: string;
-  expenses: { id: string; description: string; amount: number; currency: string }[];
+  expenses: { id: string; category: string; description: string; amount: number; currency: string }[];
   receipts: { id: string; productName: string; unit: string; quantity: number; supplier: string; note: string }[];
 };
 
@@ -60,7 +60,6 @@ const SORTERS = {
   cashCdf: (r: DailyReportRow) => r.cashCdf,
   cashUsd: (r: DailyReportRow) => r.cashUsd,
   expenses: (r: DailyReportRow) => r.expCdf,
-  profit: (r: DailyReportRow) => r.cashCdf - r.expCdf,
   number: (r: DailyReportRow) => reportNumber(r.branchName, r.date), branch: (r: DailyReportRow) => r.branchName,
   status: (r: DailyReportRow) => r.status, user: (r: DailyReportRow) => r.createdByName,
 };
@@ -113,10 +112,12 @@ export default function DailyReportsTable({
 
   const active = !!(q || from || to || branchId !== "all" || status !== "all");
 
-  const exportColumns = ["Report #", "Date", "Branch", "Manager", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Profit CDF", "Status", "Created By"];
+  // No "Profit CDF" column (2026-09-22 "Branch Expenses must be reporting-only") — Branch
+  // Expenses (Expenses CDF/USD) are reporting-only and never subtracted from Cash.
+  const exportColumns = ["Report #", "Date", "Branch", "Manager", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Status", "Created By"];
   const exportRows = sorted.map((r) => [
     reportNumber(r.branchName, r.date), fmtDate(r.date), r.branchName, r.branchManager,
-    r.cashCdf, r.cashUsd, r.expCdf, r.expUsd, r.cashCdf - r.expCdf, r.status, r.createdByName,
+    r.cashCdf, r.cashUsd, r.expCdf, r.expUsd, r.status, r.createdByName,
   ]);
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching the Supplier/Branch tables' own established pattern.
@@ -191,13 +192,11 @@ export default function DailyReportsTable({
               {h("Branch", "branch")}
               <SortableHeader label="Cash CDF" sortKey="cashCdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="Cash USD" sortKey="cashUsd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <SortableHeader label="Expenses" sortKey="expenses" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              <SortableHeader label="Profit" sortKey="profit" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              <SortableHeader label="Branch Expenses (reporting only)" sortKey="expenses" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               {h("Status", "status")}{h("Created By", "user")}<th></th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => {
-                const profit = r.cashCdf - r.expCdf;
                 return (
                   <tr key={r.id}>
                     <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{reportNumber(r.branchName, r.date)}</td>
@@ -216,7 +215,6 @@ export default function DailyReportsTable({
                     <td className="num">{fmt(r.cashCdf)}</td>
                     <td className="num">{r.cashUsd ? "$" + fmt(r.cashUsd) : "—"}</td>
                     <td className="num">{r.expCdf ? fmt(r.expCdf) + " FC" : "—"}{r.expUsd ? " + $" + fmt(r.expUsd) : ""}</td>
-                    <td className="num" style={{ color: profit < 0 ? "var(--crit)" : undefined }}>{fmt(profit)} FC</td>
                     <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved · Locked" : "Pending review"} /></td>
                     <td className="t-sub">{r.createdByName}</td>
                     <td>

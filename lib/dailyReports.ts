@@ -27,7 +27,7 @@ export function mapDailyReportRow(r: DailyReportWithRelations) {
     // Read-only, for the approval side of the Daily Reports page — the existing approvedBy
     // relation, never a second approval record.
     approvedByName: r.approvedBy?.name ?? null,
-    expenses: r.expenses.map((e) => ({ id: e.id, description: e.description, amount: e.amount, currency: e.currency })),
+    expenses: r.expenses.map((e) => ({ id: e.id, category: e.category, description: e.description, amount: e.amount, currency: e.currency })),
     // Older reports (before manual entry was split out of the inventory ledger) may still carry
     // real StockReceipt rows — shown alongside the free-text DailyReportReceiptLine rows every
     // report uses going forward, so history never disappears from this view.

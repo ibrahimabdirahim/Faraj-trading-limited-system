@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { updateDailyReport, softDeleteReport, unlockReport } from "@/app/actions";
 import { fmt, fmtDate, reportNumber } from "@/lib/format";
+import { BRANCH_EXPENSE_CATEGORIES } from "@/lib/branchExpenses";
 import type { DailyReportRow } from "./DailyReportsTable";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -28,7 +29,7 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport, r
   const [cashCdf, setCashCdf] = useState(String(row.cashCdf || ""));
   const [cashUsd, setCashUsd] = useState(String(row.cashUsd || ""));
   const [note, setNote] = useState(row.note);
-  const [expenses, setExpenses] = useState(row.expenses.length ? row.expenses.map((e) => ({ description: e.description, amount: String(e.amount), currency: e.currency })) : [{ description: "", amount: "", currency: "CDF" }]);
+  const [expenses, setExpenses] = useState(row.expenses.length ? row.expenses.map((e) => ({ category: e.category, description: e.description, amount: String(e.amount), currency: e.currency })) : [{ category: "Other", description: "", amount: "", currency: "CDF" }]);
 
   const qs = singleDayQuery(row);
   const number = reportNumber(row.branchName, row.date);
@@ -53,7 +54,7 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport, r
     try {
       const res = await updateDailyReport({
         id: row.id, version: row.version, cashCdf: parseNum(cashCdf), cashUsd: parseNum(cashUsd), note,
-        expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: parseNum(e.amount), currency: e.currency })),
+        expenses: expenses.filter((e) => e.description && e.amount).map((e) => ({ category: e.category, description: e.description, amount: parseNum(e.amount), currency: e.currency })),
       });
       if (res.ok) { setEdit(false); toast("Report updated", `${row.branchName} · ${fmtDate(row.date)}`); router.refresh(); }
       else setError(res.error ?? "Could not save changes.");
@@ -126,7 +127,7 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport, r
                 <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
                 <div className="review-line"><span className="rl">Cash CDF</span><span className="rv num">{fmt(row.cashCdf)} FC</span></div>
                 <div className="review-line"><span className="rl">Cash USD</span><span className="rv num">${fmt(row.cashUsd)}</span></div>
-                <div className="review-line"><span className="rl">Expenses</span><span className="rv num">{fmt(row.expCdf)} FC{row.expUsd ? ` + $${fmt(row.expUsd)}` : ""}</span></div>
+                <div className="review-line"><span className="rl">Branch Expenses (reporting only)</span><span className="rv num">{fmt(row.expCdf)} FC{row.expUsd ? ` + $${fmt(row.expUsd)}` : ""}</span></div>
                 <div className="review-line"><span className="rl">Status</span><span className="rv">{row.status === "approved" ? "Approved · Locked" : "Pending review"}</span></div>
                 <div className="review-line"><span className="rl">Created by</span><span className="rv">{row.createdByName}</span></div>
               </div>
@@ -143,9 +144,9 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport, r
               )}
               {row.expenses.length > 0 && (
                 <div style={{ marginTop: 14 }}>
-                  <label className="field-label">Expense lines</label>
+                  <label className="field-label">Expense lines (reporting only — does not affect branch balance or cash balance)</label>
                   {row.expenses.map((e) => (
-                    <div key={e.id} className="review-line"><span className="rl">{e.description}</span><span className="rv num">{e.currency === "USD" ? "$" : ""}{fmt(e.amount)}{e.currency === "CDF" ? " FC" : ""}</span></div>
+                    <div key={e.id} className="review-line"><span className="rl">{e.category} — {e.description}</span><span className="rv num">{e.currency === "USD" ? "$" : ""}{fmt(e.amount)}{e.currency === "CDF" ? " FC" : ""}</span></div>
                   ))}
                 </div>
               )}
@@ -187,16 +188,17 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport, r
                   <div className="fg"><label className="field-label">Cash USD</label><input className="field num" value={cashUsd} onChange={(e) => setCashUsd(e.target.value)} /></div>
                 </div>
               )}
-              <label className="field-label">Expenses</label>
+              <label className="field-label">Expenses — reporting only, does not affect branch balance or cash balance</label>
               {expenses.map((ex, i) => (
                 <div className="exp-line" key={i}>
+                  <select className="field" style={{ padding: 8 }} value={ex.category} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, category: e.target.value } : x))}>{BRANCH_EXPENSE_CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select>
                   <input className="field" placeholder="Description" value={ex.description} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, description: e.target.value } : x))} />
                   <div className="cur-input"><span className="pre">{ex.currency === "USD" ? "$" : "FC"}</span><input className="num" placeholder="0" value={ex.amount} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, amount: e.target.value } : x))} /></div>
                   <select className="field" style={{ padding: 8 }} value={ex.currency} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, currency: e.target.value } : x))}><option>CDF</option><option>USD</option></select>
                   <button className="rm-line" onClick={() => setExpenses((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
                 </div>
               ))}
-              <button className="add-line" onClick={() => setExpenses((p) => [...p, { description: "", amount: "", currency: "CDF" }])}><Icon name="plus" size={15} stroke={2.2} />Add another expense</button>
+              <button className="add-line" onClick={() => setExpenses((p) => [...p, { category: "Other", description: "", amount: "", currency: "CDF" }])}><Icon name="plus" size={15} stroke={2.2} />Add another expense</button>
               <label className="field-label" style={{ marginTop: 14 }}>Note</label>
               <textarea className="field" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}

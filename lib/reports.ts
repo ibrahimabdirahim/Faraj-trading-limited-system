@@ -383,10 +383,13 @@ async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSu
   return {
     totalRevenueCdf: revenueCdf, totalRevenueUsd: revenueUsd,
     totalAvailableCashCdf: availableCash.cdf, totalAvailableCashUsd: availableCash.usd,
+    // totalExpensesCdf/Usd is Branch Expenses REPORTED — reporting-only (2026-09-22 "Branch
+    // Expenses must be reporting-only"), shown for context but never subtracted from
+    // netCashPositionCdf/Usd below.
     totalExpensesCdf: expCdf, totalExpensesUsd: expUsd,
     totalSupplierPaymentsCdf: paymentsCdf, totalSupplierPaymentsUsd: paymentsUsd,
     totalConvertedToUsd: conversions.usd,
-    netCashPositionCdf: revenueCdf - expCdf - paymentsCdf, netCashPositionUsd: revenueUsd - expUsd - paymentsUsd,
+    netCashPositionCdf: revenueCdf - paymentsCdf, netCashPositionUsd: revenueUsd - paymentsUsd,
     transactionCount, branchCount: branchIds.size,
   };
 }
@@ -768,15 +771,18 @@ async function declarerStockTable(filters: ReportFilters): Promise<ReportTableBa
   };
 }
 
+// Branch Expenses (BranchExpense — REPORTING ONLY, see its own schema comment), by category, for
+// one day. A narrower, single-day counterpart to the dedicated Branch Expenses view/monthly
+// summary (lib/branchExpenses.ts) — both read the same rows, never a second/competing total.
 async function expenseTable(filters: ReportFilters): Promise<ReportTableBase> {
   const from = filters.from ?? startOfToday(await getConfiguredTimezone());
   const to = filters.to ?? addDays(from, 1);
-  const expenses = await prisma.expense.findMany({
+  const expenses = await prisma.branchExpense.findMany({
     where: { report: { date: { gte: from, lt: to }, deletedAt: null, ...(filters.branchId ? { branchId: filters.branchId } : {}), ...(filters.status ? { status: filters.status } : {}) } },
   });
   const byCat: Record<string, { cdf: number; usd: number }> = {};
   for (const e of expenses) {
-    const k = e.description.split(" ")[0] || "Other";
+    const k = e.category || "Other";
     byCat[k] ??= { cdf: 0, usd: 0 };
     if (e.currency === "USD") byCat[k].usd += e.amount; else byCat[k].cdf += e.amount;
   }
@@ -1893,16 +1899,16 @@ async function buildDailyBranchStatement(branchId: string, from: Date, to: Date)
   const cashCdf = report?.cashCdf ?? 0, cashUsd = report?.cashUsd ?? 0;
   // Supplier Payments never come out of this branch's own cash (see branchRunningBalanceBefore's
   // comment) — excluded from the branch's own net/closing balance, same treatment as Currency
-  // Conversions below.
-  const netCdf = cashCdf - expCdf, netUsd = cashUsd - expUsd;
+  // Conversions below. Branch Expenses (expCdf/expUsd) are EXCLUDED here too (2026-09-22 "Branch
+  // Expenses must be reporting-only") — they're the branch's own reported spending, not a real
+  // cash outflow, so they must never reduce this branch-day's net/closing cash.
+  const netCdf = cashCdf, netUsd = cashUsd;
   const closingCdf = opening.cdf + netCdf, closingUsd = opening.usd + netUsd;
 
-  // Category isn't a stored field on Expense — derived the same way the standalone Expense
-  // Report already does (the description's first word), so the two never disagree.
   const expenses: StatementSection = {
-    title: "Expenses",
+    title: "Branch Expenses Reported (reporting only — not included in the Closing Balance)",
     columns: ["Category", "Description", "Currency", "Amount"],
-    rows: expenseLines.map((e) => [e.description.split(" ")[0] || "Other", e.description, e.currency, e.amount]),
+    rows: expenseLines.map((e) => [e.category, e.description, e.currency, e.amount]),
     totals: ["Total", "", "", `${fmt(expCdf)} CDF · $${fmt(expUsd, 2)}`],
     numericCols: [3],
   };
@@ -1946,12 +1952,14 @@ async function buildDailyBranchStatement(branchId: string, from: Date, to: Date)
     rows: [
       ["Opening Balance", opening.cdf, opening.usd],
       ["Cash Collected", cashCdf, cashUsd],
-      ["Expenses", -expCdf, -expUsd],
-      // Both shown for context only — Supplier Payments are always disbursed from Head Office's
-      // central cash (never this branch's own collected cash) and Currency Conversions are
-      // company-wide — neither is attributable to this one branch, so neither is included in the
-      // Closing Balance total below (see BranchStatement's conversionsCdf/conversionsUsd doc
-      // comment, and branchRunningBalanceBefore's comment, for why).
+      // All three shown for context only, none included in the Closing Balance total below:
+      // Supplier Payments are always disbursed from Head Office's central cash (never this
+      // branch's own collected cash) and Currency Conversions are company-wide — neither is
+      // attributable to this one branch (see BranchStatement's conversionsCdf/conversionsUsd doc
+      // comment, and branchRunningBalanceBefore's comment, for why). Branch Expenses are the
+      // branch's own reported spending, not a real cash outflow (2026-09-22 "Branch Expenses must
+      // be reporting-only").
+      ["Branch Expenses Reported (not in total — reporting only)", -expCdf, -expUsd],
       ["Supplier Payments (not in total)", -payCdf, -payUsd],
       ["Currency Conversions (not in total)", conversionImpact.cdf, conversionImpact.usd],
     ],

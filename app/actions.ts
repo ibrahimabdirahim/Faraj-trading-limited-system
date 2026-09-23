@@ -51,6 +51,7 @@ import { BRANCH_PAYMENT_SOURCE, resolveBranchPaymentLink, recomputeLinkedDailyRe
 import { recentSubmitWindow, DUPLICATE_SUBMIT_ERROR } from "@/lib/dedup";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
 import { getTransportPayableRows, getTransportOpeningBalances, transportPaymentAmountError, buildTransporterStatement } from "@/lib/transport";
+import { normalizeBranchExpenseCategory } from "@/lib/branchExpenses";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
 // so a lock takes effect immediately here too, without needing a separate check. Redirects
@@ -152,7 +153,10 @@ export type ReportInput = {
   // calculation — linked to this report via BranchPayment.dailyReportId. The report's own cashCdf/cashUsd are simply that
   // payment's amounts, so they can never disagree with what Branch Payments shows.
   payment?: { amountCdf: number; amountUsd: number; exchangeRate: number; method: string; referenceNumber: string; notes: string };
-  expenses: { description: string; amount: number; currency: string }[];
+  // Branch Expenses (BranchExpense — REPORTING DATA ONLY, see its own schema comment) — never a
+  // cash transaction, never a Branch Payment, never a General Expense. category is normalized
+  // through normalizeBranchExpenseCategory below, so a stray/legacy value never reaches the DB.
+  expenses: { category: string; description: string; amount: number; currency: string }[];
 };
 
 export async function createDailyReport(input: ReportInput) {
@@ -213,7 +217,7 @@ export async function createDailyReport(input: ReportInput) {
           note: input.note || "",
           status: "pending",
           createdById: user.id,
-          expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ description: e.description, amount: e.amount, currency: e.currency })) },
+          expenses: { create: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ category: normalizeBranchExpenseCategory(e.category), description: e.description, amount: e.amount, currency: e.currency })) },
         },
         include: { branch: true },
       });
@@ -371,7 +375,7 @@ export async function unlockReport(id: string) {
 
 export type UpdateReportInput = {
   id: string; version: number; cashCdf: number; cashUsd: number; note: string;
-  expenses: { description: string; amount: number; currency: string }[];
+  expenses: { category: string; description: string; amount: number; currency: string }[];
 };
 
 export async function updateDailyReport(input: UpdateReportInput) {
@@ -409,8 +413,8 @@ export async function updateDailyReport(input: UpdateReportInput) {
         },
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
-      await tx.expense.deleteMany({ where: { reportId: input.id } });
-      await tx.expense.createMany({ data: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ reportId: input.id, description: e.description, amount: e.amount, currency: e.currency })) });
+      await tx.branchExpense.deleteMany({ where: { reportId: input.id } });
+      await tx.branchExpense.createMany({ data: input.expenses.filter((e) => e.description && e.amount).map((e) => ({ reportId: input.id, category: normalizeBranchExpenseCategory(e.category), description: e.description, amount: e.amount, currency: e.currency })) });
     });
   } catch (err) {
     if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
@@ -518,11 +522,14 @@ export async function getDailyReportsExportData(filters: DailyReportsExportFilte
     include: DAILY_REPORT_INCLUDE,
     take: DAILY_REPORTS_EXPORT_CAP,
   });
+  // No "Profit CDF" column (2026-09-22 "Branch Expenses must be reporting-only") — Branch
+  // Expenses (Expenses CDF/USD) are reporting-only and never subtracted from Cash, so a profit
+  // figure here would just restate Cash CDF under a misleading label.
   const rows = reports.map(mapDailyReportRow).map((r) => [
     reportNumber(r.branchName, r.date), fmtDate(r.date), r.branchName, r.branchManager,
-    r.cashCdf, r.cashUsd, r.expCdf, r.expUsd, r.cashCdf - r.expCdf, r.status, r.createdByName,
+    r.cashCdf, r.cashUsd, r.expCdf, r.expUsd, r.status, r.createdByName,
   ]);
-  return { columns: ["Report #", "Date", "Branch", "Manager", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Profit CDF", "Status", "Created By"], rows };
+  return { columns: ["Report #", "Date", "Branch", "Manager", "Cash CDF", "Cash USD", "Expenses CDF", "Expenses USD", "Status", "Created By"], rows };
 }
 
 export type ProductInput = {
@@ -4012,13 +4019,17 @@ export async function unapproveCurrencyConversion(id: string) {
 // ============================================================================
 // FINANCIAL DATA RESET — Super Administrator only. Available Cash, Overall Cash
 // Collected, Today's Cash Collected, and the Cash Ledger are never stored; they're
-// always computed live from DailyReport + Expense + SupplierPayment +
-// OpeningCashBalance + CurrencyConversion (see getAvailableCash in lib/metrics.ts).
+// always computed live from DailyReport + SupplierPayment + OpeningCashBalance +
+// CurrencyConversion (see getAvailableCash in lib/metrics.ts) — BranchExpense is
+// deliberately NOT one of these inputs (2026-09-22 "Branch Expenses must be
+// reporting-only"), it's reporting data only and never affects Available Cash.
 // There is nothing to "reset" independently of those tables — this action deletes
 // (or, for OpeningCashBalance, zeroes) the real underlying records, and the computed
-// figures read as zero/empty as a direct consequence. Every Expense has a required
-// (non-nullable) reportId with onDelete: Cascade, so deleting Daily Reports always
-// deletes their Expenses too, regardless of whether "expenses" is separately selected.
+// figures read as zero/empty as a direct consequence. The "expenses" scope here still
+// exists to let an admin clear BranchExpense reporting history on its own. Every
+// BranchExpense has a required (non-nullable) reportId with onDelete: Cascade, so
+// deleting Daily Reports always deletes their BranchExpenses too, regardless of
+// whether "expenses" is separately selected.
 // ============================================================================
 
 export type CashResetScope = "reports" | "expenses" | "payments" | "purchases" | "openingBalance" | "conversions" | "products";
@@ -4033,7 +4044,7 @@ export async function getCashResetPreview(): Promise<{ reports: number; expenses
   await requireSuperAdmin();
   const [reports, expenses, payments, purchases, openingBalance, conversions, products] = await Promise.all([
     prisma.dailyReport.count(),
-    prisma.expense.count(),
+    prisma.branchExpense.count(),
     prisma.supplierPayment.count(),
     prisma.supplierPurchase.count(),
     prisma.openingCashBalance.count(),
@@ -4074,7 +4085,7 @@ export async function resetFinancialData(input: {
 
   const [reportsCount, expensesCount, paymentsCount, purchasesCount, existingOpeningBalance, conversionsCount, productsCount] = await Promise.all([
     resettingReports ? prisma.dailyReport.count() : Promise.resolve(0),
-    resettingExpenses ? prisma.expense.count() : Promise.resolve(0),
+    resettingExpenses ? prisma.branchExpense.count() : Promise.resolve(0),
     resettingPayments ? prisma.supplierPayment.count() : Promise.resolve(0),
     resettingPurchases ? prisma.supplierPurchase.count() : Promise.resolve(0),
     resettingOpeningBalance ? prisma.openingCashBalance.findFirst() : Promise.resolve(null),
@@ -4086,7 +4097,7 @@ export async function resetFinancialData(input: {
   const openingBalanceCount = existingOpeningBalance && (existingOpeningBalance.amountCdf !== 0 || existingOpeningBalance.amountUsd !== 0) ? 1 : 0;
 
   await prisma.$transaction(async (tx) => {
-    if (resettingExpenses && !resettingReports) await tx.expense.deleteMany({});
+    if (resettingExpenses && !resettingReports) await tx.branchExpense.deleteMany({});
     if (resettingReports) await tx.dailyReport.deleteMany({}); // cascades Expense rows
     if (resettingPayments) await tx.supplierPayment.deleteMany({});
     // Cascades SupplierPurchaseLine rows. Never touches GoodsReceipt/StockReceipt — a purchase
@@ -4214,7 +4225,7 @@ export async function getSystemResetPreview(): Promise<SystemResetPreview> {
     generatedReports, savedStatements, notifications, auditLogs,
     branchOpeningBalances, branchGoodsOpeningBalances, openingCashBalance, supplierOpeningBalances,
   ] = await Promise.all([
-    prisma.dailyReport.count(), prisma.expense.count(), prisma.stockReceipt.count(), prisma.stockMovement.count(), prisma.inventoryValuation.count(),
+    prisma.dailyReport.count(), prisma.branchExpense.count(), prisma.stockReceipt.count(), prisma.stockMovement.count(), prisma.inventoryValuation.count(),
     prisma.distribution.count(), prisma.distributionLine.count(),
     prisma.goodsReceipt.count(), prisma.supplierPurchase.count(), prisma.supplierPayment.count(), prisma.supplierGoodsSettlement.count(),
     prisma.companyExpense.count(), prisma.monthlyBranchProfit.count(), prisma.currencyConversion.count(), prisma.currencySettlement.count(),
