@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { CASH_POSITION_LABEL } from "@/lib/cashWindow";
 import { Coins, PiggyBank, Receipt, Truck, Building2, Boxes } from "lucide-react";
 import { fmt, todayInZone, MASKED_AMOUNT } from "@/lib/format";
 import type { BranchComparisonRow, DateRangePreset } from "@/lib/metrics";
@@ -52,13 +53,16 @@ const PRESETS: { key: DateRangePreset; label: string }[] = [
 // getAvailableCash comment — Available Cash is a running total, not a per-range figure; every
 // getDashboardOverview() field is the same kind of all-time snapshot).
 export default function DashboardFilteredSection({
-  heroSlot, initialData, initialPreset, availableCash, overview,
+  heroSlot, initialData, initialPreset, availableCash, cashWindowLabel, overview,
   canSuppliers, canBranches, canInventory, tz,
   taskSummary, tasksMasked, smartAlerts,
 }: {
   heroSlot: React.ReactNode;
   initialData: DashboardFilteredData; initialPreset: DateRangePreset;
   availableCash: { cdf: number | null; usd: number | null };
+  // The canonical cash window's label (describeCashWindow, lib/cashWindow.ts) — shown under
+  // Available Cash so this card and the Cash Flow visibly name the same window.
+  cashWindowLabel: string;
   overview: DashboardOverview; tz: string;
   canSuppliers: boolean; canBranches: boolean; canInventory: boolean;
   taskSummary: DashboardTaskSummary; tasksMasked: boolean; smartAlerts: SmartAlertsResult;
@@ -160,6 +164,7 @@ export default function DashboardFilteredSection({
           usd={availableCash.usd === null ? MASKED_AMOUNT : `${availableCash.usd < 0 ? "-$" : "$"}${fmt(Math.abs(availableCash.usd))}`}
           cdfNegative={(availableCash.cdf ?? 0) < 0} usdNegative={(availableCash.usd ?? 0) < 0}
           href={availableCash.cdf === null ? undefined : "/finance"}
+          caption={availableCash.cdf === null ? undefined : `${CASH_POSITION_LABEL} ${cashWindowLabel}`}
         />
         <DualCurrencyKpiCard
           icon={<Receipt size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label="Total Expenses"

@@ -5,6 +5,8 @@ import { getCashFlowChartDataAction } from "@/app/actions";
 import { downloadReport, printReportUrl, type ReportFilterState } from "@/lib/reportClient";
 import { fmt, fmtDate } from "@/lib/format";
 import { isNextRedirectError } from "@/lib/nextRedirect";
+import { CASH_REPORT_CURRENT_LABEL, CASH_REPORT_CUSTOM_LABEL, CASH_REPORT_CUSTOM_NOTE } from "@/lib/cashReportLabels";
+import { CASH_POSITION_LABEL } from "@/lib/cashWindow";
 
 const EMPTY_FILTERS: ReportFilterState = { from: "", to: "", branchId: "", myBranches: "", supplierId: "", declarerId: "", customerId: "", status: "", currency: "", includeInactive: "" };
 
@@ -49,32 +51,54 @@ function balCell(n: number, digits: number): string {
 // traditional cash-book convention, a column RELABELING for display only. Print/PDF/Excel/CSV go
 // through the ordinary "cash" report export routes with the SAME from/to this table is currently
 // showing, so the exported document can never disagree with what's on screen.
+//
+// 2026-09-25 "Cash Report / Dashboard date-window parity": `initialFrom`/`initialTo` are THE
+// canonical cash window (getCanonicalCashWindow, lib/metrics.ts — the Opening Cash Balance's
+// effective date, or empty when none is effective yet, through today's business date), resolved
+// server-side by app/(app)/reports/page.tsx — so on open, the sheet's "Cash at Hand" IS the
+// Dashboard's Available Cash (same ledger, same window). The user may still pick any custom
+// range; the sheet then says so plainly (CUSTOM PERIOD, closing balance for that period only —
+// a windowed ledger starts at 0 and only holds the Opening Balance row when the opening date is
+// inside the range) and offers "Current cash position" to return to the canonical window. The
+// distinction is decided by comparing the picker's own from/to with the canonical strings, never
+// by re-deriving a window here; Print/PDF/Excel/CSV receive the exact same from/to and cashTable
+// prints the same mode on the document.
 export default function CashFlowPanel({
-  initialFrom, initialTo, initialRows,
+  initialFrom, initialTo, initialRows, openingEffective, currentLabel,
 }: {
-  initialFrom: string; initialTo: string; initialRows: CashFlowRow[];
+  // currentLabel: the canonical window's one shared label (describeCashWindow, lib/cashWindow.ts)
+  // — the identical string the Dashboard's Available Cash card shows.
+  initialFrom: string; initialTo: string; initialRows: CashFlowRow[]; openingEffective: boolean; currentLabel: string;
 }) {
   const [from, setFrom] = useState(initialFrom);
   const [to, setTo] = useState(initialTo);
   const [rows, setRows] = useState<CashFlowRow[]>(initialRows);
   const [loading, setLoading] = useState(false);
+  // The range the rows on screen were generated for (the picker may have been edited since).
+  const [shown, setShown] = useState({ from: initialFrom, to: initialTo });
 
-  async function generate() {
+  async function generateRange(f: string, t: string) {
+    if (!t) return;
     setLoading(true);
     try {
-      const data = await getCashFlowChartDataAction(from, to);
+      const data = await getCashFlowChartDataAction(f, t);
       setRows(data);
+      setShown({ from: f, to: t });
     } catch (err) {
       if (isNextRedirectError(err)) throw err;
     } finally {
       setLoading(false);
     }
   }
+  const generate = () => generateRange(from, to);
+  function resetToCurrent() { setFrom(initialFrom); setTo(initialTo); generateRange(initialFrom, initialTo); }
 
-  const filters: ReportFilterState = { ...EMPTY_FILTERS, from, to };
+  const isCurrent = shown.from === initialFrom && shown.to === initialTo;
+  const filters: ReportFilterState = { ...EMPTY_FILTERS, from: shown.from, to: shown.to };
   // "Cash at hand" = the closing running balance — the LAST row's own balance, never re-summed
   // or re-derived here (getCashLedger already computes the running balance as it builds the rows).
   const last = rows[rows.length - 1];
+  const fromLabel = shown.from ? fmtDate(shown.from) : "the beginning";
 
   return (
     <div className="mgmt-sheet">
@@ -84,15 +108,28 @@ export default function CashFlowPanel({
 
       <div className="mgmt-sheet-date-row" style={{ justifyContent: "center" }}>
         <label>From</label>
-        <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+        <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="From" />
         <label>To</label>
-        <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+        <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label="To" />
         <button className="btn btn-primary" style={{ padding: "5px 12px", fontSize: 11.5 }} disabled={loading} onClick={generate}>
           {loading ? "Loading…" : "Generate Report"}
         </button>
+        {!isCurrent && (
+          <button className="btn" style={{ padding: "5px 12px", fontSize: 11.5 }} disabled={loading} onClick={resetToCurrent} title="Back to the canonical cash window — the Dashboard's Available Cash">
+            <Icon name="coins" className="ico" size={12} />{CASH_REPORT_CURRENT_LABEL}
+          </button>
+        )}
       </div>
-      <div style={{ textAlign: "center", fontSize: 11, color: "var(--muted)", marginTop: -8, marginBottom: 10 }}>
-        FROM: {ddmmyyyy(from)} &nbsp;&nbsp; TO: {ddmmyyyy(to)}
+      <div style={{ textAlign: "center", fontSize: 11, color: "var(--muted)", marginTop: -8, marginBottom: 6 }}>
+        FROM: {shown.from ? ddmmyyyy(shown.from) : "—"} &nbsp;&nbsp; TO: {ddmmyyyy(shown.to)}
+      </div>
+      <div className="cash-window-mode" data-mode={isCurrent ? "current" : "custom"} style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 10, fontSize: 11.5 }}>
+        <span className={`tag ${isCurrent ? "good" : "warn"}`} style={{ textTransform: "uppercase" }}>{isCurrent ? CASH_REPORT_CURRENT_LABEL : CASH_REPORT_CUSTOM_LABEL}</span>
+        <span style={{ color: "var(--text-2)" }}>
+          {isCurrent
+            ? <>{CASH_POSITION_LABEL} <b>{currentLabel}</b>{openingEffective ? " · from the Opening Cash Balance through today" : " · no Opening Cash Balance in effect — every transaction through today"} · Cash at Hand = Dashboard Available Cash</>
+            : <><b>{fromLabel} — {fmtDate(shown.to)}</b> · {CASH_REPORT_CUSTOM_NOTE}</>}
+        </span>
       </div>
 
       <div className="mgmt-sheet-actions">
@@ -135,7 +172,7 @@ export default function CashFlowPanel({
             </tbody>
             <tfoot>
               <tr className="mgmt-worksheet-total-row">
-                <td colSpan={6}>Cash at Hand</td>
+                <td colSpan={6}>{isCurrent ? "Cash at Hand" : `Closing balance — ${CASH_REPORT_CUSTOM_LABEL.toLowerCase()} (not Available Cash)`}</td>
                 <td className="num">{last ? balCell(last.balanceUsd, 2) : "0.00"}</td>
                 <td className="num">{last ? balCell(last.balanceCdf, 0) : "0"}</td>
               </tr>

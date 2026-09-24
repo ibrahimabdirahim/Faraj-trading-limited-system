@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
-import { startOfToday, addDays, getOpeningCashBalance, getOverallCashCollected, getAvailableCash, getCurrencyConversionHistory } from "@/lib/metrics";
+import { startOfToday, addDays, getOpeningCashBalance, getOverallCashCollected, getAvailableCash, getCurrencyConversionHistory, getCanonicalCashWindow } from "@/lib/metrics";
 import { getCurrentExchangeRate, getExchangeRateHistory } from "@/lib/currencySettlement";
 import { getExpenseManagementDashboardSummary } from "@/lib/expenses";
 import { checkPageAccess, canManageOpeningBalance, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchWhere } from "@/lib/branchAccess";
 import { compact, fmt, fmtDate, fmtDateInput } from "@/lib/format";
+import { describeCashWindow, CASH_POSITION_LABEL } from "@/lib/cashWindow";
 import { getConfiguredTimezone } from "@/lib/timezone";
 import { withPerf } from "@/lib/perfMonitor";
 import { AreaChart } from "@/components/shared/ChartPrimitives";
@@ -120,6 +121,9 @@ export default async function FinancePage() {
     getCurrentExchangeRate(), getExchangeRateHistory(),
   ]));
   const availableCash = await getAvailableCash(overallCash);
+  // The window Available Cash is counted over — the same canonical window, same label, as the
+  // Dashboard card and the Faraj Cash Flow worksheet (lib/cashWindow.ts).
+  const cashWindow = describeCashWindow(await getCanonicalCashWindow());
 
   // No "Net Profit" column (2026-09-22 "Branch Expenses must be reporting-only") — see the
   // `rows`/mini-stats comment above for why that figure would just restate Cash Collected.
@@ -158,6 +162,7 @@ export default async function FinancePage() {
             <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4, color: signColor(availableCash.cdf) }}>
               {fmt(availableCash.cdf)} CDF{availableCash.cdf < 0 && <NegativeBalanceBadge />}
             </div>
+            <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>{CASH_POSITION_LABEL} {cashWindow.label}</div>
           </div>
           <div>
             <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Available Cash (USD)</div>

@@ -2,7 +2,8 @@ import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getCanonicalCashWindow, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, supplierPaymentStatus, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances } from "./expenses";
-import { fmt, fmtDate, fmtQty, fmtUsdCell, money, reportNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
+import { CASH_REPORT_CURRENT_LABEL, CASH_REPORT_CUSTOM_LABEL, CASH_REPORT_CUSTOM_NOTE } from "./cashReportLabels";
+import { fmt, fmtDate, fmtDateInput, fmtQty, fmtUsdCell, money, reportNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -1646,17 +1647,29 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
   const resolved = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const { defaulted } = resolved;
   let from: Date | undefined = resolved.from, to = resolved.to;
+  // THE canonical cash window (getCanonicalCashWindow, lib/metrics.ts): from the Opening Cash
+  // Balance's effective date (or from the very beginning when there is none) to the end of today
+  // — the exact window getCashAtHand / the Dashboard's Available Cash use.
+  const window = await getCanonicalCashWindow();
   if (defaulted && !filters.branchId && !filters.supplierId) {
-    // No range picked = the whole-company cash book over THE canonical cash window
-    // (getCanonicalCashWindow, lib/metrics.ts): from the Opening Cash Balance's effective date (or
-    // from the very beginning when there is none) to the end of today. This is the exact window
-    // getCashAtHand / the Dashboard's Available Cash use, so this report's "Cash at Hand" IS that
-    // figure — never a second calculation. A branch/supplier-scoped ledger has no such anchor (it
-    // is a plain cumulative total for that slice), so the shared default range stays as it was.
-    const window = await getCanonicalCashWindow();
+    // No range picked = the whole-company cash book over the canonical window, so this report's
+    // "Cash at Hand" IS the Dashboard figure — never a second calculation. A branch/supplier-
+    // scoped ledger has no such anchor (it is a plain cumulative total for that slice), so the
+    // shared default range stays as it was.
     from = window.from ?? undefined;
     to = window.to;
   }
+  // 2026-09-25 "Cash Report / Dashboard date-window parity": whether THIS range is the canonical
+  // window (the current cash position — closing balance = Available Cash) or a custom period
+  // (a transaction listing whose closing balance is for that period only, never Available Cash).
+  // The Faraj Cash Flow worksheet passes its picker's own from/to to every Print/PDF/Excel/CSV,
+  // so the same distinction is printed on the document itself — a historical report can never
+  // read as the current balance. Pure comparison of the resolved bounds, no second window logic.
+  // Compared as business dates (fmtDateInput), the only precision a date picker can express — a
+  // legacy Opening Cash Balance whose stored effectiveDate isn't exactly UTC midnight still names
+  // the same business day.
+  const sameDay = (a: Date | undefined | null, b: Date | undefined | null) => (a ? fmtDateInput(a) : null) === (b ? fmtDateInput(b) : null);
+  const isCanonical = !filters.branchId && !filters.supplierId && sameDay(to, window.to) && sameDay(from, window.from);
   const ledger = await getCashLedger({ from, to, branchId: filters.branchId, supplierId: filters.supplierId });
   // 2026-09-14 "Faraj Cash Flow presentation" — column set/order/labels/title now match the
   // on-screen worksheet (CashFlowPanel.tsx) exactly: Debit/Credit (the traditional cash-book
@@ -1674,12 +1687,18 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
     ledger.reduce((a, e) => a + e.outUsd, 0), ledger.reduce((a, e) => a + e.outCdf, 0),
     last?.balanceUsd ?? 0, last?.balanceCdf ?? 0,
   ];
+  // With no Opening Cash Balance the canonical window has no lower bound — label it from the
+  // first real entry (or the shared default when the ledger is empty).
+  const labelFrom = from ?? ledger[0]?.date ?? resolved.from;
+  const subtitle = isCanonical
+    ? `${CASH_REPORT_CURRENT_LABEL} — Cash Window ${rangeLabel(labelFrom, to)}`
+    : filters.branchId || filters.supplierId
+      ? unboundedSubtitle("Cash movements and running balances in USD and CDF", labelFrom, to, defaulted)
+      : `${CASH_REPORT_CUSTOM_LABEL} — ${rangeLabel(labelFrom, to)} (${CASH_REPORT_CUSTOM_NOTE})`;
   return {
-    // With no Opening Cash Balance the canonical window has no lower bound — label it from the
-    // first real entry (or the shared default when the ledger is empty).
-    slug: "cash", title: "Faraj Cash Flow", subtitle: unboundedSubtitle("Cash movements and running balances in USD and CDF", from ?? ledger[0]?.date ?? resolved.from, to, defaulted),
+    slug: "cash", title: "Faraj Cash Flow", subtitle,
     generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7],
-    resolvedFrom: from ?? ledger[0]?.date ?? resolved.from, resolvedTo: to,
+    resolvedFrom: labelFrom, resolvedTo: to,
   };
 }
 

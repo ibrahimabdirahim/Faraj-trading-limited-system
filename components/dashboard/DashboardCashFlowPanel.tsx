@@ -5,8 +5,13 @@ import Icon from "@/components/shared/Icon";
 import { getCashFlowChartDataAction } from "@/app/actions";
 import { fmt, todayInZone, localDateOffset } from "@/lib/format";
 import { isNextRedirectError } from "@/lib/nextRedirect";
+import { CASH_POSITION_LABEL } from "@/lib/cashWindow";
 
-type Window = 7 | 30 | 90 | "ytd";
+// "current" = THE canonical cash window (from the Opening Cash Balance's effective date through
+// today — the exact window the Available Cash card reads), resolved server-side and passed in as
+// currentFrom/currentTo (2026-09-25 "Dashboard / Cash Flow date parity"). The rolling 7/30/90/YTD
+// choices are explicit, user-selected periods, never the default.
+type Window = "current" | 7 | 30 | 90 | "ytd";
 type Currency = "CDF" | "USD";
 
 function amt(n: number): string {
@@ -40,8 +45,8 @@ function dailyNet(rows: { date: string; inCdf: number; outCdf: number; inUsd: nu
 // plain sums over the already-fetched ledger rows for the chosen window, the same arithmetic the
 // Reports Center's own table footer ("Cash at Hand" = last row's running balance) already relies
 // on — not a new formula.
-export default function DashboardCashFlowPanel({ tz }: { tz: string }) {
-  const [win, setWin] = useState<Window>(7);
+export default function DashboardCashFlowPanel({ tz, currentFrom, currentTo, currentLabel }: { tz: string; currentFrom: string; currentTo: string; currentLabel: string }) {
+  const [win, setWin] = useState<Window>("current");
   const [currency, setCurrency] = useState<Currency>("USD");
   const [rows, setRows] = useState<Awaited<ReturnType<typeof getCashFlowChartDataAction>>>([]);
   const [loading, setLoading] = useState(true);
@@ -49,8 +54,9 @@ export default function DashboardCashFlowPanel({ tz }: { tz: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    const from = win === "ytd" ? startOfYear(tz) : localDateOffset(tz, win);
-    getCashFlowChartDataAction(from, todayInZone(tz))
+    const from = win === "current" ? currentFrom : win === "ytd" ? startOfYear(tz) : localDateOffset(tz, win);
+    const to = win === "current" ? currentTo : todayInZone(tz);
+    getCashFlowChartDataAction(from, to)
       .then((data) => { if (!cancelled) { setRows(data); setError(false); } })
       .catch((err) => {
         if (isNextRedirectError(err)) throw err;
@@ -58,7 +64,7 @@ export default function DashboardCashFlowPanel({ tz }: { tz: string }) {
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [win, tz]);
+  }, [win, tz, currentFrom, currentTo]);
 
   // Loading/error reset lives in the click handler, not the effect body, so no setState call runs
   // synchronously inside the effect itself (the effect only sets state from its async .then/.catch
@@ -78,6 +84,7 @@ export default function DashboardCashFlowPanel({ tz }: { tz: string }) {
   const net = cashIn - cashOut;
   const runningBalance = rows.length > 0 ? rows[rows.length - 1][balKey] : 0;
   const byDay = dailyNet(rows, currency);
+  const isCurrent = win === "current";
   const maxAbs = Math.max(1, ...byDay.map((d) => Math.abs(d.net)));
 
   return (
@@ -92,11 +99,11 @@ export default function DashboardCashFlowPanel({ tz }: { tz: string }) {
         <div className="dash-cashflow-headline-sub">Net Cash Flow ({currency})</div>
       </div>
 
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 2, flexWrap: "wrap" }}>
         <div className="report-section-title dash-cashflow-title" style={{ margin: 0 }}><Icon name="coins" size={13} />Cash Flow</div>
         <div style={{ display: "flex", gap: 4, marginLeft: "auto" }}>
-          {([7, 30, 90, "ytd"] as Window[]).map((w) => (
-            <button key={w} type="button" className={`mini-btn ${win === w ? "active" : ""}`} onClick={() => selectWindow(w)}>{w === "ytd" ? "YTD" : `${w}D`}</button>
+          {(["current", 7, 30, 90, "ytd"] as Window[]).map((w) => (
+            <button key={w} type="button" className={`mini-btn ${win === w ? "active" : ""}`} onClick={() => selectWindow(w)} title={w === "current" ? `${CASH_POSITION_LABEL} ${currentLabel}` : undefined}>{w === "current" ? "Current" : w === "ytd" ? "YTD" : `${w}D`}</button>
           ))}
         </div>
         <div style={{ display: "flex", gap: 4 }}>
@@ -104,6 +111,10 @@ export default function DashboardCashFlowPanel({ tz }: { tz: string }) {
             <button key={c} type="button" className={`mini-btn ${currency === c ? "active" : ""}`} onClick={() => setCurrency(c)}>{c}</button>
           ))}
         </div>
+      </div>
+
+      <div className="dash-cashflow-window" style={{ fontSize: 10, color: "var(--muted)", marginBottom: 6 }}>
+        {isCurrent ? `${CASH_POSITION_LABEL} ${currentLabel}` : win === "ytd" ? "Year to date (custom period)" : `Last ${win} days (custom period)`}
       </div>
 
       {error ? (
@@ -135,7 +146,10 @@ export default function DashboardCashFlowPanel({ tz }: { tz: string }) {
               { label: "Cash In", value: cashIn, color: "var(--good)" },
               { label: "Cash Out", value: cashOut, color: "var(--crit)" },
               { label: "Net Cash Flow", value: net, color: net < 0 ? "var(--crit)" : "var(--good)" },
-              { label: "Running Balance", value: runningBalance, color: runningBalance < 0 ? "var(--crit)" : "var(--text)" },
+              // In the canonical window the closing running balance IS Available Cash (same ledger,
+              // same window as the card above). A rolling period's closing figure is that period's
+              // own net (a windowed ledger starts at 0) and is never called a cash position.
+              { label: isCurrent ? CASH_POSITION_LABEL : "Period Closing (not Available Cash)", value: runningBalance, color: runningBalance < 0 ? "var(--crit)" : "var(--text)" },
             ].map((s) => (
               <div key={s.label} style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 9, color: "var(--muted)", fontWeight: 600, textTransform: "uppercase", letterSpacing: ".02em" }}>{s.label}</div>

@@ -114,7 +114,7 @@ describe("ONE canonical cash calculation", () => {
     const body = metrics.slice(metrics.indexOf("export async function getAvailableCash("));
     assert.match(body.slice(0, body.indexOf("\n}\n")), /const \{ cdf, usd \} = await getCashAtHand\(\);/);
     assert.doesNotMatch(metrics, /openingUsd \+ reportsNet\.usd \+ allTimeBranchPayments\.usd/, "the old aggregate formula is gone");
-    assert.match(read("lib/reports.ts"), /const window = await getCanonicalCashWindow\(\);\n    from = window\.from \?\? undefined;\n    to = window\.to;/, "the Cash Report's default range IS the canonical window");
+    assert.match(read("lib/reports.ts"), /const window = await getCanonicalCashWindow\(\);[\s\S]{0,900}if \(defaulted && !filters\.branchId && !filters\.supplierId\) \{[\s\S]{0,900}from = window\.from \?\? undefined;\n    to = window\.to;/, "the Cash Report's default range IS the canonical window");
     if (!dbAvailable) return t.skip(dbSkipReason);
     const [a, b, w] = [await getAvailableCash(), await getCashAtHand(), await getCanonicalCashWindow()];
     const ledger = await getCashLedger({ from: w.from ?? undefined, to: w.to });

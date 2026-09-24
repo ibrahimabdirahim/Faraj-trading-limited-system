@@ -4,6 +4,7 @@ import {
   resolveDateRange, getOverallCashCollected, getAvailableCash,
   getSubmittedTodayCount, getActiveBranchCount,
   getAllTimeBranchPerformance, withPctDiffVsTop, maskRevenue,
+  getCanonicalCashWindow,
 } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone, formatLocalDateLabel, getGreeting } from "@/lib/timezone";
@@ -14,6 +15,7 @@ import { getDashboardFilteredData } from "@/lib/dashboardData";
 import { getDashboardOverview, getRecentActivityFeed, type DashboardOverview } from "@/lib/dashboardOverview";
 import { getSmartAlerts } from "@/lib/smartAlerts";
 import { getWorkspaceData } from "@/lib/workspace";
+import { describeCashWindow } from "@/lib/cashWindow";
 import { withPerf } from "@/lib/perfMonitor";
 import DashboardHero from "@/components/dashboard/DashboardHero";
 import DashboardFilteredSection from "@/components/dashboard/DashboardFilteredSection";
@@ -39,11 +41,11 @@ export const dynamic = "force-dynamic";
 // needs to reach DashboardFilteredSection too) — same getSmartAlerts/getDashboardTaskPanel calls
 // the old standalone TasksRemindersSection used to make, just relocated here.
 async function FilteredDashboardSection({
-  userId, roleKey, branchAccess, submitted, totalBranches, heroSlot, overview, canSuppliers, canBranches, canInventory, tz,
+  userId, roleKey, branchAccess, submitted, totalBranches, heroSlot, overview, canSuppliers, canBranches, canInventory, tz, cashWindowLabel,
 }: {
   userId: string; roleKey: string | null | undefined; branchAccess: BranchAccess; submitted: number; totalBranches: number;
   heroSlot: React.ReactNode; overview: DashboardOverview;
-  canSuppliers: boolean; canBranches: boolean; canInventory: boolean; tz: string;
+  canSuppliers: boolean; canBranches: boolean; canInventory: boolean; tz: string; cashWindowLabel: string;
 }) {
   const isAdminTier = ADMIN_TIER_ROLE_KEYS.includes(roleKey as RoleKey);
   const { from, to, label } = resolveDateRange("today", tz);
@@ -72,7 +74,7 @@ async function FilteredDashboardSection({
     <DashboardFilteredSection
       heroSlot={heroSlot}
       initialData={data} initialPreset="today"
-      availableCash={availableCash} overview={overview}
+      availableCash={availableCash} cashWindowLabel={cashWindowLabel} overview={overview}
       canSuppliers={canSuppliers} canBranches={canBranches} canInventory={canInventory} tz={tz}
       taskSummary={taskPanel} tasksMasked={!canViewTasks} smartAlerts={smartAlerts}
     />
@@ -193,6 +195,11 @@ export default async function DashboardPage() {
 
   const greeting = getGreeting(tz);
   const dateLabel = formatLocalDateLabel(tz);
+  // THE canonical cash window (getCanonicalCashWindow — the exact window getAvailableCash /
+  // getCashAtHand read for the Available Cash card), described once (lib/cashWindow.ts) and
+  // handed to every cash figure on this page so they all name the same "Cash Position" window
+  // the Faraj Cash Flow worksheet opens on (2026-09-25 "Dashboard / Cash Flow date parity").
+  const cashWindow = describeCashWindow(await getCanonicalCashWindow());
 
   return (
     <div className="dash-fit">
@@ -200,7 +207,7 @@ export default async function DashboardPage() {
         <FilteredDashboardSection
           userId={user.id} roleKey={user.roleRef?.key} branchAccess={access} submitted={submitted} totalBranches={totalBranches}
           heroSlot={<DashboardHero companyName={settings.companyName} userName={user.name} greeting={greeting} dateLabel={dateLabel} tz={tz} />}
-          overview={overview} canSuppliers={canSuppliers} canBranches={canBranches} canInventory={canInventory} tz={tz}
+          overview={overview} canSuppliers={canSuppliers} canBranches={canBranches} canInventory={canInventory} tz={tz} cashWindowLabel={cashWindow.label}
         />
       </Suspense>
 
@@ -209,7 +216,7 @@ export default async function DashboardPage() {
           see that panel's own header comment) | Inventory Position (28%). Matches the reference
           image's own composition (2026-09-16 "Dashboard UI Rebuild"). */}
       <div className="dash-content-row r1">
-        <DashboardCashFlowPanel tz={tz} />
+        <DashboardCashFlowPanel tz={tz} currentFrom={cashWindow.fromInput} currentTo={cashWindow.toInput} currentLabel={cashWindow.label} />
         <FinancialPositionPanel overview={overview} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} />
         {canInventory && <InventoryPositionPanel overview={overview} />}
       </div>

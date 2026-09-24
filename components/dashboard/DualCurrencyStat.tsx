@@ -9,11 +9,14 @@ import NegativeBalanceBadge from "@/components/shared/NegativeBalanceBadge";
 // negative (see the Negative Balance business rule) — cdfNegative/usdNegative drive both the red
 // text and the badge, never a clamp to zero.
 export default function DualCurrencyStat({
-  icon, iconBg, iconColor, label, cdf, usd, cdfNegative, usdNegative, deltaPct, series, compareTo, href,
+  icon, iconBg, iconColor, label, cdf, usd, cdfNegative, usdNegative, deltaPct, series, compareTo, href, caption,
 }: {
   icon: React.ReactNode; iconBg: string; iconColor: string; label: string;
   cdf: string; usd: string; cdfNegative?: boolean; usdNegative?: boolean;
   deltaPct?: number | null; series?: number[] | null; compareTo?: string; href?: string;
+  // One small line under the amounts — the Available Cash card uses it for the canonical cash
+  // window ("Cash Position 10 Sep 2026 – 24 Sep 2026"), the same string the Cash Flow shows.
+  caption?: string;
 }) {
   const className = `card kpi-v2 compact hover-lift fade-in-up${href ? " kpi-v2-link" : ""}`;
   const inner = (
@@ -27,6 +30,7 @@ export default function DualCurrencyStat({
         <div className={`dual-plain-val ${usdNegative ? "negative" : ""}`}>{usd}<span className="unit">USD</span>{usdNegative && <NegativeBalanceBadge />}</div>
       </div>
       <KpiTrendRow deltaPct={deltaPct} series={series} label={compareTo} />
+      {caption && <div className="kpi-second"><span className="sm">{caption}</span></div>}
     </>
   );
   if (href) return <Link href={href} className={className}>{inner}</Link>;

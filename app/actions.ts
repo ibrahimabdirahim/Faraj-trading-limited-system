@@ -4341,9 +4341,14 @@ export async function resetSystemData(input: {
 // "Debit" = inCdf/inUsd (cash received) and "Credit" = outCdf/outUsd (cash paid out), the same
 // traditional cash-book convention the reference report uses; this is a column RELABELING for
 // display, not a new figure.
+// 2026-09-25 "Cash Report / Dashboard date-window parity": an EMPTY `from` means "no lower bound"
+// — exactly how getCanonicalCashWindow expresses "no effective Opening Cash Balance yet" (its
+// `from` is null) and how cashTable/getCashLedger already treat a missing lower bound. `to` is
+// still the inclusive business date the picker shows, made exclusive (+1 day) here, the same
+// convention parseReportFilters applies for Print/PDF/Excel/CSV of the same range.
 export async function getCashFlowChartDataAction(from: string, to: string) {
   await requirePermission("reports", "view");
-  const fromDate = parseBusinessDate(from);
+  const fromDate = from ? parseBusinessDate(from) : undefined;
   const toExclusive = addDays(parseBusinessDate(to), 1);
   const rows = await getCashLedger({ from: fromDate, to: toExclusive });
   return rows.map((r) => ({

@@ -1,7 +1,8 @@
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
 import { getManagementSummary, getGeneralReportUsd } from "@/lib/managementSummary";
-import { getCashLedger, addDays, startOfToday } from "@/lib/metrics";
+import { getCashLedger, getCanonicalCashWindow } from "@/lib/metrics";
+import { describeCashWindow } from "@/lib/cashWindow";
 import { parseReportFilters } from "@/lib/reports";
 import ReportsTabs from "@/components/reports/ReportsTabs";
 import ReportsMobileMenu from "@/components/reports/ReportsMobileMenu";
@@ -62,16 +63,30 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   // September 15" investigation). `businessToday` (startOfToday(tz)) is the correct anchor for
   // both: it's what every other "today"-based report/dashboard default already uses.
   const generatedAt = new Date();
-  const businessToday = startOfToday(tz);
-  const cashFlowFrom = addDays(businessToday, -13);
+  // 2026-09-25 "Cash Report / Dashboard date-window parity": the Faraj Cash Flow worksheet opens on
+  // THE canonical cash window (getCanonicalCashWindow, lib/metrics.ts — Opening Cash Balance
+  // effective date through the end of today's business date, exclusive of tomorrow), the exact
+  // window getCashAtHand / the Dashboard's Available Cash read. Until now it opened on "the last
+  // 14 days", which — once the Opening Cash Balance's effective date fell outside those 14 days —
+  // silently dropped the Opening Balance row (a windowed getCashLedger starts its running balance
+  // at 0 and only shows the opening row when its own date is inside the window), so the sheet's
+  // "Cash at Hand" was the Dashboard figure MINUS the opening balance (production: CDF
+  // −94,417,250 vs −88,952,250 = exactly the CDF 5,465,000 opening; USD 577,155 vs 552,490 =
+  // exactly the USD −24,665 opening). Same getCashLedger, same window — no second calculation;
+  // CashFlowPanel's own "Generate Report" re-fetches this same ledger for whatever range the
+  // user then picks (a custom period, clearly labelled as such — see CashFlowPanel).
+  const cashWindow = await getCanonicalCashWindow();
   const [summary, cashFlowRows] = await withPerf("navigation:reports", () => Promise.all([
     getManagementSummary(access.allBranches ? undefined : access.branchIds, range),
-    // Default Cash Flow chart window (last 14 days, through today) — same getCashLedger the
-    // "cash" report itself reads (cashTable, lib/reports.ts); CashFlowPanel's own "Generate
-    // Report" re-fetches this same action for whatever range the user picks, never a second
-    // calculation.
-    getCashLedger({ from: cashFlowFrom, to: addDays(businessToday, 1) }),
+    getCashLedger({ from: cashWindow.from ?? undefined, to: cashWindow.to }),
   ]));
+  // The window's end is exclusive (tomorrow); the date picker shows the inclusive business date
+  // (today). A missing lower bound (no effective Opening Cash Balance) is an empty From. ONE
+  // description (lib/cashWindow.ts) — the same strings/label the Dashboard's Available Cash
+  // card and Cash Flow panel show for this same window.
+  const cashWindowView = describeCashWindow(cashWindow);
+  const cashFlowInitialFrom = cashWindowView.fromInput;
+  const cashFlowInitialTo = cashWindowView.toInput;
   // 2026-09-19 "General Report — USD Only" — the SAME shared function generalTable (lib/reports.ts,
   // Print/PDF/Excel/CSV) calls, so the on-screen worksheet and every export can never disagree.
   const generalUsd = await getGeneralReportUsd(summary);
@@ -98,7 +113,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       <ManagementDashboard
         usd={generalUsd} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} canExpense={canExpense}
         generatedAt={generatedAt} tz={tz} periodFrom={fromParam} periodTo={toParam}
-        cashFlowInitialFrom={fmtDateInput(cashFlowFrom)} cashFlowInitialTo={fmtDateInput(businessToday)} cashFlowInitialRows={cashFlowInitialRows}
+        cashFlowInitialFrom={cashFlowInitialFrom} cashFlowInitialTo={cashFlowInitialTo} cashFlowInitialRows={cashFlowInitialRows} cashFlowOpeningEffective={cashWindowView.openingEffective} cashFlowCurrentLabel={cashWindowView.label}
       />
     </>
   );

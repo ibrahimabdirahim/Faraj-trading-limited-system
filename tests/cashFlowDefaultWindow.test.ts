@@ -53,7 +53,10 @@ describe("Cash Flow default window — must anchor on startOfToday(tz), never a 
     assert.notEqual(oldPattern, fixed, "the whole point of the fix: these must diverge at exactly this boundary");
   });
 
-  test("the corrected 14-day default window ([today-13, today+1)) includes today's own transactions, exclusive upper bound", () => {
+  // 2026-09-25: the Cash Flow worksheet now opens on THE canonical cash window (see
+  // tests/cashReportWindowParity.test.ts); this pins the shared exclusive-upper-bound rule
+  // (startOfToday(tz) + 1 day) that window, and any [today-N, today+1) window, is built on.
+  test("a business-date window built on startOfToday(tz) ([today-13, today+1)) includes today's own transactions, exclusive upper bound", () => {
     const instant = new Date("2026-09-17T17:35:00.000Z");
     const { from, to } = withFixedNow(instant, () => {
       const businessToday = startOfToday(LUBUMBASHI);

@@ -42,14 +42,14 @@ function usdRow(key: string, label: string, value: number, href: string, alwaysT
 // columns exactly as before.
 export default function ManagementDashboard({
   usd, canSuppliers, canBranches, canCustomers, canDeclarers, canExpense, generatedAt, tz,
-  periodFrom, periodTo, cashFlowInitialFrom, cashFlowInitialTo, cashFlowInitialRows,
+  periodFrom, periodTo, cashFlowInitialFrom, cashFlowInitialTo, cashFlowInitialRows, cashFlowOpeningEffective, cashFlowCurrentLabel,
 }: {
   usd: GeneralReportUsd; canSuppliers: boolean; canBranches: boolean; canCustomers: boolean; canDeclarers: boolean; canExpense: boolean; generatedAt: Date; tz: string;
   // Empty strings = no period selected = live/all-time (the only behavior this page had before
   // 2026-09-17's period selector) — never treated as "from the beginning of time" or any other
   // implicit range.
   periodFrom: string; periodTo: string;
-  cashFlowInitialFrom: string; cashFlowInitialTo: string; cashFlowInitialRows: CashFlowRow[];
+  cashFlowInitialFrom: string; cashFlowInitialTo: string; cashFlowInitialRows: CashFlowRow[]; cashFlowOpeningEffective: boolean; cashFlowCurrentLabel: string;
 }) {
   const periodActive = !!periodFrom && !!periodTo;
   // 2026-09-14 "True Drill-Down View" fix — every View link now opens a REAL full detail report
@@ -132,7 +132,7 @@ export default function ManagementDashboard({
         </div>
       </div>
 
-      <CashFlowPanel initialFrom={cashFlowInitialFrom} initialTo={cashFlowInitialTo} initialRows={cashFlowInitialRows} />
+      <CashFlowPanel initialFrom={cashFlowInitialFrom} initialTo={cashFlowInitialTo} initialRows={cashFlowInitialRows} openingEffective={cashFlowOpeningEffective} currentLabel={cashFlowCurrentLabel} />
     </>
   );
 }
