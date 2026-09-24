@@ -3,13 +3,27 @@ import { useEffect, useRef, useState } from "react";
 import { fmt } from "@/lib/format";
 import type { BranchMonthlyPerformanceRow } from "@/lib/metrics";
 import type { AppSettings } from "@/lib/settings";
-import { MONTH_NAMES, buildBranchPerformanceReportModel } from "@/lib/branchPerformanceReport";
+import { MONTH_NAMES, buildBranchPerformanceReportModel, hasAdjustedFigure } from "@/lib/branchPerformanceReport";
 import { StackedMoney, scoreColor } from "./StackedMoney";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import BranchPerformanceReportModal from "./BranchPerformanceReportModal";
 import Icon from "@/components/shared/Icon";
 
-type SortKey = "cash" | "profit" | "expenses" | "score";
+// A management-chain cell (Opening Balance / Balance After, adjustments included). Whenever the
+// recorded-only chain differs — i.e. some adjustment exists at or before this month — that
+// figure is shown underneath, so the effect of adjustments on the running balance is never
+// hidden. Both values come straight from the row (lib/metrics.ts), never recomputed here.
+function ChainCell({ cdf, usd, recordedCdf, recordedUsd }: { cdf: number; usd: number; recordedCdf: number; recordedUsd: number }) {
+  const differs = cdf !== recordedCdf || usd !== recordedUsd;
+  return (
+    <>
+      <StackedMoney cdf={cdf} usd={usd} />
+      {differs && <div className="t-sub" title="Running chain without any Profit Adjustment">recorded only: {fmt(recordedCdf)} CDF · ${fmt(recordedUsd)}</div>}
+    </>
+  );
+}
+
+type SortKey = "cash" | "profit" | "adjusted" | "expenses" | "score";
 
 // CDF and USD are never blended into one figure elsewhere in this app (no stored exchange
 // rate) — Monthly Profit ranks by CDF amount first, USD only as a tiebreak for branches with no
@@ -23,13 +37,15 @@ function profitSortValue(r: BranchMonthlyPerformanceRow): [number, number] {
 const SORTERS: Record<SortKey, (a: BranchMonthlyPerformanceRow, b: BranchMonthlyPerformanceRow) => number> = {
   cash: (a, b) => (b.cashCdf - a.cashCdf) || (b.cashUsd - a.cashUsd),
   profit: (a, b) => (profitSortValue(b)[0] - profitSortValue(a)[0]) || (profitSortValue(b)[1] - profitSortValue(a)[1]),
+  adjusted: (a, b) => (b.adjustedProfitCdf - a.adjustedProfitCdf) || (b.adjustedProfitUsd - a.adjustedProfitUsd),
   expenses: (a, b) => (b.expenseCdf - a.expenseCdf) || (b.expenseUsd - a.expenseUsd),
   score: (a, b) => b.performanceScore - a.performanceScore,
 };
 
 const COLUMN_HEADERS: { key: SortKey; label: string }[] = [
   { key: "cash", label: "Cash Collected" },
-  { key: "profit", label: "Monthly Profit" },
+  { key: "profit", label: "Recorded Profit" },
+  { key: "adjusted", label: "Adjusted Profit" },
   { key: "expenses", label: "Expenses" },
   { key: "score", label: "Performance Score" },
 ];
@@ -129,7 +145,7 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
         <table className="dash-table">
           <thead>
             <tr>
-              <th>#</th><th>Branch</th><th>Opening Balance</th><th>Monthly Profit/Loss</th><th>Balance After</th>
+              <th>#</th><th>Branch</th><th>Opening Balance</th><th>Recorded Profit/Loss</th><th>Adjustment</th><th>Adjusted Profit/Loss</th><th>Balance After</th>
               <th>Cash CDF</th><th>Cash USD</th><th>Expenses</th>
               <th>Received</th><th>Perf.</th><th>Trend</th>
             </tr>
@@ -148,9 +164,19 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
                       {r.branchName}
                     </span>
                   </td>
-                  <td className="num"><StackedMoney cdf={r.monthlyProfitOpeningCdf} usd={r.monthlyProfitOpeningUsd} /></td>
+                  <td className="num"><ChainCell cdf={r.adjustedOpeningCdf} usd={r.adjustedOpeningUsd} recordedCdf={r.monthlyProfitOpeningCdf} recordedUsd={r.monthlyProfitOpeningUsd} /></td>
                   <td className="num">{r.monthlyProfit ? <StackedMoney cdf={monthlyCdf} usd={monthlyUsd} signed /> : <span className="t-sub">Not submitted</span>}</td>
-                  <td className="num"><StackedMoney cdf={r.totalBalanceCdf} usd={r.totalBalanceUsd} /></td>
+                  <td className="num">
+                    {r.adjustmentCount > 0
+                      ? <><StackedMoney cdf={r.adjustmentCdf} usd={r.adjustmentUsd} signed />{r.adjustmentCount > 1 && <span className="t-sub" style={{ color: "var(--warn)" }}>{r.adjustmentCount} adjustments</span>}</>
+                      : <span className="t-sub">—</span>}
+                  </td>
+                  <td className="num">
+                    {hasAdjustedFigure(r, "CDF") || hasAdjustedFigure(r, "USD")
+                      ? <StackedMoney cdf={r.adjustedProfitCdf} usd={r.adjustedProfitUsd} signed />
+                      : <span className="t-sub">Not submitted</span>}
+                  </td>
+                  <td className="num"><ChainCell cdf={r.adjustedBalanceCdf} usd={r.adjustedBalanceUsd} recordedCdf={r.totalBalanceCdf} recordedUsd={r.totalBalanceUsd} /></td>
                   <td className="num">{fmt(r.cashCdf)}</td>
                   <td className="num">${fmt(r.cashUsd)}</td>
                   <td className="num">{fmt(r.expenseCdf)} CDF{r.expenseUsd > 0 ? ` · $${fmt(r.expenseUsd)}` : ""}</td>
@@ -169,7 +195,9 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
               <td>ALL BRANCHES TOTAL — {ranked.length} branch{ranked.length === 1 ? "" : "es"}</td>
               <td></td>
               <td className="num"><StackedMoney cdf={totals.monthlyCdf} usd={totals.monthlyUsd} signed /></td>
-              <td className="num"><StackedMoney cdf={totals.totalBalanceCdf} usd={totals.totalBalanceUsd} /></td>
+              <td className="num"><StackedMoney cdf={totals.adjustmentCdf} usd={totals.adjustmentUsd} signed /></td>
+              <td className="num"><StackedMoney cdf={totals.adjustedCdf} usd={totals.adjustedUsd} signed /></td>
+              <td className="num"><StackedMoney cdf={totals.adjustedBalanceCdf} usd={totals.adjustedBalanceUsd} /></td>
               <td className="num">{fmt(totals.cashCdf)}</td>
               <td className="num">${fmt(totals.cashUsd)}</td>
               <td className="num">{fmt(totals.expenseCdf)} CDF{totals.expenseUsd > 0 ? ` · $${fmt(totals.expenseUsd)}` : ""}</td>
@@ -193,7 +221,7 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
         ))}
       </div>
       <div style={{ marginTop: 8, fontSize: 10.5, color: "var(--muted)" }}>
-        Opening Balance is this branch&apos;s running Monthly Profit/Loss chain — for the first reporting month it&apos;s the configured Branch Opening Balance (set via &quot;Branch Opening Balances&quot; above); every month after that, it&apos;s the previous month&apos;s own Balance After. Balance After = Opening Balance + this month&apos;s Monthly Profit/Loss. A loss reduces it, a profit increases it; consecutive losses keep reducing it, and it&apos;s allowed to go negative. Daily Report cash activity never affects this chain.
+        Recorded Profit/Loss is the official figure each branch reported; Adjustment is the net management Profit Adjustment for this month (a deduction is negative); Adjusted Profit/Loss = Recorded + Adjustment — both are always shown, the recorded figure is never replaced. Opening Balance is this branch&apos;s running management chain — for the first reporting month it&apos;s the configured Branch Opening Balance (set via &quot;Branch Opening Balances&quot; above); every month after that, it&apos;s the previous month&apos;s own Balance After. Balance After = Opening Balance + this month&apos;s Adjusted Profit/Loss. A loss or deduction reduces it, a profit or addition increases it, and it&apos;s allowed to go negative. Where a figure differs from the recorded-only chain, that chain is shown underneath. Profit Adjustments are management reporting only — Daily Report cash, Available Cash, branch goods balances and every other ledger are never affected.
       </div>
       {ranked.some((r) => r.performanceScore > 0) && (
         <div style={{ marginTop: 8, fontSize: 10.5, color: "var(--muted)" }}>

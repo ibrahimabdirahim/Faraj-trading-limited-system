@@ -4,7 +4,7 @@ import { fmt } from "@/lib/format";
 import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import type { BranchMonthlyPerformanceRow } from "@/lib/metrics";
 import type { AppSettings } from "@/lib/settings";
-import { MONTH_NAMES, buildBranchPerformanceReportModel, branchPerformanceTotals } from "@/lib/branchPerformanceReport";
+import { MONTH_NAMES, buildBranchPerformanceReportModel, branchPerformanceTotals, hasAdjustedFigure } from "@/lib/branchPerformanceReport";
 import { scoreColor } from "./StackedMoney";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import Icon from "@/components/shared/Icon";
@@ -102,8 +102,10 @@ export default function BranchPerformanceReportModal({
             <>
               <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text)", textTransform: "uppercase", letterSpacing: ".03em", margin: "0 0 8px" }}>Branch Performance Summary</div>
               <div className="report-kpi-grid" style={{ marginBottom: 14, gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))" }}>
-                <SummaryCard icon="trendUp" accent="var(--chart-7)" label="Monthly Profit/Loss" cdf={totals.monthlyCdf} usd={totals.monthlyUsd} />
-                <SummaryCard icon="finance" accent="var(--brand)" label="Balance After" cdf={totals.totalBalanceCdf} usd={totals.totalBalanceUsd} />
+                <SummaryCard icon="trendUp" accent="var(--chart-7)" label="Recorded Profit/Loss" cdf={totals.monthlyCdf} usd={totals.monthlyUsd} />
+                <SummaryCard icon="transfer" accent="var(--chart-8)" label="Adjustments" cdf={totals.adjustmentCdf} usd={totals.adjustmentUsd} />
+                <SummaryCard icon="trendUp" accent="var(--good)" label="Adjusted Profit/Loss" cdf={totals.adjustedCdf} usd={totals.adjustedUsd} />
+                <SummaryCard icon="finance" accent="var(--brand)" label="Balance After" cdf={totals.adjustedBalanceCdf} usd={totals.adjustedBalanceUsd} />
                 <SummaryCard icon="coins" accent="var(--chart-6)" label="Cash Collected" cdf={totals.cashCdf} usd={totals.cashUsd} />
                 <SummaryCard icon="trendDown" accent="var(--chart-8)" label="Expenses" cdf={totals.expenseCdf} usd={totals.expenseUsd} />
               </div>
@@ -116,7 +118,9 @@ export default function BranchPerformanceReportModal({
                       <th rowSpan={2} style={{ ...TH, textAlign: "center" }}>#</th>
                       <th rowSpan={2} style={{ ...TH, textAlign: "left" }}>Branch</th>
                       <th colSpan={2} style={{ ...TH, textAlign: "center", borderLeft: "1px solid rgba(255,255,255,.25)" }}>Opening Balance</th>
-                      <th colSpan={2} style={{ ...TH, textAlign: "center", borderLeft: "1px solid rgba(255,255,255,.25)" }}>Monthly Profit/Loss</th>
+                      <th colSpan={2} style={{ ...TH, textAlign: "center", borderLeft: "1px solid rgba(255,255,255,.25)" }}>Recorded Profit/Loss</th>
+                      <th colSpan={2} style={{ ...TH, textAlign: "center", borderLeft: "1px solid rgba(255,255,255,.25)" }}>Adjustment</th>
+                      <th colSpan={2} style={{ ...TH, textAlign: "center", borderLeft: "1px solid rgba(255,255,255,.25)" }}>Adjusted Profit/Loss</th>
                       <th colSpan={2} style={{ ...TH, textAlign: "center", borderLeft: "1px solid rgba(255,255,255,.25)" }}>Balance After</th>
                       <th colSpan={2} style={{ ...TH, textAlign: "center", borderLeft: "1px solid rgba(255,255,255,.25)" }}>Cash Collected</th>
                       <th colSpan={2} style={{ ...TH, textAlign: "center", borderLeft: "1px solid rgba(255,255,255,.25)" }}>Expenses</th>
@@ -135,12 +139,21 @@ export default function BranchPerformanceReportModal({
                       <th style={{ ...SUB_TH, textAlign: "right" }}>USD</th>
                       <th style={{ ...SUB_TH, textAlign: "right", borderLeft: "1px solid rgba(255,255,255,.25)" }}>CDF</th>
                       <th style={{ ...SUB_TH, textAlign: "right" }}>USD</th>
+                      <th style={{ ...SUB_TH, textAlign: "right", borderLeft: "1px solid rgba(255,255,255,.25)" }}>CDF</th>
+                      <th style={{ ...SUB_TH, textAlign: "right" }}>USD</th>
+                      <th style={{ ...SUB_TH, textAlign: "right", borderLeft: "1px solid rgba(255,255,255,.25)" }}>CDF</th>
+                      <th style={{ ...SUB_TH, textAlign: "right" }}>USD</th>
                     </tr>
                   </thead>
                   <tbody>
                     {ranked.map((r, i) => {
                       const monthlyCdf = r.monthlyProfit?.currency === "CDF" ? r.monthlyProfit.amount : null;
                       const monthlyUsd = r.monthlyProfit?.currency === "USD" ? r.monthlyProfit.amount : null;
+                      // Same "—" rules as lib/branchPerformanceReport.ts's export cells.
+                      const adjCdf = r.adjustmentCount ? r.adjustmentCdf : null;
+                      const adjUsd = r.adjustmentCount ? r.adjustmentUsd : null;
+                      const adjustedCdf = hasAdjustedFigure(r, "CDF") ? r.adjustedProfitCdf : null;
+                      const adjustedUsd = hasAdjustedFigure(r, "USD") ? r.adjustedProfitUsd : null;
                       const trendUp = r.trendPct >= 0;
                       return (
                         <tr key={r.branchId} style={{ background: i % 2 === 1 ? "var(--surface-2)" : undefined }}>
@@ -151,12 +164,16 @@ export default function BranchPerformanceReportModal({
                               {r.branchName}
                             </span>
                           </td>
-                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(r.monthlyProfitOpeningCdf, "CDF") }}>{moneyText(r.monthlyProfitOpeningCdf)}</td>
-                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(r.monthlyProfitOpeningUsd, "USD") }}>{moneyText(r.monthlyProfitOpeningUsd)}</td>
+                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(r.adjustedOpeningCdf, "CDF") }}>{moneyText(r.adjustedOpeningCdf)}</td>
+                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(r.adjustedOpeningUsd, "USD") }}>{moneyText(r.adjustedOpeningUsd)}</td>
                           <td className="num" style={{ padding: "5px 8px", color: moneyColor(monthlyCdf, "CDF") }}>{moneyText(monthlyCdf)}</td>
                           <td className="num" style={{ padding: "5px 8px", color: moneyColor(monthlyUsd, "USD") }}>{moneyText(monthlyUsd)}</td>
-                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(r.totalBalanceCdf, "CDF") }}>{moneyText(r.totalBalanceCdf)}</td>
-                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(r.totalBalanceUsd, "USD") }}>{moneyText(r.totalBalanceUsd)}</td>
+                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(adjCdf, "CDF") }}>{moneyText(adjCdf)}</td>
+                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(adjUsd, "USD") }}>{moneyText(adjUsd)}</td>
+                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(adjustedCdf, "CDF") }}>{moneyText(adjustedCdf)}</td>
+                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(adjustedUsd, "USD") }}>{moneyText(adjustedUsd)}</td>
+                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(r.adjustedBalanceCdf, "CDF") }}>{moneyText(r.adjustedBalanceCdf)}</td>
+                          <td className="num" style={{ padding: "5px 8px", color: moneyColor(r.adjustedBalanceUsd, "USD") }}>{moneyText(r.adjustedBalanceUsd)}</td>
                           <td className="num" style={{ padding: "5px 8px", color: moneyColor(r.cashCdf, "CDF") }}>{moneyText(r.cashCdf)}</td>
                           <td className="num" style={{ padding: "5px 8px", color: moneyColor(r.cashUsd, "USD") }}>{moneyText(r.cashUsd)}</td>
                           <td className="num" style={{ padding: "5px 8px", color: moneyColor(r.expenseCdf, "CDF") }}>{moneyText(r.expenseCdf)}</td>
@@ -178,8 +195,12 @@ export default function BranchPerformanceReportModal({
                       <td style={{ padding: "6px 8px" }}></td>
                       <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.monthlyCdf, "CDF") }}>{moneyText(totals.monthlyCdf)}</td>
                       <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.monthlyUsd, "USD") }}>{moneyText(totals.monthlyUsd)}</td>
-                      <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.totalBalanceCdf, "CDF") }}>{moneyText(totals.totalBalanceCdf)}</td>
-                      <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.totalBalanceUsd, "USD") }}>{moneyText(totals.totalBalanceUsd)}</td>
+                      <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.adjustmentCdf, "CDF") }}>{moneyText(totals.adjustmentCdf)}</td>
+                      <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.adjustmentUsd, "USD") }}>{moneyText(totals.adjustmentUsd)}</td>
+                      <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.adjustedCdf, "CDF") }}>{moneyText(totals.adjustedCdf)}</td>
+                      <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.adjustedUsd, "USD") }}>{moneyText(totals.adjustedUsd)}</td>
+                      <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.adjustedBalanceCdf, "CDF") }}>{moneyText(totals.adjustedBalanceCdf)}</td>
+                      <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.adjustedBalanceUsd, "USD") }}>{moneyText(totals.adjustedBalanceUsd)}</td>
                       <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.cashCdf, "CDF") }}>{moneyText(totals.cashCdf)}</td>
                       <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.cashUsd, "USD") }}>{moneyText(totals.cashUsd)}</td>
                       <td className="num" style={{ padding: "6px 8px", color: moneyColor(totals.expenseCdf, "CDF") }}>{moneyText(totals.expenseCdf)}</td>
@@ -194,7 +215,7 @@ export default function BranchPerformanceReportModal({
 
               <div style={{ background: "var(--surface-2)", border: "1px solid var(--border)", borderRadius: 8, padding: "8px 12px", fontSize: 10.5, color: "var(--muted)", display: "flex", flexDirection: "column", gap: 2 }}>
                 <div><Icon name="info" size={11} style={{ verticalAlign: -1.5, marginRight: 5 }} />All values are shown in CDF and USD — the two currencies are never combined.</div>
-                <div style={{ paddingLeft: 16 }}>Negative values are shown in red; Opening Balance → Monthly Profit/Loss → Balance After is a running chain, carried forward month to month.</div>
+                <div style={{ paddingLeft: 16 }}>Negative values are shown in red; Adjusted Profit/Loss = Recorded Profit/Loss + Adjustment (management Profit Adjustments only — never a cash or ledger transaction). Opening Balance → Adjusted Profit/Loss → Balance After is a running chain, carried forward month to month.</div>
                 <div style={{ paddingLeft: 16 }}>Performance Score reflects report timeliness and relative cash collected. Trend (%) compares this month against the previous one.</div>
               </div>
             </>

@@ -51,6 +51,8 @@ import { fetchMergedBranchPayments, type BranchPaymentMergedRow } from "@/lib/br
 import { fetchBranchTransfers, type BranchTransferRow } from "@/lib/branchTransfers";
 import { BRANCH_PAYMENT_SOURCE, resolveBranchPaymentLink, recomputeLinkedDailyReportTotals, syncApprovalToLinkedPayments, syncApprovalToLinkedReport, createLinkedBranchPaymentForReport, dailyReportCashUpdateData } from "@/lib/branchDailyLink";
 import { recentSubmitWindow, DUPLICATE_SUBMIT_ERROR } from "@/lib/dedup";
+import { PROFIT_ADJUSTMENT_TYPES, PROFIT_ADJUSTMENT_TYPE_LABELS, signedAdjustmentAmount, type ProfitAdjustmentType } from "@/lib/profitAdjustmentMath";
+import { MONTH_NAMES } from "@/lib/branchPerformanceReport";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
 import { getTransportPayableRows, getTransportOpeningBalances, transportPaymentAmountError, buildTransporterStatement } from "@/lib/transport";
 import { normalizeBranchExpenseLines } from "@/lib/branchExpenses";
@@ -5843,6 +5845,220 @@ export async function restoreMonthlyBranchProfit(id: string) {
   await audit(user.id, "restore", "MonthlyBranchProfit", `${existing.branch.name} ${existing.month}/${existing.year}: ${money(existing.amount, existing.currency as "CDF" | "USD")} restored`);
   revalidateMonthlyProfit();
   return { ok: true };
+}
+
+// ============================================================================
+// MONTHLY BRANCH PROFIT ADJUSTMENT (2026-09-24) — a Head Office MANAGEMENT adjustment to a
+// branch's recorded monthly profit ("deduct 10,000,000 CDF from every branch's September
+// profit"). Management reporting only: creates NO cash, payment, expense, goods, inventory or
+// ledger record of any kind, and no accounting read path ever consults BranchProfitAdjustment
+// (see its schema comment). The recorded MonthlyBranchProfit row is never touched — Adjusted
+// Profit = Recorded + Σ adjustments via lib/profitAdjustmentMath.ts, the one canonical copy.
+// Gated exactly like every other Monthly Branch Profit action: the existing
+// "monthly-branch-profit" permission PLUS the hard canManageMonthlyProfit rule (Super/General
+// Administrator only) — no new permission, so a Branch Manager can never reach these.
+// ============================================================================
+export type ProfitAdjustmentApplyInput = {
+  month: number; year: number;
+  type: string;            // "deduction" | "addition" — validated server-side
+  currency: string;        // "CDF" | "USD"
+  reason: string;
+  // One key per form submission, generated client-side once when the form opens (a fresh key
+  // per genuinely new submission). Stored as batchId; `${key}:${branchId}` is each row's unique
+  // submitKey — a resubmission of the SAME submission (double-click, network retry, refresh,
+  // second tab, two admins racing on the same form key) can only ever replay, never duplicate.
+  submitKey: string;
+  // Positive magnitudes per branch — the server derives the SIGN from `type` (a deduction is
+  // stored negative), never the client. Every branchId is re-validated server-side.
+  lines: { branchId: string; amount: number }[];
+};
+const SUBMIT_KEY_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const MAX_ADJUSTMENT_REASON = 300;
+const PROFIT_ADJUSTMENT_MANAGE_ERROR = "Only Super Administrator and General Administrator can manage Monthly Branch Profit adjustments.";
+
+function profitAdjustmentSnapshot(row: { branchId: string; month: number; year: number; amount: number; currency: string; type: string; reason: string; batchId: string }) {
+  return { branchId: row.branchId, month: row.month, year: row.year, amount: row.amount, currency: row.currency, type: row.type, reason: row.reason, batchId: row.batchId };
+}
+function profitAdjustmentPeriodError(month: number, year: number): string | null {
+  if (!Number.isInteger(month) || month < 1 || month > 12) return "Enter a valid month.";
+  const thisYear = new Date().getFullYear();
+  if (!Number.isInteger(year) || year < thisYear - 15 || year > thisYear + 1) return "Enter a valid year.";
+  return null;
+}
+function signedMoneyLabel(amount: number, currency: string): string {
+  return `${amount > 0 ? "+" : ""}${money(amount, currency as "CDF" | "USD")}`;
+}
+
+export async function applyProfitAdjustments(input: ProfitAdjustmentApplyInput) {
+  const user = await requirePermission("monthly-branch-profit", "create");
+  if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false as const, error: PROFIT_ADJUSTMENT_MANAGE_ERROR };
+  const periodError = profitAdjustmentPeriodError(input.month, input.year);
+  if (periodError) return { ok: false as const, error: periodError };
+  if (!(PROFIT_ADJUSTMENT_TYPES as readonly string[]).includes(input.type)) return { ok: false as const, error: "Adjustment type must be Deduction or Addition." };
+  const type = input.type as ProfitAdjustmentType;
+  if (input.currency !== "CDF" && input.currency !== "USD") return { ok: false as const, error: "Currency must be CDF or USD." };
+  const reason = (input.reason ?? "").trim();
+  if (!reason) return { ok: false as const, error: "Enter a reason for this adjustment." };
+  if (reason.length > MAX_ADJUSTMENT_REASON) return { ok: false as const, error: `Reason must be ${MAX_ADJUSTMENT_REASON} characters or fewer.` };
+  if (typeof input.submitKey !== "string" || !SUBMIT_KEY_RE.test(input.submitKey)) return { ok: false as const, error: "Invalid submission key — please close and reopen the form." };
+  if (!Array.isArray(input.lines) || input.lines.length === 0) return { ok: false as const, error: "Add at least one branch." };
+  const lines = input.lines.map((l) => ({ branchId: String(l?.branchId ?? ""), amount: Number(l?.amount) }));
+  if (lines.some((l) => !l.branchId)) return { ok: false as const, error: "Every line needs a branch." };
+  if (new Set(lines.map((l) => l.branchId)).size !== lines.length) return { ok: false as const, error: "Each branch can appear only once per submission." };
+  if (lines.some((l) => !Number.isFinite(l.amount) || l.amount <= 0)) return { ok: false as const, error: "Enter a positive amount for every branch — the Adjustment Type decides the direction." };
+
+  // Only real, active, regular branches the caller is authorized for — never a client-supplied
+  // id taken on trust. (canManageMonthlyProfit already makes the caller admin-tier, so
+  // getBranchAccess resolves allBranches:true today; threaded through anyway, like the page.)
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const branches = await prisma.branch.findMany({ where: { id: { in: lines.map((l) => l.branchId) }, type: "branch", active: true }, select: { id: true, name: true } });
+  const branchById = new Map(branches.map((b) => [b.id, b]));
+  for (const l of lines) {
+    if (!branchById.has(l.branchId)) return { ok: false as const, error: "One of the selected branches was not found or is inactive." };
+    if (!canAccessBranch(access, l.branchId)) return { ok: false as const, error: "You don't have access to one of the selected branches." };
+  }
+
+  const rowsData = lines.map((l) => ({
+    branchId: l.branchId, month: input.month, year: input.year,
+    amount: signedAdjustmentAmount(type, l.amount), currency: input.currency, type, reason,
+    batchId: input.submitKey, submitKey: `${input.submitKey}:${l.branchId}`, createdById: user.id,
+  }));
+
+  let outcome: { created: number; replayed: boolean };
+  try {
+    // Advisory lock on the reporting month (LOCK.CREATE_DEDUP, same primitive as every other
+    // create-dedup guard in this file) — serializes concurrent submissions for the same month so
+    // the two checks below always see the other's committed rows. The submitKey unique index is
+    // the DB-level backstop the whole thing rests on even without the lock.
+    outcome = await withAdvisoryLock(LOCK.CREATE_DEDUP, `profit-adjustment:${input.year}-${input.month}`, async (tx) => {
+      // 1. Idempotent replay: this exact submission already exists → nothing to create, report
+      //    success (a retried request must not fail the user, and must not double-apply).
+      const existing = await tx.branchProfitAdjustment.count({ where: { batchId: input.submitKey } });
+      if (existing > 0) return { created: 0, replayed: true };
+      // 2. A DIFFERENT submission that is an exact repeat (same branch/month/amount/currency/
+      //    reason) seconds ago — the "two administrators / two tabs" case with different keys.
+      //    Only a repeat within the short window is blocked; a deliberate second adjustment for
+      //    the same branch and month later is legitimate (the UI shows the existing count).
+      const dup = await tx.branchProfitAdjustment.findFirst({
+        where: {
+          month: input.month, year: input.year, currency: input.currency, reason, deletedAt: null,
+          createdAt: { gte: recentSubmitWindow() },
+          OR: rowsData.map((r) => ({ branchId: r.branchId, amount: r.amount })),
+        },
+        select: { id: true },
+      });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      const result = await tx.branchProfitAdjustment.createMany({ data: rowsData });
+      return { created: result.count, replayed: false };
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false as const, error: err.message };
+    // The unique submitKey index fired (a concurrent replay slipped past the lock's count) —
+    // the submission exists exactly once, which is the outcome the caller wanted.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") outcome = { created: 0, replayed: true };
+    else throw err;
+  }
+
+  if (!outcome.replayed) {
+    const total = rowsData.reduce((a, r) => a + r.amount, 0);
+    const sameAmount = rowsData.every((r) => r.amount === rowsData[0].amount);
+    await auditChange(
+      user.id, "PROFIT_ADJUSTMENT_CREATED", "BranchProfitAdjustment",
+      `${MONTH_NAMES[input.month - 1]} ${input.year}: ${PROFIT_ADJUSTMENT_TYPE_LABELS[type]} ${sameAmount ? `${signedMoneyLabel(rowsData[0].amount, input.currency)} per branch` : "varying per branch"} × ${rowsData.length} branch${rowsData.length === 1 ? "" : "es"} (total ${signedMoneyLabel(total, input.currency)}) — ${reason}`,
+      null,
+      {
+        batchId: input.submitKey, month: input.month, year: input.year, type, currency: input.currency, reason, totalAmount: total,
+        branches: rowsData.map((r) => ({ branchId: r.branchId, branchName: branchById.get(r.branchId)?.name ?? "", amount: r.amount })),
+      },
+    );
+    revalidateMonthlyProfit();
+  }
+  return { ok: true as const, batchId: input.submitKey, created: outcome.created, replayed: outcome.replayed };
+}
+
+export type ProfitAdjustmentUpdateInput = { id: string; type: string; amount: number; reason: string };
+
+// Edits ONE adjustment line's direction/magnitude/reason. Branch and reporting month are fixed
+// (delete and re-apply to move one — same rule as updateMonthlyBranchProfit). The write is a
+// guarded updateMany on `deletedAt: null`, so a line deleted by someone else between the read
+// and the write is never resurrected/edited.
+export async function updateProfitAdjustment(input: ProfitAdjustmentUpdateInput) {
+  const user = await requirePermission("monthly-branch-profit", "edit");
+  if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false as const, error: PROFIT_ADJUSTMENT_MANAGE_ERROR };
+  if (!(PROFIT_ADJUSTMENT_TYPES as readonly string[]).includes(input.type)) return { ok: false as const, error: "Adjustment type must be Deduction or Addition." };
+  const type = input.type as ProfitAdjustmentType;
+  const magnitude = Number(input.amount);
+  if (!Number.isFinite(magnitude) || magnitude <= 0) return { ok: false as const, error: "Enter a positive amount — the Adjustment Type decides the direction." };
+  const reason = (input.reason ?? "").trim();
+  if (!reason) return { ok: false as const, error: "Enter a reason for this adjustment." };
+  if (reason.length > MAX_ADJUSTMENT_REASON) return { ok: false as const, error: `Reason must be ${MAX_ADJUSTMENT_REASON} characters or fewer.` };
+  const existing = await prisma.branchProfitAdjustment.findUnique({ where: { id: input.id }, include: { branch: { select: { name: true } } } });
+  if (!existing || existing.deletedAt) return { ok: false as const, error: "Profit adjustment not found." };
+  if (!canAccessBranch(await getBranchAccess(user.id, user.roleRef?.key), existing.branchId)) return { ok: false as const, error: "You don't have access to this branch." };
+  const amount = signedAdjustmentAmount(type, magnitude);
+  const claimed = await prisma.branchProfitAdjustment.updateMany({
+    where: { id: input.id, deletedAt: null },
+    data: { amount, type, reason, updatedById: user.id, updatedAt: new Date() },
+  });
+  if (claimed.count !== 1) return { ok: false as const, error: STALE_VERSION_ERROR };
+  const next = { ...profitAdjustmentSnapshot(existing), amount, type, reason };
+  await auditChange(
+    user.id, "PROFIT_ADJUSTMENT_UPDATED", "BranchProfitAdjustment",
+    `${existing.branch.name} ${MONTH_NAMES[existing.month - 1]} ${existing.year}: ${signedMoneyLabel(existing.amount, existing.currency)} → ${signedMoneyLabel(amount, existing.currency)} — ${reason}`,
+    profitAdjustmentSnapshot(existing), next,
+  );
+  revalidateMonthlyProfit();
+  return { ok: true as const };
+}
+
+// Soft-deletes ONE adjustment line (a single branch's row), never a hard delete — it feeds the
+// management Balance After chain for every later month, exactly like MonthlyBranchProfit.
+export async function deleteProfitAdjustment(id: string, password: string) {
+  const user = await requirePermission("monthly-branch-profit", "delete");
+  if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false as const, error: PROFIT_ADJUSTMENT_MANAGE_ERROR };
+  if (!(await verifyOwnPassword(user, password))) return { ok: false as const, error: WRONG_PASSWORD_ERROR };
+  const existing = await prisma.branchProfitAdjustment.findUnique({ where: { id }, include: { branch: { select: { name: true } } } });
+  if (!existing) return { ok: false as const, error: "Profit adjustment not found." };
+  if (existing.deletedAt) return { ok: false as const, error: "This profit adjustment was already deleted." };
+  if (!canAccessBranch(await getBranchAccess(user.id, user.roleRef?.key), existing.branchId)) return { ok: false as const, error: "You don't have access to this branch." };
+  const deletedAt = new Date();
+  const claimed = await prisma.branchProfitAdjustment.updateMany({ where: { id, deletedAt: null }, data: { deletedAt, deletedById: user.id } });
+  if (claimed.count !== 1) return { ok: false as const, error: "This profit adjustment was already deleted." };
+  await auditChange(
+    user.id, "PROFIT_ADJUSTMENT_DELETED", "BranchProfitAdjustment",
+    `${existing.branch.name} ${MONTH_NAMES[existing.month - 1]} ${existing.year}: ${signedMoneyLabel(existing.amount, existing.currency)} removed — ${existing.reason}`,
+    profitAdjustmentSnapshot(existing), { ...profitAdjustmentSnapshot(existing), deletedAt, deletedById: user.id },
+  );
+  revalidateMonthlyProfit();
+  return { ok: true as const };
+}
+
+// Soft-deletes a whole submission (every still-live line of the batch, e.g. all 9 branches of
+// one "Apply to all branches" deduction) in ONE transaction, so a batch is never left half
+// deleted. Lines already deleted individually are simply not part of it.
+export async function deleteProfitAdjustmentBatch(batchId: string, password: string) {
+  const user = await requirePermission("monthly-branch-profit", "delete");
+  if (!canManageMonthlyProfit(user.roleRef?.key)) return { ok: false as const, error: PROFIT_ADJUSTMENT_MANAGE_ERROR };
+  if (!(await verifyOwnPassword(user, password))) return { ok: false as const, error: WRONG_PASSWORD_ERROR };
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const rows = await prisma.branchProfitAdjustment.findMany({ where: { batchId, deletedAt: null }, include: { branch: { select: { name: true } } } });
+  if (rows.length === 0) return { ok: false as const, error: "Profit adjustment not found, or already deleted." };
+  if (rows.some((r) => !canAccessBranch(access, r.branchId))) return { ok: false as const, error: "You don't have access to every branch in this adjustment." };
+  const deletedAt = new Date();
+  const deleted = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.branchProfitAdjustment.updateMany({ where: { batchId, deletedAt: null }, data: { deletedAt, deletedById: user.id } });
+    return claimed.count;
+  });
+  const total = rows.reduce((a, r) => a + r.amount, 0);
+  const first = rows[0];
+  await auditChange(
+    user.id, "PROFIT_ADJUSTMENT_DELETED", "BranchProfitAdjustment",
+    `${MONTH_NAMES[first.month - 1]} ${first.year}: ${PROFIT_ADJUSTMENT_TYPE_LABELS[first.type as ProfitAdjustmentType]} × ${rows.length} branch${rows.length === 1 ? "" : "es"} (total ${signedMoneyLabel(total, first.currency)}) removed — ${first.reason}`,
+    { batchId, month: first.month, year: first.year, currency: first.currency, reason: first.reason, totalAmount: total, branches: rows.map((r) => ({ branchId: r.branchId, branchName: r.branch.name, amount: r.amount })) },
+    { batchId, deletedAt, deletedById: user.id, deletedLines: deleted },
+  );
+  revalidateMonthlyProfit();
+  return { ok: true as const, deleted };
 }
 
 // ============================================================================

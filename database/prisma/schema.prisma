@@ -78,6 +78,9 @@ model User {
   monthlyProfitsCreated             MonthlyBranchProfit[]       @relation("MonthlyProfitCreatedBy")
   monthlyProfitsUpdated             MonthlyBranchProfit[]       @relation("MonthlyProfitUpdatedBy")
   monthlyProfitsDeleted             MonthlyBranchProfit[]       @relation("MonthlyProfitDeletedBy")
+  profitAdjustmentsCreated          BranchProfitAdjustment[]    @relation("ProfitAdjustmentCreatedBy")
+  profitAdjustmentsUpdated          BranchProfitAdjustment[]    @relation("ProfitAdjustmentUpdatedBy")
+  profitAdjustmentsDeleted          BranchProfitAdjustment[]    @relation("ProfitAdjustmentDeletedBy")
   branchOpeningBalancesCreated      BranchOpeningBalance[]      @relation("BranchOpeningBalanceCreatedBy")
   branchOpeningBalancesUpdated      BranchOpeningBalance[]      @relation("BranchOpeningBalanceUpdatedBy")
   supplierOpeningBalancesCreated    SupplierOpeningBalance[]    @relation("SupplierOpeningBalanceCreatedBy")
@@ -223,6 +226,7 @@ model Branch {
   companyExpenses        CompanyExpense[]
   expenseOpeningBalances ExpenseOpeningBalance[]
   monthlyProfits         MonthlyBranchProfit[]
+  profitAdjustments      BranchProfitAdjustment[]
   openingBalance         BranchOpeningBalance?
   goodsSettlements       SupplierGoodsSettlement[]
   goodsOpeningBalance    BranchGoodsOpeningBalance?
@@ -1028,6 +1032,56 @@ model MonthlyBranchProfit {
   // key (mirrors DailyReport's branchId_date) to reject duplicates with a friendly message.
   @@unique([branchId, month, year])
   @@index([year, month])
+  @@index([deletedAt])
+}
+
+// ---- Monthly Branch Profit ADJUSTMENT (management reporting only, 2026-09-24) ----
+// A Head Office management adjustment to ONE branch's recorded Monthly Branch Profit for ONE
+// reporting month — the "deduct 10,000,000 CDF from every branch's September profit" workflow.
+// Purely part of Monthly Branch Performance's management reporting chain: it is NOT a cash,
+// payment, expense, goods, inventory or ledger transaction of any kind, creates no
+// BranchPayment/DailyReport/anything else, and NO accounting read path (Available Cash, branch
+// goods balance, supplier/customer/declarer balances, inventory, Central Stock Price, Daily
+// Reports) ever reads this table. The recorded MonthlyBranchProfit row is never touched:
+// Adjusted Profit = MonthlyBranchProfit.amount + Σ amount here (lib/profitAdjustmentMath.ts).
+model BranchProfitAdjustment {
+  id          String    @id @default(cuid())
+  branchId    String
+  // Restrict, not Cascade — an audited management record, same reasoning as MonthlyBranchProfit.
+  branch      Branch    @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  // The REPORTING month this adjustment belongs to — chosen by the Administrator and entirely
+  // independent of createdAt (an adjustment created on 3 October can belong to September).
+  month       Int // 1-12
+  year        Int
+  // SIGNED, exactly as it enters Adjusted Profit: a Deduction is stored NEGATIVE, an Addition
+  // positive. Never abs()'d or re-signed at display time.
+  amount      Float
+  currency    String // CDF | USD — the same one-currency-per-row convention as MonthlyBranchProfit
+  type        String // deduction | addition
+  reason      String    @default("")
+  // Groups the rows one "Apply to all branches" / multi-branch submission created together, so
+  // history lists (and the audit trail records) that ONE management decision as one item.
+  batchId     String
+  // Idempotency: the client generates one key per form submission, the server stores
+  // `${batchId}:${branchId}` per row — a retried / double-clicked / refreshed / concurrently
+  // duplicated resubmission of the SAME submission collides here (DB-level) instead of creating
+  // a second row. A genuinely new adjustment always carries a new key.
+  submitKey   String    @unique
+  createdById String?
+  createdBy   User?     @relation("ProfitAdjustmentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime  @default(now())
+  updatedById String?
+  updatedBy   User?     @relation("ProfitAdjustmentUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedAt   DateTime?
+  // Soft delete only — like MonthlyBranchProfit it feeds the running (management) Balance After
+  // chain for every later month, so history is never hard-deleted.
+  deletedAt   DateTime?
+  deletedById String?
+  deletedBy   User?     @relation("ProfitAdjustmentDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
+
+  @@index([branchId, year, month])
+  @@index([year, month])
+  @@index([batchId])
   @@index([deletedAt])
 }
 

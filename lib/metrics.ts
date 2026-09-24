@@ -2,6 +2,8 @@ import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { getMonthlyBranchProfits } from "./branchProfit";
+import { getProfitAdjustmentHistoryEntries, isForMonth } from "./branchProfitAdjustment";
+import { sumProfitAdjustments, getAdjustedMonthlyProfit } from "./profitAdjustmentMath";
 import { getDistributionVsReceivedByBranch } from "./distribution";
 import { getConfiguredTimezone, startOfTodayInZone, businessTodayInZone } from "./timezone";
 import { parseBusinessDate } from "./businessDate";
@@ -531,6 +533,18 @@ export type BranchMonthlyPerformanceRow = {
   // Opening Balance + every submitted Monthly Profit result (signed, never clamped) from the
   // Opening Balance's effective month through this row's month — see getBranchTotalPosition.
   totalBalanceCdf: number; totalBalanceUsd: number;
+  // ---- Management profit adjustments (2026-09-24), all from lib/profitAdjustmentMath.ts ----
+  // Net BranchProfitAdjustment for THIS reporting month only (signed; a deduction is negative),
+  // and how many live adjustment rows make it up (the UI flags repeats with this).
+  adjustmentCdf: number; adjustmentUsd: number; adjustmentCount: number;
+  // Adjusted Monthly Profit/Loss = Recorded (monthlyProfit, 0 if not yet recorded) + adjustment.
+  // monthlyProfit itself is NEVER replaced by this — both are always shown.
+  adjustedProfitCdf: number; adjustedProfitUsd: number;
+  // The management chain (getBranchAdjustedTotalPosition): Opening = previous month's adjusted
+  // Balance After; Balance After = that Opening + this month's Adjusted Profit/Loss. Equal to
+  // monthlyProfitOpening*/totalBalance* whenever no adjustment exists anywhere in the chain.
+  adjustedOpeningCdf: number; adjustedOpeningUsd: number;
+  adjustedBalanceCdf: number; adjustedBalanceUsd: number;
   performanceScore: number; trendPct: number;
 };
 
@@ -565,25 +579,53 @@ export async function getBranchMonthlyPerformance(month: number, year: number, b
   // getDistributionVsReceivedByBranch filters out branches with zero distribution activity that
   // month — a missing map entry here correctly means 0 distributed, not a query gap.
   const distributedByBranch = new Map(distributionRows.map((r) => [r.branchId, r.distributedQty]));
-  const [monthlyProfitOpenings, totalBalances] = await Promise.all([
-    Promise.all(comparisonRows.map((r) => getBranchOpeningPositionForMonthlyProfit(r.id, month, year))),
-    Promise.all(comparisonRows.map((r) => getBranchTotalPosition(r.id, month, year))),
+  // Both running chains for every branch from THREE whole-set queries (openings, recorded
+  // profits, adjustments) — never one query per branch — folded through the one canonical
+  // foldMonthlyProfitChain that getBranchTotalPosition / getBranchAdjustedTotalPosition use, so a
+  // row here equals what those single-branch functions return for the same branch/month.
+  const ids = comparisonRows.map((r) => r.id);
+  const prev = previousMonth(month, year);
+  const [openings, profits, adjustments] = await Promise.all([
+    prisma.branchOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
+    prisma.monthlyBranchProfit.findMany({ where: { branchId: { in: ids }, deletedAt: null }, select: { branchId: true, month: true, year: true, amount: true, currency: true } }),
+    getProfitAdjustmentHistoryEntries(ids),
   ]);
-  const monthlyProfitOpeningByBranch = new Map(comparisonRows.map((r, i) => [r.id, monthlyProfitOpenings[i]]));
-  const totalByBranch = new Map(comparisonRows.map((r, i) => [r.id, totalBalances[i]]));
+  const openingByBranch = new Map(openings.map((o) => [o.branchId, o]));
+  const profitsByBranch = new Map<string, MonthlyChainEntry[]>();
+  for (const p of profits) profitsByBranch.set(p.branchId, [...(profitsByBranch.get(p.branchId) ?? []), p]);
+  const adjustmentsByBranch = new Map<string, typeof adjustments>();
+  for (const a of adjustments) adjustmentsByBranch.set(a.branchId, [...(adjustmentsByBranch.get(a.branchId) ?? []), a]);
 
-  return comparisonRows.map((r) => ({
-    branchId: r.id, branchName: r.name, branchColor: r.color,
-    cashCdf: r.revenueCdf, cashUsd: r.revenueUsd,
-    expenseCdf: r.expenseCdf, expenseUsd: r.expenseUsd,
-    productsReceivedQty: r.productsReceivedQty, productsDistributedQty: distributedByBranch.get(r.id) ?? 0,
-    reportsSubmitted: r.reportsSubmitted, expectedReports,
-    completionPct: expectedReports ? Math.round((r.reportsSubmitted / expectedReports) * 100) : 0,
-    monthlyProfit: r.monthlyProfit,
-    monthlyProfitOpeningCdf: monthlyProfitOpeningByBranch.get(r.id)?.cdf ?? 0, monthlyProfitOpeningUsd: monthlyProfitOpeningByBranch.get(r.id)?.usd ?? 0,
-    totalBalanceCdf: totalByBranch.get(r.id)?.cdf ?? 0, totalBalanceUsd: totalByBranch.get(r.id)?.usd ?? 0,
-    performanceScore: r.performanceScore, trendPct: r.trendPct,
-  }));
+  return comparisonRows.map((r) => {
+    const opening = openingByBranch.get(r.id) ?? null;
+    const recordedEntries = profitsByBranch.get(r.id) ?? [];
+    const adjustmentEntries = adjustmentsByBranch.get(r.id) ?? [];
+    const managementEntries = [...recordedEntries, ...adjustmentEntries];
+    const recordedOpening = foldMonthlyProfitChain(opening, recordedEntries, prev.month, prev.year);
+    const recordedBalance = foldMonthlyProfitChain(opening, recordedEntries, month, year);
+    const adjustedOpening = foldMonthlyProfitChain(opening, managementEntries, prev.month, prev.year);
+    const adjustedBalance = foldMonthlyProfitChain(opening, managementEntries, month, year);
+    // This month's own adjustments only (month isolation) — the same rows the chain just folded.
+    const thisMonth = adjustmentEntries.filter((a) => isForMonth(a, month, year));
+    const adjustment = sumProfitAdjustments(thisMonth);
+    const adjustedProfit = getAdjustedMonthlyProfit(r.monthlyProfit, adjustment);
+    return {
+      branchId: r.id, branchName: r.name, branchColor: r.color,
+      cashCdf: r.revenueCdf, cashUsd: r.revenueUsd,
+      expenseCdf: r.expenseCdf, expenseUsd: r.expenseUsd,
+      productsReceivedQty: r.productsReceivedQty, productsDistributedQty: distributedByBranch.get(r.id) ?? 0,
+      reportsSubmitted: r.reportsSubmitted, expectedReports,
+      completionPct: expectedReports ? Math.round((r.reportsSubmitted / expectedReports) * 100) : 0,
+      monthlyProfit: r.monthlyProfit,
+      monthlyProfitOpeningCdf: recordedOpening.cdf, monthlyProfitOpeningUsd: recordedOpening.usd,
+      totalBalanceCdf: recordedBalance.cdf, totalBalanceUsd: recordedBalance.usd,
+      adjustmentCdf: adjustment.cdf, adjustmentUsd: adjustment.usd, adjustmentCount: thisMonth.length,
+      adjustedProfitCdf: adjustedProfit.cdf, adjustedProfitUsd: adjustedProfit.usd,
+      adjustedOpeningCdf: adjustedOpening.cdf, adjustedOpeningUsd: adjustedOpening.usd,
+      adjustedBalanceCdf: adjustedBalance.cdf, adjustedBalanceUsd: adjustedBalance.usd,
+      performanceScore: r.performanceScore, trendPct: r.trendPct,
+    };
+  });
 }
 
 // getBranchComparison already sorts descending by cash collected (CDF) and ranks accordingly,
@@ -2303,11 +2345,16 @@ export async function branchRunningBalanceBefore(branchId: string, asOf: Date): 
 // throughout this file. MonthlyBranchProfit is a small, bounded-by-real-time table (one row per
 // branch per month, @@unique enforced) — fetching a branch's entire history and summing in JS
 // is cheap and avoids a fragile compound (year,month) range condition in SQL.
-export async function getBranchTotalPosition(branchId: string, month: number, year: number): Promise<{ cdf: number; usd: number }> {
-  const [opening, allProfits] = await Promise.all([
-    prisma.branchOpeningBalance.findUnique({ where: { branchId } }),
-    prisma.monthlyBranchProfit.findMany({ where: { branchId, deletedAt: null }, select: { month: true, year: true, amount: true, currency: true } }),
-  ]);
+//
+// 2026-09-24 "Monthly Branch Profit Adjustment": the summing itself now lives in
+// foldMonthlyProfitChain below, so the MANAGEMENT chain (recorded profit + profit adjustments —
+// getBranchAdjustedTotalPosition) folds through the exact same code with the adjustments simply
+// appended as extra signed entries. This function's own result (the RECORDED chain, adjustments
+// excluded) is unchanged.
+export type MonthlyChainEntry = { month: number; year: number; amount: number; currency: string };
+export type MonthlyChainOpening = { amountCdf: number; amountUsd: number; effectiveDate: Date } | null;
+
+export function foldMonthlyProfitChain(opening: MonthlyChainOpening, entries: readonly MonthlyChainEntry[], month: number, year: number): { cdf: number; usd: number } {
   const selectedPeriod = year * 12 + month;
   // effectiveDate is UTC-midnight-anchored (parseBusinessDate's own convention) — UTC getters,
   // never local ones, which would re-interpret it through the server's own ambient timezone and
@@ -2315,12 +2362,36 @@ export async function getBranchTotalPosition(branchId: string, month: number, ye
   const startPeriod = opening ? opening.effectiveDate.getUTCFullYear() * 12 + (opening.effectiveDate.getUTCMonth() + 1) : -Infinity;
   let cdf = opening?.amountCdf ?? 0;
   let usd = opening?.amountUsd ?? 0;
-  for (const p of allProfits) {
+  for (const p of entries) {
     const period = p.year * 12 + p.month;
     if (period < startPeriod || period > selectedPeriod) continue;
     if (p.currency === "USD") usd += p.amount; else cdf += p.amount;
   }
   return { cdf, usd };
+}
+
+export async function getBranchTotalPosition(branchId: string, month: number, year: number): Promise<{ cdf: number; usd: number }> {
+  const [opening, allProfits] = await Promise.all([
+    prisma.branchOpeningBalance.findUnique({ where: { branchId } }),
+    prisma.monthlyBranchProfit.findMany({ where: { branchId, deletedAt: null }, select: { month: true, year: true, amount: true, currency: true } }),
+  ]);
+  return foldMonthlyProfitChain(opening, allProfits, month, year);
+}
+
+// The MANAGEMENT running balance (2026-09-24 "Monthly Branch Profit Adjustment"): the same
+// Opening Balance, the same recorded MonthlyBranchProfit entries, folded by the same
+// foldMonthlyProfitChain — plus every live BranchProfitAdjustment (signed, exactly as stored)
+// appended as further entries, so Balance After = Opening + Adjusted Monthly Profit/Loss where
+// Adjusted = Recorded + Σ adjustments. With no adjustments anywhere in a branch's history this
+// is numerically identical to getBranchTotalPosition. Only Monthly Branch Performance's own
+// management chain reads this; no cash/goods/inventory figure does.
+export async function getBranchAdjustedTotalPosition(branchId: string, month: number, year: number): Promise<{ cdf: number; usd: number }> {
+  const [opening, allProfits, allAdjustments] = await Promise.all([
+    prisma.branchOpeningBalance.findUnique({ where: { branchId } }),
+    prisma.monthlyBranchProfit.findMany({ where: { branchId, deletedAt: null }, select: { month: true, year: true, amount: true, currency: true } }),
+    getProfitAdjustmentHistoryEntries([branchId]),
+  ]);
+  return foldMonthlyProfitChain(opening, [...allProfits, ...allAdjustments], month, year);
 }
 
 // The Branch Performance "Opening Balance" for a given month — the SAME running Monthly
@@ -2343,6 +2414,19 @@ export async function getBranchOpeningPositionForMonthlyProfit(branchId: string,
   const prevMonth = month === 1 ? 12 : month - 1;
   const prevYear = month === 1 ? year - 1 : year;
   return getBranchTotalPosition(branchId, prevMonth, prevYear);
+}
+
+// Previous calendar month, the one place that arithmetic lives for both chains.
+export function previousMonth(month: number, year: number): { month: number; year: number } {
+  return month === 1 ? { month: 12, year: year - 1 } : { month: month - 1, year };
+}
+
+// The management chain's Opening Balance for a month = the previous month's management Balance
+// After (getBranchAdjustedTotalPosition, evaluated one month earlier) — the same delegation
+// shape as getBranchOpeningPositionForMonthlyProfit above, for the adjusted chain.
+export async function getBranchAdjustedOpeningPosition(branchId: string, month: number, year: number): Promise<{ cdf: number; usd: number }> {
+  const prev = previousMonth(month, year);
+  return getBranchAdjustedTotalPosition(branchId, prev.month, prev.year);
 }
 // ============================================================================
 // END CASH CALCULATION SERVICE
