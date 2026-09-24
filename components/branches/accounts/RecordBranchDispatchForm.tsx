@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranchGoodsDispatch, updateBranchGoodsDispatch, getBranchGoodsBalanceForForm } from "@/app/actions";
-import { fmt, todayInZone } from "@/lib/format";
+import { fmt, fmtDate, todayInZone } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay, applyCurrencySettlementDirection, computeBranchDispatchEffect } from "@/lib/currencySettlementMath";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
@@ -242,6 +242,8 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
   // The form itself — rendered unchanged in both places.
   const body = (
     <>
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="branch" size={18} /></span><div><h4>Branch &amp; Date</h4><p>Destination branch, business date and the dispatch currency</p></div></div>
               <div className="field-row">
                 <div className="fg" style={{ flex: 1.4 }}><label className="field-label">Branch</label>
                   <select className="field" value={branchId} disabled={!!embedded} onChange={(e) => setBranchId(e.target.value)}>
@@ -254,22 +256,18 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                 <div className="fg" style={{ maxWidth: 110 }}><label className="field-label">Currency</label>
                   <select className="field" value={currency} onChange={(e) => handleCurrencyChange(e.target.value)}><option>CDF</option><option>USD</option></select></div>
               </div>
+              </section>
 
-              <div style={{ marginBottom: 16 }}>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em", marginBottom: 6 }}>CURRENT OUTSTANDING BALANCE</div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                  <div style={{ border: "1px solid var(--border)", borderRadius: 8, padding: "8px 10px" }}>
-                    <div style={{ fontSize: 10.5, color: "var(--muted)" }}>CDF</div>
-                    <div className="num" style={{ fontSize: 15, fontWeight: 700 }}>{balanceLoading ? "…" : balance ? fmt(balance.balanceCdf) : "—"}</div>
-                  </div>
-                  <div style={{ border: "1px solid var(--border)", borderRadius: 8, padding: "8px 10px" }}>
-                    <div style={{ fontSize: 10.5, color: "var(--muted)" }}>USD</div>
-                    <div className="num" style={{ fontSize: 15, fontWeight: 700 }}>{balanceLoading ? "…" : balance ? `$${fmt(balance.balanceUsd, 2)}` : "—"}</div>
-                  </div>
-                </div>
-              </div>
+              {/* Same canonical values as before (getBranchGoodsBalanceForForm), in the design system's
+                  financial band — "…" while loading, "—" when unavailable, never a fabricated 0. */}
+              <section className="ws-balance">
+                <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>CURRENT OUTSTANDING BALANCE</h4><p>Current outstanding balance for this branch (before this dispatch)</p></div></div>
+                <div className="ws-tile"><span>CDF</span><b className="num">{balanceLoading ? "…" : balance ? fmt(balance.balanceCdf) : "—"}</b></div>
+                <div className="ws-tile"><span>USD</span><b className="num">{balanceLoading ? "…" : balance ? `$${fmt(balance.balanceUsd, 2)}` : "—"}</b></div>
+              </section>
 
-              <label className="field-label" style={{ marginTop: 10 }}>Products</label>
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-info"><Icon name="inventory" size={18} /></span><div><h4>Products</h4><p>Product / Description · Qty · Unit Price · Total</p></div></div>
               <div style={{ marginTop: 4 }}>
                 <div className="bd-line-row bd-line-head">
                   <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>UNIT PRICE ({currency})</div><div>TOTAL</div><div />
@@ -346,7 +344,10 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                 </div>
                 <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
               </div>
+              </section>
 
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="chart" size={18} /></span><div><h4>Total Goods Dispatched &amp; New Outstanding Balance</h4><p>Calculated live from the products above — Current Balance + this dispatch</p></div></div>
               {totalValue > 0 && (
                 <div className="field-row" style={{ marginTop: 4 }}>
                   <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
@@ -371,9 +372,13 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                 <div className="review-line"><span className="rl">New Outstanding Balance (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfterCdf !== null ? fmt(balanceAfterCdf) : "—"}</span></div>
                 <div className="review-line"><span className="rl">New Outstanding Balance (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfterUsd !== null ? `$${fmt(balanceAfterUsd, 2)}` : "—"}</span></div>
               </div>
+              </section>
 
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="edit" size={18} /></span><div><h4>Notes</h4><p>Add any notes about this dispatch (optional)</p></div></div>
               <label className="field-label" style={{ marginTop: 14 }}>Notes</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </section>
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
     </>
   );
@@ -395,9 +400,10 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
         <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Goods Dispatch</button>
       )}
       {open && (
-        <div className="overlay overlay-lg" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal modal-lg">
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head">{title}
+              <div className="ws-meta"><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></div>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               {body}

@@ -16,6 +16,7 @@ import MobileBottomNav from "@/components/layout/MobileBottomNav";
 import ToastHost from "@/components/shared/ToastHost";
 import ReportWizard from "@/components/daily-reports/ReportWizard";
 import IdleTimeoutMonitor from "@/components/shared/IdleTimeoutMonitor";
+import WorkspaceEscape from "@/components/shared/WorkspaceEscape";
 
 // Already true implicitly — getCurrentUser() calls cookies(), which opts this whole subtree
 // out of the server-side Full Route Cache automatically (confirmed via `npm run build`'s route
@@ -124,6 +125,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <ToastHost />
         <ReportWizard branches={branches} tz={tz} />
         <IdleTimeoutMonitor />
+        <WorkspaceEscape />
       </div>
     </>
   );

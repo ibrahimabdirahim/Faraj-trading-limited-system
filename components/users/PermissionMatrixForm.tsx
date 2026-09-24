@@ -47,8 +47,8 @@ export default function PermissionMatrixForm({ userId, userName, roleDefaults, e
     <>
       <button className="icon-btn" title={isSelf ? "You can't change your own permissions — ask another administrator." : "Permissions"} aria-label="Permissions" disabled={isSelf} onClick={() => setOpen(true)}><Icon name="shield" size={15} /></button>
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 720 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head"><Icon name="shield" size={20} stroke={2} /><h3>Permissions — {userName}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">

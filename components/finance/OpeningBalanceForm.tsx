@@ -60,8 +60,8 @@ export default function OpeningBalanceForm({ existing, tz }: { existing: Existin
         {editing ? <Icon name="edit" size={15} /> : <><Icon name="plus" className="ico" size={16} />Set Opening Balance</>}
       </button>
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 460 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{editing ? "Edit Opening Balance" : "Set Opening Cash Balance"}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">

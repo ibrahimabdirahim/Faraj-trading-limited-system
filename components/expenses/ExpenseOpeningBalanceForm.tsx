@@ -87,8 +87,8 @@ export default function ExpenseOpeningBalanceForm({ categories, branches, existi
         <button className="btn btn-primary" onClick={openModal}><Icon name="plus" className="ico" size={16} />Add Opening Balance</button>
       )}
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 480 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{editing ? "Edit Expense Opening Balance" : "Expense Opening Balance"}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">

@@ -56,8 +56,8 @@ export default function AddSupplierForm() {
     <>
       <button type="button" className="btn btn-primary" onClick={() => { setF(EMPTY); setOpen(true); }}><Icon name="plus" className="ico" size={16} />Add supplier</button>
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 480 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head"><Icon name="truck" size={20} stroke={2} /><h3>Add Supplier</h3>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">

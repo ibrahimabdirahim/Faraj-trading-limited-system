@@ -123,8 +123,10 @@ describe("TEST 5–13: every section of the form is the single shared body, rend
     assert.match(form, /const title = <><Icon name="truck" size=\{20\} stroke=\{2\} \/><h3>\{editing && !embedded \? "Edit Goods Dispatch" : "Goods Dispatched"\}<\/h3><\/>;/);
   });
 
-  test("Step 2 uses the same .modal-lg width as the standalone form, so the layout is identical", () => {
-    assert.match(wizard, /className=\{`modal\$\{step === 1 \? " modal-lg" : ""\}`\}/);
+  test("Step 2 and the standalone form share the same full-screen workspace presentation (2026-09-24: FormWorkspace / .modal-ws), so the layout is identical", () => {
+    assert.match(wizard, /<FormWorkspace\s/);
+    assert.match(read("components/shared/FormWorkspace.tsx"), /className="modal modal-ws"/);
+    assert.match(form, /className="modal modal-ws"/);
   });
 });
 
@@ -203,7 +205,7 @@ describe("TEST 14–17: one transaction, same backend, no duplicates", () => {
 describe("TEST 18 & 19: the standalone Goods Dispatched form is unchanged", () => {
   test("same trigger button, same modal shell, same Cancel / Save as draft footer", () => {
     assert.match(form, /<button className="btn btn-primary" onClick=\{\(\) => setOpen\(true\)\}><Icon name="plus" className="ico" size=\{16\} \/>Goods Dispatch<\/button>/);
-    assert.match(form, /<div className="overlay overlay-lg" onMouseDown=\{\(e\) => \{ if \(e\.target === e\.currentTarget\) setOpen\(false\); \}\}>\s*<div className="modal modal-lg">/);
+    assert.match(form, /<div className="overlay overlay-ws" onMouseDown=\{\(e\) => \{ if \(e\.target === e\.currentTarget\) setOpen\(false\); \}\}>\s*<div className="modal modal-ws">/);
     assert.match(form, /<button className="btn" onClick=\{\(\) => setOpen\(false\)\}>Cancel<\/button><div className="spacer" \/><button className="btn btn-primary" disabled=\{saving\} onClick=\{save\}>\{saving \? "Saving…" : editing \? "Save changes" : "Save as draft"\}<\/button>/);
   });
 
@@ -225,7 +227,8 @@ describe("TEST 18 & 19: the standalone Goods Dispatched form is unchanged", () =
 
 describe("TEST 20: Review shows the recorded Goods Dispatch itself", () => {
   test("Review reads the summary the form reported on save — products, qty × price, total, currency, new balances, notes", () => {
-    assert.match(wizard, /<label className="field-label">Goods Dispatched<\/label>/);
+    // 2026-09-24 design system: the review block sits in a section card whose heading is "Goods Dispatched".
+    assert.match(wizard, /<h4>Goods Dispatched<\/h4>/);
     assert.match(wizard, /dispatchSummary\.lines\.map/);
     assert.match(wizard, /Total Goods Dispatched/);
     assert.match(wizard, /dispatchSummary\.balanceAfterCdf/);

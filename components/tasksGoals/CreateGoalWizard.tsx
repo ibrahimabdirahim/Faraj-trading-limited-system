@@ -103,8 +103,8 @@ export default function CreateGoalWizard({
         ? <span onClick={() => { reset(); setOpen(true); }}>{trigger}</span>
         : <button className="btn btn-primary" onClick={() => { reset(); setOpen(true); }}><Icon name="plus" className="ico" size={16} />Create Goal</button>}
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: step === 0 ? 640 : 560 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head">
               <Icon name="trophy" size={20} stroke={2} />
               <h3>{editing ? "Edit Goal" : step === 0 ? "Create Business Goal — Choose a Category" : "Create Business Goal — Details"}</h3>

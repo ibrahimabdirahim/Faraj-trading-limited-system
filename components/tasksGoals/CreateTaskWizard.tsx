@@ -207,8 +207,8 @@ export default function CreateTaskWizard({
         ? <span onClick={() => { reset(); setOpen(true); }}>{trigger}</span>
         : <button className="btn btn-primary" onClick={() => { reset(); setOpen(true); }}><Icon name="plus" className="ico" size={16} />{isReminder ? "Create Reminder" : "Create Task"}</button>}
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: step === 0 ? 640 : 560 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head">
               <Icon name={isReminder ? "bell" : "report"} size={20} stroke={2} />
               <h3>{editing ? (isReminder ? "Edit Reminder" : "Edit Task") : step === 0 ? "Create Task — Choose a Category" : isReminder ? "Create Reminder" : "Create Task — Details"}</h3>

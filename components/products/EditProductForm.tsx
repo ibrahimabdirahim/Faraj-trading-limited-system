@@ -58,8 +58,8 @@ export default function EditProductForm({ product, categories, tz }: { product: 
     <>
       <button className="icon-btn" title="Edit product" aria-label="Edit product" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 560 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head"><Icon name="edit" size={20} stroke={2} /><h3>Edit Product</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">

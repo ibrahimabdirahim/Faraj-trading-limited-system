@@ -81,7 +81,7 @@ describe("ONE data path — Admin Step 2/3 and Branch Manager Step 2/3 read the 
     assert.match(form, /\.catch\(\(err\) => \{ if \(isNextRedirectError\(err\)\) throw err; \}\);/);
     assert.match(wizard, /\.catch\(\(err\) => \{ if \(isNextRedirectError\(err\)\) throw err; \}\);/);
     assert.match(form, /const balanceLoading = open && !!branchId && !balance;/, "'…' is this loading state — it never resolves when the action rejects");
-    assert.match(wizard, /\{balance && \(\s*<div className="notice"/, "the Step 3 banner renders only once the balance arrives");
+    assert.match(wizard, /\{balance && \(\s*<section className="ws-balance"/, "the Step 3 balance band renders only once the balance arrives");
   });
   test("the SAME numbers: for the same branch, getBranchGoodsBalanceOnly = getBranchesWithGoodsBalances = a raw fold (what Admin sees is what the Branch Manager sees); Branch Manager access resolves to that branch", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
@@ -138,7 +138,7 @@ describe("Step 2 — live Total Goods Dispatched / New Outstanding Balance are t
 
 describe("Step 3 — the banner and the 'Balance After Payment' preview are the wizard's own existing maths (computeBranchPaymentEffect)", () => {
   test("banner shows the fetched balance; entering CDF / USD / rate previews through the canonical payment effect; validation unchanged", () => {
-    assert.match(wizard, /Outstanding balance: <b>\{fmt\(balance\.balanceCdf\)\} CDF<\/b> · <b>\$\{fmt\(balance\.balanceUsd, 2\)\}<\/b>/);
+    assert.match(wizard, /<span>CDF<\/span><b className="num">\{fmt\(balance\.balanceCdf\)\}<\/b>[\s\S]*<span>USD<\/span><b className="num">\$\{fmt\(balance\.balanceUsd, 2\)\}<\/b>/, "same values, design-system tiles");
     assert.match(wizard, /const effect = balance && hasPayment \? computeBranchPaymentEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\) : null;/);
     assert.match(wizard, /Balance After Payment \(CDF\)/); assert.match(wizard, /Balance After Payment \(USD\)/);
     assert.match(wizard, /if \(rateVal <= 0\) return "Enter the exchange rate\.";/);

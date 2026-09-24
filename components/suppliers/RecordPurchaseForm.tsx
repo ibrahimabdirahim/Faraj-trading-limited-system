@@ -190,14 +190,14 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
         <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Record purchase</button>
       )}
       {open && (
-        <div className="overlay overlay-lg" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           {/* Widened (2026-09-07) — this modal is a Purchase's only detail/edit view (there's no
               separate read-only one), and its line-items table benefits from the extra room;
               .modal-lg also caps it at 90vh with a fixed header/footer and a scrollable body, so
               the form fits the viewport instead of pushing the footer buttons off-screen. Still
               shrinks naturally on small viewports via .modal-lg's own responsive max-width.
               Layout only — no field, validation, or save logic changed. */}
-          <div className="modal modal-lg">
+          <div className="modal modal-ws">
             <div className="modal-head"><Icon name="finance" size={20} stroke={2} /><h3>{editing ? "Edit Purchase" : "Record Purchase"}</h3>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">

@@ -2,11 +2,12 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
+import FormWorkspace from "@/components/shared/FormWorkspace";
 import { toast } from "@/lib/toast";
 import { createDailyReport, getDailyReportDispatchFormContext, getBranchGoodsBalanceForForm, type StockReceiptDispatchRow } from "@/app/actions";
 import { branchDispatchNumber } from "@/lib/format";
 import DispatchReceiptConfirm from "./DispatchReceiptConfirm";
-import { fmt, money, todayInZone, unitMoney } from "@/lib/format";
+import { fmt, fmtDate, money, todayInZone, unitMoney } from "@/lib/format";
 import RecordBranchDispatchForm, { type DispatchFormHandle, type DispatchSummary } from "@/components/branches/accounts/RecordBranchDispatchForm";
 import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -18,6 +19,8 @@ type Expense = { category: string; description: string; amount: string; currency
 type DispatchContext = Awaited<ReturnType<typeof getDailyReportDispatchFormContext>>;
 
 const STEP_LABELS = ["Setup", "Stock In", "Branch Payment", "Expenses", "Review"];
+// Header subtitle per step — presentation only (2026-09-24 design system).
+const STEP_SUBTITLES = ["Choose the branch and report date", "Record the goods dispatched to this branch", "Record the payment received from the branch", "Reporting-only branch expenses for the day", "Check everything before submitting"];
 const METHODS = ["Cash", "Bank", "Mobile Money"];
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
@@ -178,36 +181,51 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
   }
 
   return (
-    <div className={`overlay${step === 1 ? " overlay-lg" : ""}`} onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-      {/* Step 2 widens to the same .modal-lg the standalone Goods Dispatched form uses, so the
-          embedded form lays out identically. */}
-      <div className={`modal${step === 1 ? " modal-lg" : ""}`}>
-        <div className="modal-head">
-          <Icon name="report" size={20} stroke={2} />
-          <h3>New Daily Report</h3>
-          <button className="close" onClick={() => setOpen(false)} aria-label="Close"><Icon name="x" size={18} /></button>
-        </div>
-        {/* Pinned across every step (Setup → Stock In → Branch Payment → Expenses → Review)
-            so it's never ambiguous which branch this report belongs to. */}
-        <div className="branch-badge">📍 Branch: <b>{branch?.name ?? "—"}</b></div>
-        <div className="steps">
-          {STEP_LABELS.map((l, i) => (
-            <div key={l} className={`step ${i === step ? "on" : ""} ${i < step ? "done" : ""}`}>
-              <div className="step-num">{i < step ? <Icon name="check" size={13} stroke={3} /> : i + 1}</div>{l}
-            </div>
-          ))}
-        </div>
-        <div className="modal-body">
+    // Full-screen workspace (2026-09-24) — the ONE shared FormWorkspace, same for Admin and Branch
+    // Manager. Every step's content, the branch badge, the stepper and the footer are unchanged;
+    // only the shell around them moved from a centered card to the workspace.
+    <FormWorkspace
+      icon="report" title="New Daily Report" subtitle={STEP_SUBTITLES[step]} onClose={() => setOpen(false)}
+      meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
+      header={
+        <>
+          {/* Pinned across every step (Setup → Stock In → Branch Payment → Expenses → Review)
+              so it's never ambiguous which branch this report belongs to. */}
+          <div className="branch-badge">📍 Branch: <b>{branch?.name ?? "—"}</b></div>
+          <div className="steps">
+            {STEP_LABELS.map((l, i) => (
+              <div key={l} className={`step ${i === step ? "on" : ""} ${i < step ? "done" : ""}`}>
+                <div className="step-num">{i < step ? <Icon name="check" size={13} stroke={3} /> : i + 1}</div>{l}
+              </div>
+            ))}
+          </div>
+        </>
+      }
+      footer={
+        <>
+          <button className="btn" onClick={() => setStep((s) => Math.max(0, s - 1))} style={{ visibility: step === 0 ? "hidden" : "visible" }}>Back</button>
+          <div className="spacer" />
+          <span style={{ fontSize: 12, color: "var(--muted)" }}>Step {step + 1} of 5</span>
+          <button className="btn btn-primary" onClick={next} disabled={saving || advancing || (step === 1 && !dispatchContext)}>{step === 4 ? (saving ? "Submitting…" : "Submit Daily Report") : advancing ? "Saving…" : "Continue"}</button>
+        </>
+      }
+    >
           {step === 0 && (
             <>
-              <label className="field-label">Which branch is this report for?</label>
-              {/* branches is already narrowed to this user's authorized branches server-side
-                  (see app/(app)/layout.tsx) — a single-branch user gets it auto-selected and
-                  locked rather than a redundant one-option dropdown. */}
-              <select className="field" style={{ marginBottom: 16 }} value={branchId} disabled={branches.length <= 1} onChange={(e) => setBranchId(e.target.value)}>
-                {branches.map((b) => <option key={b.id} value={b.id}>{b.name} — {b.manager}</option>)}
-              </select>
-              <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Report date</label><input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+              <section className="ws-section">
+                <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="branch" size={18} /></span><div><h4>Branch &amp; Date</h4><p>Which branch is this report for, and for which business date</p></div></div>
+                <div className="field-row">
+                  <div className="fg"><label className="field-label">Which branch is this report for?</label>
+                    {/* branches is already narrowed to this user's authorized branches server-side
+                        (see app/(app)/layout.tsx) — a single-branch user gets it auto-selected and
+                        locked rather than a redundant one-option dropdown. */}
+                    <select className="field" value={branchId} disabled={branches.length <= 1} onChange={(e) => setBranchId(e.target.value)}>
+                      {branches.map((b) => <option key={b.id} value={b.id}>{b.name} — {b.manager}</option>)}
+                    </select>
+                  </div>
+                  <div className="fg"><label className="field-label">Report date</label><input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                </div>
+              </section>
               <div className="notice" style={{ margin: "4px 0 0" }}><Icon name="info" className="ico" size={18} />
                 <div>You&apos;re transcribing today&apos;s report from <b>{branch?.manager}</b>. Employees don&apos;t log in — you enter it here.</div></div>
             </>
@@ -233,16 +251,17 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
 
           {step === 2 && (
             <>
-              <label className="field-label">Branch Payment</label>
+              {/* Same values as before (the canonical fold via getBranchGoodsBalanceForForm) — now the
+                  design system's financial band instead of an inline notice. */}
               {balance && (
-                <div className="notice" style={{ margin: "0 0 16px" }}>
-                  <Icon name="info" className="ico" size={18} />
-                  <div>Outstanding balance: <b>{fmt(balance.balanceCdf)} CDF</b> · <b>${fmt(balance.balanceUsd, 2)}</b></div>
-                </div>
+                <section className="ws-balance">
+                  <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>Outstanding Balance</h4><p>Current outstanding balance for this branch (before this payment)</p></div></div>
+                  <div className="ws-tile"><span>CDF</span><b className="num">{fmt(balance.balanceCdf)}</b></div>
+                  <div className="ws-tile"><span>USD</span><b className="num">${fmt(balance.balanceUsd, 2)}</b></div>
+                </section>
               )}
-              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
-                AMOUNT RECEIVED — enter CDF, USD, or both; leave blank if there was no payment today
-              </div>
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="download" size={18} /></span><div><h4>Payment Details</h4><p>Enter the amount received — CDF, USD, or both; leave blank if there was no payment today</p></div></div>
               <div className="field-row" style={{ marginBottom: 10 }}>
                 <div className="fg"><label className="field-label">Amount Received (CDF)</label>
                   <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => { setAmountCdf(e.target.value); setPaymentError(null); }} placeholder="0" /></div></div>
@@ -265,16 +284,20 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
                 <div className="fg"><label className="field-label">Reference number</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} /></div>
               </div>
-              <label className="field-label">Notes</label>
-              <textarea className="field" rows={2} value={paymentNotes} onChange={(e) => setPaymentNotes(e.target.value)} placeholder="Optional payment note…" />
+              </section>
+              <section className="ws-section">
+                <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="edit" size={18} /></span><div><h4>Notes</h4><p>Add any notes about this payment (optional)</p></div></div>
+                <textarea className="field" rows={3} value={paymentNotes} onChange={(e) => setPaymentNotes(e.target.value)} placeholder="Optional payment note…" />
+              </section>
               {paymentError && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{paymentError}</p>}
             </>
           )}
 
           {step === 3 && (
             <>
-              <label className="field-label">Expenses today</label>
-              <div className="notice" style={{ marginBottom: 10 }}>
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>Expenses today</h4><p>Category · Amount · Currency for each expense line</p></div></div>
+              <div className="notice" style={{ marginBottom: 12 }}>
                 <Icon name="info" className="ico" size={16} />
                 <div>Reporting only — these amounts do not affect the branch balance or cash balance.</div>
               </div>
@@ -292,18 +315,20 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
                 </div>
               ))}
               <button className="add-line" onClick={() => setExpenses((p) => [...p, { category: "Other", description: "", amount: "", currency: "CDF" }])}><Icon name="plus" size={15} stroke={2.2} />Add another expense</button>
-              <label className="field-label" style={{ marginTop: 16 }}>Notes</label>
-              <textarea className="field" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Any comment about today's report…" />
+              </section>
+              <section className="ws-section">
+                <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="edit" size={18} /></span><div><h4>Notes</h4><p>Any comment about today&apos;s report (optional)</p></div></div>
+                <textarea className="field" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Any comment about today's report…" />
+              </section>
             </>
           )}
 
           {step === 4 && (
             <>
-              <div style={{ fontWeight: 640, fontSize: 15, marginBottom: 14 }}>Review — {date}</div>
-
               {/* The Goods Dispatched transaction saved in Step 2 — its own data, not a second summary. */}
-              <label className="field-label">Goods Dispatched</label>
-              <div className="review-block" style={{ marginBottom: 14 }}>
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-info"><Icon name="truck" size={18} /></span><div><h4>Goods Dispatched</h4><p>Review — {date}</p></div></div>
+              <div className="review-block">
                 {dispatchContext && !dispatchContext.canDispatch ? (
                   receiptRows.length === 0
                     ? <div className="review-line"><span className="rl">No dispatches for this date</span></div>
@@ -328,9 +353,11 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
                   </>
                 )}
               </div>
+              </section>
 
-              <label className="field-label">Branch Payment</label>
-              <div className="review-block" style={{ marginBottom: 14 }}>
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="download" size={18} /></span><div><h4>Branch Payment</h4><p>As entered in Step 3</p></div></div>
+              <div className="review-block">
                 {hasPayment ? (
                   <>
                     <div className="review-line"><span className="rl">CDF</span><span className="rv num">{fmt(cdfVal)}</span></div>
@@ -342,8 +369,10 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
                   <div className="review-line"><span className="rl">No payment recorded today</span></div>
                 )}
               </div>
+              </section>
 
-              <label className="field-label">Branch Expenses</label>
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>Branch Expenses</h4><p>Reporting only</p></div></div>
               <div className="review-block">
                 {expenses.filter((e) => parseNum(e.amount) > 0).map((e, i) => (
                   <div className="review-line" key={i}><span className="rl">{e.category}{e.description ? ` — ${e.description}` : ""}</span><span className="rv num">{e.currency === "USD" ? "$" : ""}{fmt(parseNum(e.amount))}{e.currency === "CDF" ? " FC" : ""}</span></div>
@@ -357,19 +386,12 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
                 <Icon name="info" className="ico" size={16} />
                 <div>Reporting only — does not affect branch balance or cash balance.</div>
               </div>
+              </section>
 
               <div className="notice" style={{ background: "var(--good-soft)", borderColor: "color-mix(in srgb,var(--good) 30%,transparent)", margin: "14px 0 0" }}>
                 <Icon name="checkCircle" className="ico" size={18} /><div>On submit this report is saved as <b>pending</b>. Approve it from Daily Reports to lock it.</div></div>
             </>
           )}
-        </div>
-        <div className="modal-foot">
-          <button className="btn" onClick={() => setStep((s) => Math.max(0, s - 1))} style={{ visibility: step === 0 ? "hidden" : "visible" }}>Back</button>
-          <div className="spacer" />
-          <span style={{ fontSize: 12, color: "var(--muted)" }}>Step {step + 1} of 5</span>
-          <button className="btn btn-primary" onClick={next} disabled={saving || advancing || (step === 1 && !dispatchContext)}>{step === 4 ? (saving ? "Submitting…" : "Submit Daily Report") : advancing ? "Saving…" : "Continue"}</button>
-        </div>
-      </div>
-    </div>
+    </FormWorkspace>
   );
 }

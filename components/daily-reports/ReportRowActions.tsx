@@ -163,8 +163,8 @@ export default function ReportRowActions({ row, canEdit, canDelete, canExport, r
       )}
 
       {edit && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setEdit(false); }}>
-          <div className="modal" style={{ maxWidth: 480 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setEdit(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head"><Icon name="edit" size={20} stroke={2} /><h3>Edit {number}</h3>
               <button className="close" onClick={() => setEdit(false)}><Icon name="x" size={18} /></button></div>
             <div className="branch-badge">📍 Branch: <b>{row.branchName}</b></div>

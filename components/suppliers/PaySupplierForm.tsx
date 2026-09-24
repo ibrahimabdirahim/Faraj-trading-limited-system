@@ -121,8 +121,8 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz, mode
         <button className={receiveCash ? "btn" : "btn btn-primary"} onClick={() => setOpen(true)}><Icon name={receiveCash ? "download" : "plus"} className="ico" size={16} />{receiveCash ? "Receive Cash" : "Pay supplier"}</button>
       )}
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 480 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head"><Icon name={receiveCash ? "download" : "coins"} size={20} stroke={2} /><h3>{receiveCash ? (editing ? "Edit Receive Cash" : "Receive Cash") : editing ? "Edit Payment" : "Pay Supplier"}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">

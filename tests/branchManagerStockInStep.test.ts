@@ -73,7 +73,7 @@ describe("1-3: a Branch Manager's Step 2 is the existing Goods Dispatched form, 
 
 describe("4-5: the branch is the manager's own — pre-selected, locked, and enforced server-side", () => {
   test("4: the wizard pre-selects the single authorized branch and the embedded form's Branch/Date fields are disabled", () => {
-    assert.match(wizard, /<select className="field" style=\{\{ marginBottom: 16 \}\} value=\{branchId\} disabled=\{branches\.length <= 1\}/);
+    assert.match(wizard, /<select className="field" value=\{branchId\} disabled=\{branches\.length <= 1\}/);
     assert.match(form, /<select className="field" value=\{branchId\} disabled=\{!!embedded\}/);
     assert.match(form, /<input type="date" className="field num" value=\{date\} disabled=\{!!embedded\}/);
     assert.match(wizard, /embedded=\{\{ branchId, date, onSaved: setDispatchSummary \}\}/);

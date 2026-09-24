@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranchPayment, updateBranchPayment, createBranchCashGiven, getBranchGoodsBalanceForForm } from "@/app/actions";
-import { fmt, todayInZone } from "@/lib/format";
+import { fmt, fmtDate, todayInZone } from "@/lib/format";
 import { computeBranchPaymentEffect, computeBranchCashGivenEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -130,31 +130,37 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
         <button className={giveCash ? "btn" : "btn btn-primary"} onClick={() => setOpen(true)}><Icon name={giveCash ? "upload" : "plus"} className="ico" size={16} />{giveCash ? "Give Cash" : "Branch Payment"}</button>
       )}
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 480 }}>
-            <div className="modal-head"><Icon name={giveCash ? "upload" : "download"} size={20} stroke={2} /><h3>{giveCash ? "Give Cash" : editing ? "Edit Payment" : "Receive Payment"}</h3>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
+            <div className="modal-head"><Icon name={giveCash ? "upload" : "download"} size={20} stroke={2} />
+              <div className="ws-title"><h3>{giveCash ? "Give Cash" : editing ? "Edit Payment" : "Receive Payment"}</h3><div className="ws-subtitle">{giveCash ? "Record cash given to a branch" : "Record payment received from branch"}</div></div>
+              <div className="ws-meta"><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></div>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="branch" size={18} /></span><div><h4>Branch &amp; Date</h4><p>Select the branch and {giveCash ? "give cash" : "payment"} date</p></div></div>
               <div className="field-row">
                 <div className="fg"><label className="field-label">Branch</label>
                   <select className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
                     {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                   </select>
                 </div>
-                <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">{giveCash ? "Give Cash date" : "Payment date"}</label>
+                <div className="fg"><label className="field-label">{giveCash ? "Give Cash date" : "Payment date"}</label>
                   <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
               </div>
+              </section>
 
+              {/* Same canonical values as before (getBranchGoodsBalanceForForm) in the design system's financial band. */}
               {balance && (
-                <div className="notice" style={{ margin: "0 0 16px" }}>
-                  <Icon name="info" className="ico" size={18} />
-                  <div>Outstanding balance: <b>{balanceLoading ? "…" : fmt(balance.balanceCdf)} CDF</b> · <b>${balanceLoading ? "…" : fmt(balance.balanceUsd, 2)}</b></div>
-                </div>
+                <section className="ws-balance">
+                  <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>Outstanding Balance</h4><p>Current outstanding balance for this branch (before this {giveCash ? "give cash" : "payment"})</p></div></div>
+                  <div className="ws-tile"><span>CDF</span><b className="num">{balanceLoading ? "…" : fmt(balance.balanceCdf)}</b></div>
+                  <div className="ws-tile"><span>USD</span><b className="num">${balanceLoading ? "…" : fmt(balance.balanceUsd, 2)}</b></div>
+                </section>
               )}
 
-              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
-                AMOUNT RECEIVED — enter CDF, USD, or both in the same payment
-              </div>
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name={giveCash ? "upload" : "download"} size={18} /></span><div><h4>Payment Details</h4><p>Enter the amount {giveCash ? "given" : "received"} — CDF, USD, or both in the same {giveCash ? "transaction" : "payment"} — and the payment information</p></div></div>
               <div className="field-row" style={{ marginBottom: 10 }}>
                 <div className="fg"><label className="field-label">{giveCash ? "Amount Given (CDF)" : "Amount Received (CDF)"}</label>
                   <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
@@ -181,10 +187,14 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
               <div className="field-row" style={{ marginTop: 14 }}>
                 <div className="fg"><label className="field-label">Payment method</label>
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
-                <div className="fg"><label className="field-label">Reference number</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} /></div>
+                <div className="fg"><label className="field-label">Reference number</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} placeholder="Enter reference number (optional)" /></div>
               </div>
-              <label className="field-label">Notes</label>
-              <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </section>
+
+              <section className="ws-section">
+              <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="edit" size={18} /></span><div><h4>Notes</h4><p>Add any notes about this {giveCash ? "transaction" : "payment"} (optional)</p></div></div>
+              <textarea className="field" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any comment about this payment…" />
+              </section>
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
             <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : giveCash ? "Give Cash" : editing ? "Save changes" : "Receive Payment"}</button></div>

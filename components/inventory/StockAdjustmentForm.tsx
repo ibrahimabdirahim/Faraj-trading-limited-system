@@ -86,8 +86,8 @@ export default function StockAdjustmentForm({ branches, products, canCreateProdu
     <>
       <button className="btn" onClick={() => setOpen(true)}><Icon name="transfer" className="ico" size={16} />Stock Adjustment</button>
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 480 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head"><Icon name="transfer" size={20} stroke={2} /><h3>Stock Adjustment</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">

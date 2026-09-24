@@ -73,8 +73,8 @@ export default function SupplierRowActions({ supplier, canEdit, canDelete, onDel
       {view && <SupplierDetailModal supplierId={supplier.id} onClose={() => setView(false)} tz={tz} />}
 
       {edit && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setEdit(false); }}>
-          <div className="modal" style={{ maxWidth: 480 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setEdit(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head"><Icon name="edit" size={20} stroke={2} /><h3>Edit Supplier</h3>
               <button type="button" className="close" onClick={() => setEdit(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">

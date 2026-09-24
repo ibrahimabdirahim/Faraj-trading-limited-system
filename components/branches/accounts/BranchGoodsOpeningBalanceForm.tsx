@@ -85,8 +85,8 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
         <button className="btn" onClick={() => { setError(null); loadBranch(branches[0]?.id ?? ""); setOpen(true); }}><Icon name="coins" className="ico" size={15} />Opening Balance</button>
       )}
       {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal" style={{ maxWidth: 460 }}>
+        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="modal modal-ws">
             <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{editBranchId ? "Edit Opening Balance" : "Branch Opening Balance"}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">

@@ -21,7 +21,8 @@ describe("submission side carries no approval control", () => {
   test("the wizard's bottom primary action is 'Submit Daily Report', with no approval control beside it", () => {
     assert.match(wizard, /"Submit Daily Report"/);
     assert.doesNotMatch(wizard, /approveReport|ApproveButton|>Approve<|Reject/);
-    const foot = wizard.slice(wizard.indexOf('<div className="modal-foot">'));
+    // The footer is the `footer={…}` prop of the shared FormWorkspace (2026-09-24 full-screen workspace).
+    const foot = wizard.slice(wizard.indexOf("footer={"));
     assert.match(foot, /Back<\/button>/); assert.match(foot, /Submit Daily Report/);
   });
 
