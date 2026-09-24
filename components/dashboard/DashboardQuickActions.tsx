@@ -14,7 +14,6 @@ export default function DashboardQuickActions({ canCustomers, canExpense, canSup
     { href: "/customers/sales", label: "New Sale", icon: "plus", color: "var(--brand)", show: canCustomers },
     { href: "/finance/expenses", label: "New Expense", icon: "plus", color: "var(--crit)", show: canExpense },
     { href: "/customers/payments", label: "Receive Payment", icon: "coins", color: "var(--good)", show: canCustomers },
-    { href: "/suppliers/goods-received", label: "Goods Received", icon: "inventory", color: "var(--info)", show: canSuppliers },
   ];
   const visible = ACTIONS.filter((a) => a.show);
   if (visible.length === 0) return null;

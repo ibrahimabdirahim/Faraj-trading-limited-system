@@ -20,7 +20,6 @@ import path from "node:path";
 
 const linesSrc = fs.readFileSync(path.join(__dirname, "../components/suppliers/TransactionProductLines.tsx"), "utf8");
 const purchaseFormSrc = fs.readFileSync(path.join(__dirname, "../components/suppliers/RecordPurchaseForm.tsx"), "utf8");
-const goodsReceivedFormSrc = fs.readFileSync(path.join(__dirname, "../components/suppliers/RecordGoodsReceivedForm.tsx"), "utf8");
 
 describe("TransactionProductLines — showConvertedValue/exchangeRate are additive-only, default off", () => {
   test("both new props default to false/null — an unmodified caller renders exactly as before", () => {
@@ -30,17 +29,6 @@ describe("TransactionProductLines — showConvertedValue/exchangeRate are additi
   test("reuses the canonical convertOneWay utility — no new FX formula introduced", () => {
     assert.match(linesSrc, /import \{ convertOneWay \} from "@\/lib\/currencySettlementMath"/);
     assert.match(linesSrc, /const convertedOf = \(nativeValue: number\) => \(rateNum \? convertOneWay\(nativeValue, currency, rateNum\) : null\);/);
-  });
-
-  // 2026-09-21: Goods Received now passes the LINKED PURCHASE's own stored rate, used only for the
-  // "≈" line under its read-only Price. Its columns are still not split into Value FC / Value $ —
-  // that needs showConvertedValue, which it still never passes.
-  test("Goods Received's own call site never passes showConvertedValue — its Value column is unaffected", () => {
-    const callStart = goodsReceivedFormSrc.indexOf("<TransactionProductLines");
-    const callEnd = goodsReceivedFormSrc.indexOf("/>", callStart);
-    const call = goodsReceivedFormSrc.slice(callStart, callEnd);
-    assert.doesNotMatch(call, /showConvertedValue/);
-    assert.match(call, /exchangeRate=\{linkedPurchase\?\.exchangeRate \?\? null\}/);
   });
 
   test("the existing native calculation (calculateLineTotal, transactionLineTotals) is completely untouched — only a converted DISPLAY value was added", () => {

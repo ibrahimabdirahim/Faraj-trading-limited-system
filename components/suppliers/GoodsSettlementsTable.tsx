@@ -94,7 +94,7 @@ export default function GoodsSettlementsTable({
   // Totals over the currently visible (filtered/sorted) rows — an instant fallback while the
   // accurate server-verified total (below) is in flight. Now that this table paginates
   // (useLoadMore), "sum of what's loaded so far" is no longer necessarily the true full-dataset
-  // total, exactly like PurchasesTable/PaymentsTable/GoodsReceivedTable.
+  // total, exactly like PurchasesTable/PaymentsTable.
   const clientTotalCdf = useMemo(() => sorted.reduce((a, r) => a + settledAmountsOf(r).cdf, 0), [sorted]);
   const clientTotalUsd = useMemo(() => sorted.reduce((a, r) => a + settledAmountsOf(r).usd, 0), [sorted]);
 

@@ -93,17 +93,9 @@ export async function getRequiresActionItems(userId: string): Promise<RequiresAc
   }
 
   if (canViewSuppliers) {
-    const [pendingGoodsReceipts, pendingPayments] = await Promise.all([
-      prisma.goodsReceipt.count({ where: { status: "pending" } }),
-      prisma.supplierPayment.count({ where: { status: "pending" } }),
-    ]);
-    if (pendingGoodsReceipts > 0) {
-      items.push({
-        key: "goods-receipts", title: "Goods Receipts",
-        detail: `${pendingGoodsReceipts} awaiting approval`,
-        href: "/suppliers/goods-received", linkLabel: "Review",
-      });
-    }
+    // Goods Receipts awaiting approval (2026-09-24): the Supplier → Goods Received page was removed
+    // from the application, so there is no longer a review destination for that item.
+    const pendingPayments = await prisma.supplierPayment.count({ where: { status: "pending" } });
     if (pendingPayments > 0) {
       items.push({
         key: "payments", title: "Payments",

@@ -81,7 +81,7 @@ export default async function PaymentsPage() {
       <SupplierTabs />
       {/* Unfiltered supplier/declarer lists (not the active-only ones) passed to each table below
           — a payment already tied to a since-deactivated supplier/declarer still needs it in its
-          own edit dropdown, same convention as GoodsReceivedTable.
+          own edit dropdown, same convention as PurchasesTable.
           Pay Supplier / Receive Cash / Declarer Payments (2026-09-22) — three fully independent
           tabs, each with its own action button(s), its own table instance, and its own
           kind-scoped data (see the Promise.all above and PaymentsTable's own `kind` prop). Never

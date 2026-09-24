@@ -171,7 +171,6 @@ describe("wiring: every paginated list sends its filters to the server and sorts
     ["components/suppliers/PurchasesTable.tsx", "getSupplierPurchasesPage", "supplierPurchasesWhere(filters)"],
     ["components/suppliers/PaymentsTable.tsx", "getSupplierPaymentsPage", "supplierPaymentsWhere(filters, access)"],
     ["components/suppliers/DeclarerPaymentsTable.tsx", "getDeclarerPaymentsPage", "declarerPaymentsWhere(filters)"],
-    ["components/suppliers/GoodsReceivedTable.tsx", "getGoodsReceiptsPage", "goodsReceivedWhere(filters, access)"],
     ["components/suppliers/GoodsSettlementsTable.tsx", "getGoodsSettlementsPage", "goodsSettlementsWhere(filters, access)"],
     ["components/customers/SalesTable.tsx", "getCustomerSalesPage", "customerSalesWhere(filters)"],
     ["components/customers/CustomerPaymentsTable.tsx", "getCustomerPaymentsPage", "customerPaymentsWhere(filters)"],
@@ -210,7 +209,7 @@ describe("wiring: every paginated list sends its filters to the server and sorts
   });
 
   test("the first page each list page renders uses the same order its Load more continues with", () => {
-    for (const p of ["customers/sales", "customers/payments", "suppliers/purchases", "suppliers/payments", "suppliers/goods-received", "suppliers/goods-settlement", "branches/accounts/dispatch", "branches/accounts/goods-settlement", "reports-daily"]) {
+    for (const p of ["customers/sales", "customers/payments", "suppliers/purchases", "suppliers/payments", "suppliers/goods-settlement", "branches/accounts/dispatch", "branches/accounts/goods-settlement", "reports-daily"]) {
       const src = read(`app/(app)/${p}/page.tsx`);
       assert.doesNotMatch(src, /orderBy: \{ date: "desc" \}/, `${p} must not sort by date alone`);
     }

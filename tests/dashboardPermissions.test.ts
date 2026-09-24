@@ -87,7 +87,7 @@ describe("§2-§5, §9: every Dashboard feature maps to an existing module permi
       "app/(app)/reports/operations/page.tsx": "reports", "app/(app)/reports-daily/page.tsx": "daily-reports", "app/(app)/finance/expenses/page.tsx": "expense-management",
       "app/(app)/audit-log/page.tsx": "audit-log", "app/(app)/suppliers/page.tsx": "suppliers", "app/(app)/products/page.tsx": "products",
       "app/(app)/reports/inventory/page.tsx": "reports", "app/(app)/reports/page.tsx": "reports", "app/(app)/customers/sales/page.tsx": "customers",
-      "app/(app)/customers/payments/page.tsx": "customers", "app/(app)/suppliers/goods-received/page.tsx": "suppliers", "app/(app)/finance/page.tsx": "finance",
+      "app/(app)/customers/payments/page.tsx": "customers", "app/(app)/finance/page.tsx": "finance",
     };
     for (const [f, m] of Object.entries(guards)) assert.match(read(f), new RegExp(`checkPageAccess\\("${m}"`), `${f} guards ${m}`);
   });

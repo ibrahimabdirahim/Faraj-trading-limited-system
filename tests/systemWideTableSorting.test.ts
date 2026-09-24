@@ -134,7 +134,7 @@ describe("Audit Log — server-side sort through an explicit allowlist", () => {
 describe("wiring across the app", () => {
   const UPDATED = [
     "components/suppliers/PurchasesTable.tsx", "components/suppliers/PaymentsTable.tsx", "components/suppliers/DeclarerPaymentsTable.tsx",
-    "components/suppliers/GoodsReceivedTable.tsx", "components/suppliers/GoodsSettlementsTable.tsx", "components/suppliers/SuppliersTable.tsx",
+    "components/suppliers/GoodsSettlementsTable.tsx", "components/suppliers/SuppliersTable.tsx",
     "components/suppliers/DeclarersTable.tsx", "components/suppliers/DeclarerDispatchTable.tsx", "components/suppliers/TransportPayableTable.tsx",
     "components/branches/accounts/BranchDispatchesTable.tsx", "components/branches/accounts/BranchGoodsSettlementsTable.tsx",
     "components/branches/accounts/BranchPaymentsTable.tsx", "components/branches/accounts/BranchAccountsListTable.tsx",

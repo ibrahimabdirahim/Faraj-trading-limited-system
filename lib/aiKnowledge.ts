@@ -94,10 +94,10 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
   },
   {
     key: "suppliers", name: "Suppliers", route: "/suppliers", permissionModule: "suppliers",
-    aliases: ["supplier", "suppliers", "purchase", "goods received", "goods settlement"],
-    purpose: "Manage suppliers and their purchases, goods received, and goods settlements.",
+    aliases: ["supplier", "suppliers", "purchase", "goods settlement"],
+    purpose: "Manage suppliers and their purchases, payments, and goods settlements.",
     commonQuestions: ["Do we have any supplier overpayments?", "Which suppliers are unpaid?", "What's our total outstanding to suppliers?"],
-    actions: ["Add Supplier", "Record Purchase", "Record Goods Settlement", "Record Goods Received", "Edit/Delete/Export"],
+    actions: ["Add Supplier", "Record Purchase", "Record Goods Settlement", "Edit/Delete/Export"],
     businessRules: ["A negative supplier balance means Faraj owes the supplier (Namdai) — the ordinary state after a purchase, never hidden or shown as an error; a POSITIVE balance means the supplier owes Faraj (Anandai), a real overpayment/credit", "Keep CDF and USD separate"],
     relatedModules: ["finance", "expenses", "products"],
   },

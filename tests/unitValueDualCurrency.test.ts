@@ -149,12 +149,6 @@ describe("wiring: every audited Unit Value renders the one shared component with
     assert.doesNotMatch(read("components/branches/accounts/BranchDispatchDetailModal.tsx"), /<td className="num">\{fmt\(l\.unitPrice,/);
   });
 
-  test("Goods Received labels a linked purchase's prices in that purchase's own currency and rate, not a hard-coded CDF", () => {
-    const form = read("components/suppliers/RecordGoodsReceivedForm.tsx");
-    assert.match(form, /currency=\{\(linkedPurchase\?\.currency \?\? "CDF"\) as "CDF" \| "USD"\}/);
-    assert.match(form, /exchangeRate=\{linkedPurchase\?\.exchangeRate \?\? null\}/);
-  });
-
   // Final audit (2026-09-21): a historical or weighted-average value is NEVER converted at today's
   // company rate just to show two currencies — only a record's own stored rate, or the rate typed
   // into the form being filled in, is ever handed to the component.
