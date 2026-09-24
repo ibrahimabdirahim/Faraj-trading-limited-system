@@ -30,9 +30,9 @@ const devOrigins = (process.env.DEV_ORIGINS ?? "")
 // app's inline theme-toggle script (app/layout.tsx) both require it — a nonce-based CSP would
 // remove that need but requires wiring a nonce through proxy.ts and every layout, which isn't
 // safely verifiable without a browser in this environment, so this is the pragmatic tradeoff.
-// No HSTS: this app is documented (lib/session.ts) as deployed over plain HTTP with no TLS
-// termination in front of it on a LAN — HSTS only works over HTTPS and would be actively
-// counterproductive (or simply ignored) here.
+// No unconditional HSTS here: this app is documented (lib/session.ts) as also deployed over
+// plain HTTP with no TLS termination in front of it on a LAN. HSTS is instead added per response
+// by proxy.ts, only when that request arrived over HTTPS (lib/securityHeaders.ts).
 const CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",

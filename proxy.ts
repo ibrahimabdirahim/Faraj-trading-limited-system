@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { hstsHeaderValue } from "@/lib/securityHeaders";
 
 // Next.js 16 renamed the "middleware" file convention to "proxy" — this is that file (still
 // referred to as "middleware" in Next's own runtime/docs terminology, hence "Proxy (Middleware)"
@@ -50,9 +51,15 @@ export function proxy(request: NextRequest) {
   // neither should ever be served from the browser's back/forward cache, so logging out (or a
   // session expiring) can't be silently undone by pressing Back.
   response.headers.set("Cache-Control", "no-store, must-revalidate");
+  // HSTS only on responses that were themselves served over HTTPS — see lib/securityHeaders.ts.
+  const hsts = hstsHeaderValue(request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", ""));
+  if (hsts) response.headers.set("Strict-Transport-Security", hsts);
   return response;
 }
 
 export const config = {
-  matcher: ["/((?!api|_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|jpeg|gif|svg|ico|webp|webmanifest)$).*)"],
+  // sw.js (2026-09-24 maintenance audit): the service worker script must be reachable without a
+  // session — the browser fetches it on the login page too, and a 307 to /os made registration
+  // fail there with a MIME error. It is a static, public, non-sensitive file (see public/sw.js).
+  matcher: ["/((?!api|_next/static|_next/image|favicon.ico|sw\\.js|.*\\.(?:png|jpg|jpeg|gif|svg|ico|webp|webmanifest)$).*)"],
 };

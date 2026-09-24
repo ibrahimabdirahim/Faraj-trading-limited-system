@@ -83,6 +83,12 @@ describe("Service worker — app shell only; business data, HTML, API and action
   test("the CSP already permits a same-origin worker (default-src 'self') — no header change was needed", () => {
     assert.match(read("next.config.ts"), /"default-src 'self'"/);
   });
+  test("the proxy serves the worker script, manifest and icons without a session (2026-09-24 audit fix: sw.js was redirected to /os)", () => {
+    const m = read("proxy.ts").match(/matcher: \["(.*)"\]/)![1].replace(/\\\\/g, "\\");
+    const re = new RegExp("^" + m.replace(/^\/\(\(\?!/, "/((?!") + "$");
+    for (const p of ["/dashboard", "/branch-manager/dashboard", "/os", "/"]) assert.ok(re.test(p), `${p} goes through the proxy`);
+    for (const p of ["/sw.js", "/site.webmanifest", "/icon-maskable-512.png", "/apple-touch-icon.png", "/favicon.ico", "/api/health", "/_next/static/x.js"]) assert.ok(!re.test(p), `${p} is exempt`);
+  });
 });
 
 describe("Installed-app CSS — one scroll container, safe areas, dynamic viewport, keyboard, touch", () => {

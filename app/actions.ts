@@ -92,6 +92,11 @@ const WRONG_PASSWORD_ERROR = "Password is incorrect.";
 // shown instead of silently overwriting their change or silently discarding the current user's
 // own edits. Never auto-merged, never auto-retried — the user must explicitly refresh and redo
 // their change against the current data.
+// Also returned when a record's state changed between an action's precondition read and its
+// write (2026-09-24 maintenance audit): every edit/delete of an approvable financial record now
+// re-asserts that precondition (locked:false / status / voidedAt) INSIDE the write itself, so an
+// approval landing in that window makes the write a no-op instead of editing or deleting an
+// approved record. Approvals do not bump `version`, which is why the claim carries the state too.
 const STALE_VERSION_ERROR = "This record was updated by another user. Please refresh and review the latest changes before saving.";
 
 // Available Cash is allowed to go negative — no approval (Supplier Payment, Company Expense,
@@ -416,7 +421,7 @@ export async function updateDailyReport(input: UpdateReportInput) {
   try {
     await prisma.$transaction(async (tx) => {
       const claim = await tx.dailyReport.updateMany({
-        where: { id: input.id, version: input.version },
+        where: { id: input.id, version: input.version, locked: false },
         data: {
           ...dailyReportCashUpdateData(hasLinkedPayment, input.cashCdf || 0, input.cashUsd || 0),
           note: input.note || "", version: { increment: 1 },
@@ -455,10 +460,16 @@ export async function softDeleteReport(id: string) {
   if (existing.locked) return { ok: false, error: "This report is approved and locked. Unlock it first to delete." };
   const branchError = await checkBranchAccess(admin.id, admin.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  await prisma.$transaction(async (tx) => {
-    await tx.dailyReport.update({ where: { id }, data: { deletedAt: new Date(), deletedById: admin.id } });
-    await tx.branchPayment.updateMany({ where: { dailyReportId: id }, data: { dailyReportId: null } });
-  });
+  try {
+    await prisma.$transaction(async (tx) => {
+      const claim = await tx.dailyReport.updateMany({ where: { id, locked: false, deletedAt: null }, data: { deletedAt: new Date(), deletedById: admin.id } });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+      await tx.branchPayment.updateMany({ where: { dailyReportId: id }, data: { dailyReportId: null } });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(admin.id, "delete", "DailyReport", existing.branch.name, undefined, existing.branch.name);
   revalidatePath("/dashboard");
   revalidatePath("/reports-daily");
@@ -1686,7 +1697,7 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
       const stockError = await checkPurchaseStockReduction(tx, existing.lines, existing.goodsReceiptId, existing.declarerId, lines, input.goodsReceiptId || null, input.declarerId || null);
       if (stockError) throw new RejectedError(stockError);
       const claim = await tx.supplierPurchase.updateMany({
-        where: { id: input.id, version: input.version },
+        where: { id: input.id, version: input.version, voidedAt: null },
         data: {
           supplierId: input.supplierId, date: parseBusinessDate(input.date), invoiceNumber: input.invoiceNumber || "", totalAmount: input.totalAmount, currency: input.currency || "CDF", notes: input.notes || "",
           exchangeRate: input.exchangeRate ?? null,
@@ -1915,7 +1926,8 @@ export async function deleteSupplierPurchase(id: string, password: string) {
   // delete is only ever safe on one that's already been voided (its financial effect already
   // reversed, its history already preserved via the void record). See voidSupplierPurchase.
   if (!p.voidedAt) return { ok: false, error: "This purchase has already affected the supplier's balance — void it first to preserve accounting history, then it can be deleted." };
-  await prisma.supplierPurchase.delete({ where: { id } });
+  const gone = await prisma.supplierPurchase.deleteMany({ where: { id, voidedAt: { not: null } } });
+  if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "delete", "SupplierPurchase", `${p.supplier.name} · ${p.invoiceNumber || "no invoice #"} (previously voided: ${p.voidReason})`);
   revalidateSuppliers();
   return { ok: true };
@@ -2318,7 +2330,7 @@ export async function updateDeclarerPayment(input: DeclarerPaymentUpdateInput) {
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
   if (branchError) return branchError;
   const claim = await prisma.declarerPayment.updateMany({
-    where: { id: input.id, version: input.version },
+    where: { id: input.id, version: input.version, locked: false },
     data: { declarerId: input.declarerId, date: parseBusinessDate(input.date), amountUsd, amountCdf, exchangeRate: exchangeRate || null, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, purchaseId: input.purchaseId || null, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
@@ -2333,7 +2345,8 @@ export async function deleteDeclarerPayment(id: string, password: string) {
   const p = await prisma.declarerPayment.findUnique({ where: { id }, include: { declarer: true } });
   if (!p) return { ok: false, error: "Payment not found." };
   if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
-  await prisma.declarerPayment.delete({ where: { id } });
+  const gone = await prisma.declarerPayment.deleteMany({ where: { id, locked: false } });
+  if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "delete", "DeclarerPayment", `${p.declarer.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`);
   revalidateDeclarers();
   return { ok: true };
@@ -2843,7 +2856,7 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   if (newBranchError) return newBranchError;
   // Overpayment is always allowed here too — same rule as createSupplierPayment above.
   const claim = await prisma.supplierPayment.updateMany({
-    where: { id: input.id, version: input.version },
+    where: { id: input.id, version: input.version, locked: false },
     data: { supplierId: input.supplierId, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
@@ -2862,7 +2875,8 @@ export async function deleteSupplierPayment(id: string, password: string) {
   if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, p.branchId);
   if (branchError) return branchError;
-  await prisma.supplierPayment.delete({ where: { id } });
+  const gone = await prisma.supplierPayment.deleteMany({ where: { id, locked: false } });
+  if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "delete", supplierPaymentAuditEntity(p.kind), `${p.kind === "receive_cash" ? "Receive Cash · " : ""}${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
@@ -3082,7 +3096,7 @@ export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettleme
       // beforehand — otherwise two concurrent saves can both pass a prior check before either
       // commits (see STALE_VERSION_ERROR's comment for the bug this closes).
       const claim = await tx.supplierGoodsSettlement.updateMany({
-        where: { id: input.id, version: input.version },
+        where: { id: input.id, version: input.version, status: { in: ["draft", "rejected"] } },
         data: {
           supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: v.currency, totalValue: v.totalValue, notes: input.notes || "",
           amountCdf: v.amountCdf, amountUsd: v.amountUsd, exchangeRate: input.exchangeRate ?? null,
@@ -3232,7 +3246,8 @@ export async function deleteSupplierGoodsSettlement(id: string, password: string
   if (!["draft", "rejected", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft, rejected, or cancelled settlements can be deleted." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  await prisma.supplierGoodsSettlement.delete({ where: { id } });
+  const gone = await prisma.supplierGoodsSettlement.deleteMany({ where: { id, status: existing.status } });
+  if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "delete", "SupplierGoodsSettlement", `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} deleted`);
   revalidateSuppliers();
   return { ok: true };
@@ -3857,7 +3872,7 @@ export async function updateCurrencyConversion(input: CurrencyConversionInput & 
       const duplicate = await tx.currencyConversion.findFirst({ where: { date, type, amount, convertedAmount, exchangeRate, deletedAt: null, NOT: { id: input.id } } });
       if (duplicate) throw new RejectedError("Another conversion already has these exact date/amounts — this would be a duplicate.");
       const claim = await tx.currencyConversion.updateMany({
-        where: { id: input.id, version: input.version },
+        where: { id: input.id, version: input.version, locked: false },
         data: { date, type, amount, exchangeRate, convertedAmount, notes, updatedById: user.id, updatedAt: new Date(), version: { increment: 1 } },
       });
       return claim.count;
@@ -3892,10 +3907,11 @@ export async function deleteCurrencyConversion(id: string, reason?: string) {
   if (existing.locked) return { ok: false, error: "This conversion is approved and locked — unapprove it first to delete it." };
 
   const deletionReason = reason || "";
-  await prisma.currencyConversion.update({
-    where: { id },
+  const claim = await prisma.currencyConversion.updateMany({
+    where: { id, locked: false, deletedAt: null },
     data: { deletedAt: new Date(), deletedById: user.id, deletionReason },
   });
+  if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   // A pending (never-approved) conversion never touched Available Cash in the first place —
   // the detail message should say so rather than implying money that was never moved is being
   // "restored."
@@ -4726,7 +4742,7 @@ export async function updateCustomerSale(input: CustomerSaleUpdateInput) {
   try {
     sale = await prisma.$transaction(async (tx) => {
       const claim = await tx.customerSale.updateMany({
-        where: { id: input.id, version: input.version },
+        where: { id: input.id, version: input.version, voidedAt: null },
         data: {
           customerId: input.customerId, date: parseBusinessDate(input.date), referenceNumber: input.referenceNumber || "",
           currency, amountCdf, amountUsd, exchangeRate: input.exchangeRate ?? null, notes: input.notes || "", version: { increment: 1 },
@@ -4755,7 +4771,8 @@ export async function deleteCustomerSale(id: string, password: string) {
   const s = await prisma.customerSale.findUnique({ where: { id }, include: { customer: true } });
   if (!s) return { ok: false, error: "Sale not found." };
   if (!s.voidedAt) return { ok: false, error: "This sale has already affected the customer's balance — void it first to preserve accounting history, then it can be deleted." };
-  await prisma.customerSale.delete({ where: { id } });
+  const gone = await prisma.customerSale.deleteMany({ where: { id, voidedAt: { not: null } } });
+  if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "delete", "CustomerSale", `${s.customer.name} · ${s.referenceNumber || "no reference"} (previously voided: ${s.voidReason})`);
   revalidateCustomers();
   return { ok: true };
@@ -4887,7 +4904,7 @@ export async function updateCustomerPayment(input: CustomerPaymentUpdateInput) {
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
   if (newBranchError) return newBranchError;
   const claim = await prisma.customerPayment.updateMany({
-    where: { id: input.id, version: input.version },
+    where: { id: input.id, version: input.version, locked: false },
     data: { customerId: input.customerId, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, saleId: input.saleId || null, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
@@ -4905,7 +4922,8 @@ export async function deleteCustomerPayment(id: string, password: string) {
   if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, p.branchId);
   if (branchError) return branchError;
-  await prisma.customerPayment.delete({ where: { id } });
+  const gone = await prisma.customerPayment.deleteMany({ where: { id, locked: false } });
+  if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "delete", "CustomerPayment", `${p.customer.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`);
   revalidateCustomers();
   return { ok: true };
@@ -5344,7 +5362,7 @@ export async function updateCompanyExpense(input: CompanyExpenseInput & { id: st
   if ("error" in v) return { ok: false, error: v.error };
 
   const claim = await prisma.companyExpense.updateMany({
-    where: { id: input.id, version: input.version },
+    where: { id: input.id, version: input.version, status: { in: ["draft", "rejected"] } },
     data: {
       date: v.date, categoryId: input.categoryId, description: input.description.trim(), vendorName: input.vendorName || "",
       branchId: input.branchId || null, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
@@ -5491,12 +5509,14 @@ export async function deleteCompanyExpense(id: string, password: string) {
       const cur = existing.currency as "CDF" | "USD";
       const before = await getAvailableCash(await getOverallCashCollected());
       const beforeInCurrency = cur === "USD" ? before.usd : before.cdf;
-      await prisma.companyExpense.delete({ where: { id } });
+      const gone = await prisma.companyExpense.deleteMany({ where: { id, status: existing.status } });
+      if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
       const after = await getAvailableCash(await getOverallCashCollected());
       const afterInCurrency = cur === "USD" ? after.usd : after.cdf;
       await audit(user.id, "delete", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — approved expense deleted · Available Cash ${money(beforeInCurrency, cur)} → ${money(afterInCurrency, cur)}`);
     } else {
-      await prisma.companyExpense.delete({ where: { id } });
+      const gone = await prisma.companyExpense.deleteMany({ where: { id, status: existing.status } });
+      if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
       await audit(user.id, "delete", "CompanyExpense", `${companyExpenseNumber(existing.seq)} deleted`);
     }
     revalidateExpenseManagement();
@@ -6199,7 +6219,7 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
   try {
     d = await prisma.$transaction(async (tx) => {
       const claim = await tx.branchGoodsDispatch.updateMany({
-        where: { id: input.id, version: input.version },
+        where: { id: input.id, version: input.version, status: { in: ["draft", "rejected"] } },
         data: {
           branchId: input.branchId, warehouseId: v.warehouse.id, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
           exchangeRate: input.exchangeRate ?? null,
@@ -6370,10 +6390,19 @@ export async function deleteBranchGoodsDispatch(id: string, password: string) {
   // Never approved (guard above), so these rows never counted toward warehouse stock — deleted
   // explicitly anyway (mirrors deleteGoodsReceipt) rather than relying on onDelete: SetNull, which
   // would just leave them as orphaned dead rows instead of a clean removal.
-  await prisma.$transaction([
-    prisma.stockMovement.deleteMany({ where: { dispatchId: id } }),
-    prisma.branchGoodsDispatch.delete({ where: { id } }),
-  ]);
+  try {
+    // Sequential inside ONE transaction: movements first, then the dispatch itself guarded by the
+    // status that was checked above — an approval landing in between makes the guarded delete a
+    // no-op and rolls the movement deletion back (2026-09-24 maintenance audit).
+    await prisma.$transaction(async (tx) => {
+      await tx.stockMovement.deleteMany({ where: { dispatchId: id } });
+      const gone = await tx.branchGoodsDispatch.deleteMany({ where: { id, status: existing.status } });
+      if (gone.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "delete", "BranchGoodsDispatch", `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} deleted`);
   revalidateBranchAccounts();
   return { ok: true };
@@ -6577,7 +6606,7 @@ export async function updateBranchGoodsSettlement(input: BranchGoodsSettlementIn
       const stockCheck = await checkBranchGoodsSettlementStock(input.branchId, v.lines, { excludeSettlementId: input.id, client: tx });
       if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
       const claim = await tx.branchGoodsSettlement.updateMany({
-        where: { id: input.id, version: input.version },
+        where: { id: input.id, version: input.version, status: { in: ["draft", "rejected"] } },
         data: {
           branchId: input.branchId, centralBranchId: v.central.id, date: v.date, currency: v.currency, totalValue, notes: input.notes || "",
           amountCdf: v.amountCdf, amountUsd: v.amountUsd, exchangeRate: input.exchangeRate ?? null,
@@ -6726,10 +6755,16 @@ export async function deleteBranchGoodsSettlement(id: string, password: string) 
   // Never approved (guard above), so these rows never counted toward branch/Central stock —
   // deleted explicitly anyway (mirrors deleteBranchGoodsDispatch) rather than relying on
   // onDelete: SetNull, which would just leave them as orphaned dead rows instead of a clean removal.
-  await prisma.$transaction([
-    prisma.stockMovement.deleteMany({ where: { settlementId: id } }),
-    prisma.branchGoodsSettlement.delete({ where: { id } }),
-  ]);
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.stockMovement.deleteMany({ where: { settlementId: id } });
+      const gone = await tx.branchGoodsSettlement.deleteMany({ where: { id, status: existing.status } });
+      if (gone.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "delete", "BranchGoodsSettlement", `${branchGoodsSettlementNumber(existing.seq)}: ${existing.branch.name} deleted`);
   revalidateBranchAccounts();
   return { ok: true };
@@ -7038,7 +7073,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
           dailyReportId = report.id;
         }
         const claim = await tx.branchPayment.updateMany({
-          where: { id: input.id, version: input.version },
+          where: { id: input.id, version: input.version, locked: false },
           data: { branchId: input.branchId, date: newDate, amountCdf, amountUsd, settlementDirection, flowDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 }, dailyReportId },
         });
         if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
@@ -7046,7 +7081,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
         if (dailyReportId && link.dailyReportId) await recomputeLinkedDailyReportTotals(tx, dailyReportId); // rolled into an already-existing report
       } else {
         const claim = await tx.branchPayment.updateMany({
-          where: { id: input.id, version: input.version },
+          where: { id: input.id, version: input.version, locked: false },
           data: { amountCdf, amountUsd, settlementDirection, flowDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 } },
         });
         if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
@@ -7082,10 +7117,16 @@ export async function deleteBranchPayment(id: string, password: string) {
   // Never deletes the linked Daily Report's OTHER contributions — recomputeLinkedDailyReportTotals
   // re-sums whatever payments remain linked after this one is gone, and only removes the report
   // itself if it was entirely payment-sourced and now has none left (see its own comment).
-  await withAdvisoryLock(LOCK.CREATE_DEDUP, p.branchId, async (tx) => {
-    await tx.branchPayment.delete({ where: { id } });
-    if (p.dailyReportId) await recomputeLinkedDailyReportTotals(tx, p.dailyReportId);
-  });
+  try {
+    await withAdvisoryLock(LOCK.CREATE_DEDUP, p.branchId, async (tx) => {
+      const gone = await tx.branchPayment.deleteMany({ where: { id, locked: false } });
+      if (gone.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+      if (p.dailyReportId) await recomputeLinkedDailyReportTotals(tx, p.dailyReportId);
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "delete", "BranchPayment", `${p.branch.name} · ${describeBranchPaymentAmounts(p.amountCdf, p.amountUsd)}`);
   revalidateBranchAccounts();
   revalidatePath("/dashboard");
@@ -8526,7 +8567,8 @@ export async function deleteBranchToBranchPayment(id: string, password: string) 
     const branchError = await checkBranchAccess(user.id, user.roleRef?.key, bid);
     if (branchError) return branchError;
   }
-  await prisma.branchToBranchPayment.delete({ where: { id } });
+  const gone = await prisma.branchToBranchPayment.deleteMany({ where: { id, status: { not: "approved" } } });
+  if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "delete", "BranchToBranchPayment", `${branchToBranchNumber(existing.seq)}: ${existing.fromBranch.name} → ${existing.toBranch.name} · ${describeBranchPaymentAmounts(existing.amountCdf, existing.amountUsd)} · ${fmtDate(existing.date)}`);
   revalidateBranchAccounts();
   return { ok: true };
