@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { lineTransportPerUnit } from "@/lib/lineTransport";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { getDeclarerDispatchDetail } from "@/lib/declarers";
@@ -30,6 +31,11 @@ export default async function PrintDeclarerDispatchPage({ params }: { params: Pr
   const totalsByCurrency = new Map<string, number>();
   for (const l of d.lines) totalsByCurrency.set(l.currency, (totalsByCurrency.get(l.currency) ?? 0) + l.value);
   const totalQuantity = d.lines.reduce((a, l) => a + l.quantity, 0);
+  // Per-line transport (stored line amounts) — printed as per unit (amount ÷ qty) and line total
+  // only when the dispatch actually carries transport; historical dispatches without it are unchanged.
+  const hasTransport = d.lines.some((l) => l.transportCost > 0);
+  const transportCur = (d.transportCurrency ?? "CDF") as "CDF" | "USD";
+  const transportTotal = d.lines.reduce((a, l) => a + l.transportCost, 0);
   const now = new Date();
 
   return (
@@ -81,6 +87,8 @@ export default async function PrintDeclarerDispatchPage({ params }: { params: Pr
               <th style={{ padding: "6px 4px", textAlign: "right" }}>Qty</th>
               <th style={{ padding: "6px 4px", textAlign: "right" }}>Unit Cost</th>
               <th style={{ padding: "6px 4px", textAlign: "right" }}>Value</th>
+              {hasTransport && <th style={{ padding: "6px 4px", textAlign: "right" }}>Transport / Unit</th>}
+              {hasTransport && <th style={{ padding: "6px 4px", textAlign: "right" }}>Transport</th>}
             </tr>
           </thead>
           <tbody>
@@ -90,6 +98,8 @@ export default async function PrintDeclarerDispatchPage({ params }: { params: Pr
                 <td style={{ padding: "6px 4px", textAlign: "right" }}>{fmt(l.quantity)}</td>
                 <td style={{ padding: "6px 4px", textAlign: "right" }}>{unitMoney(l.unitCost, l.currency as "CDF" | "USD")}</td>
                 <td style={{ padding: "6px 4px", textAlign: "right" }}>{money(l.value, l.currency as "CDF" | "USD")}</td>
+                {hasTransport && <td style={{ padding: "6px 4px", textAlign: "right" }}>{l.transportCost > 0 && l.quantity > 0 ? unitMoney(lineTransportPerUnit(l.transportCost, l.quantity), transportCur) : "—"}</td>}
+                {hasTransport && <td style={{ padding: "6px 4px", textAlign: "right" }}>{l.transportCost > 0 ? money(l.transportCost, transportCur) : "—"}</td>}
               </tr>
             ))}
           </tbody>
@@ -99,6 +109,8 @@ export default async function PrintDeclarerDispatchPage({ params }: { params: Pr
               <td style={{ padding: "8px 4px", textAlign: "right" }}>{fmt(totalQuantity)} Units</td>
               <td style={{ padding: "8px 4px" }}></td>
               <td style={{ padding: "8px 4px", textAlign: "right" }}>{[...totalsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—"}</td>
+              {hasTransport && <td style={{ padding: "8px 4px" }}></td>}
+              {hasTransport && <td style={{ padding: "8px 4px", textAlign: "right" }}>{money(transportTotal, transportCur)}</td>}
             </tr>
           </tfoot>
         </table>

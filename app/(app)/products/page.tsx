@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
-import { getProductStockLevels } from "@/lib/distribution";
+import { getProductStockLevels, getCentralBranch, getWarehouseStockRowsForWarehouses, getLatestPurchasePriceByProduct } from "@/lib/distribution";
 import { getConfiguredTimezone } from "@/lib/timezone";
 import ToastButton from "@/components/shared/ToastButton";
 import PageHeader from "@/components/shared/PageHeader";
@@ -25,7 +25,7 @@ export default async function ProductsPage() {
 
   // Independent queries, run in parallel — previously sequential, stacking their latencies on
   // top of each other for no reason (none depends on another's result).
-  const [products, categories, stockLevels] = await Promise.all([
+  const [products, categories, stockLevels, central, latestPurchase] = await Promise.all([
     // Only category.name / updatedBy.name are ever read below (never a second field of either) —
     // select instead of a bare `include: { category: true, updatedBy: true }`, which pulled every
     // column of the full related User row (incl. passwordHash) per product.
@@ -36,7 +36,18 @@ export default async function ProductsPage() {
     // minimumStock, never the manually-set Product.status field (that's a separate, user-set
     // label — see ProductsTable's own Status column/filter, still untouched).
     getProductStockLevels(),
+    getCentralBranch(),
+    // Supplier Price = the product's latest non-voided Supplier Purchase line (the ONE canonical
+    // "what did we last pay" lookup) — a catalogue reference only, never the inventory value.
+    getLatestPurchasePriceByProduct(),
   ]);
+  // Inventory Unit Cost / Available Quantity / Inventory Value (2026-09-25): the SAME Central
+  // Stock valuation rows the Warehouse Stock report shows — Central Stock Price (quantity-weighted
+  // moving average, lib/stockCosting.ts) × live Central Stock quantity, one loader call for the
+  // whole catalogue. Never Supplier Price × quantity, never Base Cost × quantity — those are the
+  // two wrong "inventory values" this column exists to replace. No Central Branch → no valuation.
+  const valuationByProduct = central ? ((await getWarehouseStockRowsForWarehouses([central.id])).get(central.id) ?? []) : [];
+  const valuation = new Map(valuationByProduct.map((r) => [r.productId, r]));
   const lowStockRows = stockLevels.filter((r) => r.status !== "Normal");
   // Distinguishes "0 products are currently low" from "no product has a reorder level configured
   // at all" (computeStockStatus/lib/stockStatus.ts never flags a product with no threshold,
@@ -70,12 +81,18 @@ export default async function ProductsPage() {
       </div>
 
       <ProductsTable
-        products={products.map((p) => ({
-          id: p.id, name: p.name, categoryId: p.categoryId, categoryName: p.category?.name ?? null,
-          baseCost: p.baseCost, currency: p.currency as "CDF" | "USD", unit: p.unit, barcode: p.barcode, status: p.status,
-          updatedAt: p.updatedAt, updatedByName: p.updatedBy?.name ?? null,
-          openingQuantity: p.openingQuantity, minimumStock: p.minimumStock,
-        }))}
+        products={products.map((p) => {
+          const v = valuation.get(p.id) ?? null;
+          const sp = latestPurchase.get(p.id) ?? null;
+          return {
+            id: p.id, name: p.name, categoryId: p.categoryId, categoryName: p.category?.name ?? null,
+            baseCost: p.baseCost, currency: p.currency as "CDF" | "USD", unit: p.unit, barcode: p.barcode, status: p.status,
+            updatedAt: p.updatedAt, updatedByName: p.updatedBy?.name ?? null,
+            openingQuantity: p.openingQuantity, minimumStock: p.minimumStock,
+            supplierPrice: sp ? { unitCost: sp.unitCost, currency: sp.currency as "CDF" | "USD" } : null,
+            valuation: v ? { unitCost: v.unitCost, currency: v.costCurrency as "CDF" | "USD", available: v.available, inventoryValue: v.stockValue } : null,
+          };
+        })}
         categories={categories.map((c) => ({ id: c.id, name: c.name }))}
         canEdit={canEditProduct}
         canExport={canExport}

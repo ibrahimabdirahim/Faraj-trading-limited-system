@@ -1,6 +1,6 @@
 "use client";
 import { useMemo, useState } from "react";
-import { money, timeAgo } from "@/lib/format";
+import { money, unitMoney, fmt, timeAgo } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
@@ -21,6 +21,13 @@ export type ProductRow = {
   openingQuantity: number;
   // Reorder level — see Product.minimumStock's own schema comment.
   minimumStock: number;
+  // Supplier Price — the latest non-voided Supplier Purchase line (getLatestPurchasePriceByProduct);
+  // null when the product has never been purchased. A reference price, NOT the inventory value.
+  supplierPrice: { unitCost: number; currency: "CDF" | "USD" } | null;
+  // Central Stock valuation (getWarehouseStockRowsForWarehouses, the same rows as the Warehouse
+  // Stock report): unitCost = Central Stock Price (moving average), available = live Central Stock,
+  // inventoryValue = available × unitCost. null only when no Central Branch is configured.
+  valuation: { unitCost: number; currency: "CDF" | "USD"; available: number; inventoryValue: number } | null;
 };
 
 const FILTER_DEFAULTS = { q: "", category: "all", status: "all" };
@@ -28,6 +35,8 @@ const FILTER_DEFAULTS = { q: "", category: "all", status: "all" };
 // stable across renders (see its own comment for why).
 const SORTERS = {
   name: (p: ProductRow) => p.name, category: (p: ProductRow) => p.categoryName, baseCost: (p: ProductRow) => p.baseCost,
+  supplierPrice: (p: ProductRow) => p.supplierPrice?.unitCost ?? null, inventoryUnitCost: (p: ProductRow) => p.valuation?.unitCost ?? null,
+  available: (p: ProductRow) => p.valuation?.available ?? null, inventoryValue: (p: ProductRow) => p.valuation?.inventoryValue ?? null,
   unit: (p: ProductRow) => p.unit, barcode: (p: ProductRow) => p.barcode, status: (p: ProductRow) => p.status,
 };
 
@@ -55,8 +64,13 @@ export default function ProductsTable({
   const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   const active = !!(q || category !== "all" || status !== "all");
-  const exportColumns = ["Product", "Category", "Base Cost", "Currency", "Unit", "Barcode", "Status"];
-  const exportRows = sorted.map((p) => [p.name, p.categoryName ?? "—", p.baseCost, p.currency, p.unit, p.barcode || "—", p.status]);
+  const exportColumns = ["Product", "Category", "Base Cost", "Currency", "Supplier Price", "Supplier Price Currency", "Inventory Unit Cost", "Available Qty", "Inventory Value", "Inventory Currency", "Unit", "Barcode", "Status"];
+  const exportRows = sorted.map((p) => [
+    p.name, p.categoryName ?? "—", p.baseCost, p.currency,
+    p.supplierPrice ? p.supplierPrice.unitCost : "—", p.supplierPrice ? p.supplierPrice.currency : "—",
+    p.valuation ? p.valuation.unitCost : "—", p.valuation ? p.valuation.available : "—", p.valuation ? p.valuation.inventoryValue : "—", p.valuation ? p.valuation.currency : "—",
+    p.unit, p.barcode || "—", p.status,
+  ]);
 
   if (products.length === 0) {
     return (
@@ -94,6 +108,7 @@ export default function ProductsTable({
               <SortableHeader label="Product" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               {h("Category", "category")}
               <SortableHeader label="Base cost" sortKey="baseCost" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
+              {h("Supplier Price", "supplierPrice")}{h("Inventory Unit Cost", "inventoryUnitCost")}{h("Available Qty", "available")}{h("Inventory Value", "inventoryValue")}
               {h("Unit", "unit")}{h("Barcode", "barcode")}{h("Status", "status")}<th></th>
             </tr></thead>
             <tbody>
@@ -105,6 +120,13 @@ export default function ProductsTable({
                   </td>
                   <td><span className="prod-cat">{p.categoryName ?? "—"}</span></td>
                   <td className="num" style={{ fontWeight: 600 }}>{money(p.baseCost, p.currency)}</td>
+                  {/* Supplier Price (last purchase) · Inventory Unit Cost (Central Stock Price) ·
+                      Available Qty (Central Stock) · Inventory Value (= Available × Unit Cost) —
+                      four distinct figures; "—" where there is genuinely no purchase / valuation. */}
+                  <td className="num" title="Latest supplier purchase price">{p.supplierPrice ? unitMoney(p.supplierPrice.unitCost, p.supplierPrice.currency) : "—"}</td>
+                  <td className="num" title="Central Stock Price (moving average)">{p.valuation ? unitMoney(p.valuation.unitCost, p.valuation.currency) : "—"}</td>
+                  <td className="num" title="Central Stock quantity">{p.valuation ? fmt(p.valuation.available) : "—"}</td>
+                  <td className="num" style={{ fontWeight: 600 }} title="Available Qty × Inventory Unit Cost">{p.valuation ? money(p.valuation.inventoryValue, p.valuation.currency) : "—"}</td>
                   <td className="dot-unit">{p.unit}</td>
                   <td className="dot-unit num">{p.barcode || "—"}</td>
                   <td><StatusBadge status={p.status} tone={p.status === "Active" ? "approved" : p.status === "Low" ? "pending" : "missing"} /></td>
@@ -120,7 +142,7 @@ export default function ProductsTable({
       )}
       {/* key={viewing.id} forces a fresh instance (fresh initial loading state) if `viewing`
           ever changes directly from one product to another without the modal closing first. */}
-      {viewing && <ProductDetailModal key={viewing.id} productId={viewing.id} productName={viewing.name} onClose={() => setViewing(null)} />}
+      {viewing && <ProductDetailModal key={viewing.id} productId={viewing.id} productName={viewing.name} supplierPrice={viewing.supplierPrice} valuation={viewing.valuation} onClose={() => setViewing(null)} />}
     </>
   );
 }

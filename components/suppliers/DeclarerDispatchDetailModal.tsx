@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { lineTransportPerUnit } from "@/lib/lineTransport";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, unitMoney, money } from "@/lib/format";
 import type { DeclarerDispatchRow } from "./DeclarerDispatchTable";
@@ -15,6 +16,11 @@ export default function DeclarerDispatchDetailModal({ row, onClose }: { row: Dec
   const totalsByCurrency = new Map<string, number>();
   for (const l of row.lines) totalsByCurrency.set(l.currency, (totalsByCurrency.get(l.currency) ?? 0) + l.quantity * l.unitCost);
   const totalQuantity = row.lines.reduce((a, l) => a + l.quantity, 0);
+  // Per-line transport (stored LINE amounts, in the dispatch's own transport currency) — shown as
+  // "per unit" (amount ÷ quantity) and the line total, only when any line carries transport.
+  const hasTransport = row.lines.some((l) => (l.transportCost ?? 0) > 0);
+  const transportCur = (row.transports.find((t) => t.lineAllocated)?.currency ?? row.transports[0]?.currency ?? "CDF") as "CDF" | "USD";
+  const transportTotal = row.lines.reduce((a, l) => a + (l.transportCost ?? 0), 0);
 
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -40,7 +46,7 @@ export default function DeclarerDispatchDetailModal({ row, onClose }: { row: Dec
           <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", margin: "14px 0 6px", letterSpacing: ".04em" }}>GOODS</div>
           <div className="card table-wrap">
             <table>
-              <thead><tr><th>Product</th><th className="num">Quantity</th><th className="num">Unit Cost</th><th className="num">Value</th></tr></thead>
+              <thead><tr><th>Product</th><th className="num">Quantity</th><th className="num">Unit Cost</th><th className="num">Value</th>{hasTransport && <th className="num">Transport / Unit</th>}{hasTransport && <th className="num">Transport</th>}</tr></thead>
               <tbody>
                 {row.lines.map((l, i) => (
                   <tr key={i}>
@@ -48,6 +54,8 @@ export default function DeclarerDispatchDetailModal({ row, onClose }: { row: Dec
                     <td className="num">{fmt(l.quantity)}</td>
                     <td className="num">{unitMoney(l.unitCost, l.currency as "CDF" | "USD")}</td>
                     <td className="num">{money(l.quantity * l.unitCost, l.currency as "CDF" | "USD")}</td>
+                    {hasTransport && <td className="num">{l.transportCost && l.quantity > 0 ? unitMoney(lineTransportPerUnit(l.transportCost, l.quantity), transportCur) : "—"}</td>}
+                    {hasTransport && <td className="num">{l.transportCost ? money(l.transportCost, transportCur) : "—"}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -56,6 +64,8 @@ export default function DeclarerDispatchDetailModal({ row, onClose }: { row: Dec
                 <td className="num">{fmt(totalQuantity)} Units</td>
                 <td></td>
                 <td className="num">{[...totalsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—"}</td>
+                {hasTransport && <td></td>}
+                {hasTransport && <td className="num">{money(transportTotal, transportCur)}</td>}
               </tr></tfoot>
             </table>
           </div>

@@ -11,7 +11,8 @@ import { convertOneWay } from "@/lib/currencySettlementMath";
 import SupplierSelect from "./SupplierSelect";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import TransportSection, { EMPTY_TRANSPORT_DRAFT, transportDraftFrom, type ExistingTransport, type TransportDraft } from "./TransportSection";
-import TransactionProductLines, { type TransactionLine, EMPTY_TRANSACTION_LINE } from "./TransactionProductLines";
+import { lineTransportPerUnit } from "@/lib/lineTransport";
+import TransactionProductLines, { type TransactionLine, EMPTY_TRANSACTION_LINE, transactionLineTotals, transactionTransportTotal } from "./TransactionProductLines";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
@@ -61,7 +62,9 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
   const [transportDraft, setTransportDraft] = useState<TransportDraft>(transportDraftFrom(purchase?.transports, purchase?.currency ?? "CDF"));
   const [lines, setLines] = useState<PurchaseLine[]>(
     purchase?.lines.length
-      ? purchase.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitCost: String(l.unitCost), declarationFee: l.declarationFee ? String(l.declarationFee) : "", transportCost: l.transportCost ? String(l.transportCost) : "" }))
+      // Saved LINE amounts reload as per-unit figures (amount ÷ quantity, lineTransportPerUnit) —
+      // re-saving an untouched line stores the same amount; a changed quantity recomputes it.
+      ? purchase.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: String(l.quantity), unitCost: String(l.unitCost), declarationFee: l.declarationFee ? String(l.declarationFee) : "", transportPerUnit: l.transportCost ? String(lineTransportPerUnit(l.transportCost, l.quantity)) : "" }))
       : [{ ...EMPTY_LINE }]
   );
   // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
@@ -164,7 +167,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
         // Always sent by a user who can record transport (even at 0, so clearing the lines clears
         // the obligation); never sent otherwise, which leaves saved allocations untouched.
         transport: canRecordTransport ? { transporterName: transportDraft.transporterName.trim(), currency: transportDraft.currency } : undefined,
-        lines: lines.filter((l) => l.productName.trim() && parseNum(l.quantity) > 0).map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost), declarationFee: hasDeclarer ? parseNum(l.declarationFee) : undefined, transportCost: canRecordTransport ? parseNum(l.transportCost ?? "") : undefined })),
+        lines: lines.filter((l) => l.productName.trim() && parseNum(l.quantity) > 0).map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseNum(l.quantity), unitCost: parseNum(l.unitCost), declarationFee: hasDeclarer ? parseNum(l.declarationFee) : undefined, transportPerUnit: canRecordTransport ? parseNum(l.transportPerUnit ?? "") : undefined })),
       };
       const res = editing ? await updateSupplierPurchase({ id: purchase.id, version: purchase.version, ...input }) : await createSupplierPurchase(input);
       if (!res.ok) { setError(res.error ?? "Could not save purchase."); return; }
@@ -272,6 +275,22 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 transportMode={canRecordTransport ? "editable" : "hidden"}
                 transportCurrency={transportDraft.currency}
               />
+              {/* Goods vs transport, side by side (2026-09-25): transport is quantity × per unit,
+                  summed by the same helper the table's footer uses. It is a SEPARATE Transport
+                  obligation (lib/lineTransport.ts) — never added to the Supplier amount below. */}
+              {canRecordTransport && lines.some((l) => l.productName.trim() && parseNum(l.quantity) > 0) && (() => {
+                const goodsTotal = transactionLineTotals(lines, hasDeclarer ? "editable" : "hidden").supplierTotal;
+                const transportTotal = transactionTransportTotal(lines);
+                const sameCurrency = transportDraft.currency === currency;
+                return (
+                  <div className="review-block" style={{ marginTop: 8 }}>
+                    <div className="review-line"><span className="rl">Goods Total</span><span className="rv num">{money(goodsTotal, currency as "CDF" | "USD")}</span></div>
+                    <div className="review-line"><span className="rl">Total Transport</span><span className="rv num">{money(transportTotal, transportDraft.currency)}</span></div>
+                    <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Goods + Transport</span><span className="rv num" style={{ fontWeight: 700 }}>{sameCurrency ? money(goodsTotal + transportTotal, currency as "CDF" | "USD") : "—"}</span></div>
+                    <div className="t-sub" style={{ padding: "4px 0 6px" }}>Transport is recorded as its own Transport obligation and is not added to the Supplier amount.</div>
+                  </div>
+                );
+              })()}
               <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "8px 0 0" }}>
                 {hasDeclarer
                   ? "Price only feeds the Supplier's own account — the Declaration column goes to the Declarer's account instead, never the Supplier's."

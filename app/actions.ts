@@ -28,7 +28,7 @@ import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatc
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
 import { dailyReportsWhere, goodsSettlementsWhere, branchGoodsDispatchesWhere, branchCashGivenWhere, supplierPurchasesWhere, supplierPaymentsWhere, declarerPaymentsWhere, goodsReceivedWhere, customerSalesWhere, customerPaymentsWhere, branchGoodsSettlementsWhere, branchToBranchWhere, type BranchToBranchExportFilters, type BranchCashGivenExportFilters, type BranchGoodsDispatchExportFilters, type BranchGoodsSettlementExportFilters, type CustomerPaymentsExportFilters, type CustomerSalesExportFilters, type DailyReportsExportFilters, type DeclarerPaymentsExportFilters, type GoodsReceivedExportFilters, type GoodsSettlementsExportFilters, type SupplierPaymentsExportFilters, type SupplierPurchasesExportFilters } from "@/lib/listFilters";
-import { syncLineTransport, validateLineTransport, lineTransportTotal, carryOverLineTransport, LineTransportError, type LineTransportMeta, type LineTransportResult } from "@/lib/lineTransport";
+import { syncLineTransport, validateLineTransport, lineTransportTotal, carryOverLineTransport, resolveLineTransportAmount, LineTransportError, type LineTransportMeta, type LineTransportResult } from "@/lib/lineTransport";
 import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -54,7 +54,7 @@ import { recentSubmitWindow, DUPLICATE_SUBMIT_ERROR } from "@/lib/dedup";
 import { PROFIT_ADJUSTMENT_TYPES, PROFIT_ADJUSTMENT_TYPE_LABELS, signedAdjustmentAmount, type ProfitAdjustmentType } from "@/lib/profitAdjustmentMath";
 import { MONTH_NAMES } from "@/lib/branchPerformanceReport";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
-import { getTransportPayableRows, getTransportOpeningBalances, transportPaymentAmountError, buildTransporterStatement } from "@/lib/transport";
+import { getTransportPayableRows, getTransportOpeningBalances, transportPaymentAmountError, buildTransporterStatement, getTransportDetail, resolveTransporterName, dispatchDriverSnapshot } from "@/lib/transport";
 import { normalizeBranchExpenseLines } from "@/lib/branchExpenses";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
@@ -1534,7 +1534,10 @@ export async function unapproveGoodsReceipt(id: string) {
 // behavior — unrelated to whether the product is a registered catalogue entry).
 // declarationFee is per-unit, purely informational unless declarerId is set on the purchase (see
 // SupplierPurchaseLine's own schema comment) — ignored otherwise.
-export type SupplierPurchaseLineInput = { productId?: string; productName: string; quantity: number; unitCost: number; declarationFee?: number; transportCost?: number };
+// transportPerUnit (2026-09-25, same rule as DeclarerDispatchLineInput): the form enters transport
+// PER UNIT; the server stores quantity × transportPerUnit (resolveLineTransportAmount) and never
+// trusts a client-supplied line total when a per-unit figure is present.
+export type SupplierPurchaseLineInput = { productId?: string; productName: string; quantity: number; unitCost: number; declarationFee?: number; transportCost?: number; transportPerUnit?: number };
 export type SupplierPurchaseInput = {
   supplierId: string; date: string; invoiceNumber: string; totalAmount: number; currency: string; notes: string;
   dueDate?: string; attachment?: string; goodsReceiptId?: string; lines?: SupplierPurchaseLineInput[];
@@ -1614,7 +1617,9 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
   }
   const declarerError = await validateDeclarerPurchaseInput(input);
   if (declarerError) return { ok: false, error: declarerError };
-  const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
+  // Each line's stored transport = quantity × per unit, derived HERE (the one canonical helper) —
+  // the lines saved and summed below already carry the server-computed amount.
+  const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0).map((l) => ({ ...l, transportCost: resolveLineTransportAmount(l) }));
   let p;
   let recordedTransport: LineTransportResult | null = null;
   try {
@@ -1681,7 +1686,9 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
   }
   const declarerError = await validateDeclarerPurchaseInput(input);
   if (declarerError) return { ok: false, error: declarerError };
-  const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0);
+  // Same server-side derivation as create: stored transport = quantity × per unit (never the
+  // client's total), so a changed quantity or per-unit figure recomputes the stored line amount.
+  const lines = (input.lines ?? []).filter((l) => l.productName?.trim() && l.quantity > 0).map((l) => ({ ...l, transportCost: resolveLineTransportAmount(l) }));
   // Editing a purchase's own lines/goodsReceiptId/declarerId changes its Central Stock or
   // Declarer Stock contribution (see getWarehouseStockMaps' own comment) — guarded under the
   // SAME LOCK.WAREHOUSE_STOCK advisory lock a dispatch approval uses against the Central Branch,
@@ -1801,8 +1808,11 @@ export async function createTransportPayment(input: TransportPaymentInput) {
   const user = await requirePermission("suppliers", "create");
   if (!input.transportId) return { ok: false, error: "Transport is required." };
   if (!Number.isFinite(input.amount) || input.amount <= 0) return { ok: false, error: "Payment amount must be greater than zero." };
-  const transport = await prisma.transport.findUnique({ where: { id: input.transportId } });
+  const transport = await prisma.transport.findUnique({ where: { id: input.transportId }, include: { dispatch: { select: { driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } } } });
   if (!transport) return { ok: false, error: "Transport record not found." };
+  // Who is being paid, for the audit line: the source dispatch's driver snapshot when there is one
+  // (dispatchDriverSnapshot/resolveTransporterName, lib/transport.ts) — the same name the Transport page shows.
+  const paidTo = resolveTransporterName(dispatchDriverSnapshot(transport.dispatch).driverName, transport.transporterName);
   // TransportPayment.currency is denormalized from its parent Transport (see that field's own
   // schema comment) — validated to always match here so summing a transport's payments never
   // needs a join, and so a payment can never silently record in the wrong currency from what the
@@ -1836,7 +1846,7 @@ export async function createTransportPayment(input: TransportPaymentInput) {
     if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "TransportPayment", `Transport payment recorded — ${transport.transporterName || "no transporter"} · ${money(p.amount, p.currency as "CDF" | "USD")}`);
+  await audit(user.id, "create", "TransportPayment", `Transport payment recorded — ${paidTo} · ${money(p.amount, p.currency as "CDF" | "USD")}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true, id: p.id };
@@ -1912,6 +1922,15 @@ export async function getTransporterStatementAction(transporterName: string) {
   if (!transporterName.trim()) return [];
   const rows = await getTransportPayableRows();
   return buildTransporterStatement(transporterName, rows);
+}
+
+// Transport Details (2026-09-25) — the one obligation in full, gated on the SAME "suppliers:view"
+// the Transport page itself requires; a transport id typed into a client call by someone without
+// that permission gets nothing (server-side authorization, never UI hiding).
+export async function getTransportDetailAction(id: string) {
+  await requirePermission("suppliers", "view");
+  if (!id) return null;
+  return getTransportDetail(id);
 }
 
 export async function getTransportPayable() {
@@ -2459,7 +2478,10 @@ export async function deleteDriver(id: string, password: string) {
 // THE canonical Central Branch (getCentralBranch) — never a user choice, matching GoodsReceipt's
 // exact pending -> approved -> locked lifecycle and edit/void semantics. Gated on "inventory"
 // permissions (not "suppliers") — see this section's own header comment above for why.
-export type DeclarerDispatchLineInput = { productId: string; quantity: number; unitCost: number; currency: string; transportCost?: number };
+// transportPerUnit (2026-09-25): the form's per-unit transport; the SERVER derives the stored line
+// amount as quantity × transportPerUnit (resolveLineTransportAmount, lib/lineTransport.ts) and
+// ignores any client-supplied total when a per-unit figure is present.
+export type DeclarerDispatchLineInput = { productId: string; quantity: number; unitCost: number; currency: string; transportCost?: number; transportPerUnit?: number };
 export type DeclarerDispatchInput = {
   declarerId: string; driverId: string; date: string; arrivalDate?: string;
   // Driver advance (2026-09-14 "declarer dispatch: add driver details only", §6) — purely
@@ -2497,14 +2519,16 @@ function declarerDispatchDescribeLines(lines: { quantity: number; productName?: 
 // Declarer Stock (the same weighted-average landed cost getDeclarerStockRows computes) instead —
 // the client's own unitCost/currency values are never read at all, same "server is the final
 // authority for cost-critical fields" rule resolveCustomerSaleAmounts already follows for sales.
-async function resolveDeclarerDispatchLineCosts(declarerId: string, lines: { productId: string; quantity: number; transportCost?: number }[]) {
+async function resolveDeclarerDispatchLineCosts(declarerId: string, lines: { productId: string; quantity: number; transportCost?: number; transportPerUnit?: number }[]) {
   const options = await getDeclarerStockOptions(declarerId);
   const byProduct = new Map(options.map((o) => [o.productId, o]));
   return lines.map((l) => {
     const opt = byProduct.get(l.productId);
-    // transportCost is the one line field that IS the user's own entry (there is no server-side
-    // source for it) — validated by validateLineTransport, never part of unitCost.
-    return { productId: l.productId, quantity: l.quantity, unitCost: opt?.landedCost ?? 0, currency: opt?.currency ?? "USD", transportCost: l.transportCost || 0 };
+    // Transport is the one line field that IS the user's own entry (there is no server-side
+    // source for it) — validated by validateLineTransport, never part of unitCost. The stored
+    // value is always the LINE amount: from a per-unit figure it is quantity × per-unit, computed
+    // HERE (resolveLineTransportAmount) and never trusted as a client-supplied total.
+    return { productId: l.productId, quantity: l.quantity, unitCost: opt?.landedCost ?? 0, currency: opt?.currency ?? "USD", transportCost: resolveLineTransportAmount(l) };
   });
 }
 
@@ -2627,7 +2651,10 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
     throw err;
   }
   await auditLineTransport(user.id, recordedTransport);
-  await audit(user.id, "update", "DeclarerDispatch", `${declarer.name} → ${driverResolved.name} — ${declarerDispatchDescribeLines(dispatch.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
+  // A driver change is called out explicitly (2026-09-25): the dispatch's Transport obligation
+  // resolves its transporter THROUGH this relationship, so the audit trail must show the hand-over.
+  const driverChange = existing.driverId !== input.driverId ? ` · driver changed: ${existing.driverName || "none"} → ${driverResolved.name}` : "";
+  await audit(user.id, "update", "DeclarerDispatch", `${declarer.name} → ${driverResolved.name} — ${declarerDispatchDescribeLines(dispatch.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}${driverChange}`);
   revalidateDeclarers();
   return { ok: true, id: dispatch.id };
 }

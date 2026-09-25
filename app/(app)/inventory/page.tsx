@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { getBranchMetrics } from "@/lib/metrics";
-import { getCentralBranch, getWarehouseStockRowsForWarehouses, getBranchStockRowsForBranches } from "@/lib/distribution";
+import { getCentralBranch, getWarehouseStockRowsForWarehouses, getBranchStockRowsForBranches, getLatestPurchasePriceByProduct } from "@/lib/distribution";
 import { getDeclarerStockByDeclarer } from "@/lib/declarers";
 import { getActiveDrivers } from "@/lib/drivers";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
@@ -89,22 +89,33 @@ export default async function InventoryPage() {
   ]));
   const warehouses = centralBranch ? [centralBranch] : [];
 
-  const [warehouseStockMap, branchStockMap] = await withPerf("navigation:inventory", () => Promise.all([
+  const [warehouseStockMap, branchStockMap, latestPurchase] = await withPerf("navigation:inventory", () => Promise.all([
     getWarehouseStockRowsForWarehouses(warehouses.map((w) => w.id)),
     getBranchStockRowsForBranches(regularBranches.map((b) => b.id)),
+    // Supplier Price for the reused ProductDetailModal — same canonical lookup as the Products page.
+    getLatestPurchasePriceByProduct(),
   ]));
+  // Valuation for the reused ProductDetailModal: the very Central Stock rows this page's own
+  // Central Stock table renders (same loader call, no second computation).
+  const centralValuation = new Map((centralBranch ? warehouseStockMap.get(centralBranch.id) ?? [] : []).map((r) => [r.productId, r]));
   const warehouseStockByWarehouse = Object.fromEntries(warehouses.map((w) => [w.id, warehouseStockMap.get(w.id) ?? []]));
   const branchStockByBranch = Object.fromEntries(regularBranches.map((b) => [b.id, branchStockMap.get(b.id) ?? []]));
 
   // Full Product rows for the Central Stock table's own View/Edit actions — same shape Products'
   // own table builds, so EditProductForm/ProductDetailModal (reused as-is, no second
   // implementation) work identically here.
-  const productCatalog = allProducts.map((p) => ({
-    id: p.id, name: p.name, categoryId: p.categoryId, categoryName: p.category?.name ?? null,
-    baseCost: p.baseCost, currency: p.currency as "CDF" | "USD", unit: p.unit, barcode: p.barcode, status: p.status,
-    updatedAt: p.updatedAt, updatedByName: p.updatedBy?.name ?? null,
-    openingQuantity: p.openingQuantity, minimumStock: p.minimumStock,
-  }));
+  const productCatalog = allProducts.map((p) => {
+    const v = centralValuation.get(p.id) ?? null;
+    const sp = latestPurchase.get(p.id) ?? null;
+    return {
+      id: p.id, name: p.name, categoryId: p.categoryId, categoryName: p.category?.name ?? null,
+      baseCost: p.baseCost, currency: p.currency as "CDF" | "USD", unit: p.unit, barcode: p.barcode, status: p.status,
+      updatedAt: p.updatedAt, updatedByName: p.updatedBy?.name ?? null,
+      openingQuantity: p.openingQuantity, minimumStock: p.minimumStock,
+      supplierPrice: sp ? { unitCost: sp.unitCost, currency: sp.currency as "CDF" | "USD" } : null,
+      valuation: v ? { unitCost: v.unitCost, currency: v.costCurrency as "CDF" | "USD", available: v.available, inventoryValue: v.stockValue } : null,
+    };
+  });
 
   // Same branch-access rule as everywhere else — an admin-tier role or allBranches can edit
   // any branch's prices; everyone else, only branches they're individually assigned to.

@@ -5,7 +5,7 @@ import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
-import { transportInCurrency } from "@/lib/lineTransport";
+import { transportInCurrency, lineTransportFromPerUnit } from "@/lib/lineTransport";
 
 export { transportInCurrency };
 
@@ -18,7 +18,10 @@ export { transportInCurrency };
 // lines are untouched. A LINE amount in `transportCurrency`, never per unit, and never part of
 // supplierTotal/declarationTotal/stockValue below: those stay exactly what the Supplier, the
 // Declarer and the stock are worth. It only feeds the Transport column and the displayed Value.
-export type TransactionLine = { productId: string | null; productName: string; quantity: string; unitCost: string; declarationFee: string; transportCost?: string };
+// transportPerUnit (2026-09-25 "per-unit transport", same model as Declarer Dispatch): what the
+// editable Transport column now takes. The line's transport is quantity × transportPerUnit via the
+// SAME lineTransportFromPerUnit the server stores with; transportCost stays for readonly display.
+export type TransactionLine = { productId: string | null; productName: string; quantity: string; unitCost: string; declarationFee: string; transportCost?: string; transportPerUnit?: string };
 export const EMPTY_TRANSACTION_LINE: TransactionLine = { productId: null, productName: "", quantity: "", unitCost: "", declarationFee: "" };
 
 export const parseLineNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
@@ -50,7 +53,14 @@ export function transactionLineTotals(lines: TransactionLine[], declarationMode:
 // Sum of the started lines' own transport — the ONLY source of a purchase's transport total (there
 // is no separately typed total anywhere).
 export function transactionTransportTotal(lines: TransactionLine[]): number {
-  return lines.reduce((a, l) => a + (isLineStarted(l) ? parseLineNum(l.transportCost ?? "") : 0), 0);
+  return lines.reduce((a, l) => a + (isLineStarted(l) ? transactionLineTransport(l) : 0), 0);
+}
+
+// One line's transport: quantity × per unit when the line is entered per unit (the editable
+// column), otherwise the line amount it carries (readonly display of a saved purchase).
+export function transactionLineTransport(l: TransactionLine): number {
+  if (l.transportPerUnit != null) return lineTransportFromPerUnit(parseLineNum(l.quantity), parseLineNum(l.transportPerUnit));
+  return parseLineNum(l.transportCost ?? "");
 }
 
 export default function TransactionProductLines({
@@ -107,7 +117,8 @@ export default function TransactionProductLines({
   const showTransport = transportMode !== "hidden" && showCostValue;
   const tCurrency = transportCurrency ?? currency;
   // Value = the line's existing value (qty × cost, unchanged) + that line's own transport.
-  const lineTransport = (l: TransactionLine) => (showTransport ? parseLineNum(l.transportCost ?? "") : 0);
+  const lineTransport = (l: TransactionLine) => (showTransport ? transactionLineTransport(l) : 0);
+  const tSym = tCurrency === "USD" ? "$" : "FC";
   const valueWithTransport = (goodsValue: number, transport: number) => {
     const t = transportInCurrency(transport, tCurrency, currency, rateNum);
     return t == null ? null : goodsValue + t;
@@ -134,7 +145,10 @@ export default function TransactionProductLines({
               {priceMode !== "hidden" && <th className="num" style={{ width: 100 }}>{priceLabel}</th>}
               {declarationMode !== "hidden" && <th className="num" style={{ width: 110 }}>Declaration</th>}
               {showCostValue && <th className="num" style={{ width: 90 }}>Cost</th>}
-              {showTransport && <th className="num" style={{ width: 110 }}>Transport{tCurrency !== currency ? ` (${tCurrency === "USD" ? "$" : "FC"})` : ""}</th>}
+              {/* Entered PER UNIT; the stored line amount is quantity × per unit (lib/lineTransport.ts) —
+                  the derived Total Transport column makes the two meanings unmistakable. */}
+              {showTransport && <th className="num" style={{ width: 120 }}>Transport / Unit ({tSym})</th>}
+              {showTransport && <th className="num" style={{ width: 120 }} title="Quantity × Transport / Unit">Total Transport ({tSym})</th>}
               {showCostValue && !canConvert && <th className="num" style={{ width: 110 }}>Value</th>}
               {canConvert && <th className="num" style={{ width: 110 }}>Value FC</th>}
               {canConvert && <th className="num" style={{ width: 110 }}>Value $</th>}
@@ -184,10 +198,11 @@ export default function TransactionProductLines({
                   {showTransport && (
                     <td className="num">
                       {transportMode === "editable"
-                        ? <input className="field num" placeholder="0" value={l.transportCost ?? ""} onChange={(e) => updateLine(i, { transportCost: e.target.value })} />
-                        : (started ? fmt(lineTransport(l), 2) : "—")}
+                        ? <div className="cur-input"><span className="pre">{tSym}</span><input className="num" inputMode="decimal" placeholder="0" value={l.transportPerUnit ?? ""} onChange={(e) => updateLine(i, { transportPerUnit: e.target.value })} aria-label="Transport per unit" /></div>
+                        : (started && qty > 0 ? fmt(lineTransport(l) / qty, 2) : "—")}
                     </td>
                   )}
+                  {showTransport && <td className="num" title={started ? `${fmt(qty)} × ${fmt(parseLineNum(l.transportPerUnit ?? ""), 2)}` : undefined}>{started && lineTransport(l) > 0 ? money(lineTransport(l), tCurrency) : "—"}</td>}
                   {showCostValue && !canConvert && (() => { const v = valueWithTransport(qty * cost, lineTransport(l)); return <td className="num">{started && v != null ? fmt(v) : "—"}</td>; })()}
                   {canConvert && (() => {
                     const native = valueWithTransport(qty * cost, lineTransport(l));
@@ -219,6 +234,7 @@ export default function TransactionProductLines({
                     other totals rows already use for non-summable per-unit columns (e.g.
                     PaymentsTable's Rate column). */}
                 <td className="num">—</td>
+                {showTransport && <td className="num">—</td>}
                 {showTransport && <td className="num">{money(transportTotal, tCurrency)}</td>}
                 {!canConvert && <td className="num">{totalValue != null ? money(totalValue, currency) : "—"}</td>}
                 {canConvert && (() => {

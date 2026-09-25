@@ -20,6 +20,33 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 export function lineTransportTotal(lines: { transportCost?: number | null }[]): number {
   return round2(lines.reduce((a, l) => a + (Number(l.transportCost) || 0), 0));
 }
+// Per-unit entry (2026-09-25 "Declarer Dispatch transport must multiply by quantity"): the Declarer
+// Dispatch form asks for transport PER UNIT, and THIS is the one place that turns it into the
+// line's stored amount — transportCost = quantity × transportPerUnit — so the client-side preview
+// and the server-side save can never disagree. The stored field stays a line amount (nothing
+// downstream changes); a caller that still sends a line amount (`transportCost`, no per-unit) is
+// honoured exactly as before.
+export function lineTransportFromPerUnit(quantity: number, transportPerUnit: number): number {
+  const q = Number(quantity) || 0, r = Number(transportPerUnit) || 0;
+  return round2(q * r);
+}
+export function resolveLineTransportAmount(line: { quantity: number; transportCost?: number | null; transportPerUnit?: number | null }): number {
+  if (line.transportPerUnit != null) return lineTransportFromPerUnit(line.quantity, line.transportPerUnit);
+  return round2(Number(line.transportCost) || 0);
+}
+
+// The inverse, for DISPLAY / EDIT reconstruction only: a stored LINE amount shown back as its
+// per-unit figure (amount ÷ quantity). Rounded to 4 dp when that still multiplies back to the
+// exact stored amount (the normal case), otherwise full precision — so re-saving an untouched
+// historical line through lineTransportFromPerUnit stores the SAME amount, never a rounded one.
+// 0 when there is no amount or no quantity. Stored data is never rewritten by this.
+export function lineTransportPerUnit(transportCost: number | null | undefined, quantity: number): number {
+  const amount = Number(transportCost) || 0, q = Number(quantity) || 0;
+  if (!(amount > 0) || !(q > 0)) return 0;
+  const exact = amount / q;
+  const rounded = Number(exact.toFixed(4));
+  return lineTransportFromPerUnit(q, rounded) === round2(amount) ? rounded : exact;
+}
 
 // A line's transport expressed in the table's own `currency` so it can be added to that line's
 // Value: unchanged when both currencies match, otherwise through the same canonical convertOneWay
@@ -29,10 +56,12 @@ export function transportInCurrency(amount: number, transportCurrency: "CDF" | "
   return convertOneWay(amount, transportCurrency, rate);
 }
 
-export function validateLineTransport(lines: { transportCost?: number | null }[], meta?: LineTransportMeta): string | null {
+export function validateLineTransport(lines: { transportCost?: number | null; transportPerUnit?: number | null }[], meta?: LineTransportMeta): string | null {
   for (const l of lines) {
     const t = l.transportCost;
     if (t != null && (!Number.isFinite(t) || t < 0)) return "Transport can't be negative.";
+    const r = l.transportPerUnit;
+    if (r != null && (!Number.isFinite(r) || r < 0)) return "Transport per unit can't be negative.";
   }
   if (meta && meta.currency !== "CDF" && meta.currency !== "USD") return "Transport currency must be CDF or USD.";
   return null;

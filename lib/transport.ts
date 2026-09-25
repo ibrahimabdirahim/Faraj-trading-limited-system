@@ -8,7 +8,8 @@
 // minus the sum of its TransportPayments — never stored — mirroring this app's "compute, don't
 // store" convention used everywhere else (Available Cash, Outstanding Supplier Balance, etc.).
 import { prisma } from "./db";
-import { fmtDateInput } from "./format";
+import { fmtDateInput, declarerDispatchNumber } from "./format";
+import { lineTransportPerUnit } from "./lineTransport";
 
 export type TransportPaymentStatus = "paid" | "partial" | "unpaid";
 
@@ -77,9 +78,42 @@ export type TransportPayableRow = {
   sourceType: TransportSourceType; sourceId: string; sourceLabel: string;
   // Who the source belongs to — lets the Transport report filter by supplier/declarer.
   sourceSupplierId: string | null; sourceDeclarerId: string | null;
+  // The Managed Driver (2026-09-25 "unified driver / dispatch / transport workflow") — resolved
+  // through the EXISTING relationship Transport → DeclarerDispatch.driverId → Driver, never a
+  // second driver column on Transport. null for a Purchase-sourced obligation or a dispatch that
+  // genuinely has no driver (historical rows are never guessed). When present, `transporterName`
+  // above IS this driver's name; the free-text name the row was recorded with stays available as
+  // `recordedTransporterName` (a Purchase's transporter, or a pre-driver dispatch's).
+  driverId: string | null; driverName: string | null; driverNo: string | null;
+  recordedTransporterName: string;
+  // The source dispatch's own number/date (DD-xxxx) so the Transport screens can show/search it.
+  dispatchSeq: number | null; dispatchDate: string | null;
   createdByName: string;
   payments: TransportPaymentRow[];
 };
+
+// How the Transporter column resolves (2026-09-25): the source dispatch's driver wins; otherwise
+// the free-text name the obligation was recorded with; otherwise "Not assigned" — the exact same
+// fallback as before for every row that has neither. Pure, so the rule is testable.
+//
+// WHICH driver name (historical-attribution audit, 2026-09-25): the dispatch's OWN driverName/
+// driverNo SNAPSHOT — the fields the schema documents as "what was true at dispatch time", written
+// from the real Driver row by the dispatch actions and preserved when the Driver is later renamed
+// or deleted (driverId → SetNull). Every other dispatch surface (table, detail, print) shows that
+// snapshot, so the Transport screens must agree with them, never with a live join. The live Driver
+// row supplies only the id (the profile link) and a fallback name for a dispatch that somehow has
+// a driverId but an empty snapshot. A driver change on a PENDING dispatch rewrites that snapshot
+// (updateDeclarerDispatch — approved/locked dispatches can't be edited), and its Transport follows,
+// exactly as the dispatch's own screens do; payments stay on their Transport row regardless.
+export function resolveTransporterName(driverName: string | null | undefined, recordedTransporterName: string): string {
+  return driverName?.trim() || recordedTransporterName.trim() || "Not assigned";
+}
+export function dispatchDriverSnapshot(dispatch: { driverName: string; driverNo: string; driver: { id: string; name: string; driverNo: string } | null } | null | undefined): { driverId: string | null; driverName: string | null; driverNo: string | null } {
+  if (!dispatch) return { driverId: null, driverName: null, driverNo: null };
+  const name = dispatch.driverName.trim() || dispatch.driver?.name.trim() || null;
+  const no = dispatch.driverNo.trim() || dispatch.driver?.driverNo.trim() || null;
+  return { driverId: dispatch.driver?.id ?? null, driverName: name, driverNo: name ? no : null };
+}
 
 // One list, sourced from BOTH Supplier Purchase and Declarer Dispatch Transport records — the
 // Transport Payable screen shows every transport obligation company-wide regardless of which side
@@ -95,11 +129,12 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
     include: {
       payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } } } },
       purchase: { select: { id: true, invoiceNumber: true, supplierId: true, goodsReceiptId: true, supplier: { select: { name: true } } } },
-      dispatch: { select: { id: true, reference: true, declarerId: true, declarer: { select: { name: true } } } },
+      dispatch: { select: { id: true, seq: true, date: true, reference: true, declarerId: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true } } } },
       createdBy: { select: { name: true } },
     },
   });
   return rows.map((t) => {
+    const driver = dispatchDriverSnapshot(t.dispatch);
     const paid = t.payments.reduce((a, p) => a + p.amount, 0);
     const outstanding = t.amount - paid;
     const sourceType: TransportSourceType = t.purchase ? (t.purchase.goodsReceiptId ? "goods_received" : "purchase") : "dispatch";
@@ -112,11 +147,15 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
     return {
       // "Not assigned" (2026-09-22 redesign) — free-text transporterName is genuinely optional on
       // creation (see Transport's own schema comment); an obligation can legitimately exist before
-      // anyone has recorded who will carry it.
-      id: t.id, seq: t.seq, transporterName: t.transporterName || "Not assigned", amount: t.amount, currency: t.currency,
+      // anyone has recorded who will carry it. Since 2026-09-25 the source dispatch's Managed
+      // Driver resolves first (resolveTransporterName) — see the row type's own comment.
+      id: t.id, seq: t.seq, transporterName: resolveTransporterName(driver.driverName, t.transporterName), amount: t.amount, currency: t.currency,
       date: fmtDateInput(t.date), reference: t.reference, notes: t.notes,
       paid, outstanding, status: transportPaymentStatus(t.amount, paid),
       sourceType, sourceId, sourceLabel, sourceSupplierId: t.purchase?.supplierId ?? null, sourceDeclarerId: t.dispatch?.declarerId ?? null,
+      driverId: driver.driverId, driverName: driver.driverName, driverNo: driver.driverNo,
+      recordedTransporterName: t.transporterName,
+      dispatchSeq: t.dispatch?.seq ?? null, dispatchDate: t.dispatch ? fmtDateInput(t.dispatch.date) : null,
       createdByName: t.createdBy?.name ?? "—",
       payments: t.payments.map((p) => ({
         id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date),
@@ -181,6 +220,94 @@ export function foldTransportTotals(rows: TransportPayableRow[], openingBalances
     const openingBalance = openingByCurrency.get(currency) ?? 0;
     return { currency, openingBalance, transportCost: t.transportCost, paid: t.paid, outstanding: openingBalance + t.outstanding };
   });
+}
+
+// Per-DRIVER transport totals (2026-09-25 "unified driver / dispatch / transport workflow"), one
+// row per driver per currency — NEVER blended across currencies. Folds each row's OWN already-
+// canonical amount/paid/outstanding (getTransportPayableRows), exactly like foldTransportTotals
+// does company-wide; never a second sum of Transport/TransportPayment rows. Only rows that
+// resolve to a Managed Driver are counted (a Purchase's free-text transporter or a driverless
+// dispatch has no driver to attribute to). No opening balance here: the company-wide Transport
+// Opening Balance has no per-driver allocation (see buildTransporterStatement's own comment).
+// `jobs` = the number of Transport obligations, which is NOT necessarily the driver's dispatch
+// count — a dispatch may carry its line-allocated Transport plus standalone ones (Transport's own
+// schema comment), so the two are always reported separately.
+export type DriverTransportTotals = {
+  driverId: string; driverName: string; driverNo: string; currency: "CDF" | "USD";
+  jobs: number; transportCost: number; paid: number; outstanding: number;
+};
+
+export function foldTransportByDriver(rows: TransportPayableRow[]): DriverTransportTotals[] {
+  const byKey = new Map<string, DriverTransportTotals>();
+  for (const r of rows) {
+    if (!r.driverId) continue;
+    const currency: "CDF" | "USD" = r.currency === "USD" ? "USD" : "CDF";
+    const key = `${r.driverId}:${currency}`;
+    const t = byKey.get(key) ?? { driverId: r.driverId, driverName: r.driverName ?? "", driverNo: r.driverNo ?? "", currency, jobs: 0, transportCost: 0, paid: 0, outstanding: 0 };
+    t.jobs += 1; t.transportCost += r.amount; t.paid += r.paid; t.outstanding += r.outstanding;
+    byKey.set(key, t);
+  }
+  return [...byKey.values()].sort((a, b) => a.driverName.localeCompare(b.driverName) || a.currency.localeCompare(b.currency));
+}
+
+// One Transport obligation in full (2026-09-25 Transport Details view): the same canonical
+// paid/outstanding/status rule as the list (transportPaymentStatus), plus its source's own goods
+// lines so the screen can show where the amount came from. For a dispatch's line-allocated
+// Transport, each line's Transport / Unit is lineTransportPerUnit(stored line amount ÷ quantity)
+// — the canonical inverse, display only; nothing here recomputes or rewrites the stored amount.
+export type TransportDetail = {
+  id: string; seq: number; transporterName: string; amount: number; currency: "CDF" | "USD"; date: string; reference: string; notes: string;
+  paid: number; outstanding: number; status: TransportPaymentStatus; lineAllocated: boolean;
+  driverId: string | null; driverName: string | null; driverNo: string | null; driverStatus: string | null;
+  sourceType: TransportSourceType; sourceLabel: string; sourceNumber: string | null; sourceDate: string | null; sourceId: string;
+  declarerName: string | null; supplierName: string | null;
+  // The source's goods: quantity, unit cost, value and (dispatch lines only) each line's own
+  // transport, in the line's own currency. Empty for a purchase with no product lines.
+  totalQuantity: number;
+  // Transport / Unit across the whole obligation — only when every line shares the same per-unit
+  // figure (or there is one line); null when it varies by line (each line shows its own).
+  transportPerUnit: number | null;
+  lines: { productName: string; quantity: number; unitCost: number; currency: string; value: number; transportCost: number; transportPerUnit: number }[];
+  payments: TransportPaymentRow[];
+  createdByName: string;
+};
+
+export async function getTransportDetail(id: string): Promise<TransportDetail | null> {
+  const t = await prisma.transport.findUnique({
+    where: { id },
+    include: {
+      payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } } } },
+      purchase: { select: { id: true, invoiceNumber: true, date: true, goodsReceiptId: true, supplier: { select: { name: true } }, lines: { select: { productName: true, quantity: true, unitCost: true, transportCost: true }, orderBy: { id: "asc" } } , currency: true } },
+      dispatch: { select: { id: true, seq: true, date: true, reference: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true, status: true } }, lines: { select: { quantity: true, unitCost: true, currency: true, transportCost: true, product: { select: { name: true } } } } } },
+      createdBy: { select: { name: true } },
+    },
+  });
+  if (!t) return null;
+  const paid = t.payments.reduce((a, p) => a + p.amount, 0);
+  const driver = dispatchDriverSnapshot(t.dispatch);
+  const sourceType: TransportSourceType = t.purchase ? (t.purchase.goodsReceiptId ? "goods_received" : "purchase") : "dispatch";
+  const rawLines = t.dispatch
+    ? t.dispatch.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, transportCost: t.lineAllocated ? l.transportCost : 0 }))
+    : (t.purchase?.lines ?? []).map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, currency: t.purchase!.currency, transportCost: t.lineAllocated ? l.transportCost : 0 }));
+  const lines = rawLines.map((l) => ({ ...l, value: l.quantity * l.unitCost, transportPerUnit: lineTransportPerUnit(l.transportCost, l.quantity) }));
+  const totalQuantity = lines.reduce((a, l) => a + l.quantity, 0);
+  const perUnits = [...new Set(lines.filter((l) => l.transportCost > 0).map((l) => l.transportPerUnit))];
+  const transportPerUnit = t.lineAllocated && perUnits.length === 1 ? perUnits[0] : (t.lineAllocated ? null : (totalQuantity > 0 ? lineTransportPerUnit(t.amount, totalQuantity) : null));
+  return {
+    id: t.id, seq: t.seq, transporterName: resolveTransporterName(driver.driverName, t.transporterName), amount: t.amount, currency: t.currency === "USD" ? "USD" : "CDF",
+    date: fmtDateInput(t.date), reference: t.reference, notes: t.notes,
+    paid, outstanding: t.amount - paid, status: transportPaymentStatus(t.amount, paid), lineAllocated: t.lineAllocated,
+    driverId: driver.driverId, driverName: driver.driverName, driverNo: driver.driverNo, driverStatus: t.dispatch?.driver?.status ?? null,
+    sourceType,
+    sourceLabel: t.purchase ? `${t.purchase.supplier.name}${t.purchase.invoiceNumber ? ` · ${t.purchase.invoiceNumber}` : ""}` : t.dispatch ? `${t.dispatch.declarer.name}${t.dispatch.reference ? ` · ${t.dispatch.reference}` : ""}` : "—",
+    sourceNumber: t.dispatch ? declarerDispatchNumber(t.dispatch.seq) : (t.purchase?.invoiceNumber || null),
+    sourceDate: t.dispatch ? fmtDateInput(t.dispatch.date) : t.purchase ? fmtDateInput(t.purchase.date) : null,
+    sourceId: t.purchaseId ?? t.dispatchId ?? "",
+    declarerName: t.dispatch?.declarer.name ?? null, supplierName: t.purchase?.supplier.name ?? null,
+    totalQuantity, transportPerUnit, lines,
+    payments: t.payments.map((p) => ({ id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—" })),
+    createdByName: t.createdBy?.name ?? "—",
+  };
 }
 
 // THE canonical Transport financial-obligation balance (2026-09-22 "System-wide Transport

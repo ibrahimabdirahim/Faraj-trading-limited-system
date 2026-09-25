@@ -19,8 +19,12 @@ const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 // may NEVER exceed the remaining outstanding (transportPaymentAmountError, lib/transport.ts) — the
 // SAME pure check createTransportPayment enforces server-side, run here first only so the user
 // sees the rejection before ever submitting, never a second/looser rule.
-export default function RecordTransportPaymentForm({ transportId, transportSeq, transporterName, transportCost, paidSoFar, currency, outstanding, tz }: {
-  transportId: string; transportSeq: number; transporterName: string; transportCost: number; paidSoFar: number; currency: "CDF" | "USD"; outstanding: number; tz: string;
+// driverName/driverNo (2026-09-25, optional): the Managed Driver the obligation resolves to
+// through its dispatch (lib/transport.ts resolveTransporterName) — shown so the payment clearly
+// identifies WHO is being paid ("Pay Driver"); null/absent for a purchase's free-text transporter.
+// buttonLabel lets the Driver Profile's compact rows say "Pay" — same form, same action.
+export default function RecordTransportPaymentForm({ transportId, transportSeq, transporterName, driverName = null, driverNo = null, transportCost, paidSoFar, currency, outstanding, tz, buttonLabel = "Pay Transport" }: {
+  transportId: string; transportSeq: number; transporterName: string; driverName?: string | null; driverNo?: string | null; transportCost: number; paidSoFar: number; currency: "CDF" | "USD"; outstanding: number; tz: string; buttonLabel?: string;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -64,15 +68,16 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
 
   return (
     <>
-      <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}>Pay Transport</button>
+      <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}>{buttonLabel}</button>
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal modal-ws">
-            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>Pay Transport</h3>
+            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{driverName ? "Pay Driver" : "Pay Transport"}</h3>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div className="review-block" style={{ marginBottom: 16 }}>
                 <div className="review-line"><span className="rl">Transport obligation</span><span className="rv" style={{ fontFamily: "var(--mono)" }}>{transportNumber(transportSeq)}</span></div>
+                {driverName && <div className="review-line"><span className="rl">Driver</span><span className="rv">{driverName}{driverNo ? <span className="t-sub" style={{ marginLeft: 6, fontFamily: "var(--mono)" }}>{driverNo}</span> : null}</span></div>}
                 <div className="review-line"><span className="rl">Transporter</span><span className="rv">{transporterName}</span></div>
                 <div className="review-line"><span className="rl">Transport cost</span><span className="rv num">{money(transportCost, currency)}</span></div>
                 <div className="review-line"><span className="rl">Already paid</span><span className="rv num">{money(paidSoFar, currency)}</span></div>

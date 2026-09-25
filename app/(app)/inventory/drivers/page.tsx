@@ -16,7 +16,10 @@ export default async function DriversPage() {
   const { user, allowed } = await checkPageAccess("inventory", "view");
   if (!allowed) return <AccessDenied module="Inventory" />;
   // canEdit is independent of drivers/tz — batched into the same round-trip.
-  const [canEdit, drivers, tz] = await Promise.all([hasPermission(user.id, "inventory", "edit"), getDrivers(), getConfiguredTimezone()]);
+  // Transport money on this list (Total Transport / Paid / Outstanding) is "suppliers:view" data —
+  // read and rendered only for a viewer who holds it, same gate as the Transport page itself.
+  const canViewTransport = await hasPermission(user.id, "suppliers", "view");
+  const [canEdit, drivers, tz] = await Promise.all([hasPermission(user.id, "inventory", "edit"), getDrivers({ withTransport: canViewTransport }), getConfiguredTimezone()]);
 
   return (
     <>
@@ -27,7 +30,7 @@ export default async function DriversPage() {
           {canEdit && <DriverForm />}
         </div>
       </div>
-      <DriversTable rows={drivers} canEdit={canEdit} tz={tz} />
+      <DriversTable rows={drivers} canEdit={canEdit} canViewTransport={canViewTransport} tz={tz} />
     </>
   );
 }

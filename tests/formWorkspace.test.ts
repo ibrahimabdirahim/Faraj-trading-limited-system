@@ -46,6 +46,8 @@ const DIALOGS = [
   "components/branches/accounts/BranchGoodsSettlementDetailModal.tsx", "components/branches/accounts/BranchGoodsSettlementRowActions.tsx", "components/branches/accounts/BranchPaymentDetailModal.tsx", "components/branches/accounts/BranchToBranchPaymentsTable.tsx",
   "components/branchProfit/BranchPerformanceReportModal.tsx", "components/customers/CustomerDetailModal.tsx", "components/customers/CustomerPaymentDetailModal.tsx", "components/customers/SaleDetailModal.tsx",
   "components/inventory/DeclarerStockDetailModal.tsx", "components/inventory/DeclarerStockGroupModal.tsx", "components/inventory/DriverDetailModal.tsx", "components/products/ProductDetailModal.tsx", "components/products/LowStockCard.tsx",
+  // 2026-09-25 unified driver/transport workflow: read-only detail + a pick-an-obligation dialog (the payment itself is the existing RecordTransportPaymentForm workspace).
+  "components/inventory/DriverProfile.tsx", "components/suppliers/TransportDetailModal.tsx",
   "components/layout/FarajAIPanel.tsx",
 ];
 

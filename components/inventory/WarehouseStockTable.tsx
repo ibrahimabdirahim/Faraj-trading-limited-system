@@ -130,7 +130,7 @@ export default function WarehouseStockTable({
       <div style={{ padding: "6px 18px 14px", fontSize: 11, color: "var(--muted)", display: "flex", alignItems: "center", gap: 5 }}>
         <Icon name="info" size={12} />Branch selling prices are set by each branch separately and never shown here.
       </div>
-      {viewing && <ProductDetailModal key={viewing.id} productId={viewing.id} productName={viewing.name} onClose={() => setViewing(null)} />}
+      {viewing && <ProductDetailModal key={viewing.id} productId={viewing.id} productName={viewing.name} supplierPrice={viewing.supplierPrice} valuation={viewing.valuation} onClose={() => setViewing(null)} />}
     </div>
   );
 }

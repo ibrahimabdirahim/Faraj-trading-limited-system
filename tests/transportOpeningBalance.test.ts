@@ -466,6 +466,7 @@ describe("UI: the page shows the opening balance card, the totals bar, and the p
     assert.match(form, /<span className="rl">Already paid<\/span><span className="rv num">\{money\(paidSoFar, currency\)\}<\/span>/);
     assert.match(form, /Remaining outstanding/);
     assert.match(form, /disabled=\{saving \|\| !!liveError\}/);
-    assert.match(form, />Pay Transport<\/button>/);
+    // 2026-09-25: the label is a prop defaulting to "Pay Transport" (the Driver Profile passes "Pay").
+    assert.match(form, /buttonLabel = "Pay Transport"/); assert.match(form, />\{buttonLabel\}<\/button>/);
   });
 });

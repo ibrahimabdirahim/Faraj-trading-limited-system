@@ -6,7 +6,7 @@ import Icon from "@/components/shared/Icon";
 import Pagination from "@/components/shared/Pagination";
 import StatusBadge from "@/components/shared/StatusBadge";
 import { getProductStockStatsAction, getProductTransactionHistoryPageAction } from "@/app/actions";
-import { fmt, fmtDate, money } from "@/lib/format";
+import { fmt, fmtDate, money, unitMoney } from "@/lib/format";
 import { computeStockStatus } from "@/lib/stockStatus";
 import type { ProductStockStats, ProductTransactionRow } from "@/lib/distribution";
 
@@ -25,7 +25,15 @@ const SORTERS = {
   notes: (r: ProductTransactionRow) => r.notes, user: (r: ProductTransactionRow) => r.recordedByName,
 };
 
-export default function ProductDetailModal({ productId, productName, onClose }: { productId: string; productName: string; onClose: () => void }) {
+// supplierPrice / valuation (2026-09-25): the SAME figures the Products table row already carries
+// (last purchase price; Central Stock Price × Central Stock quantity from the canonical warehouse
+// loader) — passed through rather than re-fetched, so the modal can never disagree with the table.
+export default function ProductDetailModal({ productId, productName, supplierPrice = null, valuation = null, onClose }: {
+  productId: string; productName: string;
+  supplierPrice?: { unitCost: number; currency: "CDF" | "USD" } | null;
+  valuation?: { unitCost: number; currency: "CDF" | "USD"; available: number; inventoryValue: number } | null;
+  onClose: () => void;
+}) {
   const [detail, setDetail] = useState<ProductStockStats | null>(null);
   const [history, setHistory] = useState<ProductTransactionRow[]>([]);
   // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
@@ -81,6 +89,14 @@ export default function ProductDetailModal({ productId, productName, onClose }: 
                   {(() => { const s = computeStockStatus(detail.totalWarehouseQty, detail.minimumStock); return <StatusBadge status={s} tone={STOCK_STATUS_TONE[s]} label={s} />; })()}
                 </span></div>
                 <div className="review-line"><span className="rl">Total Movements</span><span className="rv num">{fmt(detail.totalMovements)}</span></div>
+              </div>
+              <label className="field-label" style={{ marginTop: 12 }}>Valuation</label>
+              <div className="review-block">
+                <div className="review-line"><span className="rl">Supplier Price</span><span className="rv num">{supplierPrice ? unitMoney(supplierPrice.unitCost, supplierPrice.currency) : "—"}</span></div>
+                <div className="review-line"><span className="rl">Inventory Unit Cost</span><span className="rv num">{valuation ? unitMoney(valuation.unitCost, valuation.currency) : "—"}</span></div>
+                <div className="review-line"><span className="rl">Available Quantity</span><span className="rv num">{valuation ? fmt(valuation.available) : "—"}</span></div>
+                <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Inventory Value</span><span className="rv num" style={{ fontWeight: 700 }}>{valuation ? money(valuation.inventoryValue, valuation.currency) : "—"}</span></div>
+                <div className="t-sub" style={{ padding: "4px 0 6px" }}>Inventory Value = Available Quantity × Inventory Unit Cost (Central Stock Price). Supplier Price is the latest purchase price and is not used for valuation.</div>
               </div>
 
               <label className="field-label">Central Stock breakdown</label>

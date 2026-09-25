@@ -332,10 +332,12 @@ describe("23: Transport section INSIDE the Purchase / Declarer Dispatch forms st
   };
 
   test("both forms render the shared TransportSection", () => {
-    for (const f of ["RecordPurchaseForm.tsx", "DeclarerDispatchForm.tsx"]) {
+    // Purchase: the draft's own currency. Dispatch (2026-09-25): txCurrency — the form's ONE
+    // selected transaction currency (the draft's, or the goods' currency until the user picks one).
+    for (const [f, currency] of [["RecordPurchaseForm.tsx", "transportDraft\\.currency"], ["DeclarerDispatchForm.tsx", "txCurrency"]]) {
       const src = fs.readFileSync(path.join(__dirname, "../components/suppliers", f), "utf8");
       assert.match(src, /<TransportSection /);
-      assert.match(src, /transport: canRecordTransport \? \{ transporterName: transportDraft\.transporterName\.trim\(\), currency: transportDraft\.currency \} : undefined,/);
+      assert.match(src, new RegExp(`transport: canRecordTransport \\? \\{ transporterName: transportDraft\\.transporterName\\.trim\\(\\), currency: ${currency} \\} : undefined,`), f);
     }
   });
 

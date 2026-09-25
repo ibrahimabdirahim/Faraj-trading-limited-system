@@ -286,18 +286,19 @@ describe("wiring", () => {
     assert.match(dispatchForm, /<TransportSection existing=\{dispatch\?\.transports\} \/>/);
   });
 
-  test("Purchase: Transport is an editable column of the products table, bound to each line's own state", () => {
+  test("Purchase: Transport is an editable column of the products table (PER UNIT since 2026-09-25), bound to each line's own state", () => {
     assert.match(purchaseForm, /transportMode=\{canRecordTransport \? "editable" : "hidden"\}/);
-    assert.match(table, /value=\{l\.transportCost \?\? ""\} onChange=\{\(e\) => updateLine\(i, \{ transportCost: e\.target\.value \}\)\}/);
+    assert.match(table, /value=\{l\.transportPerUnit \?\? ""\} onChange=\{\(e\) => updateLine\(i, \{ transportPerUnit: e\.target\.value \}\)\}/);
     assert.match(table, /\{showTransport && <td className="num">\{money\(transportTotal, tCurrency\)\}<\/td>\}/, "footer total is derived, never typed");
-    assert.match(purchaseForm, /transportCost: canRecordTransport \? parseNum\(l\.transportCost \?\? ""\) : undefined/);
-    assert.match(purchaseForm, /transportCost: l\.transportCost \? String\(l\.transportCost\) : ""/, "saved values reload into the form");
+    assert.match(purchaseForm, /transportPerUnit: canRecordTransport \? parseNum\(l\.transportPerUnit \?\? ""\) : undefined/, "the payload sends per-unit only");
+    assert.match(purchaseForm, /transportPerUnit: l\.transportCost \? String\(lineTransportPerUnit\(l\.transportCost, l\.quantity\)\) : ""/, "saved LINE amounts reload as per-unit figures");
   });
 
-  test("Dispatch: same — a per-line input, a derived footer total, reloaded on edit, products picker untouched", () => {
-    assert.match(dispatchForm, /value=\{l\.transportCost\} onChange=\{\(e\) => updateLine\(i, \{ transportCost: e\.target\.value \}\)\}/);
+  test("Dispatch: same — a per-line input (PER UNIT since 2026-09-25, the server multiplies by quantity), a derived footer total, reloaded on edit, products picker untouched", () => {
+    assert.match(dispatchForm, /value=\{l\.transportPerUnit\} onChange=\{\(e\) => updateLine\(i, \{ transportPerUnit: e\.target\.value \}\)\}/);
     assert.match(dispatchForm, /\{canRecordTransport && <td className="num">\{money\(transportTotal, tCur\)\}<\/td>\}/);
-    assert.match(dispatchForm, /transportCost: l\.transportCost \? String\(l\.transportCost\) : ""/);
+    assert.match(dispatchForm, /transportPerUnit: perUnitOf\(l\.transportCost, l\.quantity\)/, "saved LINE amounts reload as per-unit figures");
+    assert.match(dispatchForm, /transportPerUnit: canRecordTransport \? parseNum\(l\.transportPerUnit\) : undefined/, "the payload sends per-unit only — never a client-computed total");
     assert.match(dispatchForm, /\(rows \?\? \[\]\)\.filter\(\(r\) => r\.available > 0 \|\| r\.productId === l\.productId\)/);
     assert.match(dispatchForm, /const exceedingLine = \(l: Line\): StockOption \| null => \{/);
   });

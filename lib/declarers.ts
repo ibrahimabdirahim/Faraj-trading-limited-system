@@ -727,13 +727,16 @@ export async function getDeclarerDetail(declarerId: string): Promise<DeclarerDet
 export type DeclarerDispatchDetail = {
   id: string; seq: number; date: string; arrivalDate: string | null; reference: string; notes: string; status: string; locked: boolean;
   declarerName: string; driverName: string; driverNo: string; advanceAmount: number; advanceCurrency: string;
-  lines: { productName: string; quantity: number; unitCost: number; currency: string; value: number }[];
+  // transportCost = the stored LINE amount (lib/lineTransport.ts); transportCurrency = the currency of
+  // the dispatch's own line-allocated Transport record (null when none was recorded).
+  lines: { productName: string; quantity: number; unitCost: number; currency: string; value: number; transportCost: number }[];
+  transportCurrency: string | null;
 };
 
 export async function getDeclarerDispatchDetail(id: string): Promise<DeclarerDispatchDetail | null> {
   const d = await prisma.declarerDispatch.findUnique({
     where: { id },
-    include: { declarer: { select: { name: true } }, lines: { include: { product: { select: { name: true } } } } },
+    include: { declarer: { select: { name: true } }, lines: { include: { product: { select: { name: true } } } }, transports: { select: { currency: true, lineAllocated: true } } },
   });
   if (!d) return null;
   return {
@@ -741,6 +744,7 @@ export async function getDeclarerDispatchDetail(id: string): Promise<DeclarerDis
     reference: d.reference, notes: d.notes, status: d.status, locked: d.locked,
     declarerName: d.declarer.name, driverName: d.driverName, driverNo: d.driverNo,
     advanceAmount: d.advanceAmount, advanceCurrency: d.advanceCurrency,
-    lines: d.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, value: l.quantity * l.unitCost })),
+    lines: d.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, value: l.quantity * l.unitCost, transportCost: l.transportCost })),
+    transportCurrency: d.transports.find((t) => t.lineAllocated)?.currency ?? d.transports[0]?.currency ?? null,
   };
 }

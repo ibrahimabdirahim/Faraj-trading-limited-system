@@ -2,17 +2,27 @@
 import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
-import { fmtDate, money } from "@/lib/format";
-import { foldTransportTotals, transportNumber, type TransportPayableRow, type TransportPaymentStatus, type TransportOpeningBalanceRow, type TransportSourceOption } from "@/lib/transport";
+import { fmtDate, money, declarerDispatchNumber } from "@/lib/format";
+import { foldTransportTotals, foldTransportByDriver, transportNumber, type TransportPayableRow, type TransportPaymentStatus, type TransportOpeningBalanceRow, type TransportSourceOption } from "@/lib/transport";
 import RecordTransportPaymentForm from "./RecordTransportPaymentForm";
 import RecordTransportButton from "./RecordTransportButton";
 import TransporterStatementModal from "./TransporterStatementModal";
+import TransportDetailModal from "./TransportDetailModal";
+import TransportByDriver from "./TransportByDriver";
+
+// What the search box matches (2026-09-25): transporter/driver name, driver number, the source
+// dispatch's DD-number, the TR-number, the source label and the reference — so "Ahmed", "DR-001",
+// "DD-1038" and "TR-1038" all find the same obligation. Pure, so the rule is testable.
+export function transportSearchText(r: TransportPayableRow): string {
+  return [r.transporterName, r.driverNo ?? "", r.recordedTransporterName, r.dispatchSeq != null ? declarerDispatchNumber(r.dispatchSeq) : "", transportNumber(r.seq), r.sourceLabel, r.reference].join(" ").toLowerCase();
+}
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "" };
 const STATUS_TONE: Record<TransportPaymentStatus, "approved" | "pending" | "blocked"> = { paid: "approved", partial: "pending", unpaid: "blocked" };
@@ -40,10 +50,11 @@ export default function TransportPayableTable({ rows, openingBalances, sources, 
   const [{ q, from, to }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [statementFor, setStatementFor] = useState<string | null>(null);
+  const [detailFor, setDetailFor] = useState<string | null>(null);
   void canDelete; // payments are deleted from the Transport Payments tab
 
   const filtered = useMemo(() => rows.filter((r) => {
-    if (q && !`${r.transporterName} ${r.sourceLabel} ${r.reference} ${transportNumber(r.seq)}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (q && !transportSearchText(r).includes(q.toLowerCase())) return false;
     // Plain string comparison — r.date/from/to are all "YYYY-MM-DD"; never round-tripped through
     // Date, matching every other table's own date-filter convention (see lib/format.ts's fmtDate
     // comment for why that shifts by a day for some browser timezones).
@@ -59,6 +70,7 @@ export default function TransportPayableTable({ rows, openingBalances, sources, 
   // FILTERED rows (every table's "totals reflect what's on screen" convention), with the opening
   // balance added exactly once regardless of how many rows are filtered.
   const totals = useMemo(() => foldTransportTotals(filtered, openingBalances), [filtered, openingBalances]);
+  const byDriver = useMemo(() => foldTransportByDriver(filtered), [filtered]);
   const showCurrency = totals.length > 1;
 
   const exportColumns = ["Date", "Transport #", "Transporter", "Source", "Source Ref", "Transport Cost", "Paid", "Outstanding", "Status"];
@@ -74,7 +86,7 @@ export default function TransportPayableTable({ rows, openingBalances, sources, 
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 14 }}>
         <div className="fg" style={{ minWidth: 240 }}>
           <label className="field-label">Search</label>
-          <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search transporter or source…" />
+          <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search driver, driver no., dispatch (DD-…), transport (TR-…) or source…" />
         </div>
         <div className="fg" style={{ minWidth: 140 }}><label className="field-label">Start date</label><input type="date" className="field" value={from} onChange={(e) => setFilter("from", e.target.value)} /></div>
         <div className="fg" style={{ minWidth: 140 }}><label className="field-label">End date</label><input type="date" className="field" value={to} onChange={(e) => setFilter("to", e.target.value)} /></div>
@@ -100,6 +112,8 @@ export default function TransportPayableTable({ rows, openingBalances, sources, 
         </div>
       ))}
 
+      <TransportByDriver rows={byDriver} />
+
       {rows.length === 0 ? (
         <EmptyState icon="finance" title="No transport recorded yet" description="Record transport against a Purchase or Declarer Dispatch to track it here." />
       ) : sorted.length === 0 ? (
@@ -117,21 +131,26 @@ export default function TransportPayableTable({ rows, openingBalances, sources, 
                 <>
                   <tr key={r.id}>
                     <td className="num">{fmtDate(r.date)}</td>
-                    <td className="t-name">{r.transporterName}</td>
-                    <td title={r.sourceLabel}><div className="t-sub">{SOURCE_LABEL[r.sourceType]}</div><div style={{ fontSize: 11, color: "var(--faint)", fontFamily: "var(--mono)" }}>{transportNumber(r.seq)}</div></td>
+                    {/* Transporter = the source dispatch's Managed Driver when there is one (a link to
+                        THE Driver Profile), else the recorded name, else "Not assigned". */}
+                    <td className="t-name">{r.driverId ? <Link href={`/inventory/drivers/${r.driverId}`} title={r.driverNo ? `Driver No. ${r.driverNo}` : "Driver profile"}>{r.transporterName}</Link> : r.transporterName}</td>
+                    <td title={r.sourceLabel}><div className="t-sub">{SOURCE_LABEL[r.sourceType]}</div><div style={{ fontSize: 11, color: "var(--faint)", fontFamily: "var(--mono)" }}>{r.dispatchSeq != null ? `${declarerDispatchNumber(r.dispatchSeq)} · ` : ""}{transportNumber(r.seq)}</div></td>
                     <td className="num">{money(r.amount, r.currency as "CDF" | "USD")}</td>
                     <td className="num">{money(r.paid, r.currency as "CDF" | "USD")}</td>
                     <td className="num" style={{ color: r.outstanding > 0 ? "var(--crit)" : undefined, fontWeight: r.outstanding > 0 ? 650 : undefined }}>{money(r.outstanding, r.currency as "CDF" | "USD")}</td>
                     <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status]} label={STATUS_LABEL[r.status]} /></td>
                     <td>
                       {r.outstanding > 0 ? (
-                        <RecordTransportPaymentForm transportId={r.id} transportSeq={r.seq} transporterName={r.transporterName} transportCost={r.amount} paidSoFar={r.paid} currency={r.currency as "CDF" | "USD"} outstanding={r.outstanding} tz={tz} />
+                        <RecordTransportPaymentForm transportId={r.id} transportSeq={r.seq} transporterName={r.transporterName} driverName={r.driverName} driverNo={r.driverNo} transportCost={r.amount} paidSoFar={r.paid} currency={r.currency as "CDF" | "USD"} outstanding={r.outstanding} tz={tz} />
                       ) : (
                         <button type="button" className="btn" disabled title="Fully paid — nothing remaining to pay">Paid</button>
                       )}
                     </td>
                     <td>
                       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
+                        <button type="button" className="icon-btn" title="Transport details" aria-label="Transport details" onClick={() => setDetailFor(r.id)}>
+                          <Icon name="info" size={15} />
+                        </button>
                         <button type="button" className="icon-btn" title={expanded === r.id ? "Hide payment history" : "View payment history"} aria-label="View payment history" aria-expanded={expanded === r.id} onClick={() => setExpanded(expanded === r.id ? null : r.id)}>
                           <Icon name="eye" size={15} />
                         </button>
@@ -175,6 +194,7 @@ export default function TransportPayableTable({ rows, openingBalances, sources, 
         </div>
       )}
       {statementFor && <TransporterStatementModal transporterName={statementFor} onClose={() => setStatementFor(null)} />}
+      {detailFor && <TransportDetailModal transportId={detailFor} canPay={canCreate} tz={tz} onClose={() => setDetailFor(null)} />}
     </div>
   );
 }

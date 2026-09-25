@@ -205,7 +205,8 @@ describe("§15/§16: source connection — Type + Obligation number, 'Goods Rece
   test("source: the Obligations table's Source column shows the type label + the TR-number (never the supplier/declarer name inline) — the full detail is still available as a tooltip", () => {
     const table = code("components/suppliers/TransportPayableTable.tsx");
     assert.match(table, /const SOURCE_LABEL = \{ purchase: "Purchase", goods_received: "Goods Received", dispatch: "Declarer Dispatch" \} as const;/);
-    assert.match(table, /<td title=\{r\.sourceLabel\}><div className="t-sub">\{SOURCE_LABEL\[r\.sourceType\]\}<\/div><div style=\{\{ fontSize: 11, color: "var\(--faint\)", fontFamily: "var\(--mono\)" \}\}>\{transportNumber\(r\.seq\)\}<\/div><\/td>/);
+    // 2026-09-25: a dispatch-sourced row also shows its DD-number before the TR-number.
+    assert.match(table, /<td title=\{r\.sourceLabel\}><div className="t-sub">\{SOURCE_LABEL\[r\.sourceType\]\}<\/div><div style=\{\{ fontSize: 11, color: "var\(--faint\)", fontFamily: "var\(--mono\)" \}\}>\{r\.dispatchSeq != null \? `\$\{declarerDispatchNumber\(r\.dispatchSeq\)\} · ` : ""\}\{transportNumber\(r\.seq\)\}<\/div><\/td>/);
     assert.doesNotMatch(table, /\{r\.sourceLabel\} · \{transportNumber/, "the supplier/declarer name is no longer concatenated onto the visible source line");
   });
 });
