@@ -10,7 +10,7 @@ import SearchInput from "@/components/shared/SearchInput";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { fmtDate, money, declarerDispatchNumber } from "@/lib/format";
-import { foldTransportTotals, transportNumber, type TransportPayableRow, type TransportPaymentStatus, type TransportOpeningBalanceRow, type TransportSourceOption } from "@/lib/transport";
+import { foldTransportTotals, transportNumber, TRANSPORT_SOURCE_LABEL, type TransportPayableRow, type TransportPaymentStatus, type TransportOpeningBalanceRow, type TransportSourceOption } from "@/lib/transport";
 import RecordTransportPaymentForm from "./RecordTransportPaymentForm";
 import RecordTransportButton from "./RecordTransportButton";
 import TransporterStatementModal from "./TransporterStatementModal";
@@ -28,7 +28,7 @@ export function transportSearchText(r: TransportPayableRow): string {
 const FILTER_DEFAULTS = { q: "", from: "", to: "" };
 const STATUS_TONE: Record<TransportPaymentStatus, "approved" | "pending" | "blocked"> = { paid: "approved", partial: "pending", unpaid: "blocked" };
 const STATUS_LABEL: Record<TransportPaymentStatus, string> = { paid: "Paid", partial: "Partially Paid", unpaid: "Unpaid" };
-const SOURCE_LABEL = { purchase: "Purchase", goods_received: "Goods Received", dispatch: "Declarer Dispatch" } as const;
+const SOURCE_LABEL = TRANSPORT_SOURCE_LABEL;
 
 // The "Transport Obligations" tab (2026-09-20 "Correct Transport Workflow", redesigned 2026-09-22
 // into one of the Transport page's two tabs — see TransportWorkspace.tsx). Every Transport

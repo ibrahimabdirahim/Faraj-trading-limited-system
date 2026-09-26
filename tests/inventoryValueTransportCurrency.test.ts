@@ -164,12 +164,18 @@ describe("T3 / T4 — Declarer Dispatch transport = quantity × per-unit, derive
 });
 
 describe("T5 — currency consistency", () => {
-  test("Declarer Dispatch: one selected currency labels transport per unit, total transport and the grand total; no silent conversion into the grand total", () => {
+  test("Declarer Dispatch: one selected currency labels transport per unit, total transport and the grand total; foreign-currency goods are expressed at the company rate through the one canonical helper, never silently relabelled", () => {
     const form = code("components/suppliers/DeclarerDispatchForm.tsx");
     assert.match(form, /<select id="dd-currency"/, "the currency selector exists in the products section");
     assert.match(form, /<span className="pre">\{sym\(tCur\)\}<\/span>/, "the per-unit input carries the selected currency's symbol");
-    assert.match(form, /const goodsInSelected = startedRows\.length > 0 && startedRows\.every\(\(c\) => c\.cur === tCur\) \? startedRows\.reduce\(\(a, c\) => a \+ c\.goods, 0\) : null;/);
-    assert.match(form, /const grandTotal = goodsInSelected != null \? goodsInSelected \+ transportTotal : null;/, "grand total only when goods are in the selected currency — never converted");
+    // 2026-09-26: totals in the selected currency via dispatchSummaryTotals (lib/dispatchSummary.ts) —
+    // the company rate through convertOneWay, the SAME rule the Value FC / Value $ columns and Central
+    // Stock's cross-currency dispatch cost already use; the footer totals read the same helper.
+    assert.match(form, /const summary = dispatchSummaryTotals\(summaryLines, tCur, rate\);/);
+    assert.match(form, /const totalCdf = dispatchSummaryTotals\(summaryLines, "CDF", rate\)\.grandTotal;/);
+    assert.match(form, /const totalUsd = dispatchSummaryTotals\(summaryLines, "USD", rate\)\.grandTotal;/);
+    assert.match(form, /summary\.grandTotal != null \? money\(summary\.grandTotal, tCur\) : "—"/);
+    assert.match(form, /No company exchange rate is set, so goods valued in/, "an impossible total is explained, never a misleading amount");
     for (const label of ["Currency", "Total Amount \\(goods\\)", "Total Transport", "Grand Total"]) assert.match(form, new RegExp(`<span className="rl"[^>]*>${label}</span>`));
     assert.match(form, /Advance currency/, "the driver advance's own currency is labelled as such, not mistaken for the transaction currency");
     // New dispatch: the transaction currency follows the goods' landed-cost currency, not a hard "CDF".

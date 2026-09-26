@@ -183,7 +183,10 @@ describe("§15/§16: source connection — Type + Obligation number, 'Goods Rece
 
   test("source: the Obligations table's Source column shows the type label + the TR-number (never the supplier/declarer name inline) — the full detail is still available as a tooltip", () => {
     const table = code("components/suppliers/TransportPayableTable.tsx");
-    assert.match(table, /const SOURCE_LABEL = \{ purchase: "Purchase", goods_received: "Goods Received", dispatch: "Declarer Dispatch" \} as const;/);
+    // 2026-09-26: the label map is the shared TRANSPORT_SOURCE_LABEL (lib/transport.ts), which adds
+    // "unlinked" for an obligation whose source was later deleted.
+    assert.match(table, /const SOURCE_LABEL = TRANSPORT_SOURCE_LABEL;/);
+    assert.match(read("lib/transport.ts"), /purchase: "Purchase", goods_received: "Goods Received", dispatch: "Declarer Dispatch", unlinked: "Unlinked \(source deleted\)"/);
     // 2026-09-25 redesign: Source (type label, full detail as tooltip) and "Dispatch / Transport"
     // (DD-number / TR-number) are two cells; the supplier/declarer name is never inline.
     assert.match(table, /<td className="t-sub" title=\{r\.sourceLabel\}>\{SOURCE_LABEL\[r\.sourceType\]\}<\/td>/);

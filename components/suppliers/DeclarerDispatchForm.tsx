@@ -12,6 +12,7 @@ import { convertOneWay } from "@/lib/currencySettlementMath";
 import TransportSection, { EMPTY_TRANSPORT_DRAFT, transportDraftFrom, type ExistingTransport, type TransportDraft } from "./TransportSection";
 import { transportInCurrency } from "./TransactionProductLines";
 import { lineTransportFromPerUnit, lineTransportPerUnit } from "@/lib/lineTransport";
+import { dispatchSummaryTotals } from "@/lib/dispatchSummary";
 
 type Declarer = { id: string; name: string };
 type Driver = { id: string; name: string; driverNo: string; status: string; notes: string };
@@ -284,15 +285,16 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                 const startedRows = computed.filter((c) => c.started);
                 const goodsByCurrency = new Map<string, number>();
                 for (const c of startedRows) goodsByCurrency.set(c.cur, (goodsByCurrency.get(c.cur) ?? 0) + c.goods);
-                const sumOrNull = (vals: (number | null)[]) => (vals.some((v) => v == null) ? null : vals.reduce((a: number, v) => a + (v ?? 0), 0));
-                const totalCdf = sumOrNull(startedRows.map((c) => c.valueCdf));
-                const totalUsd = sumOrNull(startedRows.map((c) => c.valueUsd));
                 const transportTotal = startedRows.reduce((a, c) => a + c.transport, 0);
-                // Goods total in the selected currency — only when every started line is valued in it
-                // (never a converted figure passed off as the transaction total); otherwise the
-                // per-currency goods totals are shown as they are.
-                const goodsInSelected = startedRows.length > 0 && startedRows.every((c) => c.cur === tCur) ? startedRows.reduce((a, c) => a + c.goods, 0) : null;
-                const grandTotal = goodsInSelected != null ? goodsInSelected + transportTotal : null;
+                // Every total in ONE currency through the one rule dispatch values already use for
+                // the other currency (dispatchSummaryTotals: the company rate via convertOneWay) —
+                // the footer's Value FC / Value $ totals and the summary below read the SAME helper,
+                // so they can never disagree, and transport is added exactly once (per line, in its
+                // own currency, converted only if the target differs).
+                const summaryLines = startedRows.map((c) => ({ currency: c.cur, goods: c.goods, transportCurrency: tCur, transport: c.transport }));
+                const totalCdf = dispatchSummaryTotals(summaryLines, "CDF", rate).grandTotal;
+                const totalUsd = dispatchSummaryTotals(summaryLines, "USD", rate).grandTotal;
+                const summary = dispatchSummaryTotals(summaryLines, tCur, rate);
                 return (
                   <div>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "10px 0 8px", flexWrap: "wrap", gap: 8 }}>
@@ -370,10 +372,15 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                     {startedRows.length > 0 && (
                       <div className="review-block" style={{ marginTop: 10 }}>
                         <div className="review-line"><span className="rl">Currency</span><span className="rv">{tCur}</span></div>
-                        <div className="review-line"><span className="rl">Total Amount (goods)</span><span className="rv num">{goodsInSelected != null ? money(goodsInSelected, tCur) : [...goodsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ")}</span></div>
+                        <div className="review-line"><span className="rl">Total Amount (goods)</span><span className="rv num">{summary.goods != null ? money(summary.goods, tCur) : [...goodsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ")}</span></div>
                         {canRecordTransport && <div className="review-line"><span className="rl">Total Transport</span><span className="rv num">{money(transportTotal, tCur)}</span></div>}
-                        <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Grand Total</span><span className="rv num" style={{ fontWeight: 700 }}>{grandTotal != null ? money(grandTotal, tCur) : "—"}</span></div>
-                        {goodsInSelected == null && <div className="t-sub" style={{ padding: "6px 0" }}>Goods are valued in their own landed-cost currency ({[...goodsByCurrency.keys()].join(", ")}); select that currency to see one grand total — figures are never converted here.</div>}
+                        <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Grand Total</span><span className="rv num" style={{ fontWeight: 700 }}>{summary.grandTotal != null ? money(summary.grandTotal, tCur) : "—"}</span></div>
+                        {summary.converted && summary.rate != null && (
+                          <div className="t-sub" style={{ padding: "6px 0" }}>Goods valued in {[...goodsByCurrency.keys()].filter((c) => c !== tCur).join(", ")} are shown in {tCur} at the company rate of {fmt(summary.rate)} FC per $1 — the same rate Faraj OS applies to every dispatch value; the lines themselves keep their own landed-cost currency.</div>
+                        )}
+                        {summary.grandTotal == null && (
+                          <div className="t-sub" style={{ padding: "6px 0", color: "var(--crit)" }}>No company exchange rate is set, so goods valued in {summary.unconvertible.join(", ")} can&apos;t be expressed in {tCur} and the total can&apos;t be calculated. Set the rate in Settings, or select {summary.unconvertible[0]} to total in the goods&apos; own currency.</div>
+                        )}
                       </div>
                     )}
                   </div>

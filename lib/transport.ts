@@ -70,7 +70,17 @@ export async function getTransportSourceOptions(): Promise<TransportSourceOption
 // refinement of the underlying purchaseId/dispatchId link (Transport still belongs to exactly one
 // SOURCE ROW; this never adds a third relation column). Lets the Source column say plainly where an
 // obligation came from (2026-09-22 redesign, §15/§16 "preserve its source").
-export type TransportSourceType = "purchase" | "goods_received" | "dispatch";
+// "unlinked" (2026-09-26 historical-data audit): the Transport's source Purchase / Declarer Dispatch
+// was later hard-deleted — Transport.purchaseId/dispatchId are onDelete: SetNull precisely so the
+// obligation and its payments survive as a real historical record (see the model's own comment).
+// Such a row is displayed as unlinked history, never relabelled as a dispatch or given an invented
+// reference; scripts/reconcile-transport-history.ts reports each one (T3) for review.
+export type TransportSourceType = "purchase" | "goods_received" | "dispatch" | "unlinked";
+export const TRANSPORT_SOURCE_LABEL: Record<TransportSourceType, string> = { purchase: "Purchase", goods_received: "Goods Received", dispatch: "Declarer Dispatch", unlinked: "Unlinked (source deleted)" };
+export function transportSourceType(t: { purchase: { goodsReceiptId: string | null } | null; dispatch: unknown | null }): TransportSourceType {
+  if (t.purchase) return t.purchase.goodsReceiptId ? "goods_received" : "purchase";
+  return t.dispatch ? "dispatch" : "unlinked";
+}
 
 export type TransportPayableRow = {
   id: string; seq: number; transporterName: string; amount: number; currency: string; date: string; reference: string; notes: string;
@@ -140,7 +150,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
     const driver = dispatchDriverSnapshot(t.dispatch);
     const paid = t.payments.reduce((a, p) => a + p.amount, 0);
     const outstanding = t.amount - paid;
-    const sourceType: TransportSourceType = t.purchase ? (t.purchase.goodsReceiptId ? "goods_received" : "purchase") : "dispatch";
+    const sourceType = transportSourceType(t);
     const sourceId = t.purchaseId ?? t.dispatchId ?? "";
     const sourceLabel = t.purchase
       ? `${t.purchase.supplier.name}${t.purchase.invoiceNumber ? ` · ${t.purchase.invoiceNumber}` : ""}`
@@ -330,7 +340,7 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
   if (!t) return null;
   const paid = t.payments.reduce((a, p) => a + p.amount, 0);
   const driver = dispatchDriverSnapshot(t.dispatch);
-  const sourceType: TransportSourceType = t.purchase ? (t.purchase.goodsReceiptId ? "goods_received" : "purchase") : "dispatch";
+  const sourceType = transportSourceType(t);
   const rawLines = t.dispatch
     ? t.dispatch.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, transportCost: t.lineAllocated ? l.transportCost : 0 }))
     : (t.purchase?.lines ?? []).map((l) => ({ productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, currency: t.purchase!.currency, transportCost: t.lineAllocated ? l.transportCost : 0 }));

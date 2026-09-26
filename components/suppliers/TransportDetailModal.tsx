@@ -7,14 +7,14 @@ import StatusBadge from "@/components/shared/StatusBadge";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { toast } from "@/lib/toast";
 import { fmt, fmtDate, money, unitMoney } from "@/lib/format";
-import { transportNumber, type TransportDetail, type TransportPaymentStatus } from "@/lib/transport";
+import { transportNumber, TRANSPORT_SOURCE_LABEL, type TransportDetail, type TransportPaymentStatus } from "@/lib/transport";
 import { getTransportDetailAction, deleteTransportPayment } from "@/app/actions";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import RecordTransportPaymentForm from "./RecordTransportPaymentForm";
 
 const STATUS_TONE: Record<TransportPaymentStatus, "approved" | "pending" | "blocked"> = { paid: "approved", partial: "pending", unpaid: "blocked" };
 const STATUS_LABEL: Record<TransportPaymentStatus, string> = { paid: "Paid", partial: "Partially Paid", unpaid: "Unpaid" };
-const SOURCE_LABEL = { purchase: "Purchase", goods_received: "Goods Received", dispatch: "Declarer Dispatch" } as const;
+const SOURCE_LABEL = TRANSPORT_SOURCE_LABEL;
 
 // Transport Details (2026-09-25) — one obligation in full, fetched through getTransportDetailAction
 // (server-gated on suppliers:view) so a client can never read an obligation it isn't allowed to.
@@ -54,9 +54,9 @@ export default function TransportDetailModal({ transportId, canPay, canDelete = 
                 <div className="review-block" style={{ marginBottom: 0 }}>
                   <div className="review-line"><span className="rl">Driver</span><span className="rv">{detail.driverId ? <Link href={`/inventory/drivers/${detail.driverId}`}>{detail.driverName}</Link> : detail.transporterName}</span></div>
                   <div className="review-line"><span className="rl">Driver No</span><span className="rv" style={{ fontFamily: "var(--mono)" }}>{detail.driverNo || "—"}</span></div>
-                  <div className="review-line"><span className="rl">{SOURCE_LABEL[detail.sourceType]}</span><span className="rv" style={{ fontFamily: "var(--mono)" }}>{detail.sourceNumber || "—"}</span></div>
-                  <div className="review-line"><span className="rl">{detail.sourceType === "dispatch" ? "Declarer" : "Supplier"}</span><span className="rv">{detail.declarerName ?? detail.supplierName ?? "—"}</span></div>
-                  <div className="review-line"><span className="rl">{detail.sourceType === "dispatch" ? "Dispatch Date" : "Purchase Date"}</span><span className="rv num">{detail.sourceDate ? fmtDate(detail.sourceDate) : "—"}</span></div>
+                  <div className="review-line"><span className="rl">{detail.sourceType === "unlinked" ? "Source" : SOURCE_LABEL[detail.sourceType]}</span><span className="rv" style={{ fontFamily: "var(--mono)" }}>{detail.sourceType === "unlinked" ? SOURCE_LABEL.unlinked : (detail.sourceNumber || "—")}</span></div>
+                  {detail.sourceType !== "unlinked" && <div className="review-line"><span className="rl">{detail.sourceType === "dispatch" ? "Declarer" : "Supplier"}</span><span className="rv">{detail.declarerName ?? detail.supplierName ?? "—"}</span></div>}
+                  {detail.sourceType !== "unlinked" && <div className="review-line"><span className="rl">{detail.sourceType === "dispatch" ? "Dispatch Date" : "Purchase Date"}</span><span className="rv num">{detail.sourceDate ? fmtDate(detail.sourceDate) : "—"}</span></div>}
                   <div className="review-line"><span className="rl">Transport Date</span><span className="rv num">{fmtDate(detail.date)}</span></div>
                   <div className="review-line"><span className="rl">Currency</span><span className="rv">{detail.currency}</span></div>
                   {/* Renamed from "Approval" (2026-09-26): the SOURCE dispatch's real status, never a
