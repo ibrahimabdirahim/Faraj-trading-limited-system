@@ -210,11 +210,14 @@ describe("10/11: the opening balance is included exactly once, never multiplied 
     assert.doesNotMatch(table, /r\.openingBalance|row\.openingBalance/, "no per-row opening balance field is ever read");
     assert.doesNotMatch(table, /h\("Transport Opening Balance"|<th[^>]*>Transport Opening Balance/, "no per-row column for it either (2026-09-22 redesign)");
     assert.match(table, /foldTransportTotals\(filtered, openingBalances\)/, "it enters the tab's totals through the one canonical fold only");
-    // 2026-09-22 redesign: the opening balance now lives in the ONE TransportBalanceSummary panel
-    // (above the tabs) rather than its own separate per-currency card in page.tsx directly.
+    // 2026-09-22 redesign: the opening balance figure lives in the ONE TransportBalanceSummary
+    // panel (above the tabs) rather than its own separate per-currency card in page.tsx directly.
+    // 2026-09-26: its EDIT button was removed from this panel (driver-level opening balances are
+    // now edited on the Driver Edit form instead) — the figure and its accounting are unchanged;
+    // TransportOpeningBalanceForm/saveTransportOpeningBalance still exist, just unrendered here.
     const summary = read("components/suppliers/TransportBalanceSummary.tsx");
-    assert.match(summary, /label="Opening Balance"/, "shown once, in the one summary panel");
-    assert.match(summary, /<TransportOpeningBalanceForm existing=\{existing\} defaultCurrency=\{t\.currency\} \/>/, "the one edit surface");
+    assert.match(summary, /label="Opening Balance"/, "the company-wide figure is still shown once, in the one summary panel");
+    assert.doesNotMatch(summary, /<TransportOpeningBalanceForm/, "its edit button was removed from this panel (2026-09-26)");
     assert.equal((read("app/(app)/suppliers/transport/page.tsx").match(/<TransportBalanceSummary /g) ?? []).length, 1, "page.tsx renders that summary exactly once");
   });
 });
@@ -390,11 +393,10 @@ describe("20/21: reports and exports use the exact same canonical totals as the 
     const table = read("components/suppliers/TransportPayableTable.tsx");
     assert.match(table, /const exportRows = sorted\.map\(/);
     assert.match(table, /<ExportToolbar filename="transport" title="Transport" columns=\{exportColumns\} rows=\{exportRows\} \/>/);
-    // The Payments tab's export is the same flattened, filtered, sorted list rendered on screen, not a re-query.
-    const payments = read("components/suppliers/TransportPaymentsPanel.tsx");
-    assert.match(payments, /const payments = useMemo\(\(\) => flattenTransportPaymentHistory\(rows\), \[rows\]\);/);
-    assert.match(payments, /const exportRows = sorted\.map\(/);
-    assert.match(payments, /<ExportToolbar filename="transport-payments" title="Transport Payments" columns=\{exportColumns\} rows=\{exportRows\} \/>/);
+    // 2026-09-25 redesign: the separate Payments tab is gone; every payment is reached from its own
+    // transaction (View → TransportDetailModal), still the SAME rows/payments, never a re-query.
+    assert.ok(!fs.existsSync(path.join(__dirname, "../components/suppliers/TransportPaymentsPanel.tsx")));
+    assert.match(read("components/suppliers/TransportDetailModal.tsx"), /getTransportDetailAction\(transportId\)/);
   });
 
   test("source: the Transport Report reads getTransportPayableRows and foldTransportTotals — no second formula in lib/reports.ts", () => {
@@ -439,11 +441,11 @@ describe("UI: the page shows the opening balance card, the totals bar, and the p
     const page = read("app/(app)/suppliers/transport/page.tsx");
     assert.match(page, /getTransportOpeningBalances\(\)/);
     assert.match(page, /<TransportBalanceSummary totals=\{totals\} openingBalances=\{openingBalances\} tz=\{tz\} \/>/);
-    assert.match(page, /<TransportWorkspace rows=\{rows\} openingBalances=\{openingBalances\} sources=\{sources\} canCreate=\{canCreate\} canDelete=\{canDelete\} canExport=\{canExport\} tz=\{tz\} \/>/);
-    // The edit surface itself now lives inside TransportBalanceSummary.tsx (one per currency,
-    // matched against `openingBalances`) — see that file's own test coverage below.
+    assert.match(page, /<TransportWorkspace rows=\{rows\} drivers=\{drivers\} openingBalances=\{openingBalances\} sources=\{sources\} canCreate=\{canCreate\} canDelete=\{canDelete\} canExport=\{canExport\} canManageDrivers=\{canManageDrivers\} tz=\{tz\} \/>/);
+    // 2026-09-26: TransportBalanceSummary.tsx no longer renders an edit button at all — see that
+    // file's own test coverage above for the removal and why the underlying figure is unchanged.
     const summary = read("components/suppliers/TransportBalanceSummary.tsx");
-    assert.match(summary, /<TransportOpeningBalanceForm existing=\{existing\} defaultCurrency=\{t\.currency\} \/>/, "the edit button targets the exact currency it's shown under");
+    assert.doesNotMatch(summary, /<TransportOpeningBalanceForm/);
   });
 
   test("the Obligations tab's summary tiles (Total Transport Cost / Total Paid / Total Outstanding) read foldTransportTotals — never a hard-coded number, never a second sum", () => {
@@ -453,10 +455,10 @@ describe("UI: the page shows the opening balance card, the totals bar, and the p
     assert.match(table, /money\(t\.transportCost, t\.currency\)/); assert.match(table, /money\(t\.paid, t\.currency\)/); assert.match(table, /money\(t\.outstanding, t\.currency\)/);
   });
 
-  test("the Pay Transport button is replaced by a disabled 'Paid' indicator once outstanding is 0 — never re-payable", () => {
+  test("the Pay Transport button disappears once outstanding is 0 (2026-09-25: the row stays in the ledger with its Paid status; nothing to re-pay)", () => {
     const table = read("components/suppliers/TransportPayableTable.tsx");
-    assert.match(table, /r\.outstanding > 0 \? \(\n\s+<RecordTransportPaymentForm/);
-    assert.match(table, /<button type="button" className="btn" disabled title="Fully paid — nothing remaining to pay">Paid<\/button>/);
+    assert.match(table, /\{r\.outstanding > 0 && \(\n\s+<RecordTransportPaymentForm/);
+    assert.doesNotMatch(table, /sorted\.filter\(\(r\) => r\.outstanding > 0\)|status !== "paid"\)/, "fully paid transactions are never filtered out of the table");
   });
 
   test("the payment form shows Transporter, Transport cost, Already paid, Remaining outstanding, and disables Confirm while the amount is invalid", () => {

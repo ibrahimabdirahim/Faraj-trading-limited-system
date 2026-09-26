@@ -56,6 +56,31 @@ export function transactionTransportTotal(lines: TransactionLine[]): number {
   return lines.reduce((a, l) => a + (isLineStarted(l) ? transactionLineTransport(l) : 0), 0);
 }
 
+// THE canonical purchase Inventory Value (2026-09-26 "Inventory Value must include transport"):
+//
+//   Inventory Value = Goods Value + Declaration Cost + Transport Cost
+//                   = Σ(qty × price) + Σ(qty × declarationFee) + Σ(line transport)
+//
+// Three SEPARATE obligations (Supplier · Declarer · Transporter) whose costs all land in the
+// stock: `goods` is what the Supplier is owed, `declaration` what the Declarer is owed,
+// `transport` what the transporter is owed (in ITS own currency, `transportCurrency`) — none is
+// ever added to another's account; only the inventory figure sums them. Transport in a different
+// currency is expressed in the purchase currency through transportInCurrency at the purchase's own
+// rate; with no rate it is unconvertible and `inventoryValue` is null (never a fabricated figure).
+// Built on transactionLineTotals + transactionTransportTotal — the same two sums the table's own
+// footer shows — so this is one formula, counted once: nothing here re-adds transport to a total
+// that already contains it.
+export type TransactionInventoryValue = { goods: number; declaration: number; transport: number; transportInPurchaseCurrency: number | null; inventoryValue: number | null };
+export function transactionInventoryValue(lines: TransactionLine[], declarationMode: LineFieldMode, transportMode: LineFieldMode, transportCurrency: "CDF" | "USD", currency: "CDF" | "USD", rate: number | null): TransactionInventoryValue {
+  const totals = transactionLineTotals(lines, declarationMode);
+  const transport = transportMode === "hidden" ? 0 : transactionTransportTotal(lines);
+  const transportInPurchaseCurrency = transportInCurrency(transport, transportCurrency, currency, rate);
+  return {
+    goods: totals.supplierTotal, declaration: totals.declarationTotal, transport, transportInPurchaseCurrency,
+    inventoryValue: transportInPurchaseCurrency == null ? null : totals.stockValue + transportInPurchaseCurrency,
+  };
+}
+
 // One line's transport: quantity × per unit when the line is entered per unit (the editable
 // column), otherwise the line amount it carries (readonly display of a saved purchase).
 export function transactionLineTransport(l: TransactionLine): number {
@@ -124,7 +149,9 @@ export default function TransactionProductLines({
     return t == null ? null : goodsValue + t;
   };
   const transportTotal = showTransport ? transactionTransportTotal(lines) : 0;
-  const totalValue = valueWithTransport(totals.stockValue, transportTotal);
+  // The footer's Value total IS the canonical Inventory Value (goods + declaration + transport) —
+  // the same helper the purchase form's summary reads, so the two can never disagree.
+  const totalValue = transactionInventoryValue(lines, declarationMode, showTransport ? "editable" : "hidden", tCurrency, currency, rateNum).inventoryValue;
   const totalConverted = canConvert && totalValue != null ? convertedOf(totalValue) : null;
 
   return (

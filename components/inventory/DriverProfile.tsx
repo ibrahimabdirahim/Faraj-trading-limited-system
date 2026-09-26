@@ -26,7 +26,12 @@ const STATUS_LABEL: Record<TransportPaymentStatus, string> = { paid: "Paid", par
 // So Pay Driver opens a picker of this driver's open obligations, and each one is paid through
 // the SAME RecordTransportPaymentForm the Transport page uses — never a second payment path.
 export default function DriverProfile({ profile, canViewTransport, canPay, tz }: { profile: DriverProfileData; canViewTransport: boolean; canPay: boolean; tz: string }) {
-  const { driver, dispatchCount, transportJobs, totals, dispatches, transports, payments } = profile;
+  const { driver, dispatchCount, transportJobs, openingBalance, totals, dispatches, transports, payments } = profile;
+  // Opening Balance is Driver data (2026-09-26) — shown to anyone who can open this profile
+  // (inventory:view), independent of canViewTransport (that gate is for Transport-derived money).
+  const openingLines: { currency: "CDF" | "USD"; amount: number }[] = openingBalance
+    ? [openingBalance.amountCdf !== 0 ? [{ currency: "CDF" as const, amount: openingBalance.amountCdf }] : [], openingBalance.amountUsd !== 0 ? [{ currency: "USD" as const, amount: openingBalance.amountUsd }] : []].flat()
+    : [];
   const [payOpen, setPayOpen] = useState(false);
   const [viewingTransport, setViewingTransport] = useState<string | null>(null);
   const openObligations = transports.filter((t) => t.outstanding > 0);
@@ -46,6 +51,12 @@ export default function DriverProfile({ profile, canViewTransport, canPay, tz }:
             </div>
             <div className="t-sub" style={{ marginTop: 4 }}>Driver No: <span style={{ fontFamily: "var(--mono)" }}>{driver.driverNo || "—"}</span> · Added {formatLocalDate(driver.createdAt, tz)}</div>
             {driver.notes && <div style={{ fontSize: 13, marginTop: 8 }}>{driver.notes}</div>}
+            {openingLines.length > 0 && (
+              <div className="t-sub" style={{ marginTop: 6 }}>
+                Opening Balance: {openingLines.map((l, i) => <span key={l.currency}>{i > 0 ? " · " : ""}{money(l.amount, l.currency)}</span>)}
+                {openingBalance?.effectiveDate && <> as of {fmtDate(openingBalance.effectiveDate)}</>}
+              </div>
+            )}
           </div>
           {canViewTransport && canPay && (
             <button type="button" className="btn btn-primary" disabled={openObligations.length === 0} title={openObligations.length === 0 ? "Nothing outstanding for this driver" : undefined} onClick={() => setPayOpen(true)}>

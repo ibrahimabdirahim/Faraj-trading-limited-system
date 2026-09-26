@@ -1,5 +1,6 @@
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getTransportPayableRows, getTransportOpeningBalances, getTransportSourceOptions, foldTransportTotals } from "@/lib/transport";
+import { getDrivers } from "@/lib/drivers";
 import { money } from "@/lib/format";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import TransportWorkspace from "@/components/suppliers/TransportWorkspace";
@@ -23,15 +24,21 @@ export const dynamic = "force-dynamic";
 export default async function TransportPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Transport" />;
-  const [canCreate, canDelete, canExport, rows, openingBalances, sources, tz] = await Promise.all([
+  const [canCreate, canDelete, canExport, canManageDrivers, rows, openingBalances, sources, driverRows, tz] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "delete"),
     hasPermission(user.id, "suppliers", "export"),
+    // Add/Edit Driver on the Drivers List tab — the Managed Drivers module's own gate (inventory:edit).
+    hasPermission(user.id, "inventory", "edit"),
     getTransportPayableRows(),
     getTransportOpeningBalances(),
     getTransportSourceOptions(),
+    // The Drivers List tab: one driver query (no transport read of its own — the tab folds the
+    // SAME `rows` above per driver, see DriversListPanel), so no second transport query.
+    getDrivers(),
     getConfiguredTimezone(),
   ]);
+  const drivers = driverRows.map((d) => ({ id: d.id, name: d.name, driverNo: d.driverNo, status: d.status, notes: d.notes, openingBalance: d.openingBalance }));
   const totals = foldTransportTotals(rows, openingBalances);
   const summaryColumns = ["Currency", "Opening Balance", "Transport Costs", "Transport Payments", "Outstanding Balance"];
   const summaryRows = totals.map((t) => [t.currency, money(t.openingBalance, t.currency), money(t.transportCost, t.currency), money(t.paid, t.currency), money(t.outstanding, t.currency)]);
@@ -44,7 +51,7 @@ export default async function TransportPage() {
       </div>
       <SupplierTabs />
       <TransportBalanceSummary totals={totals} openingBalances={openingBalances} tz={tz} />
-      <TransportWorkspace rows={rows} openingBalances={openingBalances} sources={sources} canCreate={canCreate} canDelete={canDelete} canExport={canExport} tz={tz} />
+      <TransportWorkspace rows={rows} drivers={drivers} openingBalances={openingBalances} sources={sources} canCreate={canCreate} canDelete={canDelete} canExport={canExport} canManageDrivers={canManageDrivers} tz={tz} />
     </>
   );
 }

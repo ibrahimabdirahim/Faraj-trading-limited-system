@@ -2421,7 +2421,16 @@ export async function unapproveDeclarerPayment(id: string) {
 // always safe since every dispatch that used it already snapshotted driverName/driverNo) — a
 // plain password-gated hard delete, same pattern deleteSupplierPayment/deleteDeclarerPayment use
 // for their own dependency-free leaf records.
-export type DriverInput = { name: string; driverNo: string; status: string; notes: string };
+//
+// openingBalance* (2026-09-26 "move Driver Opening Balance into the Driver Edit form"): optional,
+// mirrors DeclarerInput's own opening-balance fields exactly — never a fake Transport/
+// TransportPayment row, stored as its own DriverOpeningBalance row. Gated by the SAME
+// "inventory","edit" permission createDriver/updateDriver already require — there is no separate
+// financial permission for a driver's own record.
+export type DriverInput = {
+  name: string; driverNo: string; status: string; notes: string;
+  openingBalanceCdf?: number; openingBalanceUsd?: number; openingBalanceEffectiveDate?: string; openingBalanceNote?: string;
+};
 
 export async function getDriversAction() {
   await requirePermission("inventory", "view");
@@ -2433,15 +2442,60 @@ export async function getActiveDriversAction() {
   return getActiveDrivers();
 }
 
+type ParsedDriverOpeningBalance = { amountCdf: number; amountUsd: number; effectiveDate: Date; effectiveDateStr: string; notes: string };
+
+// Mirrors parseDeclarerOpeningBalanceInput exactly — pure validation, no DB access, so a bad
+// opening-balance field can never leave a driver half-created/half-edited. `null` data means
+// "nothing entered, leave the driver's existing opening balance (if any) untouched".
+function parseDriverOpeningBalanceInput(input: Pick<DriverInput, "openingBalanceCdf" | "openingBalanceUsd" | "openingBalanceEffectiveDate" | "openingBalanceNote">): { ok: true; data: ParsedDriverOpeningBalance | null } | { ok: false; error: string } {
+  const amountCdf = Number(input.openingBalanceCdf) || 0;
+  const amountUsd = Number(input.openingBalanceUsd) || 0;
+  if (!Number.isFinite(amountCdf) || !Number.isFinite(amountUsd)) return { ok: false, error: "Enter valid opening balance amounts." };
+  const effectiveDateStr = input.openingBalanceEffectiveDate || "";
+  if (amountCdf === 0 && amountUsd === 0 && !effectiveDateStr) return { ok: true, data: null };
+  if (!effectiveDateStr) return { ok: false, error: "Opening balance effective date is required." };
+  const effectiveDate = parseBusinessDate(effectiveDateStr);
+  if (Number.isNaN(effectiveDate.getTime())) return { ok: false, error: "Enter a valid opening balance effective date." };
+  return { ok: true, data: { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes: input.openingBalanceNote || "" } };
+}
+
+function driverOpeningBalanceSnapshot(row: { driverId: string; amountCdf: number; amountUsd: number; effectiveDate: Date; notes: string }) {
+  return { driverId: row.driverId, amountCdf: row.amountCdf, amountUsd: row.amountUsd, effectiveDate: fmtDateInput(row.effectiveDate), notes: row.notes };
+}
+
+// Upserts (never duplicates — driverId is @unique) the one opening-balance row for a driver —
+// mirrors saveDeclarerOpeningBalance exactly. Touches ONLY DriverOpeningBalance: never creates,
+// edits or deletes a Transport, TransportPayment or any other transaction — editing a driver's
+// opening balance can never change historical transport/payment records.
+async function saveDriverOpeningBalance(userId: string, driverId: string, driverName: string, data: ParsedDriverOpeningBalance) {
+  const { amountCdf, amountUsd, effectiveDate, effectiveDateStr, notes } = data;
+  const existing = await prisma.driverOpeningBalance.findUnique({ where: { driverId } });
+  await prisma.driverOpeningBalance.upsert({
+    where: { driverId },
+    create: { driverId, amountCdf, amountUsd, effectiveDate, notes, createdById: userId },
+    update: { amountCdf, amountUsd, effectiveDate, notes, updatedById: userId },
+  });
+  await auditChange(
+    userId, existing ? "update" : "create", "DriverOpeningBalance",
+    `${driverName}: ${amountCdf.toLocaleString()} CDF / $${amountUsd.toLocaleString()} · effective ${effectiveDateStr}`,
+    existing ? driverOpeningBalanceSnapshot(existing) : null,
+    driverOpeningBalanceSnapshot({ driverId, amountCdf, amountUsd, effectiveDate, notes }),
+  );
+}
+
 export async function createDriver(input: DriverInput): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const user = await requirePermission("inventory", "edit");
   if (!input.name.trim()) return { ok: false, error: "Driver name is required." };
+  const parsedOpening = parseDriverOpeningBalanceInput(input);
+  if (!parsedOpening.ok) return parsedOpening;
   const d = await prisma.driver.create({
     data: { name: input.name.trim(), driverNo: input.driverNo.trim(), status: input.status || "Active", notes: input.notes || "" },
   });
+  if (parsedOpening.data) await saveDriverOpeningBalance(user.id, d.id, d.name, parsedOpening.data);
   await audit(user.id, "create", "Driver", d.name);
   revalidatePath("/inventory/drivers");
   revalidatePath("/inventory/declarer-dispatch");
+  revalidatePath("/suppliers/transport");
   return { ok: true, id: d.id };
 }
 
@@ -2450,13 +2504,17 @@ export type DriverUpdateInput = DriverInput & { id: string };
 export async function updateDriver(input: DriverUpdateInput): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const user = await requirePermission("inventory", "edit");
   if (!input.name.trim()) return { ok: false, error: "Driver name is required." };
+  const parsedOpening = parseDriverOpeningBalanceInput(input);
+  if (!parsedOpening.ok) return parsedOpening;
   const d = await prisma.driver.update({
     where: { id: input.id },
     data: { name: input.name.trim(), driverNo: input.driverNo.trim(), status: input.status || "Active", notes: input.notes || "" },
   });
+  if (parsedOpening.data) await saveDriverOpeningBalance(user.id, d.id, d.name, parsedOpening.data);
   await audit(user.id, "update", "Driver", d.name);
   revalidatePath("/inventory/drivers");
   revalidatePath("/inventory/declarer-dispatch");
+  revalidatePath("/suppliers/transport");
   return { ok: true, id: d.id };
 }
 

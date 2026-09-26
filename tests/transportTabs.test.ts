@@ -1,6 +1,7 @@
-// Regression tests for the Transport page two-tab redesign (2026-09-22): ONE content area switched
-// by two card-style tabs — Transport Obligations (default) | Transport Payments — never two stacked
-// tables, never a second query, never a duplicated record or total.
+// Regression tests for the Transport page tabs (2026-09-22 two-tab redesign; 2026-09-25 redesign to
+// the Payments page's segmented switch — Drivers List (default) | Transport Transactions |
+// Transport Payments): ONE content area, never stacked tables, never a second query, never a
+// duplicated record or total.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -10,67 +11,121 @@ import { nextTabIndex } from "../components/suppliers/PaymentsTypeSwitch";
 const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
 const code = (p: string) => read(p).replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
-describe("the tab strip — a real, keyboard-accessible switcher with Transport Obligations as the default", () => {
+describe("the tab strip — the Payments page's segmented switch, Drivers List as the default (2026-09-25 redesign)", () => {
   const ws = read("components/suppliers/TransportWorkspace.tsx");
+  const sw = read("components/suppliers/PaymentsTypeSwitch.tsx");
 
-  test("Obligations is the default; exactly two tabs, in order, each with an icon, title and subtitle", () => {
-    assert.match(ws, /useState<TabKey>\("obligations"\)/);
-    const obligations = ws.indexOf('key: "obligations", label: "Transport Obligations"'), payments = ws.indexOf('key: "payments", label: "Transport Payments"');
-    assert.ok(obligations > 0 && payments > obligations, "Obligations first, Payments second");
-    assert.match(ws, /sub: "Transport costs that create amounts owed to transporters", icon: "truck"/);
-    assert.match(ws, /sub: "Payments made against existing transport obligations", icon: "coins"/);
+  test("exactly the same PaymentsTypeSwitch the Payments page uses; exactly two tabs — Drivers List (default) then Transport Transactions; each with an icon", () => {
+    assert.match(ws, /import PaymentsTypeSwitch from "\.\/PaymentsTypeSwitch";/);
+    assert.match(ws, /<PaymentsTypeSwitch\n\s+idPrefix="transport" label="Transport views" variant="brand" unmountInactive/);
+    const drivers = ws.indexOf('key: "drivers", label: "Drivers List"'), tx = ws.indexOf('key: "transactions", label: "Transport Transactions"');
+    assert.ok(drivers > 0 && tx > drivers, "Drivers List first (the default), then Transport Transactions");
+    assert.equal((ws.match(/key: "/g) ?? []).length, 2, "exactly two tabs");
+    assert.match(ws, /icon: <Icon name="user" size=\{16\} \/>/); assert.match(ws, /icon: <Icon name="truck" size=\{16\} \/>/);
+    assert.match(sw, /const \[tab, setTab\] = useState\(tabs\[0\]\?\.key\);/, "the first tab is the default");
+    assert.match(read("app/(app)/suppliers/payments/page.tsx"), /<PaymentsTypeSwitch/, "the Payments page uses the same component");
   });
 
-  test("ARIA tab pattern: tablist, tab with aria-selected/aria-controls/roving tabindex, tabpanel labelled by its tab; every tab is type=button", () => {
-    assert.match(ws, /role="tablist" aria-label="Transport views"/);
-    assert.match(ws, /type="button" role="tab"/);
-    assert.match(ws, /aria-selected=\{tab === t\.key\} aria-controls=\{`transport-panel-\$\{t\.key\}`\}/);
-    assert.match(ws, /tabIndex=\{tab === t\.key \? 0 : -1\}/);
-    assert.match(ws, /role="tabpanel" id=\{`transport-panel-\$\{tab\}`\} aria-labelledby=\{`transport-tab-\$\{tab\}`\}/);
+  test("ARIA tab pattern (inherited from PaymentsTypeSwitch): tablist, tab with aria-selected/aria-controls/roving tabindex, tabpanel labelled by its tab; every tab is type=button", () => {
+    assert.match(sw, /role="tablist" aria-label=\{label\}/);
+    assert.match(sw, /type="button" role="tab"/);
+    assert.match(sw, /aria-selected=\{tab === t\.key\} aria-controls=\{`\$\{idPrefix\}-panel-\$\{t\.key\}`\}/);
+    assert.match(sw, /tabIndex=\{tab === t\.key \? 0 : -1\}/);
+    assert.match(sw, /role="tabpanel" id=\{`\$\{idPrefix\}-panel-\$\{t\.key\}`\} aria-labelledby=\{`\$\{idPrefix\}-tab-\$\{t\.key\}`\}/);
   });
 
-  test("active tab = brand fill via the `.on` class; keyboard uses the SAME nextTabIndex rule the Supplier/Branch tab strips use", () => {
-    assert.match(ws, /className=\{`transport-tab\$\{tab === t\.key \? " on" : ""\}`\}/);
-    assert.match(ws, /import \{ nextTabIndex \} from "\.\/PaymentsTypeSwitch";/);
-    assert.match(ws, /const next = nextTabIndex\(index, TABS\.length, e\.key\);/);
+  test("active tab = brand fill via the `.on` class on the .seg-brand variant; keyboard uses the SAME nextTabIndex rule the Supplier/Branch tab strips use", () => {
+    assert.match(sw, /className=\{variant === "brand" \? "seg seg-brand" : "seg"\}/);
+    assert.match(sw, /className=\{tab === t\.key \? "on" : ""\}/);
+    assert.match(sw, /const next = nextTabIndex\(index, tabs\.length, e\.key\);/);
     assert.equal(nextTabIndex(0, 2, "ArrowRight"), 1); assert.equal(nextTabIndex(1, 2, "ArrowRight"), 0); assert.equal(nextTabIndex(0, 2, "ArrowLeft"), 1);
     const css = read("app/globals.css");
-    assert.match(css, /\.transport-tab\.on\{background:var\(--brand\);color:#fff\}/);
-    assert.match(css, /\.transport-tab\{[^}]*transition:background \.18s ease,color \.18s ease\}/, "smooth, subtle transition");
-    assert.match(css, /@media \(max-width:640px\)\{\.transport-tabs\{grid-template-columns:1fr\}/, "responsive: stacks on a phone");
+    assert.match(css, /\.seg\.seg-brand button\.on\{background:var\(--brand\);color:#fff;box-shadow:none\}/);
+    assert.match(css, /\.seg\.seg-brand button\{[^}]*transition:background \.18s ease,color \.18s ease\}/, "smooth, subtle transition");
+    assert.match(css, /\.seg\.seg-brand\{[^}]*overflow-x:auto/, "responsive: the strip scrolls sideways on a phone instead of overflowing the page");
+    assert.match(css, /\.seg button\.on\{background:var\(--surface\);color:var\(--text\);box-shadow:var\(--shadow\)\}/, "the default .seg (Payments page) is untouched");
   });
 
-  test("CONDITIONAL rendering: only the active panel exists — the Obligations table disappears completely when Payments is active, and the two are never stacked", () => {
-    assert.match(ws, /\{tab === "obligations"\n\s+\? <TransportPayableTable rows=\{rows\} openingBalances=\{openingBalances\} sources=\{sources\} canCreate=\{canCreate\} canDelete=\{canDelete\} canExport=\{canExport\} tz=\{tz\} \/>\n\s+: <TransportPaymentsPanel rows=\{rows\} canDelete=\{canDelete\} canExport=\{canExport\} \/>\}/);
-    assert.doesNotMatch(ws, /hidden=\{/, "not CSS-hidden");
+  test("CONDITIONAL rendering: only the active panel exists (unmountInactive) — the two panels are never stacked; each is rendered exactly once", () => {
+    assert.match(sw, /\(unmountInactive && tab !== t\.key\) \? null :/);
+    assert.equal((ws.match(/<DriversListPanel /g) ?? []).length, 1);
     assert.equal((ws.match(/<TransportPayableTable /g) ?? []).length, 1);
-    assert.equal((ws.match(/<TransportPaymentsPanel /g) ?? []).length, 1);
+    assert.doesNotMatch(ws, /TransportPaymentsPanel|<TransportByDriver|import TransportByDriver/, "exactly two tabs — no Transport Payments tab, no Transport by Driver section");
+    assert.ok(!fs.existsSync(path.join(__dirname, "../components/suppliers/TransportPaymentsPanel.tsx")), "the payments panel is gone, not merely unmounted");
     const obligations = code("components/suppliers/TransportPayableTable.tsx");
-    assert.doesNotMatch(obligations, /TransportPaymentsPanel|TransportPaymentHistorySection|flattenTransportPaymentHistory/, "the Obligations tab no longer embeds the payments list beneath itself");
+    assert.doesNotMatch(obligations, /TransportPaymentsPanel|TransportPaymentHistorySection|flattenTransportPaymentHistory|TransportByDriver|foldTransportByDriver/, "the Transactions tab embeds neither a payments list nor a drivers list");
+    assert.match(obligations, /<h3 style=\{\{ fontSize: 17, fontWeight: 700, margin: 0 \}\}>Transport Transactions<\/h3>/);
+    assert.match(obligations, /All transport obligations and payments/);
+    assert.match(obligations, /placeholder="Search driver, dispatch, transport…"/);
+    assert.match(obligations, /<PayTransportButton drivers=\{drivers\} rows=\{rows\} tz=\{tz\} \/>/, "+ Pay Transport at the top right");
+    assert.match(obligations, /<th>Dispatch \/ Transport<\/th>/); assert.match(obligations, /<th>Source Status<\/th>/);
+    assert.doesNotMatch(obligations, /<th>Approval<\/th>/, "renamed 2026-09-26: Transport has no approval lifecycle of its own — never label the source dispatch's status as if it were Transport's");
+    assert.match(obligations, /\{r\.outstanding > 0 && \(\n\s+<RecordTransportPaymentForm /, "a fully paid obligation stays in the ledger; only its Pay button goes");
+  });
+});
+
+describe("Drivers List tab — every Managed Driver, Outstanding folded per driver/currency from the SAME rows", () => {
+  const panel = code("components/suppliers/DriversListPanel.tsx");
+  test("header + subtitle, search, + Add Driver (existing DriverForm, inventory:edit), columns Driver · Driver No. · Outstanding · Status · Actions (View → /inventory/drivers/[id], Edit → existing DriverForm), display-only pagination", () => {
+    assert.match(panel, /<h3 style=\{\{ fontSize: 17, fontWeight: 700, margin: 0 \}\}>Drivers List<\/h3>/);
+    assert.match(panel, /Manage drivers and their transport balances/);
+    assert.match(panel, /placeholder="Search driver, driver no…"/);
+    assert.match(panel, /\{canManageDrivers && <DriverForm \/>\}/, "+ Add Driver is the existing form, permission-gated");
+    assert.match(panel, /<thead><tr>\{h\("Driver", "name"\)\}\{h\("Driver No\.", "driverNo"\)\}\{h\("Outstanding", "outstanding", "num"\)\}\{h\("Status", "status"\)\}<th>Actions<\/th><\/tr><\/thead>/);
+    assert.match(panel, /<Link href=\{`\/inventory\/drivers\/\$\{r\.id\}`\} className="btn"><Icon name="eye" className="ico" size=\{14\} \/>View<\/Link>/);
+    assert.match(panel, /\{canManageDrivers && <DriverForm driver=\{r\} trigger=/);
+    // 2026-09-26: opening balance is now per-driver, but it is EDITED in the Driver Edit form and
+    // only RESULTS in this table's Outstanding — never its own column, currency selector, export
+    // or jobs column here.
+    assert.match(panel, /applyDriverOpeningBalance\(/, "Outstanding already includes the driver's own opening balance");
+    assert.doesNotMatch(panel, /<th>Opening Balance<\/th>|All Currencies|ExportToolbar|Jobs/, "kept simple: no separate opening-balance column, no currency selector, no export, no jobs column");
+    assert.match(panel, /Showing \{win\.from\} to \{win\.to\} of \{sorted\.length\} driver/);
+    assert.doesNotMatch(panel, /prisma|getTransportPayable|getDrivers|fetch\(/, "renders only what the page hands it — no query of its own");
+    assert.match(panel, /foldTransportByDriver\(/, "the canonical per-driver fold");
+    assert.doesNotMatch(panel, /Math\.abs\(/);
+  });
+  test("page.tsx: one driver query (getDrivers(), no transport read) beside the ONE getTransportPayableRows — no second transport query; Add/Edit Driver gated on inventory:edit", () => {
+    const page = read("app/(app)/suppliers/transport/page.tsx");
+    assert.match(page, /getDrivers\(\),/); assert.doesNotMatch(page, /withTransport/);
+    assert.equal((page.match(/getTransportPayableRows\(\)/g) ?? []).length, 1);
+    assert.match(page, /hasPermission\(user\.id, "inventory", "edit"\),/);
+    assert.match(page, /<TransportWorkspace rows=\{rows\} drivers=\{drivers\} openingBalances=\{openingBalances\} sources=\{sources\} canCreate=\{canCreate\} canDelete=\{canDelete\} canExport=\{canExport\} canManageDrivers=\{canManageDrivers\} tz=\{tz\} \/>/);
+  });
+});
+
+describe("Pay Transport — page-level and row-level open the SAME payment workflow", () => {
+  test("+ Pay Transport: driver → Current Outstanding (per currency) → obligation → amount, through the SAME createTransportPayment + transportPaymentAmountError; Record Payment is the green button", () => {
+    const btn = code("components/suppliers/PayTransportButton.tsx");
+    assert.match(btn, /import \{ createTransportPayment \} from "@\/app\/actions";/);
+    assert.match(btn, /createTransportPayment\(\{ transportId: obligation\.id, amount: amountNum, currency, date, method,/);
+    assert.match(btn, /transportPaymentAmountError\(amountNum, obligation\.outstanding\)/);
+    assert.match(btn, /foldTransportByDriver\(rows\)/, "Current Outstanding is the canonical per-driver fold");
+    assert.match(btn, /<label className="field-label">Driver \*<\/label>/); assert.match(btn, /Current Outstanding/); assert.match(btn, /Amount to Pay \*/); assert.match(btn, /Record Payment/);
+    assert.match(btn, /const currency = \(obligation\?\.currency === "USD" \? "USD" : "CDF"\)/, "currency is the obligation's own, never a free choice");
+    assert.doesNotMatch(btn, /prisma|transportPayment\.create|Math\.abs\(/);
+    const row = code("components/suppliers/RecordTransportPaymentForm.tsx");
+    assert.match(row, /createTransportPayment\(\{ transportId, amount: amountNum, currency, date, method,/, "row-level Pay Transport: the same action");
   });
 });
 
 describe("ONE source of truth across the two tabs", () => {
-  test("both panels are handed the SAME `rows`; the Payments tab is those obligations' own linked payments flattened — no query of its own, no second record", () => {
-    const payments = code("components/suppliers/TransportPaymentsPanel.tsx");
-    assert.match(payments, /const payments = useMemo\(\(\) => flattenTransportPaymentHistory\(rows\), \[rows\]\);/);
-    assert.doesNotMatch(payments, /prisma|getTransportPayable|fetch\(/, "renders only what it was given");
-    assert.match(payments, /transportNumber\(p\.transportSeq\)/, "each payment names the exact obligation it belongs to (TR-…)");
-    assert.match(payments, /p\.originalAmount/); assert.match(payments, /p\.outstandingAfter/);
+  test("both panels are handed the SAME `rows`; a transaction's payments are its own linked payments (View → TransportDetailModal, server-gated) — no second record", () => {
+    const ws = read("components/suppliers/TransportWorkspace.tsx");
+    assert.match(ws, /<DriversListPanel drivers=\{drivers\} rows=\{rows\}/); assert.match(ws, /<TransportPayableTable rows=\{rows\} drivers=\{drivers\}/);
+    const modal = code("components/suppliers/TransportDetailModal.tsx");
+    assert.match(modal, /getTransportDetailAction\(transportId\)/);
+    assert.match(modal, /PAYMENTS \(\{detail\.payments\.length\}\)/);
+    assert.match(modal, /deleteTransportPayment\(deleting\.id, password\)/, "deleting a payment: the same password-gated action, from the transaction's own detail");
+    assert.match(modal, /\{canDelete && <td>/);
+    assert.match(modal, /<span className="rl">Source Status<\/span>/, "renamed 2026-09-26: the source's real status, or an explicit 'no approval step' — never labelled as Transport's own approval");
+    assert.doesNotMatch(modal, /prisma|fetch\(/, "renders only what the action returns");
   });
 
-  test("the Payments tab's own summary is Total Payments (per currency) + Payment Count over the filtered list — never a re-sum of obligations", () => {
-    const payments = code("components/suppliers/TransportPaymentsPanel.tsx");
-    assert.match(payments, /Total Payments/); assert.match(payments, /Payment Count/);
-    assert.match(payments, /m\.set\(c, \(m\.get\(c\) \?\? 0\) \+ p\.amount\)/);
-    assert.doesNotMatch(payments, /foldTransportTotals|openingBalance/, "the opening balance never appears on the Payments tab (it is not a payment)");
-  });
-
-  test("Pay Transport names the obligation (TR-…), shows Original Cost / Already Paid / Outstanding, and a payment then shows up on the Payments tab through the same rows", () => {
+  test("Pay Transport names the obligation (TR-…), shows Original Cost / Already Paid / Outstanding, and the page re-reads the one row set afterwards", () => {
     const form = read("components/suppliers/RecordTransportPaymentForm.tsx");
     assert.match(form, /<span className="rl">Transport obligation<\/span><span className="rv" style=\{\{ fontFamily: "var\(--mono\)" \}\}>\{transportNumber\(transportSeq\)\}<\/span>/);
     assert.match(form, /Transport cost/); assert.match(form, /Already paid/); assert.match(form, /Remaining outstanding/);
-    assert.match(form, /router\.refresh\(\)/, "after a payment the page re-reads the one row set, so the new payment is on the Payments tab immediately");
+    assert.match(form, /router\.refresh\(\)/, "after a payment the page re-reads the one row set, so Drivers List and Transactions both update");
   });
 });
 
@@ -87,6 +142,6 @@ describe("+ Record Transport on the page — a second entry point, never a secon
     assert.match(fn, /prisma\.declarerDispatch\.findMany/);
     const page = read("app/(app)/suppliers/transport/page.tsx");
     assert.match(page, /getTransportSourceOptions\(\)/);
-    assert.match(read("components/suppliers/TransportPayableTable.tsx"), /\{canCreate && <RecordTransportButton sources=\{sources\} tz=\{tz\} \/>\}/, "gated by suppliers:create, like the per-row truck icon");
+    assert.match(read("components/suppliers/TransportPayableTable.tsx"), /\{canCreate && <div[^>]*><RecordTransportButton sources=\{sources\} tz=\{tz\} \/><PayTransportButton /, "gated by suppliers:create, like the per-row truck icon");
   });
 });

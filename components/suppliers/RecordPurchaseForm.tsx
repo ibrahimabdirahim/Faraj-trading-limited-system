@@ -12,7 +12,7 @@ import SupplierSelect from "./SupplierSelect";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import TransportSection, { EMPTY_TRANSPORT_DRAFT, transportDraftFrom, type ExistingTransport, type TransportDraft } from "./TransportSection";
 import { lineTransportPerUnit } from "@/lib/lineTransport";
-import TransactionProductLines, { type TransactionLine, EMPTY_TRANSACTION_LINE, transactionLineTotals, transactionTransportTotal } from "./TransactionProductLines";
+import TransactionProductLines, { type TransactionLine, EMPTY_TRANSACTION_LINE, transactionInventoryValue } from "./TransactionProductLines";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
@@ -275,22 +275,6 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 transportMode={canRecordTransport ? "editable" : "hidden"}
                 transportCurrency={transportDraft.currency}
               />
-              {/* Goods vs transport, side by side (2026-09-25): transport is quantity × per unit,
-                  summed by the same helper the table's footer uses. It is a SEPARATE Transport
-                  obligation (lib/lineTransport.ts) — never added to the Supplier amount below. */}
-              {canRecordTransport && lines.some((l) => l.productName.trim() && parseNum(l.quantity) > 0) && (() => {
-                const goodsTotal = transactionLineTotals(lines, hasDeclarer ? "editable" : "hidden").supplierTotal;
-                const transportTotal = transactionTransportTotal(lines);
-                const sameCurrency = transportDraft.currency === currency;
-                return (
-                  <div className="review-block" style={{ marginTop: 8 }}>
-                    <div className="review-line"><span className="rl">Goods Total</span><span className="rv num">{money(goodsTotal, currency as "CDF" | "USD")}</span></div>
-                    <div className="review-line"><span className="rl">Total Transport</span><span className="rv num">{money(transportTotal, transportDraft.currency)}</span></div>
-                    <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Goods + Transport</span><span className="rv num" style={{ fontWeight: 700 }}>{sameCurrency ? money(goodsTotal + transportTotal, currency as "CDF" | "USD") : "—"}</span></div>
-                    <div className="t-sub" style={{ padding: "4px 0 6px" }}>Transport is recorded as its own Transport obligation and is not added to the Supplier amount.</div>
-                  </div>
-                );
-              })()}
               <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "8px 0 0" }}>
                 {hasDeclarer
                   ? "Price only feeds the Supplier's own account — the Declaration column goes to the Declarer's account instead, never the Supplier's."
@@ -304,17 +288,26 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                   <select className="field" value={currency} onChange={(e) => handleCurrencyChange(e.target.value)}><option>CDF</option><option>USD</option></select></div>
               </div>
               {/* §6: three SEPARATE totals — never a single blended figure that reads as if it
-                  all belongs to the Supplier. Declarer Total/Inventory Value shown only once a
-                  Declarer is selected; with no declarer, Inventory = Supplier Amount exactly (§5),
-                  so this block stays hidden rather than repeat that one number redundantly. */}
-              {hasDeclarer && lines.some((l) => l.productName.trim() && parseNum(l.quantity) > 0) && (() => {
-                const declarerTotal = lines.reduce((a, l) => a + parseNum(l.quantity) * parseNum(l.declarationFee), 0);
-                const inventoryValue = amountNum + declarerTotal;
+                  all belongs to the Supplier. Supplier Total is the Supplier's own account, Declarer
+                  Total the Declarer's, Transport Total the transporter's own obligation
+                  (lib/lineTransport.ts) — and Inventory Value is what the stock cost to land:
+                  goods + declaration + transport (transactionInventoryValue, THE one formula the
+                  table's own footer also shows). 2026-09-26: transport was missing from this figure
+                  (190,000 goods + 10,000 declaration + 10,000 transport must read 210,000, not
+                  200,000). Shown once a Declarer is selected or transport can be recorded; with
+                  neither, Inventory = Supplier Amount exactly (§5), so the block stays hidden. */}
+              {(hasDeclarer || canRecordTransport) && lines.some((l) => l.productName.trim() && parseNum(l.quantity) > 0) && (() => {
+                const iv = transactionInventoryValue(lines, hasDeclarer ? "editable" : "hidden", canRecordTransport ? "editable" : "hidden", transportDraft.currency, currency as "CDF" | "USD", rateNum || null);
                 return (
                   <div className="review-block" style={{ marginTop: 8 }}>
-                    <div className="review-line"><span className="rl">Supplier Total</span><span className="rv num">{money(amountNum, currency as "CDF" | "USD")}</span></div>
-                    <div className="review-line"><span className="rl">Declarer Total</span><span className="rv num">{money(declarerTotal, currency as "CDF" | "USD")}</span></div>
-                    <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Inventory Value</span><span className="rv num" style={{ fontWeight: 700 }}>{money(inventoryValue, currency as "CDF" | "USD")}</span></div>
+                    <div className="review-line"><span className="rl">Supplier Total</span><span className="rv num">{money(iv.goods, currency as "CDF" | "USD")}</span></div>
+                    {hasDeclarer && <div className="review-line"><span className="rl">Declarer Total</span><span className="rv num">{money(iv.declaration, currency as "CDF" | "USD")}</span></div>}
+                    {canRecordTransport && <div className="review-line"><span className="rl">Transport Total</span><span className="rv num">{money(iv.transport, transportDraft.currency)}</span></div>}
+                    <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Inventory Value</span><span className="rv num" style={{ fontWeight: 700 }}>{iv.inventoryValue != null ? money(iv.inventoryValue, currency as "CDF" | "USD") : "—"}</span></div>
+                    <div className="t-sub" style={{ padding: "4px 0 6px" }}>
+                      Inventory Value = Supplier Total{hasDeclarer ? " + Declarer Total" : ""}{canRecordTransport ? " + Transport Total" : ""}. Each is owed to a different party — transport is its own Transport obligation and is never added to the Supplier amount.
+                      {iv.inventoryValue == null && " Enter the exchange rate to express the transport in the purchase currency."}
+                    </div>
                   </div>
                 );
               })()}

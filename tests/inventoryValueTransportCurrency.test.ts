@@ -193,7 +193,12 @@ describe("T6 — historical data untouched", () => {
     const schema = read("database/prisma/schema.prisma");
     assert.doesNotMatch(schema, /transportPerUnit/);
     assert.match(schema, /transportCost/);
-    assert.ok(!fs.existsSync(path.join(__dirname, "../database/prisma/migrations")) || !fs.readdirSync(path.join(__dirname, "../database/prisma/migrations")).some((d) => /2026092[5-9]/.test(d)), "no migration added by this ticket");
+    // This ticket itself added no migration. A later, unrelated ticket (2026-09-26,
+    // "driver_opening_balance") did add one — for a genuinely new capability, additive-only, with
+    // its own dedicated tests (tests/driverOpeningBalance.test.ts) — so it is named here rather
+    // than tripping this pin.
+    const migrations = fs.existsSync(path.join(__dirname, "../database/prisma/migrations")) ? fs.readdirSync(path.join(__dirname, "../database/prisma/migrations")).filter((d) => /2026092[5-9]/.test(d)) : [];
+    assert.deepEqual(migrations.filter((d) => !d.includes("driver_opening_balance")), [], "no OTHER migration was added by this ticket");
   });
 
   test("edit round-trip: a stored line amount reloads as amount ÷ quantity and re-saves as the same amount", () => {

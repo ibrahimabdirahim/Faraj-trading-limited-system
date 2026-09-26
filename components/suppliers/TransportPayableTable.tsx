@@ -10,12 +10,13 @@ import SearchInput from "@/components/shared/SearchInput";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { fmtDate, money, declarerDispatchNumber } from "@/lib/format";
-import { foldTransportTotals, foldTransportByDriver, transportNumber, type TransportPayableRow, type TransportPaymentStatus, type TransportOpeningBalanceRow, type TransportSourceOption } from "@/lib/transport";
+import { foldTransportTotals, transportNumber, type TransportPayableRow, type TransportPaymentStatus, type TransportOpeningBalanceRow, type TransportSourceOption } from "@/lib/transport";
 import RecordTransportPaymentForm from "./RecordTransportPaymentForm";
 import RecordTransportButton from "./RecordTransportButton";
 import TransporterStatementModal from "./TransporterStatementModal";
 import TransportDetailModal from "./TransportDetailModal";
-import TransportByDriver from "./TransportByDriver";
+import PayTransportButton from "./PayTransportButton";
+import type { DriverListEntry } from "./DriversListPanel";
 
 // What the search box matches (2026-09-25): transporter/driver name, driver number, the source
 // dispatch's DD-number, the TR-number, the source label and the reference — so "Ahmed", "DR-001",
@@ -43,15 +44,13 @@ const SORTERS = {
   status: (r: TransportPayableRow) => r.status,
 };
 
-export default function TransportPayableTable({ rows, openingBalances, sources, canCreate, canDelete, canExport, tz }: {
-  rows: TransportPayableRow[]; openingBalances: TransportOpeningBalanceRow[]; sources: TransportSourceOption[];
+export default function TransportPayableTable({ rows, drivers, openingBalances, sources, canCreate, canDelete, canExport, tz }: {
+  rows: TransportPayableRow[]; drivers: DriverListEntry[]; openingBalances: TransportOpeningBalanceRow[]; sources: TransportSourceOption[];
   canCreate: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
   const [{ q, from, to }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
-  const [expanded, setExpanded] = useState<string | null>(null);
   const [statementFor, setStatementFor] = useState<string | null>(null);
   const [detailFor, setDetailFor] = useState<string | null>(null);
-  void canDelete; // payments are deleted from the Transport Payments tab
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (q && !transportSearchText(r).includes(q.toLowerCase())) return false;
@@ -70,23 +69,27 @@ export default function TransportPayableTable({ rows, openingBalances, sources, 
   // FILTERED rows (every table's "totals reflect what's on screen" convention), with the opening
   // balance added exactly once regardless of how many rows are filtered.
   const totals = useMemo(() => foldTransportTotals(filtered, openingBalances), [filtered, openingBalances]);
-  const byDriver = useMemo(() => foldTransportByDriver(filtered), [filtered]);
   const showCurrency = totals.length > 1;
 
-  const exportColumns = ["Date", "Transport #", "Transporter", "Source", "Source Ref", "Transport Cost", "Paid", "Outstanding", "Status"];
-  const exportRows = sorted.map((r) => [fmtDate(r.date), transportNumber(r.seq), r.transporterName, SOURCE_LABEL[r.sourceType], r.sourceLabel, money(r.amount, r.currency as "CDF" | "USD"), money(r.paid, r.currency as "CDF" | "USD"), money(r.outstanding, r.currency as "CDF" | "USD"), STATUS_LABEL[r.status]]);
+  const exportColumns = ["Date", "Transport #", "Transporter", "Source", "Source Ref", "Dispatch", "Transport Cost", "Paid", "Outstanding", "Status", "Source Status"];
+  const exportRows = sorted.map((r) => [fmtDate(r.date), transportNumber(r.seq), r.transporterName, SOURCE_LABEL[r.sourceType], r.sourceLabel, r.dispatchSeq != null ? declarerDispatchNumber(r.dispatchSeq) : "—", money(r.amount, r.currency as "CDF" | "USD"), money(r.paid, r.currency as "CDF" | "USD"), money(r.outstanding, r.currency as "CDF" | "USD"), STATUS_LABEL[r.status], r.dispatchStatus ? (r.dispatchStatus === "approved" ? "Approved" : "Pending") : "—"]);
   const active = !!(q || from || to);
 
   return (
     <div className="card" style={{ padding: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
-        <div><h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>Transport Obligations</h3><div className="sub" style={{ fontSize: 12.5, color: "var(--muted)" }}>Transport costs that create amounts owed to transporters</div></div>
-        {canCreate && <RecordTransportButton sources={sources} tz={tz} />}
+        <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <div className="kpi-ico" style={{ width: 40, height: 40, borderRadius: 12, background: "var(--brand-soft)", color: "var(--brand)" }}><Icon name="truck" size={18} /></div>
+          <div><h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>Transport Transactions</h3><div className="sub" style={{ fontSize: 12.5, color: "var(--muted)" }}>All transport obligations and payments</div></div>
+        </div>
+        {/* Page-level Pay Transport (driver → outstanding → obligation → amount) and the existing
+            Record Transport entry point — both gated on suppliers:create. */}
+        {canCreate && <div style={{ display: "flex", gap: 9, alignItems: "center", flexWrap: "wrap" }}><RecordTransportButton sources={sources} tz={tz} /><PayTransportButton drivers={drivers} rows={rows} tz={tz} /></div>}
       </div>
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 14 }}>
         <div className="fg" style={{ minWidth: 240 }}>
           <label className="field-label">Search</label>
-          <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search driver, driver no., dispatch (DD-…), transport (TR-…) or source…" />
+          <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search driver, dispatch, transport…" />
         </div>
         <div className="fg" style={{ minWidth: 140 }}><label className="field-label">Start date</label><input type="date" className="field" value={from} onChange={(e) => setFilter("from", e.target.value)} /></div>
         <div className="fg" style={{ minWidth: 140 }}><label className="field-label">End date</label><input type="date" className="field" value={to} onChange={(e) => setFilter("to", e.target.value)} /></div>
@@ -112,8 +115,6 @@ export default function TransportPayableTable({ rows, openingBalances, sources, 
         </div>
       ))}
 
-      <TransportByDriver rows={byDriver} />
-
       {rows.length === 0 ? (
         <EmptyState icon="finance" title="No transport recorded yet" description="Record transport against a Purchase or Declarer Dispatch to track it here." />
       ) : sorted.length === 0 ? (
@@ -122,79 +123,48 @@ export default function TransportPayableTable({ rows, openingBalances, sources, 
         <div className="table-wrap">
           <table>
             <thead><tr>
-              {h("Date", "date")}{h("Transporter", "transporter")}{h("Source", "source")}
+              {h("Date", "date")}{h("Driver / Transporter", "transporter")}{h("Source", "source")}<th>Dispatch / Transport</th>
               {h("Transport Cost", "amount", "num")}{h("Paid", "paid", "num")}{h("Outstanding", "outstanding", "num")}
-              {h("Status", "status")}<th>Payment</th><th>Actions</th>
+              {/* Renamed from "Approval" (2026-09-26): Transport has no approval lifecycle of its
+                  own — this is the SOURCE dispatch's real status (pending | approved), never a
+                  fabricated Transport-level approval. A purchase-sourced row shows "—". */}
+              {h("Status", "status")}<th>Source Status</th><th>Actions</th>
             </tr></thead>
             <tbody>
               {sorted.map((r) => (
-                <>
-                  <tr key={r.id}>
-                    <td className="num">{fmtDate(r.date)}</td>
-                    {/* Transporter = the source dispatch's Managed Driver when there is one (a link to
-                        THE Driver Profile), else the recorded name, else "Not assigned". */}
-                    <td className="t-name">{r.driverId ? <Link href={`/inventory/drivers/${r.driverId}`} title={r.driverNo ? `Driver No. ${r.driverNo}` : "Driver profile"}>{r.transporterName}</Link> : r.transporterName}</td>
-                    <td title={r.sourceLabel}><div className="t-sub">{SOURCE_LABEL[r.sourceType]}</div><div style={{ fontSize: 11, color: "var(--faint)", fontFamily: "var(--mono)" }}>{r.dispatchSeq != null ? `${declarerDispatchNumber(r.dispatchSeq)} · ` : ""}{transportNumber(r.seq)}</div></td>
-                    <td className="num">{money(r.amount, r.currency as "CDF" | "USD")}</td>
-                    <td className="num">{money(r.paid, r.currency as "CDF" | "USD")}</td>
-                    <td className="num" style={{ color: r.outstanding > 0 ? "var(--crit)" : undefined, fontWeight: r.outstanding > 0 ? 650 : undefined }}>{money(r.outstanding, r.currency as "CDF" | "USD")}</td>
-                    <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status]} label={STATUS_LABEL[r.status]} /></td>
-                    <td>
-                      {r.outstanding > 0 ? (
+                <tr key={r.id}>
+                  <td className="num">{fmtDate(r.date)}</td>
+                  {/* Driver / Transporter = the source dispatch's driver snapshot when there is one (a
+                      link to THE Driver Profile), else the recorded name, else "Not assigned". */}
+                  <td className="t-name">{r.driverId ? <Link href={`/inventory/drivers/${r.driverId}`} title={r.driverNo ? `Driver No. ${r.driverNo}` : "Driver profile"}>{r.transporterName}</Link> : r.transporterName}</td>
+                  <td className="t-sub" title={r.sourceLabel}>{SOURCE_LABEL[r.sourceType]}</td>
+                  <td style={{ fontSize: 12, fontFamily: "var(--mono)" }}>{r.dispatchSeq != null ? `${declarerDispatchNumber(r.dispatchSeq)} / ` : ""}{transportNumber(r.seq)}</td>
+                  <td className="num">{money(r.amount, r.currency as "CDF" | "USD")}</td>
+                  <td className="num">{money(r.paid, r.currency as "CDF" | "USD")}</td>
+                  <td className="num" style={{ color: r.outstanding > 0 ? "var(--crit)" : undefined, fontWeight: r.outstanding > 0 ? 650 : undefined }}>{money(r.outstanding, r.currency as "CDF" | "USD")}</td>
+                  <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status]} label={STATUS_LABEL[r.status]} /></td>
+                  {/* The SOURCE's real approval state (a dispatch is pending until approved); a
+                      Transport obligation itself has no approval lifecycle, so nothing is invented
+                      for a purchase-sourced row. */}
+                  <td>{r.dispatchStatus ? <StatusBadge status={r.dispatchStatus} tone={r.dispatchStatus === "approved" ? "approved" : "pending"} label={r.dispatchStatus === "approved" ? "Approved" : "Pending"} /> : <span className="t-sub">—</span>}</td>
+                  <td>
+                    <div style={{ display: "flex", gap: 4, justifyContent: "flex-end", alignItems: "center" }}>
+                      <button type="button" className="btn" onClick={() => setDetailFor(r.id)}><Icon name="eye" className="ico" size={14} />View</button>
+                      <button type="button" className="icon-btn" title="Transporter statement" aria-label="Transporter statement" onClick={() => setStatementFor(r.transporterName)}><Icon name="file" size={15} /></button>
+                      {/* A fully paid obligation stays in the ledger; only its Pay button goes. */}
+                      {r.outstanding > 0 && (
                         <RecordTransportPaymentForm transportId={r.id} transportSeq={r.seq} transporterName={r.transporterName} driverName={r.driverName} driverNo={r.driverNo} transportCost={r.amount} paidSoFar={r.paid} currency={r.currency as "CDF" | "USD"} outstanding={r.outstanding} tz={tz} />
-                      ) : (
-                        <button type="button" className="btn" disabled title="Fully paid — nothing remaining to pay">Paid</button>
                       )}
-                    </td>
-                    <td>
-                      <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-                        <button type="button" className="icon-btn" title="Transport details" aria-label="Transport details" onClick={() => setDetailFor(r.id)}>
-                          <Icon name="info" size={15} />
-                        </button>
-                        <button type="button" className="icon-btn" title={expanded === r.id ? "Hide payment history" : "View payment history"} aria-label="View payment history" aria-expanded={expanded === r.id} onClick={() => setExpanded(expanded === r.id ? null : r.id)}>
-                          <Icon name="eye" size={15} />
-                        </button>
-                        <button type="button" className="icon-btn" title="Transporter statement" aria-label="Transporter statement" onClick={() => setStatementFor(r.transporterName)}>
-                          <Icon name="file" size={15} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                  {expanded === r.id && (
-                    <tr key={`${r.id}-history`}>
-                      <td colSpan={9} style={{ background: "var(--surface-2)" }}>
-                        <div style={{ padding: "8px 12px" }}>
-                          <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>PAYMENT HISTORY — {transportNumber(r.seq)}</div>
-                          {r.payments.length === 0 ? (
-                            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>No payments recorded against this obligation yet.</div>
-                          ) : (
-                            <table>
-                              <thead><tr><th>Date</th><th className="num">Amount</th><th>Method</th><th>Reference</th><th>Recorded By</th></tr></thead>
-                              <tbody>
-                                {r.payments.map((p) => (
-                                  <tr key={p.id}>
-                                    <td className="num">{fmtDate(p.date)}</td>
-                                    <td className="num">{money(p.amount, r.currency as "CDF" | "USD")}</td>
-                                    <td className="t-sub">{p.method}</td>
-                                    <td className="t-sub">{p.referenceNumber || "—"}</td>
-                                    <td className="t-sub">{p.createdByName}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </>
+                    </div>
+                  </td>
+                </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
       {statementFor && <TransporterStatementModal transporterName={statementFor} onClose={() => setStatementFor(null)} />}
-      {detailFor && <TransportDetailModal transportId={detailFor} canPay={canCreate} tz={tz} onClose={() => setDetailFor(null)} />}
+      {detailFor && <TransportDetailModal transportId={detailFor} canPay={canCreate} canDelete={canDelete} tz={tz} onClose={() => setDetailFor(null)} />}
     </div>
   );
 }

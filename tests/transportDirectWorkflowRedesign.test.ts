@@ -13,7 +13,7 @@ import path from "node:path";
 import { prisma } from "../lib/db";
 import {
   getTransportPayableRows, getTransportOpeningBalances, foldTransportTotals, buildTransporterStatement,
-  transportNumber, flattenTransportPaymentHistory,
+  transportNumber,
 } from "../lib/transport";
 import { getCashLedger } from "../lib/metrics";
 import { getManagementSummary, getGeneralReportUsd } from "../lib/managementSummary";
@@ -96,48 +96,27 @@ describe("§4: the Pay Transport modal — obligation number, cost, already paid
   });
 });
 
-describe("§7: Transport Payments tab shows the required columns and lets the user view the linked obligation", () => {
-  const panel = code("components/suppliers/TransportPaymentsPanel.tsx");
+describe("§7: every payment is reachable from its own transaction (2026-09-25: the separate Payments tab was folded into View → Transport Details)", () => {
+  const modal = code("components/suppliers/TransportDetailModal.tsx");
 
-  test("all nine required columns are present, in order", () => {
-    assert.match(panel, /"Date", "Transporter", "Transport Obligation", "Original Cost", "Payment Amount", "Remaining Balance", "Payment Method", "Reference", "Recorded By"/);
-  });
-
-  test("clicking a payment's obligation number or its View icon opens a modal showing the linked obligation — looked up from the SAME `rows` prop, never a second query", () => {
-    assert.match(panel, /const obligationById = useMemo\(\(\) => new Map\(rows\.map\(\(r\) => \[r\.id, r\]\)\), \[rows\]\);/);
-    assert.match(panel, /onClick=\{\(\) => \{ const ob = obligationById\.get\(p\.transportId\); if \(ob\) setViewingObligation\(ob\); \}\}/);
-    assert.match(panel, /<h3>Linked Transport Obligation<\/h3>/);
-    assert.doesNotMatch(panel, /prisma\.|await fetch\(/, "no new query to fetch the obligation");
-  });
-
-  test("real database: the linked-obligation lookup finds the exact same obligation the payment belongs to", async (t) => {
-    if (!dbAvailable) return t.skip(dbSkipReason);
-    const s = await makeSupplier("view-linked");
-    try {
-      const purchase = await prisma.supplierPurchase.create({ data: { supplierId: s.id, date: new Date("2026-08-01"), totalAmount: 1_000, currency: "CDF" } });
-      const transport = await prisma.transport.create({ data: { purchaseId: purchase.id, transporterName: "Prince", amount: 8_500, currency: "CDF", date: new Date("2026-08-01") } });
-      await prisma.transportPayment.create({ data: { transportId: transport.id, amount: 3_000, currency: "CDF", date: new Date("2026-08-02") } });
-      const rows = await getTransportPayableRows();
-      const history = flattenTransportPaymentHistory(rows.filter((r) => r.id === transport.id));
-      const obligationById = new Map(rows.map((r) => [r.id, r]));
-      const linked = obligationById.get(history[0].transportId)!;
-      assert.deepEqual([linked.id, linked.amount, linked.paid, linked.outstanding], [transport.id, 8_500, 3_000, 5_500]);
-    } finally {
-      await prisma.transportPayment.deleteMany({ where: { transport: { purchase: { supplierId: s.id } } } });
-      await prisma.transport.deleteMany({ where: { purchase: { supplierId: s.id } } });
-      await prisma.supplierPurchase.deleteMany({ where: { supplierId: s.id } });
-      await prisma.supplier.delete({ where: { id: s.id } });
-    }
+  test("the detail shows Date / Amount / Method / Reference / Recorded By for each payment of the obligation, from the server-gated detail read — never a second query", () => {
+    assert.match(modal, /<th>Date<\/th><th className="num">Amount<\/th><th>Method<\/th><th>Reference<\/th><th>Recorded By<\/th>/);
+    assert.match(modal, /getTransportDetailAction\(transportId\)/);
+    assert.doesNotMatch(modal, /prisma\.|await fetch\(/, "no new query to fetch the obligation");
+    assert.match(code("app/actions.ts"), /export async function getTransportDetailAction\(id: string\) \{\n\s+await requirePermission\("suppliers", "view"\);/);
   });
 });
 
 describe("§9/§18: the Transport Balance Summary panel — one canonical fold, never a second calculation", () => {
-  test("TransportBalanceSummary renders from `totals` (foldTransportTotals) only — no prisma, no re-derivation, an Edit Opening Balance surface, and a 'Last updated' timestamp", () => {
+  test("TransportBalanceSummary renders from `totals` (foldTransportTotals) only — no prisma, no re-derivation, and a 'Last updated' timestamp; its Edit Opening Balance surface was removed 2026-09-26", () => {
     const summary = code("components/suppliers/TransportBalanceSummary.tsx");
     assert.doesNotMatch(summary, /prisma|getTransportPayableRows\(|getTransportOpeningBalances\(/, "computes nothing itself — pure presentation over `totals`");
     for (const label of ["Opening Balance", "Transport Costs", "Transport Payments", "Outstanding Balance"]) assert.match(summary, new RegExp(`label="${label}"`));
     assert.match(summary, /Last updated: \{lastUpdated\}/);
-    assert.match(summary, /<TransportOpeningBalanceForm existing=\{existing\} defaultCurrency=\{t\.currency\} \/>/);
+    // 2026-09-26 "move Driver Opening Balance into the Driver Edit form": this panel's own edit
+    // button is gone — the company-wide figure/accounting above is unchanged, only its in-app edit
+    // entry point moved out (driver-level balances are now edited on the Driver Edit form).
+    assert.doesNotMatch(summary, /<TransportOpeningBalanceForm/);
   });
 
   test("real database: the summary's four figures for a fresh CDF-only scenario reconcile exactly (Opening 4,000 + Costs 5,000 − Payments 0 = Outstanding 9,000)", async (t) => {
@@ -174,7 +153,7 @@ describe("Export Summary button — a single, clearly-labeled export of the cano
     const toolbar = code("components/shared/ExportToolbar.tsx");
     assert.match(toolbar, /const label = \(fallback: string\) => \(shown\.length === 1 && singleLabel \? singleLabel : fallback\);/);
     // Confirm the addition is additive — no existing multi-format caller passes singleLabel.
-    const callers = ["components/suppliers/TransportPayableTable.tsx", "components/suppliers/TransportPaymentsPanel.tsx"];
+    const callers = ["components/suppliers/TransportPayableTable.tsx"];
     for (const f of callers) assert.doesNotMatch(code(f), /singleLabel/, `${f}: unaffected by the new optional prop`);
   });
 });
@@ -205,8 +184,10 @@ describe("§15/§16: source connection — Type + Obligation number, 'Goods Rece
   test("source: the Obligations table's Source column shows the type label + the TR-number (never the supplier/declarer name inline) — the full detail is still available as a tooltip", () => {
     const table = code("components/suppliers/TransportPayableTable.tsx");
     assert.match(table, /const SOURCE_LABEL = \{ purchase: "Purchase", goods_received: "Goods Received", dispatch: "Declarer Dispatch" \} as const;/);
-    // 2026-09-25: a dispatch-sourced row also shows its DD-number before the TR-number.
-    assert.match(table, /<td title=\{r\.sourceLabel\}><div className="t-sub">\{SOURCE_LABEL\[r\.sourceType\]\}<\/div><div style=\{\{ fontSize: 11, color: "var\(--faint\)", fontFamily: "var\(--mono\)" \}\}>\{r\.dispatchSeq != null \? `\$\{declarerDispatchNumber\(r\.dispatchSeq\)\} · ` : ""\}\{transportNumber\(r\.seq\)\}<\/div><\/td>/);
+    // 2026-09-25 redesign: Source (type label, full detail as tooltip) and "Dispatch / Transport"
+    // (DD-number / TR-number) are two cells; the supplier/declarer name is never inline.
+    assert.match(table, /<td className="t-sub" title=\{r\.sourceLabel\}>\{SOURCE_LABEL\[r\.sourceType\]\}<\/td>/);
+    assert.match(table, /\{r\.dispatchSeq != null \? `\$\{declarerDispatchNumber\(r\.dispatchSeq\)\} \/ ` : ""\}\{transportNumber\(r\.seq\)\}/);
     assert.doesNotMatch(table, /\{r\.sourceLabel\} · \{transportNumber/, "the supplier/declarer name is no longer concatenated onto the visible source line");
   });
 });

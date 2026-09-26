@@ -87,6 +87,8 @@ model User {
   supplierOpeningBalancesUpdated    SupplierOpeningBalance[]    @relation("SupplierOpeningBalanceUpdatedBy")
   declarerOpeningBalancesCreated    DeclarerOpeningBalance[]    @relation("DeclarerOpeningBalanceCreatedBy")
   declarerOpeningBalancesUpdated    DeclarerOpeningBalance[]    @relation("DeclarerOpeningBalanceUpdatedBy")
+  driverOpeningBalancesCreated      DriverOpeningBalance[]      @relation("DriverOpeningBalanceCreatedBy")
+  driverOpeningBalancesUpdated      DriverOpeningBalance[]      @relation("DriverOpeningBalanceUpdatedBy")
   declarerOpeningStockCreated       DeclarerOpeningStock[]      @relation("DeclarerOpeningStockCreatedBy")
   declarerOpeningStockUpdated       DeclarerOpeningStock[]      @relation("DeclarerOpeningStockUpdatedBy")
   customerSalesCreated              CustomerSale[]              @relation("CustomerSaleCreatedBy")
@@ -1750,7 +1752,34 @@ model Driver {
   notes     String   @default("")
   createdAt DateTime @default(now())
 
-  dispatches DeclarerDispatch[]
+  dispatches     DeclarerDispatch[]
+  openingBalance DriverOpeningBalance?
+}
+
+// A driver's balance carried forward as of a given date (2026-09-26 "move Driver Opening Balance
+// into the Driver Edit form") — same shape/purpose as SupplierOpeningBalance/DeclarerOpeningBalance:
+// the amount already owed to this driver before any Transport activity was recorded in Faraj OS.
+// Never a fake Transport/TransportPayment row — a separate, dedicated opening-balance row, exactly
+// like every other party's own opening balance. Read by getDriverProfile/getDrivers
+// (lib/drivers.ts) and folded into each driver's displayed Outstanding via applyDriverOpeningBalance
+// (lib/transport.ts): Outstanding = Opening Balance + Transport Costs − Transport Payments, per
+// currency, never combined with the COMPANY-WIDE TransportOpeningBalance (a different model,
+// unrelated to any one driver — see that model's own comment on why it is never attributed to an
+// individual row). driverId is @unique — one row per driver, upserted, never duplicated.
+model DriverOpeningBalance {
+  id            String   @id @default(cuid())
+  driverId      String   @unique
+  driver        Driver   @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  amountCdf     Float    @default(0)
+  amountUsd     Float    @default(0)
+  effectiveDate DateTime
+  notes         String   @default("")
+  createdById   String?
+  createdBy     User?    @relation("DriverOpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById   String?
+  updatedBy     User?    @relation("DriverOpeningBalanceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 }
 
 // A declarer's balance carried forward as of a given date — same shape/purpose as

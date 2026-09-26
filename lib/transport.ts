@@ -86,8 +86,11 @@ export type TransportPayableRow = {
   // `recordedTransporterName` (a Purchase's transporter, or a pre-driver dispatch's).
   driverId: string | null; driverName: string | null; driverNo: string | null;
   recordedTransporterName: string;
-  // The source dispatch's own number/date (DD-xxxx) so the Transport screens can show/search it.
-  dispatchSeq: number | null; dispatchDate: string | null;
+  // The source dispatch's own number/date (DD-xxxx) so the Transport screens can show/search it,
+  // and its REAL approval state (DeclarerDispatch.status: pending | approved). Transport itself
+  // has no approval lifecycle (see its schema comment) — this is the source's, never a fabricated
+  // one; null for a purchase-sourced obligation.
+  dispatchSeq: number | null; dispatchDate: string | null; dispatchStatus: string | null;
   createdByName: string;
   payments: TransportPaymentRow[];
 };
@@ -129,7 +132,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
     include: {
       payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } } } },
       purchase: { select: { id: true, invoiceNumber: true, supplierId: true, goodsReceiptId: true, supplier: { select: { name: true } } } },
-      dispatch: { select: { id: true, seq: true, date: true, reference: true, declarerId: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true } } } },
+      dispatch: { select: { id: true, seq: true, date: true, status: true, reference: true, declarerId: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true } } } },
       createdBy: { select: { name: true } },
     },
   });
@@ -155,7 +158,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
       sourceType, sourceId, sourceLabel, sourceSupplierId: t.purchase?.supplierId ?? null, sourceDeclarerId: t.dispatch?.declarerId ?? null,
       driverId: driver.driverId, driverName: driver.driverName, driverNo: driver.driverNo,
       recordedTransporterName: t.transporterName,
-      dispatchSeq: t.dispatch?.seq ?? null, dispatchDate: t.dispatch ? fmtDateInput(t.dispatch.date) : null,
+      dispatchSeq: t.dispatch?.seq ?? null, dispatchDate: t.dispatch ? fmtDateInput(t.dispatch.date) : null, dispatchStatus: t.dispatch?.status ?? null,
       createdByName: t.createdBy?.name ?? "—",
       payments: t.payments.map((p) => ({
         id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date),
@@ -250,6 +253,46 @@ export function foldTransportByDriver(rows: TransportPayableRow[]): DriverTransp
   return [...byKey.values()].sort((a, b) => a.driverName.localeCompare(b.driverName) || a.currency.localeCompare(b.currency));
 }
 
+// One driver's own opening balance (2026-09-26 "move Driver Opening Balance into the Driver Edit
+// form") — the DriverOpeningBalance row, per currency; amountCdf/amountUsd default to 0 when the
+// driver has no opening-balance row at all (never null-vs-0 ambiguity). Completely separate from
+// the COMPANY-WIDE TransportOpeningBalance (a different model — see that one's own comment on why
+// it is never attributed to any individual row); this one belongs to exactly one Driver.
+export type DriverOpeningBalance = { amountCdf: number; amountUsd: number };
+
+// The display form of a driver's opening balance (2026-09-26) — adds the effective date/notes
+// `applyDriverOpeningBalance` itself never needs, so a client component (Drivers List, Pay
+// Transport) can hold and re-edit the exact row lib/drivers.ts reads from the database, without
+// importing that server-only module (it wraps prisma) into client code.
+export type DriverOpeningBalanceRow = DriverOpeningBalance & { effectiveDate: string; notes: string };
+
+export type DriverBalanceTotals = DriverTransportTotals & { openingBalance: number };
+
+// THE canonical driver Outstanding formula (2026-09-26):
+//
+//   Outstanding = Opening Balance + Transport Costs − Transport Payments
+//
+// applied per currency to `totals` (one driver's own rows from foldTransportByDriver, already
+// transportCost/paid/outstanding = transportCost − paid). Pure — no DB access — so it composes
+// with any source of `totals`/`opening` and is independently testable. A currency where the driver
+// has an opening balance but no Transport activity at all still gets its own row (jobs: 0,
+// transportCost: 0, paid: 0) so a carried-forward balance is never silently dropped; a currency
+// with Transport activity but a zero opening balance is returned exactly as `foldTransportByDriver`
+// computed it (outstanding unchanged). Never combines CDF and USD; never mutates `totals`.
+export function applyDriverOpeningBalance(totals: DriverTransportTotals[], opening: DriverOpeningBalance | null, driver: { id: string; name: string; driverNo: string }): DriverBalanceTotals[] {
+  const byCurrency = new Map<"CDF" | "USD", DriverBalanceTotals>();
+  for (const t of totals) byCurrency.set(t.currency, { ...t, openingBalance: 0 });
+  const openings: [ "CDF" | "USD", number ][] = [["CDF", opening?.amountCdf ?? 0], ["USD", opening?.amountUsd ?? 0]];
+  for (const [currency, amount] of openings) {
+    if (amount === 0 && !byCurrency.has(currency)) continue;
+    const existing = byCurrency.get(currency) ?? { driverId: driver.id, driverName: driver.name, driverNo: driver.driverNo, currency, jobs: 0, transportCost: 0, paid: 0, outstanding: 0, openingBalance: 0 };
+    existing.openingBalance = amount;
+    existing.outstanding = amount + existing.transportCost - existing.paid;
+    byCurrency.set(currency, existing);
+  }
+  return [...byCurrency.values()].sort((a, b) => a.currency.localeCompare(b.currency));
+}
+
 // One Transport obligation in full (2026-09-25 Transport Details view): the same canonical
 // paid/outstanding/status rule as the list (transportPaymentStatus), plus its source's own goods
 // lines so the screen can show where the amount came from. For a dispatch's line-allocated
@@ -260,6 +303,8 @@ export type TransportDetail = {
   paid: number; outstanding: number; status: TransportPaymentStatus; lineAllocated: boolean;
   driverId: string | null; driverName: string | null; driverNo: string | null; driverStatus: string | null;
   sourceType: TransportSourceType; sourceLabel: string; sourceNumber: string | null; sourceDate: string | null; sourceId: string;
+  // The source dispatch's real approval state (pending | approved); null for a purchase.
+  sourceApproval: string | null;
   declarerName: string | null; supplierName: string | null;
   // The source's goods: quantity, unit cost, value and (dispatch lines only) each line's own
   // transport, in the line's own currency. Empty for a purchase with no product lines.
@@ -278,7 +323,7 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
     include: {
       payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } } } },
       purchase: { select: { id: true, invoiceNumber: true, date: true, goodsReceiptId: true, supplier: { select: { name: true } }, lines: { select: { productName: true, quantity: true, unitCost: true, transportCost: true }, orderBy: { id: "asc" } } , currency: true } },
-      dispatch: { select: { id: true, seq: true, date: true, reference: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true, status: true } }, lines: { select: { quantity: true, unitCost: true, currency: true, transportCost: true, product: { select: { name: true } } } } } },
+      dispatch: { select: { id: true, seq: true, date: true, status: true, reference: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true, status: true } }, lines: { select: { quantity: true, unitCost: true, currency: true, transportCost: true, product: { select: { name: true } } } } } },
       createdBy: { select: { name: true } },
     },
   });
@@ -303,6 +348,7 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
     sourceNumber: t.dispatch ? declarerDispatchNumber(t.dispatch.seq) : (t.purchase?.invoiceNumber || null),
     sourceDate: t.dispatch ? fmtDateInput(t.dispatch.date) : t.purchase ? fmtDateInput(t.purchase.date) : null,
     sourceId: t.purchaseId ?? t.dispatchId ?? "",
+    sourceApproval: t.dispatch?.status ?? null,
     declarerName: t.dispatch?.declarer.name ?? null, supplierName: t.purchase?.supplier.name ?? null,
     totalQuantity, transportPerUnit, lines,
     payments: t.payments.map((p) => ({ id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—" })),

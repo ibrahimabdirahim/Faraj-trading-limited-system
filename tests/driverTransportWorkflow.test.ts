@@ -98,14 +98,32 @@ describe("relationships & Transporter resolution (13–15, 32–33)", () => {
     assert.equal(resolveTransporterName("  ", "  "), "Not assigned");
   });
 
-  test("schema: the connection uses the existing FKs only — no Transport.driverId, no DriverBalance model, no new migration", () => {
+  test("schema: the connection uses the existing FKs only — no Transport.driverId, no DriverBalance model; the only migration is the later, explicitly-required DriverOpeningBalance one", () => {
     const schema = read("database/prisma/schema.prisma");
     const transportModel = schema.slice(schema.indexOf("model Transport {"), schema.indexOf("\n}\n", schema.indexOf("model Transport {")));
     assert.match(transportModel, /dispatchId\s+String\?/); assert.doesNotMatch(transportModel, /driverId/);
     const dispatchModel = schema.slice(schema.indexOf("model DeclarerDispatch {"), schema.indexOf("\n}\n", schema.indexOf("model DeclarerDispatch {")));
     assert.match(dispatchModel, /driverId\s+String\?/);
     assert.doesNotMatch(schema, /model DriverBalance|model DriverPayment|model Transporter /);
-    assert.ok(!fs.readdirSync(path.join(__dirname, "../database/prisma/migrations")).some((d) => /2026092[5-9]/.test(d)), "no migration added by this ticket");
+    // The unified driver/dispatch/transport connection itself needed no migration (it reuses only
+    // existing FKs). The one migration since is `driver_opening_balance` (2026-09-26), for a
+    // genuinely new capability — see the dedicated describe block below for its own tests.
+    const migrations = fs.readdirSync(path.join(__dirname, "../database/prisma/migrations")).filter((d) => /2026092[5-9]/.test(d));
+    assert.deepEqual(migrations.filter((d) => !d.includes("driver_opening_balance")), [], "no OTHER migration was added by this or the earlier connection ticket");
+  });
+
+  test("schema: DriverOpeningBalance is additive-only — one new table, no change to any existing table (2026-09-26 audit)", () => {
+    const migrationDir = fs.readdirSync(path.join(__dirname, "../database/prisma/migrations")).find((d) => d.includes("driver_opening_balance"));
+    assert.ok(migrationDir, "the migration exists");
+    const sql = read(`database/prisma/migrations/${migrationDir}/migration.sql`);
+    assert.match(sql, /CREATE TABLE "DriverOpeningBalance"/);
+    assert.doesNotMatch(sql, /ALTER TABLE "Driver"|ALTER TABLE "Transport"|ALTER TABLE "TransportPayment"|ALTER TABLE "DeclarerDispatch"|DROP /, "no existing table is altered or dropped");
+    const model = read("database/prisma/schema.prisma");
+    const start = model.indexOf("model DriverOpeningBalance {");
+    const body = model.slice(start, model.indexOf("\n}\n", start));
+    assert.match(body, /driverId\s+String\s+@unique/, "one row per driver");
+    assert.match(body, /amountCdf\s+Float\s+@default\(0\)/); assert.match(body, /amountUsd\s+Float\s+@default\(0\)/);
+    assert.doesNotMatch(body, /convention/, "a straightforward amount-owed figure, not a signed/dual-convention balance");
   });
 
   test("real DB: a dispatch's Transport resolves its driver THROUGH the dispatch; a driverless dispatch stays 'Not assigned'; amounts untouched", async (t) => {
@@ -313,12 +331,40 @@ describe("historical attribution audit (2026-09-25): the dispatch's driver SNAPS
   });
 });
 
+describe("Drivers List tab helpers (2026-09-25 redesign) — pure, over canonical rows", () => {
+  test("buildDriverListRows: every driver appears; Outstanding per currency, reconciling with the transactions; pageWindow is a display window", async () => {
+    const { buildDriverListRows, pageWindow } = await import("../components/suppliers/DriversListPanel");
+    const row = (over: Partial<TransportPayableRow>): TransportPayableRow => ({
+      id: "t", seq: 1, transporterName: "A", amount: 0, currency: "CDF", date: "2026-09-24", reference: "", notes: "", paid: 0, outstanding: 0, status: "unpaid",
+      sourceType: "dispatch", sourceId: "d", sourceLabel: "", sourceSupplierId: null, sourceDeclarerId: null, driverId: "A", driverName: "A", driverNo: "DR-1", recordedTransporterName: "",
+      dispatchSeq: 1, dispatchDate: "2026-09-24", dispatchStatus: "approved", createdByName: "", payments: [], ...over,
+    });
+    const rows = [
+      row({ id: "1", amount: 8700, paid: 4000, outstanding: 4700, status: "partial" }),
+      row({ id: "2", currency: "USD", amount: 500, paid: 200, outstanding: 300, status: "partial" }),
+      row({ id: "3", driverId: null, driverName: null, driverNo: null, transporterName: "Not assigned", amount: 1000, outstanding: 1000 }),
+    ];
+    const drivers = [
+      { id: "A", name: "THIERY", driverNo: "DR-1", status: "Active", notes: "", openingBalance: { amountCdf: 3000, amountUsd: 0, effectiveDate: "2026-09-01", notes: "" } },
+      { id: "B", name: "Nobody", driverNo: "", status: "Active", notes: "", openingBalance: null },
+    ];
+    const all = buildDriverListRows(drivers, rows);
+    assert.deepEqual(all.map((r) => [r.name, r.totals.map((t) => [t.currency, t.jobs, t.transportCost, t.paid, t.outstanding, t.openingBalance])]), [["THIERY", [["CDF", 1, 8700, 4000, 7700, 3000], ["USD", 1, 500, 200, 300, 0]]], ["Nobody", []]], "Outstanding = Opening Balance + Transport Costs − Transport Payments, per currency, never 8,700 + 500");
+    // Driver Outstanding reconciles: Opening Balance (3,000) + the CDF rows' own outstanding sum (4,700) = 7,700.
+    assert.equal(all[0].totals[0].outstanding, 3000 + rows.filter((r) => r.driverId === "A" && r.currency === "CDF").reduce((a, r) => a + r.outstanding, 0));
+    assert.deepEqual(pageWindow(18, 1), { page: 1, pages: 2, from: 1, to: 10 });
+    assert.deepEqual(pageWindow(18, 2), { page: 2, pages: 2, from: 11, to: 18 });
+    assert.deepEqual(pageWindow(18, 9), { page: 2, pages: 2, from: 11, to: 18 }, "clamped");
+    assert.deepEqual(pageWindow(0, 1), { page: 1, pages: 1, from: 0, to: 0 });
+  });
+});
+
 describe("Transport search & detail (16–19)", () => {
   test("search text covers driver name, driver no., DD-number, TR-number, source and reference", () => {
     const r: TransportPayableRow = {
       id: "t1", seq: 38, transporterName: "Ahmed Hassan", amount: 4700, currency: "CDF", date: "2026-09-24", reference: "REF-9", notes: "",
       paid: 0, outstanding: 4700, status: "unpaid", sourceType: "dispatch", sourceId: "d1", sourceLabel: "ABC Declarer", sourceSupplierId: null, sourceDeclarerId: "dec",
-      driverId: "drv", driverName: "Ahmed Hassan", driverNo: "DR-001", recordedTransporterName: "", dispatchSeq: 38, dispatchDate: "2026-09-24", createdByName: "x", payments: [],
+      driverId: "drv", driverName: "Ahmed Hassan", driverNo: "DR-001", recordedTransporterName: "", dispatchSeq: 38, dispatchDate: "2026-09-24", dispatchStatus: "approved", createdByName: "x", payments: [],
     };
     const text = transportSearchText(r);
     for (const q of ["ahmed hassan", "dr-001", declarerDispatchNumber(38).toLowerCase(), transportNumber(38).toLowerCase(), "abc declarer", "ref-9"]) assert.ok(text.includes(q), q);
@@ -344,7 +390,7 @@ describe("Transport search & detail (16–19)", () => {
     assert.match(table, /<Link href=\{`\/inventory\/drivers\/\$\{r\.driverId\}`\}/, "7: transporter click → driver profile");
     assert.match(table, /r\.driverId \? <Link/, "a driverless row stays plain text");
     assert.match(table, /<TransportDetailModal transportId=\{detailFor\}/, "11: Transport Details");
-    assert.match(table, /<TransportByDriver rows=\{byDriver\} \/>/, "19: Transport by Driver overview");
+    assert.match(code("components/suppliers/TransportWorkspace.tsx"), /<DriversListPanel drivers=\{drivers\} rows=\{rows\} canManageDrivers=\{canManageDrivers\} \/>/, "19: the Drivers List tab (per-driver overview)");
     assert.match(code("components/inventory/DriversTable.tsx"), /<Link href=\{`\/inventory\/drivers\/\$\{row\.id\}`\} className="icon-btn"/, "4: View → the same profile page");
     assert.doesNotMatch(code("components/inventory/DriversTable.tsx"), /DriverDetailModal/, "the list no longer opens a separate driver modal");
     const page = code("app/(app)/inventory/drivers/[id]/page.tsx");
@@ -358,7 +404,7 @@ describe("Transport search & detail (16–19)", () => {
     assert.match(code("components/suppliers/DeclarerDispatchForm.tsx"), /Driver \/ Transporter<\/label>/);
     assert.match(code("components/suppliers/RecordTransportPaymentForm.tsx"), /\{driverName \? "Pay Driver" : "Pay Transport"\}/, "12: Pay Driver identifies the driver, same payment action");
     assert.doesNotMatch(read("app/actions.ts") + read("lib/drivers.ts") + read("lib/transport.ts"), /calculateDriverBalance|calculateDriverOutstanding|calculateTransportPayable/, "33: no duplicate balance formula");
-    for (const f of ["lib/drivers.ts", "components/inventory/DriverProfile.tsx", "components/inventory/DriversTable.tsx", "components/suppliers/TransportByDriver.tsx", "components/suppliers/TransportDetailModal.tsx"]) assert.doesNotMatch(read(f), /Math\.abs\(/, `${f}: no Math.abs`);
+    for (const f of ["lib/drivers.ts", "components/inventory/DriverProfile.tsx", "components/inventory/DriversTable.tsx", "components/suppliers/DriversListPanel.tsx", "components/suppliers/TransportDetailModal.tsx"]) assert.doesNotMatch(read(f), /Math\.abs\(/, `${f}: no Math.abs`);
     // lib/transport.ts: the only Math.abs is a pre-existing one outside this ticket's functions.
     const transportLib = code("lib/transport.ts");
     for (const fn of ["export function foldTransportByDriver(", "export async function getTransportDetail(", "export function resolveTransporterName("]) {

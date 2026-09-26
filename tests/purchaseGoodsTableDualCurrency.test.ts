@@ -55,7 +55,9 @@ describe("Supplier Purchase — goods table now shows Value FC / Value $ per lin
   test("totals row also splits into CDF/USD totals when converting", () => {
     // totalValue = totals.stockValue + the lines' own transport (2026-09-21); identical to
     // totals.stockValue whenever the Transport column is off or empty.
-    assert.match(linesSrc, /const totalValue = valueWithTransport\(totals\.stockValue, transportTotal\);/);
+    // 2026-09-26: the footer total is the canonical Inventory Value (goods + declaration + transport)
+    // from transactionInventoryValue — the same helper the purchase form's summary reads.
+    assert.match(linesSrc, /const totalValue = transactionInventoryValue\(lines, declarationMode, showTransport \? "editable" : "hidden", tCurrency, currency, rateNum\)\.inventoryValue;/);
     assert.match(linesSrc, /const cdfTotal = currency === "CDF" \? totalValue : totalConverted;/);
     assert.match(linesSrc, /const usdTotal = currency === "USD" \? totalValue : totalConverted;/);
   });

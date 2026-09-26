@@ -1,7 +1,6 @@
 import Icon from "@/components/shared/Icon";
 import { money } from "@/lib/format";
 import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
-import TransportOpeningBalanceForm from "./TransportOpeningBalanceForm";
 import type { TransportCurrencyTotals, TransportOpeningBalanceRow } from "@/lib/transport";
 
 // The Transport page's ONE glanceable summary (2026-09-22 redesign, §9/§18) — Opening Balance +
@@ -9,19 +8,27 @@ import type { TransportCurrencyTotals, TransportOpeningBalanceRow } from "@/lib/
 // breakdown row directly beneath them, so the arithmetic is legible without doing any mental math.
 // Every figure is `totals` — the SAME foldTransportTotals (lib/transport.ts) the Obligations tab's
 // own summary tiles and the Transport Report read; this component computes nothing itself. One
-// block per currency (never a blended CDF+USD figure). The Opening Balance itself is edited from
-// here (its own dedicated card was folded into this one panel) — still exactly one edit surface,
-// never repeated per table row.
+// block per currency (never a blended CDF+USD figure).
+//
+// 2026-09-26 "move Driver Opening Balance into the Driver Edit form": the Edit Opening Balance
+// button that used to sit in this panel is REMOVED from here — driver-level opening balances are
+// now edited on the Driver Edit form instead (a separate, per-driver figure — see
+// DriverOpeningBalance's own schema comment). This panel's own COMPANY-WIDE
+// TransportOpeningBalance figure, its accounting and its totals are all completely unchanged;
+// only its in-app edit entry point moved out of this component. TransportOpeningBalanceForm and
+// saveTransportOpeningBalance still exist and still work exactly as before — nothing was deleted
+// — they are simply not rendered from here any more, so `openingBalances` below feeds this
+// panel's own figures only, not an edit form.
 export default function TransportBalanceSummary({ totals, openingBalances, tz }: {
   totals: TransportCurrencyTotals[]; openingBalances: TransportOpeningBalanceRow[]; tz: string;
 }) {
+  void openingBalances;
   const now = new Date();
   const lastUpdated = `${formatLocalDate(now, tz)}, ${formatLocalTime(now, tz)}`;
 
   return (
     <>
       {totals.map((t) => {
-        const existing = openingBalances.find((o) => o.currency === t.currency);
         return (
           <div key={t.currency} className="card" style={{ padding: "18px 20px", marginBottom: 16 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
@@ -52,7 +59,6 @@ export default function TransportBalanceSummary({ totals, openingBalances, tz }:
                 <span style={{ color: "var(--muted)" }}>=</span>
                 <Breakdown value={money(t.outstanding, t.currency)} label="Outstanding Balance" bold color={t.outstanding > 0 ? "var(--crit)" : undefined} />
               </div>
-              <TransportOpeningBalanceForm existing={existing} defaultCurrency={t.currency} />
             </div>
           </div>
         );

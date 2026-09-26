@@ -1,6 +1,16 @@
 import { prisma } from "./db";
 import { fmtDateInput } from "./format";
-import { getTransportPayableRows, foldTransportByDriver, flattenTransportPaymentHistory, type DriverTransportTotals, type TransportPayableRow, type TransportPaymentHistoryRow } from "./transport";
+import { getTransportPayableRows, foldTransportByDriver, applyDriverOpeningBalance, flattenTransportPaymentHistory, type DriverBalanceTotals, type DriverOpeningBalanceRow, type TransportPayableRow, type TransportPaymentHistoryRow } from "./transport";
+
+export type { DriverOpeningBalanceRow } from "./transport";
+
+// One row per driver (DriverOpeningBalance is @unique on driverId), read in bulk here (never one
+// query per driver) and merged into Outstanding by applyDriverOpeningBalance (lib/transport.ts).
+// A driver with no row at all reads as null everywhere (never fabricated 0/0 vs "unset").
+async function getDriverOpeningBalances(): Promise<Map<string, DriverOpeningBalanceRow>> {
+  const rows = await prisma.driverOpeningBalance.findMany();
+  return new Map(rows.map((r) => [r.driverId, { amountCdf: r.amountCdf, amountUsd: r.amountUsd, effectiveDate: fmtDateInput(r.effectiveDate), notes: r.notes }]));
+}
 
 // Driver — the person physically transporting goods on a Declarer Dispatch (2026-09-14 "add
 // driver to declarer dispatch"). The Driver row itself is still pure shipment metadata: no
@@ -13,8 +23,13 @@ import { getTransportPayableRows, foldTransportByDriver, flattenTransportPayment
 
 export type DriverRow = {
   id: string; name: string; driverNo: string; status: string; notes: string; createdAt: Date; dispatchCount: number;
-  // One entry per currency the driver has transport in (empty = no transport recorded yet).
-  transport: DriverTransportTotals[];
+  // The driver's OWN record (2026-09-26): always populated regardless of `withTransport` — it is
+  // Driver data (edited in the Driver Edit form, gated on inventory:edit), not Transport money.
+  openingBalance: DriverOpeningBalanceRow | null;
+  // One entry per currency the driver has transport in, Outstanding already including the opening
+  // balance above (applyDriverOpeningBalance) — empty when `withTransport` is false, or when the
+  // driver has neither transport nor an opening balance.
+  transport: DriverBalanceTotals[];
 };
 
 // `withTransport` (permission audit, 2026-09-25): transport money is "suppliers:view" data (the
@@ -23,17 +38,23 @@ export type DriverRow = {
 // even reads the Transport rows, so an inventory-only user (page or getDriversAction) is never sent
 // a figure they can't see on the Transport page.
 export async function getDrivers(opts: { withTransport?: boolean } = {}): Promise<DriverRow[]> {
-  // Two queries for the whole list — drivers with their dispatch count, plus the ONE canonical
-  // transport read — never one transport query per driver.
-  const [rows, transportRows] = await Promise.all([
+  // Three queries for the whole list regardless of driver count — drivers with their dispatch
+  // count, the driver-owned opening balances, plus (only when requested) the ONE canonical
+  // transport read — never one query per driver.
+  const [rows, openings, transportRows] = await Promise.all([
     prisma.driver.findMany({ orderBy: { name: "asc" }, include: { _count: { select: { dispatches: true } } } }),
+    getDriverOpeningBalances(),
     opts.withTransport ? getTransportPayableRows() : Promise.resolve([] as TransportPayableRow[]),
   ]);
   const totals = foldTransportByDriver(transportRows);
-  return rows.map((d) => ({
-    id: d.id, name: d.name, driverNo: d.driverNo, status: d.status, notes: d.notes, createdAt: d.createdAt, dispatchCount: d._count.dispatches,
-    transport: totals.filter((t) => t.driverId === d.id),
-  }));
+  return rows.map((d) => {
+    const opening = openings.get(d.id) ?? null;
+    return {
+      id: d.id, name: d.name, driverNo: d.driverNo, status: d.status, notes: d.notes, createdAt: d.createdAt, dispatchCount: d._count.dispatches,
+      openingBalance: opening,
+      transport: opts.withTransport ? applyDriverOpeningBalance(totals.filter((t) => t.driverId === d.id), opening, d) : [],
+    };
+  });
 }
 
 // status/notes included (2026-09-14 "open driver details from driver selection") so the Declarer
@@ -65,7 +86,12 @@ export type DriverProfile = {
   driver: { id: string; name: string; driverNo: string; status: string; notes: string; createdAt: Date };
   dispatchCount: number;
   transportJobs: number;
-  totals: DriverTransportTotals[];
+  // The driver's own opening balance (2026-09-26): always populated regardless of `withTransport`
+  // — Driver data, visible to anyone who can open this profile (inventory:view).
+  openingBalance: DriverOpeningBalanceRow | null;
+  // Outstanding already includes `openingBalance` above (applyDriverOpeningBalance) — [] when
+  // `withTransport` is false.
+  totals: DriverBalanceTotals[];
   dispatches: DriverDispatchRow[];
   transports: TransportPayableRow[];
   payments: TransportPaymentHistoryRow[];
@@ -74,22 +100,25 @@ export type DriverProfile = {
 // Same `withTransport` rule as getDrivers: without it the profile carries the driver and their
 // dispatches only — no transport rows, payments or totals are read or returned.
 export async function getDriverProfile(driverId: string, opts: { withTransport?: boolean } = {}): Promise<DriverProfile | null> {
-  const [driver, transportRows] = await Promise.all([
+  const [driver, openingRow, transportRows] = await Promise.all([
     prisma.driver.findUnique({
       where: { id: driverId },
       include: {
         dispatches: { orderBy: [{ date: "desc" }, { seq: "desc" }], include: { declarer: { select: { name: true } }, lines: { select: { quantity: true } } } },
       },
     }),
+    prisma.driverOpeningBalance.findUnique({ where: { driverId } }),
     opts.withTransport ? getTransportPayableRows() : Promise.resolve([] as TransportPayableRow[]),
   ]);
   if (!driver) return null;
+  const openingBalance: DriverOpeningBalanceRow | null = openingRow ? { amountCdf: openingRow.amountCdf, amountUsd: openingRow.amountUsd, effectiveDate: fmtDateInput(openingRow.effectiveDate), notes: openingRow.notes } : null;
   const transports = transportRows.filter((r) => r.driverId === driver.id);
   return {
     driver: { id: driver.id, name: driver.name, driverNo: driver.driverNo, status: driver.status, notes: driver.notes, createdAt: driver.createdAt },
     dispatchCount: driver.dispatches.length,
     transportJobs: transports.length,
-    totals: foldTransportByDriver(transports),
+    openingBalance,
+    totals: opts.withTransport ? applyDriverOpeningBalance(foldTransportByDriver(transports), openingBalance, driver) : [],
     dispatches: driver.dispatches.map((d) => ({
       id: d.id, seq: d.seq, date: fmtDateInput(d.date), arrivalDate: d.arrivalDate ? fmtDateInput(d.arrivalDate) : null,
       declarerName: d.declarer.name, reference: d.reference, status: d.status, locked: d.locked,

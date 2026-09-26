@@ -174,9 +174,10 @@ describe("Test 9 + parity: inventory costing untouched; Purchase and Declarer Di
     for (const f of ["components/suppliers/TransactionProductLines.tsx", "components/suppliers/DeclarerDispatchForm.tsx"]) {
       assert.match(code(f), /Transport \/ Unit \(/, f); assert.match(code(f), /Total Transport \(/, f);
     }
-    // The purchase summary: Goods Total, Total Transport, Goods + Transport — labelled as a separate obligation.
+    // The purchase summary (2026-09-26): Supplier Total · Declarer Total · Transport Total ·
+    // Inventory Value — one block, each party's own figure, transport labelled as a separate obligation.
     const form = code("components/suppliers/RecordPurchaseForm.tsx");
-    for (const label of ["Goods Total", "Total Transport", "Goods \\+ Transport"]) assert.match(form, new RegExp(`<span className="rl"[^>]*>${label}</span>`));
-    assert.match(form, /not added to the Supplier amount/);
+    for (const label of ["Supplier Total", "Declarer Total", "Transport Total", "Inventory Value"]) assert.match(form, new RegExp(`<span className="rl"[^>]*>${label}</span>`));
+    assert.match(form, /never added to the Supplier amount/);
   });
 });

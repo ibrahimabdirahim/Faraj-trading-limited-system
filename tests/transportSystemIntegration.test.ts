@@ -288,7 +288,7 @@ describe("§25: Dashboard — Transport Payable uses the canonical figure, gated
 
 describe("§28: business dates — Transport uses the existing canonical business-date architecture, never a second date system", () => {
   test("no Transport-related source file constructs a date via toISOString().slice or a raw offset — parseBusinessDate/fmtDateInput only", () => {
-    const files = ["lib/transport.ts", "app/actions.ts", "components/suppliers/TransportPayableTable.tsx", "components/suppliers/TransportPaymentsPanel.tsx", "components/suppliers/TransportWorkspace.tsx", "components/suppliers/RecordTransportButton.tsx", "components/suppliers/RecordTransportPaymentForm.tsx", "components/suppliers/TransportOpeningBalanceForm.tsx"];
+    const files = ["lib/transport.ts", "app/actions.ts", "components/suppliers/TransportPayableTable.tsx", "components/suppliers/TransportDetailModal.tsx", "components/suppliers/PayTransportButton.tsx", "components/suppliers/DriversListPanel.tsx", "components/suppliers/TransportWorkspace.tsx", "components/suppliers/RecordTransportButton.tsx", "components/suppliers/RecordTransportPaymentForm.tsx", "components/suppliers/TransportOpeningBalanceForm.tsx"];
     for (const f of files) {
       assert.doesNotMatch(code(f), /toISOString\(\)\.slice/, `${f}: no ad hoc ISO-slice date`);
       assert.doesNotMatch(code(f), /new Date\(\)\.getTime\(\) [+-]/, `${f}: no raw timezone-offset arithmetic`);

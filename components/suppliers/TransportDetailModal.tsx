@@ -1,11 +1,14 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
+import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
+import { toast } from "@/lib/toast";
 import { fmt, fmtDate, money, unitMoney } from "@/lib/format";
 import { transportNumber, type TransportDetail, type TransportPaymentStatus } from "@/lib/transport";
-import { getTransportDetailAction } from "@/app/actions";
+import { getTransportDetailAction, deleteTransportPayment } from "@/app/actions";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import RecordTransportPaymentForm from "./RecordTransportPaymentForm";
 
@@ -19,13 +22,19 @@ const SOURCE_LABEL = { purchase: "Purchase", goods_received: "Goods Received", d
 // stored amount and, for a per-line-allocated dispatch Transport, the quantity and per-unit figure
 // it was derived from — display only, nothing is recomputed. Paying uses the SAME
 // RecordTransportPaymentForm as the Transport page.
-export default function TransportDetailModal({ transportId, canPay, tz, onClose }: { transportId: string; canPay: boolean; tz: string; onClose: () => void }) {
+// canDelete (2026-09-25 redesign): the Payments list here is where a transport payment is deleted
+// — the SAME password-gated deleteTransportPayment action (suppliers:delete) the former Payments
+// tab used; the modal then re-reads the detail so Paid/Outstanding/Status reflect the reversal.
+export default function TransportDetailModal({ transportId, canPay, canDelete = false, tz, onClose }: { transportId: string; canPay: boolean; canDelete?: boolean; tz: string; onClose: () => void }) {
+  const router = useRouter();
   const [detail, setDetail] = useState<TransportDetail | null | undefined>(undefined);
+  const [reload, setReload] = useState(0);
+  const [deleting, setDeleting] = useState<TransportDetail["payments"][number] | null>(null);
   useEffect(() => {
     let cancelled = false;
     getTransportDetailAction(transportId).then((d) => { if (!cancelled) setDetail(d); }).catch((err) => { if (isNextRedirectError(err)) throw err; if (!cancelled) setDetail(null); });
     return () => { cancelled = true; };
-  }, [transportId]);
+  }, [transportId, reload]);
   const cur = detail?.currency ?? "CDF";
 
   return (
@@ -50,6 +59,9 @@ export default function TransportDetailModal({ transportId, canPay, tz, onClose 
                   <div className="review-line"><span className="rl">{detail.sourceType === "dispatch" ? "Dispatch Date" : "Purchase Date"}</span><span className="rv num">{detail.sourceDate ? fmtDate(detail.sourceDate) : "—"}</span></div>
                   <div className="review-line"><span className="rl">Transport Date</span><span className="rv num">{fmtDate(detail.date)}</span></div>
                   <div className="review-line"><span className="rl">Currency</span><span className="rv">{detail.currency}</span></div>
+                  {/* Renamed from "Approval" (2026-09-26): the SOURCE dispatch's real status, never a
+                      fabricated Transport-level approval — Transport itself has no approval lifecycle. */}
+                  <div className="review-line"><span className="rl">Source Status</span><span className="rv">{detail.sourceApproval ? <StatusBadge status={detail.sourceApproval} tone={detail.sourceApproval === "approved" ? "approved" : "pending"} label={detail.sourceApproval === "approved" ? "Approved" : "Pending"} /> : <span className="t-sub">— (no approval step for this source)</span>}</span></div>
                 </div>
                 <div className="review-block" style={{ marginBottom: 0 }}>
                   <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em", padding: "10px 0 2px" }}>TRANSPORT CALCULATION</div>
@@ -91,10 +103,11 @@ export default function TransportDetailModal({ transportId, canPay, tz, onClose 
               ) : (
                 <div className="card table-wrap">
                   <table>
-                    <thead><tr><th>Date</th><th className="num">Amount</th><th>Method</th><th>Reference</th><th>Recorded By</th></tr></thead>
+                    <thead><tr><th>Date</th><th className="num">Amount</th><th>Method</th><th>Reference</th><th>Recorded By</th>{canDelete && <th></th>}</tr></thead>
                     <tbody>
                       {detail.payments.map((p) => (
-                        <tr key={p.id}><td className="num">{fmtDate(p.date)}</td><td className="num">{money(p.amount, cur)}</td><td className="t-sub">{p.method}</td><td className="t-sub">{p.referenceNumber || "—"}</td><td className="t-sub">{p.createdByName}</td></tr>
+                        <tr key={p.id}><td className="num">{fmtDate(p.date)}</td><td className="num">{money(p.amount, cur)}</td><td className="t-sub">{p.method}</td><td className="t-sub">{p.referenceNumber || "—"}</td><td className="t-sub">{p.createdByName}</td>
+                          {canDelete && <td><div style={{ display: "flex", justifyContent: "flex-end" }}><button type="button" className="icon-btn" title="Delete payment" aria-label="Delete payment" onClick={() => setDeleting(p)}><Icon name="trash" size={15} /></button></div></td>}</tr>
                       ))}
                     </tbody>
                   </table>
@@ -112,6 +125,15 @@ export default function TransportDetailModal({ transportId, canPay, tz, onClose 
           )}
         </div>
       </div>
+      {deleting && detail && (
+        <ConfirmDeleteModal
+          title="Delete this transport payment?"
+          description={`This restores ${detail.transporterName}'s outstanding balance and Available Cash by ${money(deleting.amount, cur)}. This can't be undone.`}
+          onClose={() => setDeleting(null)}
+          onConfirm={(password) => deleteTransportPayment(deleting.id, password)}
+          onSuccess={() => { setDeleting(null); toast("Transport payment deleted", detail.transporterName); setReload((n) => n + 1); router.refresh(); }}
+        />
+      )}
     </div>
   );
 }

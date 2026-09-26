@@ -40,7 +40,7 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
         <div><div className="page-title">Driver Profile</div><div className="page-sub">Dispatches, transport obligations and payments for one Managed Driver</div></div>
         <div className="head-actions">
           <Link href="/inventory/drivers" className="btn"><Icon name="history" className="ico" size={15} />Back to Drivers</Link>
-          {canEdit && <DriverForm driver={profile.driver} trigger={<button type="button" className="btn"><Icon name="edit" className="ico" size={15} />Edit driver</button>} />}
+          {canEdit && <DriverForm driver={{ ...profile.driver, openingBalance: profile.openingBalance }} trigger={<button type="button" className="btn"><Icon name="edit" className="ico" size={15} />Edit driver</button>} />}
         </div>
       </div>
       <DriverProfile profile={profile} canViewTransport={canViewTransport} canPay={canPay} tz={tz} />

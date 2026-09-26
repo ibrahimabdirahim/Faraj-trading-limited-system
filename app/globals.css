@@ -270,6 +270,15 @@ input,select,textarea{font-family:inherit}
 .seg{display:flex;gap:2px;background:var(--surface-2);border:1px solid var(--border);padding:3px;border-radius:9px}
 .seg button{font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:6px;color:var(--muted)}
 .seg button.on{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+/* Brand variant (2026-09-25 Transport page: Drivers List | Transport Transactions | Transport
+   Payments) — the same .seg track and buttons, larger, with the teal active pill and an inline
+   icon; scrolls horizontally on a phone instead of overflowing the page. */
+.seg.seg-brand{gap:4px;padding:4px;border-radius:12px;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.seg.seg-brand button{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:650;padding:9px 18px;border-radius:9px;white-space:nowrap;transition:background .18s ease,color .18s ease}
+.seg.seg-brand button:hover{color:var(--text)}
+.seg.seg-brand button:focus-visible{outline:2px solid var(--brand-2);outline-offset:-2px}
+.seg.seg-brand button.on{background:var(--brand);color:#fff;box-shadow:none}
+.seg.seg-brand button.on:hover{background:var(--brand-2);color:#fff}
 .chart-wrap{padding:8px 12px 14px}
 .legend{display:flex;gap:16px;padding:0 18px 14px;flex-wrap:wrap}
 .legend span{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-2)}
@@ -1282,24 +1291,11 @@ tbody tr:hover td{background:var(--surface-2)}
    control (Transport Obligations | Transport Payments), the per-tab summary tiles, and a subtle
    fade for the single content area they switch. Active tab = brand fill; inactive = surface with
    the ordinary border. */
-.transport-tabs{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--border);border-radius:var(--r-sm);overflow:hidden;margin-bottom:16px;background:var(--surface);box-shadow:var(--shadow)}
-.transport-tab{display:flex;align-items:center;justify-content:center;gap:12px;padding:16px 18px;background:var(--surface);color:var(--text);border:none;border-right:1px solid var(--border);text-align:left;cursor:pointer;font:inherit;transition:background .18s ease,color .18s ease}
-.transport-tab:last-child{border-right:none}
-.transport-tab:hover{background:var(--surface-2)}
-.transport-tab:focus-visible{outline:2px solid var(--brand-2);outline-offset:-2px}
-.transport-tab.on{background:var(--brand);color:#fff}
-.transport-tab.on:hover{background:var(--brand-2)}
-.transport-tab-title{font-size:15px;font-weight:700;line-height:1.2}
-.transport-tab-sub{font-size:12px;color:var(--muted);margin-top:2px}
-.transport-tab.on .transport-tab-sub{color:rgba(255,255,255,.85)}
-@media (max-width:640px){.transport-tabs{grid-template-columns:1fr}.transport-tab{border-right:none;border-bottom:1px solid var(--border)}.transport-tab:last-child{border-bottom:none}}
 .transport-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;padding:14px 16px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface-2);margin:0 0 14px}
 .transport-kpi{display:flex;align-items:center;gap:12px;min-width:0}
 .transport-kpi .kpi-ico{width:40px;height:40px;border-radius:12px}
 .transport-kpi-label{font-size:12px;color:var(--muted)}
 .transport-kpi-val{font-size:18px;font-weight:700;letter-spacing:-.02em;white-space:nowrap}
-.transport-panel{animation:transport-fade .18s ease}
-@keyframes transport-fade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 .supplier-tab.active{color:var(--brand-2);border-bottom-color:var(--brand)}
 
 @media (max-width:1080px){
