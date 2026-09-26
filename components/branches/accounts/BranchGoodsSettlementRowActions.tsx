@@ -20,6 +20,9 @@ export type BranchGoodsSettlementRow = {
   // GoodsSettlementRow's own amountCdf/amountUsd/exchangeRate exactly; never the itemized goods'
   // own currency/totalValue above, which describe the RETURNED PRODUCTS only.
   amountCdf: number; amountUsd: number; exchangeRate: number | null;
+  // true = amountCdf/amountUsd already include the itemized goods' value (2026-09-27 redesign);
+  // false = a settlement saved earlier, where the lines were descriptive.
+  goodsAccounted?: boolean;
   lines: { productId: string | null; productName: string; quantity: number; unitCost: number; lineTotal: number }[];
 };
 
@@ -135,7 +138,7 @@ export default function BranchGoodsSettlementRowActions({
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordBranchGoodsSettlementForm
           branches={branches} tz={tz}
-          settlement={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, lines: row.lines }}
+          settlement={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, goodsAccounted: row.goodsAccounted, lines: row.lines }}
         />
       )}
       {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}

@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getCompanyExpenseDetail } from "@/lib/expenses";
+import { getCompanyExpenseBalanceContext } from "@/app/actions";
 import { getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { getConfiguredTimezone, formatLocalDate, formatLocalTime } from "@/lib/timezone";
-import { companyExpenseNumber, fmtDate, money } from "@/lib/format";
+import { companyExpenseNumber, fmtDate, fmt, money } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
 
@@ -34,6 +35,11 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
 
   const canView = access.allBranches || (e.branchId ? canAccessBranch(access, e.branchId) : false);
   if (!canView) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="You are not assigned to the branch this expense belongs to." /></div>;
+  // Branch balance impact (2026-09-27) — only for an expense saved under the branch-balance rule;
+  // before/after from the ONE canonical fold (see getCompanyExpenseBalanceContext). Null for a
+  // Head Office expense or one saved before the rule existed.
+  const impact = e.affectsBranchBalance ? await getCompanyExpenseBalanceContext(e.id) : null;
+  const cur = e.currency as "CDF" | "USD";
 
   return (
     <>
@@ -58,6 +64,7 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
           <div><div className="field-label">Vendor</div><div style={{ fontWeight: 650 }}>{e.vendorName || "—"}</div></div>
           <div><div className="field-label">Branch</div><div style={{ fontWeight: 650 }}>{e.branchName || "Head Office"}</div></div>
           <div><div className="field-label">Payment Method</div><div style={{ fontWeight: 650 }}>{e.paymentMethod}</div></div>
+          {e.exchangeRate != null && <div><div className="field-label">Exchange Rate</div><div style={{ fontWeight: 650 }} className="num">1 USD = {fmt(e.exchangeRate)} CDF</div></div>}
           <div><div className="field-label">Recorded By</div><div style={{ fontWeight: 650 }}>{e.createdByName}</div></div>
           <div><div className="field-label">Created</div><div style={{ fontWeight: 650 }}>{formatLocalDate(e.createdAt, tz)} {formatLocalTime(e.createdAt, tz, { withZone: true })}</div></div>
           {e.approvedByName && <div><div className="field-label">Approved By</div><div style={{ fontWeight: 650 }}>{e.approvedByName}</div></div>}
@@ -76,6 +83,24 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
           </div>
         )}
       </div>
+
+      {/* Branch balance impact — the same figures the Branch Accounts pop-up and statement show for
+          this expense: positive = the branch owes Faraj. Pending: what approving will do; approved:
+          what approving did. A Head Office / legacy expense has no such block. */}
+      {e.branchId && e.affectsBranchBalance && (
+        <div className="card" style={{ padding: 18, marginBottom: 16 }}>
+          <div className="ws-section-head" style={{ marginBottom: 10 }}><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>Branch Outstanding Balance — {e.branchName}</h4><p>{e.status === "approved" ? "This expense increased what the branch owes Faraj." : "Once approved, this expense will increase what the branch owes Faraj."} Amount in {cur}, plus its equivalent at the stored rate.</p></div></div>
+          {impact ? (
+            <div className="review-block">
+              <div className="review-line"><span className="rl">Outstanding Before (CDF / USD)</span><span className="rv num">{fmt(impact.beforeCdf)} FC / ${fmt(impact.beforeUsd, 2)}</span></div>
+              <div className="review-line"><span className="rl">This Expense</span><span className="rv num">+{fmt(impact.appliedCdf)} FC · +${fmt(impact.appliedUsd, 2)}</span></div>
+              <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>{e.status === "approved" ? "Outstanding After" : "Projected Outstanding After Approval"} (CDF / USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(impact.afterCdf)} FC / ${fmt(impact.afterUsd, 2)}</span></div>
+            </div>
+          ) : (
+            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Balance context unavailable.</div>
+          )}
+        </div>
+      )}
     </>
   );
 }

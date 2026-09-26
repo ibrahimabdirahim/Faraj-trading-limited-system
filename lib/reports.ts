@@ -3,7 +3,7 @@ import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailab
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances } from "./expenses";
 import { CASH_REPORT_CURRENT_LABEL, CASH_REPORT_CUSTOM_LABEL, CASH_REPORT_CUSTOM_NOTE } from "./cashReportLabels";
-import { fmt, fmtDate, fmtDateInput, fmtQty, fmtUsdCell, money, reportNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, fmtUsdCell, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -1561,20 +1561,23 @@ async function branchGoodsSettlementTable(filters: ReportFilters): Promise<Repor
   };
 }
 
-// Head Office / company expenses (Expense Management module) — a distinct data source from
-// the branch-level "expense" report above (which reads DailyReport.expenses). The shared
-// toolbar's 3-way status choice (Any/Approved/Pending) maps "pending" to draft+submitted here,
-// since CompanyExpense has a richer 5-state workflow than the toolbar's binary status filter —
-// rejected/cancelled rows are only visible under "Any".
-// 2026-09-14 "simplify report summary tables" — the main table is now Description + Total only
-// (Reference/Date/Category/Vendor/Branch/Payment Method/Recorded By/Status all dropped from
-// here); every one of those still lives on the existing /finance/expenses detail page for that
-// exact expense, reachable per-row via `rowIds` (this row's own CompanyExpense id) — ReportPreview's
-// ExpenseSummaryTable renders a "View" link there. A single expense is always recorded in exactly
-// ONE currency (CompanyExpense.currency), so exactly one of Total USD/Total CDF is ever nonzero
-// per row — split into two columns anyway (rather than one blended "Total") so this table follows
-// the SAME "never combine USD+CDF into one number" convention, and filters.currency's shared
-// column-stripping pass (applyCurrencyFilter) works on this table exactly like every other one.
+// Expenses Report (Expense Management module) — every CompanyExpense, a distinct data source from
+// the Daily Report's reporting-only expense lines (BranchExpense). The shared toolbar's 3-way status
+// choice (Any/Approved/Pending) maps "pending" to draft+submitted here, since CompanyExpense has a
+// richer 5-state workflow than the toolbar's binary status filter — rejected/cancelled rows are only
+// visible under "Any".
+//
+// 2026-09-27 "Expense integration": one row per expense with its full detail — Reference, Date, Branch,
+// Category, Description, Payment Method, Status, Currency, the STORED Exchange Rate, the amount and
+// Notes — so pending/rejected rows are clearly distinguished by their Status. (The 2026-09-14
+// Name + Total simplification is superseded for this report only.) A single expense is always
+// recorded in exactly ONE currency (CompanyExpense.currency), so exactly one of Total USD/Total CDF is
+// ever nonzero per row — kept as two columns (never one blended "Total") so filters.currency's shared
+// column-stripping pass (applyCurrencyFilter, which drops any header containing the other currency's
+// code) works on this table exactly like every other one. The exchange rate is informational per row
+// (the one stored on the expense, never today's) — it is never used to add CDF and USD together.
+// "Total (approved)" is approved-only regardless of the status filter, so it agrees with the
+// Dashboard / Finance / Available Cash (all approved-only).
 async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const statusWhere = filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {};
@@ -1585,24 +1588,24 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
       ...(filters.currency ? { currency: filters.currency } : {}),
       ...statusWhere,
     },
-    orderBy: { date: "desc" },
+    include: { category: { select: { name: true } }, branch: { select: { name: true } } },
+    orderBy: [{ date: "desc" }, { seq: "desc" }],
   });
-  const columns = ["Description", "Total USD", "Total CDF"];
-  const rows = expenses.map((e) => [e.description, e.currency === "USD" ? e.amount : 0, e.currency === "CDF" ? e.amount : 0]);
+  const STATUS: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
+  const columns = ["Reference", "Date", "Branch", "Category", "Description", "Payment Method", "Status", "Currency", "Exchange Rate", "Total USD", "Total CDF", "Notes"];
+  const rows = expenses.map((e) => [
+    companyExpenseNumber(e.seq), fmtDate(e.date), e.branch?.name ?? "Head Office", e.category.name, e.description, e.paymentMethod, STATUS[e.status] ?? e.status,
+    e.currency, e.exchangeRate ?? "—", e.currency === "USD" ? e.amount : 0, e.currency === "CDF" ? e.amount : 0, e.notes,
+  ]);
   const rowIds = expenses.map((e) => e.id);
-  // "Total" is always approved-only, regardless of which status filter is currently narrowing
-  // the visible row list — same "Total (approved)" convention paymentTable already uses, so this
-  // figure agrees with the Dashboard/Finance/Available Cash (all approved-only) instead of
-  // silently blending in draft/submitted/rejected/cancelled amounts whenever no status filter is
-  // picked.
   const approved = expenses.filter((e) => e.status === "approved");
   const totalUsd = approved.reduce((a, e) => a + (e.currency === "USD" ? e.amount : 0), 0);
   const totalCdf = approved.reduce((a, e) => a + (e.currency === "CDF" ? e.amount : 0), 0);
-  const totals = ["Total (approved)", totalUsd, totalCdf];
+  const totals = ["Total (approved)", "", "", "", "", "", "", "", "", totalUsd, totalCdf, ""];
   return {
     slug: "company-expense", title: "Expenses Report",
-    subtitle: unboundedSubtitle("Head Office & company expenses", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
+    subtitle: unboundedSubtitle("Expenses", from, to, defaulted),
+    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [8, 9, 10],
     resolvedFrom: from, resolvedTo: to,
   };
 }

@@ -204,7 +204,7 @@ describe("T6 — historical data untouched", () => {
     // its own dedicated tests (tests/driverOpeningBalance.test.ts) — so it is named here rather
     // than tripping this pin.
     const migrations = fs.existsSync(path.join(__dirname, "../database/prisma/migrations")) ? fs.readdirSync(path.join(__dirname, "../database/prisma/migrations")).filter((d) => /2026092[5-9]/.test(d)) : [];
-    assert.deepEqual(migrations.filter((d) => !d.includes("driver_opening_balance")), [], "no OTHER migration was added by this ticket");
+    assert.deepEqual(migrations.filter((d) => !d.includes("driver_opening_balance") && !d.includes("goods_accounted") && !d.includes("company_expense_branch_balance")), [], "no OTHER migration was added by this ticket (the later Goods Settlement redesigns' additive goodsAccounted columns (branch + supplier) and the Expense Settlement columns (company_expense_branch_balance) are named, not tripped)");
   });
 
   test("edit round-trip: a stored line amount reloads as amount ÷ quantity and re-saves as the same amount", () => {

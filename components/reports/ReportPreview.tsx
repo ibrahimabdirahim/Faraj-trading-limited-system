@@ -267,7 +267,6 @@ const SIMPLIFIED_VIEW_HREF: Record<string, (id: string) => string> = {
   "branch-settlement": (id) => `/reports/statements?kind=branch&branchId=${id}&auto=1`,
   "customer-balance": (id) => `/reports/statements?kind=customer&customerId=${id}&auto=1`,
   "declarer-balance": (id) => `/reports/statements?kind=declarer&declarerId=${id}&auto=1`,
-  "company-expense": (id) => `/finance/expenses/${id}`,
   "central-stock": () => "/inventory",
   "declarer-stock": () => "/inventory",
 };

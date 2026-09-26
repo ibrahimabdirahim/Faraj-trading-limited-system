@@ -12,10 +12,11 @@
 // exact same default formula as before when it's omitted — so existing callers/saved drafts that
 // never send a unitCost behave byte-for-byte as before.
 //
-// This value remains PURELY DESCRIPTIVE everywhere it already was: it has never driven the
-// settlement's real Amount Settled/outstanding-balance effect (that's always the independently
-// entered amountCdf/amountUsd, via computeBranchPaymentEffect/foldBranchGoodsBalance) — this fix
-// does not change that in any way.
+// 2026-09-27 (Goods Settlement redesign): the unit value is NO LONGER descriptive for a new
+// settlement. The server sums quantity × unit value from the saved lines (buildBranchSettlementEffect,
+// lib/goodsSettlementTotals.ts), adds any additional amount and stores the result as the real
+// amountCdf/amountUsd effect (BranchGoodsSettlement.goodsAccounted) — the pins below that used to say
+// "purely descriptive" now pin that rule instead. Settlements saved earlier keep folding as they did.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -38,9 +39,10 @@ describe("server: resolveBranchSettlementLineCosts accepts and prefers a valid c
     assert.match(actionsSrc, /export type BranchGoodsSettlementLineInput = \{ productId: string; productName: string; quantity: number; unitCost\?: number \};/);
   });
 
-  test("a valid, non-negative override wins over the auto-computed default", () => {
-    assert.match(fn, /const defaultUnitCost = opt\?\.lastPurchasePrice \?\? opt\?\.unitCost \?\? 0;/);
-    assert.match(fn, /const unitCost = l\.unitCost != null && Number\.isFinite\(l\.unitCost\) && l\.unitCost >= 0 \? l\.unitCost : defaultUnitCost;/);
+  test("a valid, non-negative override wins over the auto-computed default (which is now expressed in the settlement's goods currency)", () => {
+    assert.match(fn, /const defaultCost = opt\.lastPurchasePrice \?\? opt\.unitCost \?\? 0;/);
+    assert.match(fn, /if \(l\.unitCost != null && Number\.isFinite\(l\.unitCost\) && l\.unitCost >= 0\) unitCost = l\.unitCost;/);
+    assert.match(fn, /const converted = unitCostInCurrency\(defaultCost, defaultCurrency, goodsCurrency, rate\);/);
   });
 
   test("lineTotal is still Quantity × (whichever unitCost was resolved) — same one formula, never duplicated", () => {
@@ -62,18 +64,25 @@ describe("server: a negative unit price is rejected, same convention as the exis
   });
 });
 
-describe("server: the override is still purely descriptive — it never reaches the settlement's real financial effect", () => {
+describe("server: the unit value now drives the settlement's real effect — computed server-side, once", () => {
   for (const fnName of ["export async function createBranchGoodsSettlement(", "export async function updateBranchGoodsSettlement("]) {
-    test(`${fnName} never derives amountCdf/amountUsd from the resolved lines`, () => {
+    test(`${fnName} stores the server-computed effect (goods value + additional), never a client total`, () => {
       const fn = extractFn(actionsSrc, fnName);
-      assert.doesNotMatch(fn, /amountCdf:\s*lines|amountUsd:\s*lines/);
-      assert.match(fn, /amountCdf: v\.amountCdf, amountUsd: v\.amountUsd/);
+      assert.match(fn, /const e = await buildBranchSettlementEffect\(v, input\.branchId, input\.exchangeRate\);/);
+      assert.match(fn, /amountCdf: e\.amountCdf, amountUsd: e\.amountUsd, exchangeRate: input\.exchangeRate \?\? null, goodsAccounted: e\.accounted/);
+      assert.doesNotMatch(fn, /amountCdf: v\.amountCdf|amountCdf: input\.amountCdf/, "the client's amount is only ever the ADDITIONAL amount");
     });
   }
 
-  test("computeBranchPaymentEffect (the balance preview/effect) takes only amountCdf/amountUsd/exchangeRate — never a per-line unitCost", () => {
+  test("buildBranchSettlementEffect: goods value = Σ quantity × unit value of the RESOLVED lines, added to the matching currency's additional amount", () => {
+    const fn = extractFn(actionsSrc, "async function buildBranchSettlementEffect(");
+    assert.match(fn, /const goodsValue = goodsReturnedValue\(lines\);/);
+    assert.match(fn, /settlementEffectAmounts\(goodsValue, goodsCurrency, v\.amountCdf, v\.amountUsd\)/);
+  });
+
+  test("computeBranchGoodsSettlementEffect (the balance preview/effect) still takes only the stored amountCdf/amountUsd/exchangeRate — never a per-line unitCost", () => {
     const mathSrc = fs.readFileSync(path.join(__dirname, "../lib/currencySettlementMath.ts"), "utf8");
-    const fn = extractFn(mathSrc, "export function computeBranchPaymentEffect(");
+    const fn = extractFn(mathSrc, "export function computeBranchGoodsSettlementEffect(");
     assert.doesNotMatch(fn, /unitCost/);
   });
 });
@@ -83,12 +92,13 @@ describe("UI: Unit Value is a real editable input, prefilled with the same defau
     assert.doesNotMatch(formSrc, /<input className="num" style=\{\{ textAlign: "right" \}\} value=\{opt \? fmt\(unitCost, unitCost % 1 === 0 \? 0 : 2\) : "0"\} disabled \/>/);
   });
 
-  test("Unit Value is now a controlled text input wired to per-line state", () => {
-    assert.match(formSrc, /<input className="num" style=\{\{ textAlign: "right" \}\} placeholder="0" value=\{l\.unitCost\} onChange=\{\(e\) => updateLine\(i, \{ unitCost: e\.target\.value \}\)\} \/>/);
+  test("Unit Value is a controlled text input wired to per-line state", () => {
+    assert.match(formSrc, /<input className="num" style=\{\{ textAlign: "right" \}\} placeholder="0" value=\{l\.unitCost\} onChange=\{\(e\) => \{ updateLine\(i, \{ unitCost: e\.target\.value \}\); setError\(null\); \}\} \/>/);
   });
 
-  test("picking a product still prefills the price with effectiveUnitCost — the same default rule, not removed", () => {
-    assert.match(formSrc, /unitCost: v\.productId \? String\(effectiveUnitCost\(opt\)\) : ""/);
+  test("picking a product still prefills the price from effectiveUnitCost — the same default rule, now expressed in the goods currency at the form's rate", () => {
+    assert.match(formSrc, /unitCost: v\.productId \? defaultUnitValue\(opt, goodsCurrency, rateVal\) : ""/);
+    assert.match(formSrc, /const v = unitCostInCurrency\(effectiveUnitCost\(opt\), effectiveCurrency\(opt\), goodsCurrency, rate > 0 \? rate : null\);/);
   });
 
   test("Line/EMPTY_LINE carry the new unitCost field, and an edited settlement seeds it from the saved line", () => {
@@ -97,28 +107,30 @@ describe("UI: Unit Value is a real editable input, prefilled with the same defau
     assert.match(formSrc, /quantity: String\(l\.quantity\), unitCost: String\(l\.unitCost\)/);
   });
 
-  test("row Total and the 'Goods Returned total' both recalculate from the field's own value, not the old auto-computed unitCost", () => {
+  test("row Total and the goods total both recalculate from the field's own value, through the shared goodsReturnedValue", () => {
     assert.match(formSrc, /const rowTotal = parseNum\(l\.quantity\) \* parseNum\(l\.unitCost\);/);
-    assert.match(formSrc, /const linesTotal = validLines\.reduce\(\(a, l\) => a \+ parseNum\(l\.quantity\) \* parseNum\(l\.unitCost\), 0\);/);
+    assert.match(formSrc, /const goodsValue = goodsReturnedValue\(validLines\.map\(\(l\) => \(\{ quantity: parseNum\(l\.quantity\), unitCost: parseNum\(l\.unitCost\) \}\)\)\);/);
   });
 
   test("save() sends the (possibly overridden) unit price to the server", () => {
-    assert.match(formSrc, /return \{ productId: l\.productId!, productName: opt\?\.productName \?\? "", quantity: parseNum\(l\.quantity\), unitCost: parseNum\(l\.unitCost\) \};/);
+    assert.match(formSrc, /return \{ productId: l\.productId!, productName: opt\?\.productName \?\? l\.productName, quantity: parseNum\(l\.quantity\), unitCost: parseNum\(l\.unitCost\) \};/);
   });
 });
 
-describe("scope discipline — nothing else about this form changed", () => {
-  test("Amount Settled / Exchange Rate / New Outstanding Balance fields and their own state are untouched", () => {
-    assert.match(formSrc, /AMOUNT SETTLED — enter CDF, USD, or both in the same settlement/);
-    assert.match(formSrc, /const effect = balance \? computeBranchGoodsSettlementEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\) : null;/);
+describe("scope discipline — what the 2026-09-27 redesign changed, and what it kept", () => {
+  test("the settlement summary + balance preview run through the SAME canonical effect function, on the goods-inclusive effect", () => {
+    assert.match(formSrc, /SETTLEMENT SUMMARY/);
+    assert.match(formSrc, /const effect = balance \? computeBranchGoodsSettlementEffect\(balance\.balanceCdf, balance\.balanceUsd, effectAmounts\.amountCdf, effectAmounts\.amountUsd, rateVal \|\| null\) : null;/);
+    assert.match(formSrc, /Total reduction to branch outstanding balance/);
   });
 
-  test("stock-availability validation (exceedingLine / checkBranchGoodsSettlementStock) is untouched — still keyed on quantity only", () => {
-    assert.match(formSrc, /const exceedingLine = \(l: Line\): StockOption \| null => \{/);
-    assert.match(formSrc, /return opt && qty > opt\.available \? opt : null;/);
+  test("a goods return is NOT limited by the branch's calculated stock: no stock check in the form, none on the server", () => {
+    assert.doesNotMatch(formSrc, /exceedingLine|hasExceedingLine|Insufficient Branch Stock/);
+    assert.doesNotMatch(actionsSrc, /checkBranchGoodsSettlementStock|Insufficient Branch Stock/);
   });
 
-  test("the currency shown beside the price still comes from effectiveCurrency(opt) — unrelated to the manual price edit", () => {
-    assert.match(formSrc, /const rowCurrency = effectiveCurrency\(opt\);/);
+  test("each line is shown in the ONE selected goods currency (no per-product currency mix on one table)", () => {
+    assert.match(formSrc, /const currencyLabel = goodsCurrency === "USD" \? "\$" : "FC";/);
+    assert.match(formSrc, /<div>UNIT VALUE \(\{currencyLabel\}\)<\/div><div>TOTAL \(\{currencyLabel\}\)<\/div>/);
   });
 });

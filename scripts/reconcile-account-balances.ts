@@ -33,7 +33,7 @@ import { getSupplierStatement, getBranchStatement, getCustomerStatement } from "
 import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable } from "../lib/balanceReportTables";
 import { buildLedger } from "../lib/branchGoodsLedger";
 import { classifyEra } from "./fix-branch-payment-flow-direction";
-import { supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, customerSaleAccountSign, customerPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchPaymentAccountSign, branchGoodsSettlementAccountSign, openingBalanceSign } from "../lib/accountSigns";
+import { supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, customerSaleAccountSign, customerPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchExpenseAccountSign, branchPaymentAccountSign, branchGoodsSettlementAccountSign, openingBalanceSign } from "../lib/accountSigns";
 
 const FAR_PAST = new Date("2000-01-01"), FAR_FUTURE = new Date("2100-01-01");
 const TOL_CDF = 1, TOL_USD = 0.01; // report cells are rounded for display; everything else is exact
@@ -118,7 +118,7 @@ function reportPair(table: { columns: string[]; rows: (string | number)[][] }, r
 
 export async function reconcileBranches(): Promise<AccountCheck[]> {
   const [branches, list, report] = await Promise.all([
-    prisma.branch.findMany({ where: { type: "branch" }, include: { goodsOpeningBalance: true, goodsDispatches: { where: { status: "approved" } }, payments: { where: { status: "approved" } }, branchGoodsSettlements: { where: { status: "approved" } }, cashGiven: true } }),
+    prisma.branch.findMany({ where: { type: "branch" }, include: { goodsOpeningBalance: true, goodsDispatches: { where: { status: "approved" } }, payments: { where: { status: "approved" } }, branchGoodsSettlements: { where: { status: "approved" } }, cashGiven: true, companyExpenses: { where: { status: "approved", affectsBranchBalance: true } } } }),
     getBranchesWithGoodsBalances(undefined, undefined, true), branchSettlementTable({ includeInactive: true }),
   ]);
   const out: AccountCheck[] = [];
@@ -131,6 +131,7 @@ export async function reconcileBranches(): Promise<AccountCheck[]> {
     const add = (p: Pair, sign: 1 | -1) => { bal.cdf += sign * p.cdf; bal.usd += sign * p.usd; };
     for (const d of counted(b.goodsDispatches)) add(native(d.totalValue, d.currency, d.exchangeRate), branchGoodsDispatchAccountSign()); // Goods Dispatched = +
     for (const g of counted(b.cashGiven)) add(convert(g.amountCdf, g.amountUsd, "both", g.exchangeRate), branchGiveCashAccountSign()); // Give Cash = +
+    for (const e of counted(b.companyExpenses)) add(native(e.amount, e.currency, e.exchangeRate), branchExpenseAccountSign()); // Expense (paid for the branch) = +
     // Branch Payment = −. A row still storing the obsolete "us_to_branch" is what
     // fix-branch-payment-flow-direction.ts reports; it is honoured here exactly as the app does, so
     // this reconciliation compares like with like and the repair report shows the before/after.
@@ -143,7 +144,7 @@ export async function reconcileBranches(): Promise<AccountCheck[]> {
     const last = (rows: { balanceAfter: number }[]) => (rows.length ? rows[rows.length - 1].balanceAfter : 0);
     const rowIndex = report.rowIds?.indexOf(b.id) ?? -1;
     const check: AccountCheck = {
-      kind: "branch", id: b.id, name: b.name, transactions: b.goodsDispatches.length + b.payments.length + b.branchGoodsSettlements.length + b.cashGiven.length, expected: bal, mismatches: [],
+      kind: "branch", id: b.id, name: b.name, transactions: b.goodsDispatches.length + b.payments.length + b.branchGoodsSettlements.length + b.cashGiven.length + b.companyExpenses.length, expected: bal, mismatches: [],
       sources: {
         "account list": l ? { cdf: l.balanceCdf, usd: l.balanceUsd } : null,
         "single-account reader": { cdf: single.balanceCdf, usd: single.balanceUsd },

@@ -4,7 +4,7 @@
 //
 //   CUSTOMER and BRANCH — POSITIVE = the entity OWES Faraj, NEGATIVE = Faraj owes the entity:
 //     Customer:  Sale +                 Customer Payment −
-//     Branch:    Goods Dispatched +     Give Cash +     Branch Payment −     Goods Settlement −
+//     Branch:    Goods Dispatched +     Give Cash +     Expense +     Branch Payment −     Goods Settlement −
 //     e.g. 0 + 274,800 dispatched − 100,000 paid = +174,800 still owed by the branch.
 //
 //   SUPPLIER — unchanged, its own convention — NEGATIVE = Faraj owes the supplier:
@@ -52,6 +52,12 @@ export function branchGoodsDispatchAccountSign(): 1 | -1 {
   return 1;
 }
 export function branchGiveCashAccountSign(): 1 | -1 {
+  return 1;
+}
+// Expense recorded against a branch (2026-09-27, CompanyExpense.affectsBranchBalance) — Faraj paid
+// it on the branch's behalf, so the branch owes Faraj MORE: POSITIVE, the same direction as Give
+// Cash. e.g. 1,000,000 owed + 250,000 expense = 1,250,000. Never clamped.
+export function branchExpenseAccountSign(): 1 | -1 {
   return 1;
 }
 export function branchGoodsSettlementAccountSign(): 1 | -1 {

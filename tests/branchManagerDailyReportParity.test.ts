@@ -88,17 +88,16 @@ describe("Matrix rows — each verified from the code that runs", () => {
     assert.match(link, /validateBothCurrencyPaymentAmounts\(amountCdf, amountUsd, exchangeRate\)/); assert.match(link, /const dup = await tx\.branchPayment\.findFirst\(\{ where: \{ branchId, date, amountCdf, amountUsd, createdAt: \{ gte: recentSubmitWindow\(\) \} \} \}\);/);
     assert.match(link, /createdById: userId, dailyReportId,/);
   });
-  test("EXPENSES: same wizard Step 4 — BRANCH_EXPENSE_CATEGORIES, CDF/USD lines, normalizeBranchExpenseLines on create AND update, reporting-only (never in the fold or the cash ledger)", () => {
-    assert.match(wizard, /BRANCH_EXPENSE_CATEGORIES\.map/); assert.match(wizard, /Add another expense/);
-    assert.match(fn("createDailyReport"), /normalizeBranchExpenseLines\(input\.expenses\)/); assert.match(fn("updateDailyReport"), /normalizeBranchExpenseLines\(input\.expenses\)/);
-    assert.match(fn("createDailyReport"), /expenses: \{ create: expenseLines\.lines \}/);
+  test("NO EXPENSES STEP (2026-09-27): the wizard collects no expenses, create/update neither read nor write them, and historical Branch Expenses are carried over unchanged; no balance/cash code reads them", () => {
+    assert.doesNotMatch(code("components/daily-reports/ReportWizard.tsx"), /BRANCH_EXPENSE_CATEGORIES|Add another expense|Expenses today|expenses:|Total Branch Expenses/);
+    assert.doesNotMatch(fn("createDailyReport"), /normalizeBranchExpenseLines|input\.expenses/); assert.doesNotMatch(fn("updateDailyReport"), /normalizeBranchExpenseLines|input\.expenses|branchExpense\.(deleteMany|createMany)/);
+    assert.match(fn("createDailyReport"), /carriedExpenses/, "a resubmit re-attaches the replaced report's historical expenses");
     const metrics = code("lib/metrics.ts");
     assert.doesNotMatch(metrics, /branchExpense\.|BranchExpense\b/, "no balance/cash code reads Branch Expenses");
-    assert.match(wizard, /Reporting only — these amounts do not affect the branch balance or cash balance\./);
   });
-  test("REVIEW + SUBMIT: same wizard Step 5 (dispatch summary from the saved dispatch, payment effect, expense totals) and the same Submit (createDailyReport → status pending, audit, revalidate); Submit button disabled while saving", () => {
-    assert.match(wizard, /dispatchSummary\.lines\.map/); assert.match(wizard, /Total Goods Dispatched/); assert.match(wizard, /Total Branch Expenses/);
-    assert.match(wizard, /if \(step === 4\) \{ submit\(\); return; \}/); assert.match(wizard, /const res = await createDailyReport\(\{/);
+  test("REVIEW + SUBMIT: same wizard last step (dispatch summary from the saved dispatch, payment effect) and the same Submit (createDailyReport → status pending, audit, revalidate); Submit button disabled while saving", () => {
+    assert.match(wizard, /dispatchSummary\.lines\.map/); assert.match(wizard, /Total Goods Dispatched/);
+    assert.match(wizard, /if \(step === LAST_STEP\) \{ submit\(\); return; \}/); assert.match(wizard, /const res = await createDailyReport\(\{/);
     assert.match(wizard, /disabled=\{saving \|\| advancing \|\| \(step === 1 && !dispatchContext\)\}/);
     assert.match(fn("createDailyReport"), /status: "pending"/); assert.match(fn("createDailyReport"), /withAdvisoryLock\(LOCK\.CREATE_DEDUP, input\.branchId/);
     assert.match(fn("createDailyReport"), /await audit\(user\.id, "create", "DailyReport"/); assert.match(fn("createDailyReport"), /revalidatePath\("\/reports-daily"\)/);

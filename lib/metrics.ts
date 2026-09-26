@@ -10,7 +10,7 @@ import { parseBusinessDate } from "./businessDate";
 import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
 import { fmt, fmtDateInput, endOfBusinessDate } from "./format";
 import { eligibleSinceOpening } from "./openingEligibility";
-import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, openingBalanceSign } from "./accountSigns";
+import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, branchExpenseAccountSign, openingBalanceSign } from "./accountSigns";
 import { transportNumber } from "./transport";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
@@ -1524,13 +1524,19 @@ export function foldBranchGoodsBalance(
   // `[]` for the same reason `settlements`/`cashGiven` are.
   transfersOut: { amountCdf: number; amountUsd: number; date: Date; exchangeRate?: number | null }[] = [],
   transfersIn: { amountCdf: number; amountUsd: number; date: Date; exchangeRate?: number | null }[] = [],
-): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number; settledCdf: number; settledUsd: number; givenCdf: number; givenUsd: number; transferredOutCdf: number; transferredOutUsd: number; transferredInCdf: number; transferredInUsd: number; openingCdf: number; openingUsd: number } {
+  // Expenses Faraj paid on the branch's behalf (2026-09-27 "Expense Settlement", CompanyExpense
+  // rows with branchId = this branch, status approved AND affectsBranchBalance = true — callers
+  // pass exactly that set). ONE amount in ONE currency, like a dispatch's totalValue/currency,
+  // cross-converted at the row's own stored rate; INCREASES what the branch owes (same direction
+  // as Give Cash). Optional/defaulted to `[]` for the same reason `settlements` is.
+  expenses: { amount: number; currency: string; date: Date; exchangeRate?: number | null }[] = [],
+): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number; settledCdf: number; settledUsd: number; givenCdf: number; givenUsd: number; expensedCdf: number; expensedUsd: number; transferredOutCdf: number; transferredOutUsd: number; transferredInCdf: number; transferredInUsd: number; openingCdf: number; openingUsd: number } {
   // The opening figure in the ACCOUNT convention (positive = the branch owes Faraj). `|| 0` keeps a
   // zero opening a plain 0, never −0.
   // Each stored row is read by ITS OWN `convention` marker (business = as-is, legacy = translated).
   const openingSign = opening?.carriedForward ? 1 : openingBalanceSign(opening?.convention);
   const openingCdf = openingSign * (opening?.amountCdf ?? 0) || 0, openingUsd = openingSign * (opening?.amountUsd ?? 0) || 0;
-  const dispatchSign = branchGoodsDispatchAccountSign(), giveSign = branchGiveCashAccountSign(), settlementSign = branchGoodsSettlementAccountSign();
+  const dispatchSign = branchGoodsDispatchAccountSign(), giveSign = branchGiveCashAccountSign(), settlementSign = branchGoodsSettlementAccountSign(), expenseSign = branchExpenseAccountSign();
   const paymentSign = branchPaymentAccountSign("branch_to_us");
   const outSign = branchTransferOutAccountSign(), inSign = branchTransferInAccountSign();
   const relevantDispatches = eligibleSinceOpening(dispatches, opening);
@@ -1605,6 +1611,15 @@ export function foldBranchGoodsBalance(
     givenCdf += applied.cdf;
     givenUsd += applied.usd;
   }
+  // Expense paid for the branch — the same single-currency + "both" conversion a dispatch gets
+  // (amount in its own currency, plus its equivalent in the other at the row's own stored rate; no
+  // rate = no equivalent, never fabricated), applied in the Give Cash direction: the debt grows.
+  let expensedCdf = 0, expensedUsd = 0;
+  for (const e of eligibleSinceOpening(expenses, opening)) {
+    const applied = applyCurrencySettlementDirection(e.currency === "CDF" ? e.amount : 0, e.currency === "USD" ? e.amount : 0, "both", e.exchangeRate ?? null);
+    expensedCdf += applied.cdf;
+    expensedUsd += applied.usd;
+  }
   // Branch-to-Branch — the ONE transfer row contributes here on the FROM side (−) and, in the
   // other branch's own fold, on the TO side (+): one transaction, two balances, counted once each.
   let transferredOutCdf = 0, transferredOutUsd = 0, transferredInCdf = 0, transferredInUsd = 0;
@@ -1617,9 +1632,9 @@ export function foldBranchGoodsBalance(
     transferredInCdf += applied.cdf; transferredInUsd += applied.usd;
   }
   return {
-    balanceCdf: openingCdf + dispatchSign * dispatchedCdf + giveSign * givenCdf + paymentSign * paidCdf + settlementSign * settledCdf + outSign * transferredOutCdf + inSign * transferredInCdf,
-    balanceUsd: openingUsd + dispatchSign * dispatchedUsd + giveSign * givenUsd + paymentSign * paidUsd + settlementSign * settledUsd + outSign * transferredOutUsd + inSign * transferredInUsd,
-    dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, settledCdf, settledUsd, givenCdf, givenUsd,
+    balanceCdf: openingCdf + dispatchSign * dispatchedCdf + giveSign * givenCdf + expenseSign * expensedCdf + paymentSign * paidCdf + settlementSign * settledCdf + outSign * transferredOutCdf + inSign * transferredInCdf,
+    balanceUsd: openingUsd + dispatchSign * dispatchedUsd + giveSign * givenUsd + expenseSign * expensedUsd + paymentSign * paidUsd + settlementSign * settledUsd + outSign * transferredOutUsd + inSign * transferredInUsd,
+    dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, settledCdf, settledUsd, givenCdf, givenUsd, expensedCdf, expensedUsd,
     transferredOutCdf, transferredOutUsd, transferredInCdf, transferredInUsd,
     openingCdf, openingUsd,
   };
@@ -1635,6 +1650,8 @@ export type BranchGoodsBalance = {
   dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number;
   // Cash given to the branch ("Give Cash") — increases outstanding, like dispatchedCdf/Usd.
   givenCdf: number; givenUsd: number;
+  // Expenses Faraj paid on the branch's behalf (2026-09-27) — increase outstanding, like Give Cash.
+  expensedCdf: number; expensedUsd: number;
   // Goods Settlements (reduce outstanding) — straight from the fold, exposed (2026-09-23 Branch
   // Manager Dashboard's "Branch Performance" panel) so no caller has to re-sum settlements itself.
   settledCdf: number; settledUsd: number;
@@ -1663,6 +1680,11 @@ const BRANCH_GOODS_DISPATCH_FOLD_SELECT = { totalValue: true, currency: true, da
 const BRANCH_PAYMENT_FOLD_SELECT = { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } as const;
 const BRANCH_GOODS_SETTLEMENT_FOLD_SELECT = { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } as const;
 const BRANCH_CASH_GIVEN_FOLD_SELECT = { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } as const;
+// Expenses paid for the branch (2026-09-27) — approved AND saved under the branch-balance rule only
+// (affectsBranchBalance); a historical branch-tagged expense stays out of the fold exactly as before.
+const BRANCH_EXPENSE_FOLD_SELECT = { amount: true, currency: true, date: true, exchangeRate: true } as const;
+export const BRANCH_EXPENSE_FOLD_WHERE = { status: "approved", affectsBranchBalance: true } as const;
+export const BRANCH_EXPENSE_FOLD_INCLUDE = { companyExpenses: { where: BRANCH_EXPENSE_FOLD_WHERE, select: BRANCH_EXPENSE_FOLD_SELECT } } as const;
 // Branch-to-Branch Payment rows, approved only — the same shape on both sides (out/in).
 const BRANCH_TRANSFER_FOLD_SELECT = { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } as const;
 export const BRANCH_TRANSFER_FOLD_INCLUDE = {
@@ -1683,15 +1705,16 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
       branchGoodsSettlements: { where: { status: "approved" }, select: BRANCH_GOODS_SETTLEMENT_FOLD_SELECT },
       cashGiven: { select: BRANCH_CASH_GIVEN_FOLD_SELECT },
       ...BRANCH_TRANSFER_FOLD_INCLUDE,
+      ...BRANCH_EXPENSE_FOLD_INCLUDE,
       goodsOpeningBalance: true,
     },
   });
   return branches.map((b) => {
     if (!range) {
-      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, settledCdf, settledUsd, openingCdf, openingUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance, b.branchGoodsSettlements, b.cashGiven, b.transfersOut, b.transfersIn);
+      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, expensedCdf, expensedUsd, settledCdf, settledUsd, openingCdf, openingUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance, b.branchGoodsSettlements, b.cashGiven, b.transfersOut, b.transfersIn, b.companyExpenses);
       return {
         id: b.id, name: b.name, manager: b.manager,
-        balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, settledCdf, settledUsd,
+        balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, expensedCdf, expensedUsd, settledCdf, settledUsd,
         openingCdf, openingUsd, // account convention (positive = owes), straight from the fold
         openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ? fmtDateInput(b.goodsOpeningBalance.effectiveDate) : null, openingNote: b.goodsOpeningBalance?.notes ?? "",
       };
@@ -1704,6 +1727,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
       b.cashGiven.filter((c) => c.date < range.from),
       b.transfersOut.filter((t) => t.date < range.from),
       b.transfersIn.filter((t) => t.date < range.from),
+      b.companyExpenses.filter((e) => e.date < range.from),
     );
     const closing = foldBranchGoodsBalance(
       b.goodsDispatches.filter((d) => d.date >= range.from && d.date < range.to),
@@ -1713,12 +1737,14 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
       b.cashGiven.filter((c) => c.date >= range.from && c.date < range.to),
       b.transfersOut.filter((t) => t.date >= range.from && t.date < range.to),
       b.transfersIn.filter((t) => t.date >= range.from && t.date < range.to),
+      b.companyExpenses.filter((e) => e.date >= range.from && e.date < range.to),
     );
     return {
       id: b.id, name: b.name, manager: b.manager,
       balanceCdf: closing.balanceCdf, balanceUsd: closing.balanceUsd,
       dispatchedCdf: closing.dispatchedCdf, dispatchedUsd: closing.dispatchedUsd,
       paidCdf: closing.paidCdf, paidUsd: closing.paidUsd, givenCdf: closing.givenCdf, givenUsd: closing.givenUsd,
+      expensedCdf: closing.expensedCdf, expensedUsd: closing.expensedUsd,
       settledCdf: closing.settledCdf, settledUsd: closing.settledUsd,
       openingCdf: opening.balanceCdf, openingUsd: opening.balanceUsd,
       openingEffectiveDate: fmtDateInput(range.from), openingNote: b.goodsOpeningBalance?.notes ?? "",
@@ -1735,13 +1761,14 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
 export async function getBranchBalanceSnapshotter(branchIds: string[]): Promise<{ balanceAsOf: (branchId: string, cutoff: Date, excludeTransferId?: string) => ReturnType<typeof foldBranchGoodsBalance> } | null> {
   const ids = [...new Set(branchIds)];
   if (ids.length === 0) return null;
-  const [dispatches, payments, settlements, cashGiven, transfers, openings] = await Promise.all([
+  const [dispatches, payments, settlements, cashGiven, transfers, openings, expenses] = await Promise.all([
     prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_GOODS_DISPATCH_FOLD_SELECT } }),
     prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_PAYMENT_FOLD_SELECT } }),
     prisma.branchGoodsSettlement.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_GOODS_SETTLEMENT_FOLD_SELECT } }),
     prisma.branchCashGiven.findMany({ where: { branchId: { in: ids } }, select: { branchId: true, ...BRANCH_CASH_GIVEN_FOLD_SELECT } }),
     prisma.branchToBranchPayment.findMany({ where: { status: "approved", OR: [{ fromBranchId: { in: ids } }, { toBranchId: { in: ids } }] }, select: { id: true, fromBranchId: true, toBranchId: true, ...BRANCH_TRANSFER_FOLD_SELECT } }),
     prisma.branchGoodsOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
+    prisma.companyExpense.findMany({ where: { branchId: { in: ids }, ...BRANCH_EXPENSE_FOLD_WHERE }, select: { branchId: true, ...BRANCH_EXPENSE_FOLD_SELECT } }),
   ]);
   const openingByBranch = new Map(openings.map((o) => [o.branchId, o]));
   return {
@@ -1755,6 +1782,7 @@ export async function getBranchBalanceSnapshotter(branchIds: string[]): Promise<
         upTo(cashGiven.filter((c) => c.branchId === branchId)),
         upTo(transfers.filter((t) => t.fromBranchId === branchId && t.id !== excludeTransferId)),
         upTo(transfers.filter((t) => t.toBranchId === branchId && t.id !== excludeTransferId)),
+        upTo(expenses.filter((e) => e.branchId === branchId)),
       );
     },
   };
@@ -1764,7 +1792,7 @@ export async function getBranchBalanceSnapshotter(branchIds: string[]): Promise<
 // re-check inside approveBranchPayment's advisory lock (re-read via the `client` param — see
 // LOCK.BRANCH_GOODS_BALANCE in lib/txRetry.ts).
 export async function getBranchGoodsBalanceOnly(branchId: string, client: PrismaOrTx = prisma): Promise<{ balanceCdf: number; balanceUsd: number }> {
-  const [dispatches, payments, opening, settlements, cashGiven, transfersOut, transfersIn] = await Promise.all([
+  const [dispatches, payments, opening, settlements, cashGiven, transfersOut, transfersIn, expenses] = await Promise.all([
     client.branchGoodsDispatch.findMany({ where: { branchId, status: "approved" }, select: BRANCH_GOODS_DISPATCH_FOLD_SELECT }),
     client.branchPayment.findMany({ where: { branchId, status: "approved" }, select: BRANCH_PAYMENT_FOLD_SELECT }),
     client.branchGoodsOpeningBalance.findUnique({ where: { branchId } }),
@@ -1772,8 +1800,9 @@ export async function getBranchGoodsBalanceOnly(branchId: string, client: Prisma
     client.branchCashGiven.findMany({ where: { branchId }, select: BRANCH_CASH_GIVEN_FOLD_SELECT }),
     client.branchToBranchPayment.findMany({ where: { fromBranchId: branchId, status: "approved" }, select: BRANCH_TRANSFER_FOLD_SELECT }),
     client.branchToBranchPayment.findMany({ where: { toBranchId: branchId, status: "approved" }, select: BRANCH_TRANSFER_FOLD_SELECT }),
+    client.companyExpense.findMany({ where: { branchId, ...BRANCH_EXPENSE_FOLD_WHERE }, select: BRANCH_EXPENSE_FOLD_SELECT }),
   ]);
-  const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(dispatches, payments, opening, settlements, cashGiven, transfersOut, transfersIn);
+  const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(dispatches, payments, opening, settlements, cashGiven, transfersOut, transfersIn, expenses);
   return { balanceCdf, balanceUsd };
 }
 
@@ -1816,6 +1845,13 @@ export type BranchGoodsDetail = {
     id: string; seq: number; date: string; amountCdf: number; amountUsd: number; exchangeRate: number | null;
     method: string; referenceNumber: string; notes: string; createdByName: string;
   }[];
+  // Expenses Faraj paid on this branch's behalf (2026-09-27) — only rows saved under the
+  // branch-balance rule (affectsBranchBalance), every status, so the pop-up's history can show a
+  // pending one as pending while the running balance (buildLedger) counts approved ones only.
+  expenses: {
+    id: string; seq: number; date: string; amount: number; currency: string; exchangeRate: number | null;
+    categoryName: string; description: string; status: string;
+  }[];
 };
 
 export async function getBranchGoodsDetail(branchId: string): Promise<BranchGoodsDetail | null> {
@@ -1827,6 +1863,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
       branchGoodsSettlements: { orderBy: { date: "desc" }, include: { lines: true } },
       cashGiven: { orderBy: { date: "desc" }, include: { createdBy: true } },
       ...BRANCH_TRANSFER_FOLD_INCLUDE,
+      companyExpenses: { where: { affectsBranchBalance: true }, orderBy: { date: "desc" }, include: { category: { select: { name: true } } } },
       goodsOpeningBalance: true,
     },
   });
@@ -1834,6 +1871,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
   const { balanceCdf, balanceUsd, openingCdf, openingUsd } = foldBranchGoodsBalance(
     b.goodsDispatches.filter((d) => d.status === "approved"), b.payments.filter((p) => p.status === "approved"), b.goodsOpeningBalance,
     b.branchGoodsSettlements.filter((s) => s.status === "approved"), b.cashGiven, b.transfersOut, b.transfersIn,
+    b.companyExpenses.filter((e) => e.status === "approved"),
   );
   return {
     id: b.id, name: b.name, manager: b.manager,
@@ -1861,6 +1899,10 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
       id: g.id, seq: g.seq, date: fmtDateInput(g.date), amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate,
       method: g.method, referenceNumber: g.referenceNumber, notes: g.notes, createdByName: g.createdBy?.name ?? "—",
     })),
+    expenses: b.companyExpenses.map((e) => ({
+      id: e.id, seq: e.seq, date: fmtDateInput(e.date), amount: e.amount, currency: e.currency, exchangeRate: e.exchangeRate,
+      categoryName: e.category.name, description: e.description, status: e.status,
+    })),
   };
 }
 
@@ -1876,13 +1918,14 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
   const ids = branches.map((b) => b.id);
   if (ids.length === 0) return { today: [0, 0], week: Array(7).fill(0), month: Array(30).fill(0) };
 
-  const [dispatches, payments, settlements, openings, cashGivenRows, transferRows] = await Promise.all([
+  const [dispatches, payments, settlements, openings, cashGivenRows, transferRows, expenseRows] = await Promise.all([
     prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_GOODS_DISPATCH_FOLD_SELECT } }),
     prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_PAYMENT_FOLD_SELECT } }),
     prisma.branchGoodsSettlement.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_GOODS_SETTLEMENT_FOLD_SELECT } }),
     prisma.branchGoodsOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
     prisma.branchCashGiven.findMany({ where: { branchId: { in: ids } }, select: { branchId: true, ...BRANCH_CASH_GIVEN_FOLD_SELECT } }),
     prisma.branchToBranchPayment.findMany({ where: { status: "approved", OR: [{ fromBranchId: { in: ids } }, { toBranchId: { in: ids } }] }, select: { fromBranchId: true, toBranchId: true, ...BRANCH_TRANSFER_FOLD_SELECT } }),
+    prisma.companyExpense.findMany({ where: { branchId: { in: ids }, ...BRANCH_EXPENSE_FOLD_WHERE }, select: { branchId: true, ...BRANCH_EXPENSE_FOLD_SELECT } }),
   ]);
   const openingByBranch = new Map(openings.map((o) => [o.branchId, o]));
   const dispatchesByBranch = new Map<string, typeof dispatches>();
@@ -1902,7 +1945,8 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
       const bCashGiven = cashGivenRows.filter((c) => c.branchId === id && c.date <= cutoff);
       const bOut = transferRows.filter((t) => t.fromBranchId === id && t.date <= cutoff);
       const bIn = transferRows.filter((t) => t.toBranchId === id && t.date <= cutoff);
-      total += foldBranchGoodsBalance(bDispatches, bPayments, openingByBranch.get(id) ?? null, bSettlements, bCashGiven, bOut, bIn).balanceCdf;
+      const bExpenses = expenseRows.filter((e) => e.branchId === id && e.date <= cutoff);
+      total += foldBranchGoodsBalance(bDispatches, bPayments, openingByBranch.get(id) ?? null, bSettlements, bCashGiven, bOut, bIn, bExpenses).balanceCdf;
     }
     return total;
   }
@@ -2070,13 +2114,13 @@ export const getBranchCashGivenTotal = cache(async (): Promise<{ cdf: number; us
   return { cdf: sum._sum.amountCdf ?? 0, usd: sum._sum.amountUsd ?? 0 };
 });
 
-// All-time approved Expense Management (Head Office / company) expenses — the "Other Company
-// Expenses" term in getAvailableCash below. This is company-wide spend that never belongs to any
-// one branch's day — distinct from Branch Expenses (BranchExpense — see its own schema comment),
-// which are reporting-only and deliberately have no equivalent "all-time total feeding Available
-// Cash" helper (see lib/branchExpenses.ts for their own, non-accounting totals). A CompanyExpense
-// only counts once approved (see approveCompanyExpense in app/actions.ts) — draft/submitted/
-// rejected/cancelled rows contribute nothing.
+// All-time approved Expense Management expenses — the EXPENSE-REPORTING total (the Dashboard /
+// General Report "Expenses" figure and the Expenses page's own all-time KPI). It is NOT a cash
+// figure: Available Cash is the canonical cash ledger's closing balance (getCashAtHand →
+// getCashLedger), and since 2026-09-27 that ledger EXCLUDES branch expenses (affectsBranchBalance —
+// they change the branch's outstanding balance, never company cash), so this total can be larger
+// than the expense outflow the cash ledger shows. A CompanyExpense only counts once approved (see
+// approveCompanyExpense in app/actions.ts) — draft/submitted/rejected/cancelled rows contribute nothing.
 export async function getApprovedCompanyExpensesTotal(): Promise<{ cdf: number; usd: number }> {
   const rows = await prisma.companyExpense.findMany({
     where: { status: "approved" },
@@ -2502,12 +2546,16 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     },
     include: { branch: true },
   });
-  // Same approved-only rule as getApprovedCompanyExpensesTotal. branchId is nullable on
-  // CompanyExpense (most are company-wide Head Office spend, not tied to one branch) — a
-  // branch-scoped ledger only shows the ones actually tagged to that branch, matching how a
-  // branch-scoped view naturally excludes anything that isn't that branch's.
+  // Approved company (cash) expenses only. 2026-09-27 "Correct Branch Expense accounting": a BRANCH
+  // expense (affectsBranchBalance — every expense created since the form became branch-only) is NOT a
+  // company cash movement: it increases the branch's outstanding balance and is reported in the
+  // branch statement and the Expenses Report, but it never reduces Available Cash and never appears
+  // in this ledger (so not in Cash Flow, its totals, running balance, exports or any figure derived
+  // from them). Every expense saved before that rule (affectsBranchBalance false — Head Office ones
+  // and branch-tagged historical ones) keeps its original cash-outflow behaviour untouched. branchId
+  // is nullable on CompanyExpense — a branch-scoped ledger only shows the ones actually tagged to that branch.
   const companyExpenses = filters.supplierId ? [] : await prisma.companyExpense.findMany({
-    where: { status: "approved", ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },
+    where: { status: "approved", affectsBranchBalance: false, ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },
     include: { category: true },
   });
   // Currency Conversions have no branchId/supplierId in the schema (see CurrencyConversion model

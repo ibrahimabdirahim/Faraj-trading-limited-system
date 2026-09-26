@@ -15,6 +15,8 @@ type Branch = { id: string; name: string };
 
 export type ExpenseRow = {
   id: string; seq: number; description: string; status: string;
+  // True for a branch expense (approval changes its branch's balance, never Available Cash).
+  affectsBranchBalance?: boolean;
 };
 
 function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onSuccess }: {
@@ -107,7 +109,7 @@ export default function ExpenseRowActions({
     setBusy(true);
     try {
       const res = await approveCompanyExpense(row.id);
-      if (res.ok) { toast("Expense approved", "Available Cash updated"); router.refresh(); }
+      if (res.ok) { toast("Expense approved", row.affectsBranchBalance ? "Branch outstanding balance updated" : "Available Cash updated"); router.refresh(); }
       else toast("Could not approve", res.error, "err");
     } catch (err) {
       if (isNextRedirectError(err)) throw err;
@@ -122,7 +124,7 @@ export default function ExpenseRowActions({
     setBusy(true);
     try {
       const res = await unapproveCompanyExpense(row.id);
-      if (res.ok) { toast("Expense unapproved", "Amount restored to Available Cash"); router.refresh(); }
+      if (res.ok) { toast("Expense unapproved", row.affectsBranchBalance ? "Removed from the branch outstanding balance" : "Amount restored to Available Cash"); router.refresh(); }
       else toast("Could not unapprove", res.error, "err");
     } catch (err) {
       if (isNextRedirectError(err)) throw err;
@@ -207,12 +209,12 @@ export default function ExpenseRowActions({
           title={`Delete ${companyExpenseNumber(row.seq)}?`}
           description={
             row.status === "approved"
-              ? `This is an APPROVED expense — deleting "${row.description}" permanently removes it and restores its amount to Available Cash.`
+              ? `This is an APPROVED expense — deleting "${row.description}" permanently removes it and ${row.affectsBranchBalance ? "removes its amount from the branch's outstanding balance." : "restores its amount to Available Cash."}`
               : `This permanently removes "${row.description}".`
           }
           onClose={() => setShowDelete(false)}
           onConfirm={(password) => deleteCompanyExpense(row.id, password)}
-          onSuccess={() => { setShowDelete(false); toast("Expense deleted", row.status === "approved" ? `${companyExpenseNumber(row.seq)} · Available Cash updated` : companyExpenseNumber(row.seq)); router.refresh(); }}
+          onSuccess={() => { setShowDelete(false); toast("Expense deleted", row.status === "approved" ? `${companyExpenseNumber(row.seq)} · ${row.affectsBranchBalance ? "Branch balance updated" : "Available Cash updated"}` : companyExpenseNumber(row.seq)); router.refresh(); }}
         />
       )}
     </div>

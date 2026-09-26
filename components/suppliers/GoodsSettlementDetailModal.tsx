@@ -2,6 +2,7 @@
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, fmtQty, goodsSettlementNumber, unitMoney } from "@/lib/format";
+import { goodsReturnedValue, additionalFromEffect } from "@/lib/goodsSettlementTotals";
 import type { GoodsSettlementRow } from "./GoodsSettlementRowActions";
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
@@ -22,6 +23,13 @@ function settledAmountsOf(r: { totalValue: number; currency: string; amountCdf: 
 // to look. Always available regardless of status.
 export default function GoodsSettlementDetailModal({ row, branchName, onClose }: { row: GoodsSettlementRow; branchName: string; onClose: () => void }) {
   const { cdf, usd } = settledAmountsOf(row);
+  // A goods-accounted settlement's stored amounts already INCLUDE the goods' value (2026-09-27) —
+  // split back into "goods value" and "additional amount" for display only; the balance itself
+  // always folds the stored amounts (Total Reduction), never these derived rows.
+  const goodsCur = row.currency === "USD" ? "USD" : "CDF";
+  const goodsValue = row.goodsAccounted ? goodsReturnedValue(row.lines.map((l) => ({ quantity: l.quantity, unitCost: l.value }))) : 0;
+  const extra = row.goodsAccounted ? additionalFromEffect(row.amountCdf, row.amountUsd, goodsValue, goodsCur) : null;
+  const extraText = extra ? [extra.additionalCdf > 0 ? `${fmt(extra.additionalCdf)} FC` : "", extra.additionalUsd > 0 ? `$${fmt(extra.additionalUsd, 2)}` : ""].filter(Boolean).join(" + ") : "";
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" style={{ maxWidth: 640 }}>
@@ -32,15 +40,20 @@ export default function GoodsSettlementDetailModal({ row, branchName, onClose }:
             <div className="review-line"><span className="rl">Supplier</span><span className="rv">{row.supplierName}</span></div>
             <div className="review-line"><span className="rl">Branch</span><span className="rv">{branchName}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
-            <div className="review-line"><span className="rl">Amount Settled (CDF)</span><span className="rv num">{cdf > 0 ? `${fmt(cdf)} FC` : "—"}</span></div>
-            <div className="review-line"><span className="rl">Amount Settled (USD)</span><span className="rv num">{usd > 0 ? `$${fmt(usd, 2)}` : "—"}</span></div>
+            {row.goodsAccounted && <div className="review-line"><span className="rl">Goods Settled Value</span><span className="rv num">{fmt(goodsValue, goodsCur === "USD" ? 2 : 0)} {goodsCur}</span></div>}
+            {row.goodsAccounted && <div className="review-line"><span className="rl">Additional Amount</span><span className="rv num">{extraText || "—"}</span></div>}
+            <div className="review-line"><span className="rl">{row.goodsAccounted ? "Total Reduction (CDF)" : "Amount Settled (CDF)"}</span><span className="rv num">{cdf > 0 ? `${fmt(cdf)} FC` : "—"}</span></div>
+            <div className="review-line"><span className="rl">{row.goodsAccounted ? "Total Reduction (USD)" : "Amount Settled (USD)"}</span><span className="rv num">{usd > 0 ? `$${fmt(usd, 2)}` : "—"}</span></div>
             <div className="review-line"><span className="rl">Rate</span><span className="rv num">{row.exchangeRate ? `1 USD = ${fmt(row.exchangeRate)} CDF` : "—"}</span></div>
             <div className="review-line"><span className="rl">Status</span><span className="rv">{STATUS_LABEL[row.status] ?? row.status}</span></div>
+            {row.goodsAccounted && (
+              <div className="review-line"><span className="rl">Central Stock</span><span className="rv">{row.status === "approved" ? "Goods deducted from Central Stock" : "Goods deducted when approved (no stock effect yet)"}</span></div>
+            )}
           </div>
 
           {row.lines.length > 0 && (
             <>
-              <label className="field-label" style={{ marginTop: 14 }}>Goods Taken (itemized reference only)</label>
+              <label className="field-label" style={{ marginTop: 14 }}>{row.goodsAccounted ? "Goods Settled" : "Goods Taken (itemized reference only)"}</label>
               <div className="table-wrap" style={{ marginTop: 4 }}>
                 <table>
                   <thead><tr><th>Product / Description</th><th>Qty</th><th>Unit Value</th><th>Total</th></tr></thead>

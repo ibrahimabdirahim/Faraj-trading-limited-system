@@ -1,4 +1,4 @@
-import { branchPaymentAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchGoodsDispatchAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, customerSaleAccountSign, customerPaymentAccountSign } from "./accountSigns";
+import { branchPaymentAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchGoodsDispatchAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, customerSaleAccountSign, customerPaymentAccountSign, branchExpenseAccountSign } from "./accountSigns";
 
 // Shared cross-currency payment-settlement math — no "server-only" import, so both server code
 // (lib/metrics.ts's balance calculations) and client components (payment forms' live previews)
@@ -87,6 +87,21 @@ export function computeBranchPaymentEffect(
 // foldBranchGoodsBalance's own cashGiven term, so the preview and the saved balance can never
 // disagree. Faraj hands cash TO the branch, so the branch owes MORE: +274,800 + 100,000 =
 // +374,800. Never clamped, no sign branching.
+// Branch Expense (2026-09-27) — an expense Faraj paid on a branch's behalf. ONE amount in ONE
+// currency (CompanyExpense.amount/currency — one amount in one currency; it has no cash effect), applied to the
+// branch's balance in its own currency PLUS its equivalent in the other at the expense's own
+// stored rate — the SAME "both" conversion a Goods Dispatch's single-currency totalValue gets in
+// foldBranchGoodsBalance. INCREASES what the branch owes (branchExpenseAccountSign). The form's
+// projected balance and getCompanyExpenseBalanceContext (app/actions.ts) both call this, so the
+// preview can never disagree with the fold.
+export function computeBranchExpenseEffect(
+  beforeCdf: number, beforeUsd: number, amount: number, currency: "CDF" | "USD", exchangeRate: number | null,
+): { afterCdf: number; afterUsd: number; appliedCdf: number; appliedUsd: number } {
+  const applied = applyCurrencySettlementDirection(currency === "CDF" ? amount : 0, currency === "USD" ? amount : 0, "both", exchangeRate);
+  const sign = branchExpenseAccountSign();
+  return { afterCdf: beforeCdf + sign * applied.cdf, afterUsd: beforeUsd + sign * applied.usd, appliedCdf: applied.cdf, appliedUsd: applied.usd };
+}
+
 export function computeBranchCashGivenEffect(
   beforeCdf: number, beforeUsd: number, amountCdf: number, amountUsd: number, exchangeRate: number | null,
 ): { afterCdf: number; afterUsd: number } {

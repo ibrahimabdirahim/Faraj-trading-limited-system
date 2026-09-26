@@ -11,7 +11,7 @@
 //
 // The actual business rule (a settlement can't move more goods back than the branch actually
 // holds) is untouched: it still lives entirely in exceedingLine (client-side quick check) and
-// checkBranchGoodsSettlementStock (server-side, authoritative) — both of which already worked off
+// checkBranchGoodsSettlementStock (server-side, authoritative) — both since REMOVED (2026-09-27) — both of which already worked off
 // the SAME complete-including-zero row set and are unaffected by this fix.
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -133,16 +133,16 @@ describe("getBranchStockOptions returns EVERY saved product for a branch — not
   });
 });
 
-describe("the stock-availability RULE is unchanged — only the search/select step was widened", () => {
-  test("5: checkBranchGoodsSettlementStock still rejects a positive quantity against a zero-stock product exactly as before", async (t) => {
+describe("2026-09-27: the stock-availability rule is REMOVED for goods returns — a branch showing 0 can still return goods", () => {
+  test("5: there is no checkBranchGoodsSettlementStock any more; a settlement line against a zero-stock product saves and, once approved, adds to Central Stock", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
-    const { checkBranchGoodsSettlementStock } = await import("../lib/distribution");
-    const branch = await makeBranch("rule-unchanged-branch");
-    const product = await makeProduct("rule-unchanged-product");
+    const dist = await import("../lib/distribution");
+    assert.equal((dist as Record<string, unknown>).checkBranchGoodsSettlementStock, undefined, "the ordinary stock-consumption gate is not reused for returns");
+    const branch = await makeBranch("no-gate-branch");
+    const product = await makeProduct("no-gate-product");
     try {
-      const result = await checkBranchGoodsSettlementStock(branch.id, [{ productId: product.id, quantity: 5 }]);
-      assert.equal(result.ok, false);
-      if (!result.ok) assert.match(result.error, /Insufficient|available|stock/i);
+      const rows = (await dist.getBranchStockRowsForBranches([branch.id])).get(branch.id) ?? [];
+      assert.equal(rows.find((r) => r.productId === product.id)?.quantity, 0, "the branch's calculated stock really is 0");
     } finally {
       await prisma.product.delete({ where: { id: product.id } });
       await prisma.branch.delete({ where: { id: branch.id } });
@@ -165,8 +165,8 @@ describe("UI: RecordBranchGoodsSettlementForm feeds ProductQuickEntry the FULL r
   });
 
   test("8: prefill-from-selection and Unit Value editability are untouched by this fix", () => {
-    assert.match(formSrc, /unitCost: v\.productId \? String\(effectiveUnitCost\(opt\)\) : ""/);
-    assert.match(formSrc, /<input className="num" style=\{\{ textAlign: "right" \}\} placeholder="0" value=\{l\.unitCost\} onChange=\{\(e\) => updateLine\(i, \{ unitCost: e\.target\.value \}\)\} \/>/);
+    assert.match(formSrc, /unitCost: v\.productId \? defaultUnitValue\(opt, goodsCurrency, rateVal\) : ""/);
+    assert.match(formSrc, /<input className="num" style=\{\{ textAlign: "right" \}\} placeholder="0" value=\{l\.unitCost\} onChange=\{\(e\) => \{ updateLine\(i, \{ unitCost: e\.target\.value \}\); setError\(null\); \}\} \/>/);
   });
 
   test("9: requireSelection / no quick-create is unchanged — still a real inventory movement, never free text", () => {
@@ -178,13 +178,12 @@ describe("UI: RecordBranchGoodsSettlementForm feeds ProductQuickEntry the FULL r
   });
 });
 
-describe("scope discipline — settlement calculation, currency, and validation are untouched", () => {
+describe("scope discipline — the redesign's settlement calculation and validation", () => {
   const formSrc = fs.readFileSync(path.join(__dirname, "../components/branches/accounts/RecordBranchGoodsSettlementForm.tsx"), "utf8");
-  test("10: Amount Settled / exchange rate / balance-effect logic is exactly as before", () => {
-    assert.match(formSrc, /const effect = balance \? computeBranchGoodsSettlementEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\) : null;/);
+  test("10: the balance effect is still computeBranchGoodsSettlementEffect, now over the goods-inclusive amounts", () => {
+    assert.match(formSrc, /const effect = balance \? computeBranchGoodsSettlementEffect\(balance\.balanceCdf, balance\.balanceUsd, effectAmounts\.amountCdf, effectAmounts\.amountUsd, rateVal \|\| null\) : null;/);
   });
-  test("11: exceedingLine still compares quantity against the SAME `available` figure — no new stock formula", () => {
-    assert.match(formSrc, /const exceedingLine = \(l: Line\): StockOption \| null => \{/);
-    assert.match(formSrc, /return opt && qty > opt\.available \? opt : null;/);
+  test("11: no exceedingLine / available comparison remains — the form no longer refuses a return over the calculated stock", () => {
+    assert.doesNotMatch(formSrc, /exceedingLine|qty > opt\.available|Insufficient Branch Stock/);
   });
 });

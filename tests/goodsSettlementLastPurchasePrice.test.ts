@@ -174,7 +174,7 @@ describe("resolveBranchSettlementLineCosts prefers lastPurchasePrice over baseCo
     const fnStart = actionsSrc.indexOf("async function resolveBranchSettlementLineCosts");
     const fnEnd = actionsSrc.indexOf("\n}", fnStart);
     const fn = actionsSrc.slice(fnStart, fnEnd);
-    assert.match(fn, /opt\?\.lastPurchasePrice \?\? opt\?\.unitCost \?\? 0/);
+    assert.match(fn, /opt\.lastPurchasePrice \?\? opt\.unitCost \?\? 0/);
   });
 
   test("7: this field is purely descriptive — never feeds the settlement's real financial effect (amountCdf/amountUsd)", () => {

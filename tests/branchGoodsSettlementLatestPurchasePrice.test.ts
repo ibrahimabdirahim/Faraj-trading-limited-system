@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "../lib/db";
-import { getBranchStockOptions, getLatestPurchasePriceByProduct, checkBranchGoodsSettlementStock, type BranchStockOption } from "../lib/distribution";
+import { getBranchStockOptions, getLatestPurchasePriceByProduct, type BranchStockOption } from "../lib/distribution";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -221,13 +221,13 @@ describe("editable Unit Value, totals and line independence", () => {
   test("form wiring: the form uses exactly the expressions simulated above, and nothing re-applies the default", () => {
     assert.match(formSrc, /return opt\?\.lastPurchasePrice \?\? opt\?\.unitCost \?\? 0;/);
     assert.match(formSrc, /const opt = \(rows \?\? \[\]\)\.find\(\(r\) => r\.productId === v\.productId\);/);
-    assert.match(formSrc, /unitCost: v\.productId \? String\(effectiveUnitCost\(opt\)\) : ""/);
+    assert.match(formSrc, /unitCost: v\.productId \? defaultUnitValue\(opt, goodsCurrency, rateVal\) : ""/);
     assert.match(formSrc, /setLines\(\(p\) => p\.map\(\(x, j\) => \(j === i \? \{ \.\.\.x, \.\.\.patch \} : x\)\)\);/);
     assert.match(formSrc, /const rowTotal = parseNum\(l\.quantity\) \* parseNum\(l\.unitCost\);/);
-    assert.match(formSrc, /a \+ parseNum\(l\.quantity\) \* parseNum\(l\.unitCost\)/);
+    assert.match(formSrc, /goodsReturnedValue\(validLines\.map\(\(l\) => \(\{ quantity: parseNum\(l\.quantity\), unitCost: parseNum\(l\.unitCost\) \}\)\)\)/);
     // The Unit Value input is bound to the line's own state, editable, never locked.
     const input = formSrc.split("\n").find((line) => line.includes("value={l.unitCost}")) ?? "";
-    assert.match(input, /onChange=\{\(e\) => updateLine\(i, \{ unitCost: e\.target\.value \}\)\}/);
+    assert.match(input, /onChange=\{\(e\) => \{ updateLine\(i, \{ unitCost: e\.target\.value \}\); setError\(null\); \}\}/);
     assert.doesNotMatch(input, /disabled|readOnly|readonly|pointerEvents/);
     // unitCost is written in exactly three places: initial state, product selection, the input.
     // No useEffect sets it, so a user's edit can never be overwritten by a re-render.
@@ -237,18 +237,20 @@ describe("editable Unit Value, totals and line independence", () => {
   });
 });
 
-describe("stock validation is unchanged", () => {
-  test("11: available 0 / qty 1 rejected; available 5 / qty 5 allowed; available 5 / qty 6 rejected", async (t) => {
+describe("stock validation is REMOVED for goods returns (2026-09-27)", () => {
+  test("11: available 0 / qty 1 is no longer rejected anywhere — there is no stock gate, and a product with stock 0 reads as 0 (never fabricated)", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     const f = await makeFixture();
     try {
       const zero = await makeProduct(f, "zero");
       const five = await makeProduct(f, "five");
       await prisma.stockReceipt.create({ data: { branchId: f.branchId, productId: five.id, quantity: 5, supplier: "x" } });
-      assert.equal((await checkBranchGoodsSettlementStock(f.branchId, [{ productId: zero.id, quantity: 1 }])).ok, false);
-      assert.equal((await checkBranchGoodsSettlementStock(f.branchId, [{ productId: five.id, quantity: 5 }])).ok, true);
-      assert.equal((await checkBranchGoodsSettlementStock(f.branchId, [{ productId: five.id, quantity: 6 }])).ok, false);
-      assert.match(formSrc, /return opt && qty > opt\.available \? opt : null;/);
+      const opts = await getBranchStockOptions(f.branchId);
+      assert.equal(opts.find((o) => o.productId === zero.id)?.available, 0);
+      assert.equal(opts.find((o) => o.productId === five.id)?.available, 5);
+      const dist = await import("../lib/distribution");
+      assert.equal((dist as Record<string, unknown>).checkBranchGoodsSettlementStock, undefined);
+      assert.doesNotMatch(formSrc, /exceedingLine|qty > opt\.available/);
     } finally {
       await cleanup(f);
     }

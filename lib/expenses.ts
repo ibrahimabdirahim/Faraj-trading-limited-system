@@ -36,6 +36,10 @@ export type CompanyExpenseListRow = {
   id: string; seq: number; date: string; categoryName: string; description: string;
   vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
   paymentMethod: string; status: string; createdByName: string;
+  // True when approving this expense increases its branch's outstanding balance (2026-09-27).
+  affectsBranchBalance: boolean;
+  // The rate stored on the expense (never today's) and its notes — carried into the page's exports.
+  exchangeRate: number | null; notes: string;
 };
 
 export async function getCompanyExpenses(filters: {
@@ -63,6 +67,7 @@ export async function getCompanyExpenses(filters: {
     id: e.id, seq: e.seq, date: fmtDateInput(e.date), categoryName: e.category.name, description: e.description,
     vendorName: e.vendorName, branchId: e.branchId, branchName: e.branch?.name ?? null, currency: e.currency, amount: e.amount,
     paymentMethod: e.paymentMethod, status: e.status, createdByName: e.createdBy?.name ?? "—",
+    affectsBranchBalance: e.affectsBranchBalance, exchangeRate: e.exchangeRate, notes: e.notes,
   }));
 }
 
@@ -70,6 +75,8 @@ export type CompanyExpenseDetail = {
   id: string; version: number; seq: number; date: string; categoryId: string; categoryName: string; description: string;
   vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
   paymentMethod: string; receiptImage: string | null; notes: string;
+  // Expense Settlement (2026-09-27) — see CompanyExpense.exchangeRate/affectsBranchBalance.
+  exchangeRate: number | null; affectsBranchBalance: boolean;
   status: string;
   createdByName: string; createdAt: Date;
   submittedAt: Date | null;
@@ -88,6 +95,7 @@ export async function getCompanyExpenseDetail(id: string): Promise<CompanyExpens
     id: e.id, version: e.version, seq: e.seq, date: fmtDateInput(e.date), categoryId: e.categoryId, categoryName: e.category.name, description: e.description,
     vendorName: e.vendorName, branchId: e.branchId, branchName: e.branch?.name ?? null, currency: e.currency, amount: e.amount,
     paymentMethod: e.paymentMethod, receiptImage: e.receiptImage, notes: e.notes,
+    exchangeRate: e.exchangeRate, affectsBranchBalance: e.affectsBranchBalance,
     status: e.status,
     createdByName: e.createdBy?.name ?? "—", createdAt: e.createdAt,
     submittedAt: e.submittedAt,

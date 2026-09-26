@@ -23,7 +23,7 @@ import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { calculateLineTotal } from "./calc";
-import { fmt, fmtDateInput, parseBusinessDate, endOfBusinessDate, warehouseDisplayName } from "./format";
+import { fmt, fmtDateInput, parseBusinessDate, endOfBusinessDate, warehouseDisplayName, branchGoodsSettlementNumber, goodsSettlementNumber } from "./format";
 import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
@@ -109,7 +109,7 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
   for (const id of warehouseBranchIds) maps.set(id, new Map());
   if (warehouseBranchIds.length === 0) return maps;
 
-  const [approvedReceipts, directReceipts, committed, adjustments, dispatches, centralBranch, purchaseStockIn, declarerDispatchIn, branchSettlementIn] = await Promise.all([
+  const [approvedReceipts, directReceipts, committed, adjustments, dispatches, centralBranch, purchaseStockIn, declarerDispatchIn, branchSettlementIn, supplierSettlementOut] = await Promise.all([
     client.stockReceipt.groupBy({
       by: ["branchId", "productId"],
       where: { branchId: { in: warehouseBranchIds }, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } },
@@ -166,6 +166,17 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
       where: { productId: { not: null }, settlement: { status: "approved" } },
       _sum: { quantity: true },
     }),
+    // The Central Stock -> Supplier leg (2026-09-27, Supplier Goods Settlement — the supplier takes
+    // goods instead of cash). Same approved-only gate as every bucket above, read live from the
+    // settlement's own line items: nothing is written at approval, so approving twice (or
+    // unapproving) can never deduct twice or leave a stale deduction — the settlement's status IS
+    // the switch. Only `goodsAccounted` settlements count: a settlement saved before that column
+    // existed was a purely financial record and never touched stock, and still doesn't.
+    client.supplierGoodsSettlementLine.groupBy({
+      by: ["productId"],
+      where: { productId: { not: null }, settlement: { status: "approved", goodsAccounted: true } },
+      _sum: { quantity: true },
+    }),
   ]);
 
   const add = (branchId: string, productId: string | null, qty: number | null | undefined) => {
@@ -186,6 +197,7 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
     for (const r of purchaseStockIn) add(centralBranch.id, r.productId, r._sum.quantity);
     for (const r of declarerDispatchIn) add(centralBranch.id, r.productId, r._sum.quantity);
     for (const r of branchSettlementIn) add(centralBranch.id, r.productId, r._sum.quantity);
+    for (const r of supplierSettlementOut) add(centralBranch.id, r.productId, r._sum.quantity ? -r._sum.quantity : 0);
   }
   return maps;
 }
@@ -325,7 +337,7 @@ export type WarehouseStockRow = {
 // Exported for the read-only trace (scripts/trace-central-stock-price.ts) and tests — the SAME
 // loader the screens use, so a trace can never disagree with what is displayed.
 export async function getCentralStockCostEvents(centralBranchId: string, products: { id: string; baseCost: number; currency: string; openingQuantity: number }[], rate: number | null): Promise<StockCostEvent[]> {
-  const [receipts, committed, movements, purchaseLines, declarerLines, settlementLines] = await Promise.all([
+  const [receipts, committed, movements, purchaseLines, declarerLines, settlementLines, supplierSettlementLines] = await Promise.all([
     prisma.stockReceipt.findMany({
       where: { branchId: centralBranchId, OR: [{ goodsReceiptId: null }, { goodsReceipt: { status: "approved" } }] },
       select: {
@@ -351,6 +363,10 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     }),
     prisma.branchGoodsSettlementLine.findMany({
       where: { productId: { not: null }, settlement: { status: "approved" } },
+      select: { productId: true, quantity: true, unitCost: true, settlement: { select: { date: true, createdAt: true, currency: true, exchangeRate: true, goodsAccounted: true } } },
+    }),
+    prisma.supplierGoodsSettlementLine.findMany({
+      where: { productId: { not: null }, settlement: { status: "approved", goodsAccounted: true } },
       select: { productId: true, quantity: true, settlement: { select: { date: true, createdAt: true } } },
     }),
   ]);
@@ -403,7 +419,22 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     const productCurrency = productById.get(l.productId)?.currency;
     if (productCurrency) push(l.productId, l.quantity, l.dispatch.date, l.dispatch.createdAt, "declarer dispatch (snapshotted landed cost)", costFrom(l.unitCost, l.currency, productCurrency));
   }
-  for (const l of settlementLines) push(l.productId, l.quantity, l.settlement.date, l.settlement.createdAt, "branch goods settlement (return)");
+  for (const l of settlementLines) {
+    // A goods-accounted settlement (2026-09-27) values its returned units at the unit value that
+    // also reduced the branch's balance — the line's own unitCost in the settlement's currency,
+    // converted at THAT settlement's stored rate (never today's) — so Central Stock's moving
+    // average takes the return in at what it was accepted for. A historical settlement (goodsAccounted
+    // false) keeps the catalog base cost exactly as before, so no existing valuation changes.
+    const productCurrency = l.productId ? productById.get(l.productId)?.currency : undefined;
+    const cost = l.settlement.goodsAccounted && productCurrency && l.unitCost > 0
+      ? costFrom(l.unitCost, l.settlement.currency, productCurrency, l.settlement.exchangeRate ?? null)
+      : undefined;
+    push(l.productId, l.quantity, l.settlement.date, l.settlement.createdAt, cost ? "branch goods settlement (return, at accepted unit value)" : "branch goods settlement (return)", cost);
+  }
+  // Goods a supplier took instead of cash leave Central Stock at the current moving average, like
+  // every other outflow (a negative event carries no cost of its own) — mirrors supplierSettlementOut
+  // in getWarehouseStockMaps one-for-one so valuation can never see stock that quantity doesn't.
+  for (const l of supplierSettlementLines) push(l.productId, -l.quantity, l.settlement.date, l.settlement.createdAt, "supplier goods settlement (out)");
   return events;
 }
 
@@ -678,41 +709,11 @@ export async function getBranchStockOptions(branchId: string): Promise<BranchSto
   }));
 }
 
-// The ONE gate a Branch Goods Settlement's requested lines must pass before they're allowed to
-// become real (create, edit, or approve — see this function's three callers in app/actions.ts) —
-// exact mirror of checkDeclarerDispatchStock (lib/declarers.ts), reusing
-// getBranchStockRowsForBranches, the same figure the Branch Stock UI/Central Stock/Inventory
-// reports already read, never a second availability formula. Every line for the SAME product is
-// summed before comparing against one shared available figure. Callers MUST pass the same `client`
-// they're about to write with (a `tx` from withAdvisoryLock's BRANCH_STOCK lock) — this
-// check-then-act is only safe from a concurrent double-approval race because the advisory lock
-// serializes it; called outside a lock it would be exactly the "two settlements both read 25
-// available" race this fix exists to close (see approveBranchGoodsSettlement's own comment).
-export async function checkBranchGoodsSettlementStock(
-  branchId: string,
-  lines: { productId: string; quantity: number }[],
-  opts: { excludeSettlementId?: string; client?: PrismaOrTx } = {},
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const requestedByProduct = new Map<string, number>();
-  for (const l of lines) {
-    if (!l.productId || l.quantity <= 0) continue;
-    requestedByProduct.set(l.productId, (requestedByProduct.get(l.productId) ?? 0) + l.quantity);
-  }
-  if (requestedByProduct.size === 0) return { ok: true };
-
-  const client = opts.client ?? prisma;
-  const rows = (await getBranchStockRowsForBranches([branchId], client, opts.excludeSettlementId)).get(branchId) ?? [];
-  const rowByProduct = new Map(rows.map((r) => [r.productId, r]));
-
-  for (const [productId, requested] of requestedByProduct) {
-    const row = rowByProduct.get(productId);
-    const available = row?.quantity ?? 0;
-    if (requested > available) {
-      return { ok: false, error: `Insufficient Branch Stock${row ? ` for ${row.productName}` : ""}. Available: ${fmt(available)} ${row?.unit ?? "units"}.` };
-    }
-  }
-  return { ok: true };
-}
+// (2026-09-27) There is deliberately NO stock gate for a Branch Goods Settlement any more: a goods
+// return moves goods BACK into Central Stock and must never be refused because the branch's
+// calculated stock is 0 — see buildBranchSettlementEffect in app/actions.ts. Branch Stock still
+// reads the return's approved stock-out movement (settlementsOut above), Central Stock its approved
+// lines (branchSettlementIn); neither total is clamped, exactly like Central Stock after a dispatch.
 
 // Per-product stock snapshot for the Products module's detail modal — warehouse availability,
 // branch on-hand quantities, and total recorded stock movements. Product Distribution used to
@@ -767,7 +768,7 @@ export type ProductTransactionRow = {
 const SOURCE_CAP = 2000;
 
 export async function getProductTransactionHistoryPage(productId: string, offset: number, pageSize: number): Promise<{ items: ProductTransactionRow[]; hasMore: boolean }> {
-  const [product, receipts, movements] = await Promise.all([
+  const [product, receipts, movements, settlementLines, supplierSettlementLines] = await Promise.all([
     prisma.product.findUnique({ where: { id: productId }, select: { name: true, openingQuantity: true, createdAt: true } }),
     prisma.stockReceipt.findMany({
       where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
@@ -776,6 +777,20 @@ export async function getProductTransactionHistoryPage(productId: string, offset
     prisma.stockMovement.findMany({
       where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
       include: { branch: { select: { name: true, type: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, dispatch: { select: { createdBy: { select: { name: true } } } } },
+    }),
+    // The Central Stock side of an APPROVED goods return (Central quantity is read from these lines
+    // — see branchSettlementIn in getWarehouseStockMaps) so the product's history shows the inflow,
+    // with its value and a link (reference) to the originating settlement.
+    prisma.branchGoodsSettlementLine.findMany({
+      where: { productId, settlement: { status: "approved" } }, take: SOURCE_CAP, orderBy: { settlement: { date: "desc" } },
+      select: { id: true, quantity: true, unitCost: true, lineTotal: true, settlement: { select: { seq: true, date: true, currency: true, exchangeRate: true, goodsAccounted: true, notes: true, branch: { select: { name: true } }, centralBranch: { select: { name: true, type: true } }, createdBy: { select: { name: true } } } } },
+    }),
+    // The Central Stock side of an APPROVED Supplier Goods Settlement (the supplier took these goods
+    // instead of cash — see supplierSettlementOut in getWarehouseStockMaps): a traceable outflow with
+    // its value, the settlement number and the supplier.
+    prisma.supplierGoodsSettlementLine.findMany({
+      where: { productId, settlement: { status: "approved", goodsAccounted: true } }, take: SOURCE_CAP, orderBy: { settlement: { date: "desc" } },
+      select: { id: true, quantity: true, unitValue: true, lineTotal: true, settlement: { select: { seq: true, date: true, currency: true, exchangeRate: true, notes: true, supplier: { select: { name: true } }, createdBy: { select: { name: true } } } } },
     }),
   ]);
   if (!product) return { items: [], hasMore: false };
@@ -797,7 +812,7 @@ export async function getProductTransactionHistoryPage(productId: string, offset
   }
   for (const m of movements) {
     rows.push({
-      id: m.id, date: m.date, label: m.type === "adjustment" ? "Stock Adjustment" : m.type === "receipt" ? "Goods Received (movement)" : m.type === "dispatch" ? "Goods Dispatched" : m.type,
+      id: m.id, date: m.date, label: m.type === "adjustment" ? "Stock Adjustment" : m.type === "receipt" ? "Goods Received (movement)" : m.type === "dispatch" ? "Goods Dispatched" : m.type === "settlement" ? "Goods Return (branch stock out)" : m.type,
       branchName: warehouseDisplayName(m.branch.name, m.branch.type), quantity: m.quantity, value: m.value, currency: m.currency, exchangeRate: m.exchangeRate,
       // fromName/toName are free-text snapshots taken at transaction-creation time (see
       // branchDispatchStockMovementData/branchSettlementStockMovementData in app/actions.ts) — no
@@ -805,6 +820,25 @@ export async function getProductTransactionHistoryPage(productId: string, offset
       // the known internal literal name (see warehouseDisplayName's own comment).
       reference: [warehouseDisplayName(m.fromName), warehouseDisplayName(m.toName)].filter(Boolean).join(" → ") || "—", notes: m.note,
       recordedByName: m.goodsReceipt?.createdBy?.name ?? m.dispatch?.createdBy?.name ?? null,
+    });
+  }
+  for (const l of settlementLines) {
+    rows.push({
+      id: `settlement-in-${l.id}`, date: l.settlement.date, label: "Goods Return (branch → Central Stock)",
+      branchName: warehouseDisplayName(l.settlement.centralBranch?.name ?? "Central Stock", l.settlement.centralBranch?.type ?? "warehouse"),
+      quantity: l.quantity, value: l.settlement.goodsAccounted ? l.lineTotal : null, currency: l.settlement.goodsAccounted ? l.settlement.currency : null, exchangeRate: l.settlement.exchangeRate,
+      reference: `${branchGoodsSettlementNumber(l.settlement.seq)} · ${l.settlement.branch.name} → ${warehouseDisplayName(l.settlement.centralBranch?.name ?? "Central Stock", l.settlement.centralBranch?.type ?? "warehouse")}`,
+      notes: l.settlement.notes, recordedByName: l.settlement.createdBy?.name ?? null,
+    });
+  }
+  const centralForHistory = await getCentralBranch();
+  for (const l of supplierSettlementLines) {
+    rows.push({
+      id: `supplier-settlement-out-${l.id}`, date: l.settlement.date, label: "Supplier Goods Settlement (Central Stock out)",
+      branchName: warehouseDisplayName(centralForHistory?.name ?? "Central Stock", "warehouse"),
+      quantity: -l.quantity, value: l.lineTotal, currency: l.settlement.currency, exchangeRate: l.settlement.exchangeRate,
+      reference: `${goodsSettlementNumber(l.settlement.seq)} · ${l.settlement.supplier.name}`,
+      notes: l.settlement.notes, recordedByName: l.settlement.createdBy?.name ?? null,
     });
   }
   rows.sort((a, b) => b.date.getTime() - a.date.getTime());

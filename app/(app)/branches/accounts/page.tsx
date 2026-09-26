@@ -35,6 +35,7 @@ export default async function BranchAccountsListPage() {
     openingCdf: b.openingCdf, openingUsd: b.openingUsd,
     dispatchedCdf: b.dispatchedCdf, dispatchedUsd: b.dispatchedUsd,
     givenCdf: b.givenCdf, givenUsd: b.givenUsd,
+    expensedCdf: b.expensedCdf, expensedUsd: b.expensedUsd,
     paidCdf: b.paidCdf, paidUsd: b.paidUsd,
     balanceCdf: b.balanceCdf, balanceUsd: b.balanceUsd,
   }));

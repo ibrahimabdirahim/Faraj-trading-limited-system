@@ -21,6 +21,8 @@ export type GoodsSettlementRow = {
   // amountCdf/amountUsd below (2026-09-08 — mirrors SupplierPayment exactly).
   currency: string; totalValue: number; notes: string; status: string;
   amountCdf: number; amountUsd: number;
+  // true = the stored amounts include the goods' value and the goods leave Central Stock while approved.
+  goodsAccounted: boolean;
   // Purely informational (2026-09-08) — never today's current rate.
   exchangeRate: number | null;
   lines: { productId: string | null; productName: string; quantity: number; value: number; lineTotal: number }[];
@@ -141,7 +143,7 @@ export default function GoodsSettlementRowActions({
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordGoodsSettlementForm
           suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct} tz={tz}
-          settlement={{ id: row.id, version: row.version, supplierId: row.supplierId, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, lines: row.lines }}
+          settlement={{ id: row.id, version: row.version, supplierId: row.supplierId, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, goodsAccounted: row.goodsAccounted, lines: row.lines }}
         />
       )}
       {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}

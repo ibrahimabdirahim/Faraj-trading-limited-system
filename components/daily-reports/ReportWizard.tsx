@@ -11,16 +11,16 @@ import { fmt, fmtDate, money, todayInZone, unitMoney } from "@/lib/format";
 import RecordBranchDispatchForm, { type DispatchFormHandle, type DispatchSummary } from "@/components/branches/accounts/RecordBranchDispatchForm";
 import { computeBranchPaymentEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
-import { BRANCH_EXPENSE_CATEGORIES } from "@/lib/branchExpenses";
 
 type Branch = { id: string; name: string; manager: string };
-type Expense = { category: string; description: string; amount: string; currency: string };
 
 type DispatchContext = Awaited<ReturnType<typeof getDailyReportDispatchFormContext>>;
 
-const STEP_LABELS = ["Setup", "Stock In", "Branch Payment", "Expenses", "Review"];
+const STEP_LABELS = ["Setup", "Stock In", "Branch Payment", "Review"];
 // Header subtitle per step — presentation only (2026-09-24 design system).
-const STEP_SUBTITLES = ["Choose the branch and report date", "Record the goods dispatched to this branch", "Record the payment received from the branch", "Reporting-only branch expenses for the day", "Check everything before submitting"];
+const STEP_SUBTITLES = ["Choose the branch and report date", "Record the goods dispatched to this branch", "Record the payment received from the branch", "Check everything before submitting"];
+// Setup → Stock In → Branch Payment → Review. (The Expenses step was removed 2026-09-27.)
+const LAST_STEP = STEP_LABELS.length - 1;
 const METHODS = ["Cash", "Bank", "Mobile Money"];
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
@@ -33,7 +33,6 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
   const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
   const [date, setDate] = useState(todayInZone(tz));
   const [note, setNote] = useState("");
-  const [expenses, setExpenses] = useState<Expense[]>([{ category: "Other", description: "", amount: "", currency: "CDF" }]);
 
   // Step 2 — Stock In: the EXACT Goods Dispatched form from Branches → Goods Dispatched
   // (RecordBranchDispatchForm, embedded) — never a second form. Continue calls its own submit(),
@@ -65,7 +64,7 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
 
   const reset = useCallback(() => {
     setStep(0); setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz));
-    setNote(""); setExpenses([{ category: "Other", description: "", amount: "", currency: "CDF" }]);
+    setNote("");
     setDispatchCtx(null); setDispatchSummary(null); setAdvancing(false); setReceiptRows([]);
     setAmountCdf(""); setAmountUsd(""); setExchangeRate(""); setMethod("Cash"); setReferenceNumber(""); setPaymentNotes("");
     setBalanceData(null); setPaymentError(null);
@@ -118,8 +117,6 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
   if (!open) return null;
 
   const branch = branches.find((b) => b.id === branchId);
-  const expTotalCdf = expenses.filter((e) => e.currency === "CDF").reduce((a, e) => a + parseNum(e.amount), 0);
-  const expTotalUsd = expenses.filter((e) => e.currency === "USD").reduce((a, e) => a + parseNum(e.amount), 0);
 
   const balance = balanceData?.branchId === branchId ? balanceData : null;
   const cdfVal = parseNum(amountCdf), usdVal = parseNum(amountUsd), rateVal = parseNum(exchangeRate);
@@ -141,9 +138,6 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
       const res = await createDailyReport({
         branchId, date, note,
         payment: hasPayment ? { amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes: paymentNotes } : undefined,
-        // Any line with an amount counts; description is optional (the server's
-        // normalizeBranchExpenseLines defaults it to the category) — never dropped for being blank.
-        expenses: expenses.filter((e) => parseNum(e.amount) > 0).map((e) => ({ category: e.category, description: e.description, amount: parseNum(e.amount), currency: e.currency })),
       });
       if (res.ok) {
         setOpen(false);
@@ -176,8 +170,8 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
       if (err) { setPaymentError(err); return; }
       setPaymentError(null);
     }
-    if (step === 4) { submit(); return; }
-    setStep((s) => Math.min(4, s + 1));
+    if (step === LAST_STEP) { submit(); return; }
+    setStep((s) => Math.min(LAST_STEP, s + 1));
   }
 
   return (
@@ -189,7 +183,7 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
       meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
       header={
         <>
-          {/* Pinned across every step (Setup → Stock In → Branch Payment → Expenses → Review)
+          {/* Pinned across every step (Setup → Stock In → Branch Payment → Review)
               so it's never ambiguous which branch this report belongs to. */}
           <div className="branch-badge">📍 Branch: <b>{branch?.name ?? "—"}</b></div>
           <div className="steps">
@@ -205,8 +199,8 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
         <>
           <button className="btn" onClick={() => setStep((s) => Math.max(0, s - 1))} style={{ visibility: step === 0 ? "hidden" : "visible" }}>Back</button>
           <div className="spacer" />
-          <span style={{ fontSize: 12, color: "var(--muted)" }}>Step {step + 1} of 5</span>
-          <button className="btn btn-primary" onClick={next} disabled={saving || advancing || (step === 1 && !dispatchContext)}>{step === 4 ? (saving ? "Submitting…" : "Submit Daily Report") : advancing ? "Saving…" : "Continue"}</button>
+          <span style={{ fontSize: 12, color: "var(--muted)" }}>Step {step + 1} of {STEP_LABELS.length}</span>
+          <button className="btn btn-primary" onClick={next} disabled={saving || advancing || (step === 1 && !dispatchContext)}>{step === LAST_STEP ? (saving ? "Submitting…" : "Submit Daily Report") : advancing ? "Saving…" : "Continue"}</button>
         </>
       }
     >
@@ -293,37 +287,7 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
             </>
           )}
 
-          {step === 3 && (
-            <>
-              <section className="ws-section">
-              <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>Expenses today</h4><p>Category · Amount · Currency for each expense line</p></div></div>
-              <div className="notice" style={{ marginBottom: 12 }}>
-                <Icon name="info" className="ico" size={16} />
-                <div>Reporting only — these amounts do not affect the branch balance or cash balance.</div>
-              </div>
-              {/* Category · Amount · Currency · remove (2026-09-23): the free-text description input
-                  was removed from this row — the category IS the description (the server's
-                  normalizeBranchExpenseLines already defaults a blank description to the category
-                  name, unchanged). `description` stays in the line state as "" so the submitted
-                  payload shape and the server contract are exactly as before. */}
-              {expenses.map((ex, i) => (
-                <div className="exp-line exp-line-nodesc" key={i}>
-                  <select className="field" style={{ padding: 8 }} value={ex.category} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, category: e.target.value } : x))}>{BRANCH_EXPENSE_CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select>
-                  <div className="cur-input"><span className="pre">{ex.currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="numeric" placeholder="0" value={ex.amount} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, amount: e.target.value } : x))} /></div>
-                  <select className="field" style={{ padding: 8 }} value={ex.currency} onChange={(e) => setExpenses((p) => p.map((x, j) => j === i ? { ...x, currency: e.target.value } : x))}><option>CDF</option><option>USD</option></select>
-                  <button className="rm-line" onClick={() => setExpenses((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button>
-                </div>
-              ))}
-              <button className="add-line" onClick={() => setExpenses((p) => [...p, { category: "Other", description: "", amount: "", currency: "CDF" }])}><Icon name="plus" size={15} stroke={2.2} />Add another expense</button>
-              </section>
-              <section className="ws-section">
-                <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="edit" size={18} /></span><div><h4>Notes</h4><p>Any comment about today&apos;s report (optional)</p></div></div>
-                <textarea className="field" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Any comment about today's report…" />
-              </section>
-            </>
-          )}
-
-          {step === 4 && (
+          {step === LAST_STEP && (
             <>
               {/* The Goods Dispatched transaction saved in Step 2 — its own data, not a second summary. */}
               <section className="ws-section">
@@ -372,20 +336,8 @@ export default function ReportWizard({ branches, tz }: { branches: Branch[]; tz:
               </section>
 
               <section className="ws-section">
-              <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>Branch Expenses</h4><p>Reporting only</p></div></div>
-              <div className="review-block">
-                {expenses.filter((e) => parseNum(e.amount) > 0).map((e, i) => (
-                  <div className="review-line" key={i}><span className="rl">{e.category}{e.description ? ` — ${e.description}` : ""}</span><span className="rv num">{e.currency === "USD" ? "$" : ""}{fmt(parseNum(e.amount))}{e.currency === "CDF" ? " FC" : ""}</span></div>
-                ))}
-                <div className="review-line" style={{ borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 4 }}>
-                  <span className="rl" style={{ fontWeight: 700 }}>Total Branch Expenses</span>
-                  <span className="rv num" style={{ fontWeight: 700 }}>{fmt(expTotalCdf)} FC{expTotalUsd ? ` + $${fmt(expTotalUsd)}` : ""}</span>
-                </div>
-              </div>
-              <div className="notice" style={{ margin: "10px 0 0" }}>
-                <Icon name="info" className="ico" size={16} />
-                <div>Reporting only — does not affect branch balance or cash balance.</div>
-              </div>
+                <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="edit" size={18} /></span><div><h4>Notes</h4><p>Any comment about today&apos;s report (optional)</p></div></div>
+                <textarea className="field" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Any comment about today's report…" />
               </section>
 
               <div className="notice" style={{ background: "var(--good-soft)", borderColor: "color-mix(in srgb,var(--good) 30%,transparent)", margin: "14px 0 0" }}>

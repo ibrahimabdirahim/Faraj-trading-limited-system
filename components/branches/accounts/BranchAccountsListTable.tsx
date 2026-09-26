@@ -12,6 +12,7 @@ export type BranchAccountRow = {
   openingCdf: number; openingUsd: number;
   dispatchedCdf: number; dispatchedUsd: number;
   givenCdf: number; givenUsd: number; // "Give Cash" — increases outstanding, like dispatched
+  expensedCdf: number; expensedUsd: number; // approved branch expenses (2026-09-27) — increase outstanding, like Give Cash
   paidCdf: number; paidUsd: number;
   balanceCdf: number; balanceUsd: number;
 };
@@ -25,6 +26,7 @@ const SORTERS = {
   name: (r: BranchAccountRow) => r.name, openingCdf: (r: BranchAccountRow) => r.openingCdf, openingUsd: (r: BranchAccountRow) => r.openingUsd,
   dispatchedCdf: (r: BranchAccountRow) => r.dispatchedCdf, dispatchedUsd: (r: BranchAccountRow) => r.dispatchedUsd,
   givenCdf: (r: BranchAccountRow) => r.givenCdf, givenUsd: (r: BranchAccountRow) => r.givenUsd,
+  expensedCdf: (r: BranchAccountRow) => r.expensedCdf, expensedUsd: (r: BranchAccountRow) => r.expensedUsd,
   paidCdf: (r: BranchAccountRow) => r.paidCdf, paidUsd: (r: BranchAccountRow) => r.paidUsd,
   balanceCdf: (r: BranchAccountRow) => r.balanceCdf, balanceUsd: (r: BranchAccountRow) => r.balanceUsd,
 };
@@ -50,6 +52,7 @@ export default function BranchAccountsListTable({ rows, branches, openingRows, c
             {h("Opening (CDF)", "openingCdf")}{h("Opening (USD)", "openingUsd")}
             {h("Dispatched (CDF)", "dispatchedCdf")}{h("Dispatched (USD)", "dispatchedUsd")}
             {h("Cash Given (CDF)", "givenCdf")}{h("Cash Given (USD)", "givenUsd")}
+            {h("Expenses (CDF)", "expensedCdf")}{h("Expenses (USD)", "expensedUsd")}
             {h("Payments (CDF)", "paidCdf")}{h("Payments (USD)", "paidUsd")}
             {h("Outstanding (CDF)", "balanceCdf")}{h("Outstanding (USD)", "balanceUsd")}
             <th></th>
@@ -64,6 +67,8 @@ export default function BranchAccountsListTable({ rows, branches, openingRows, c
                 <td className="num">{r.dispatchedUsd ? `$${fmt(r.dispatchedUsd)}` : "—"}</td>
                 <td className="num">{r.givenCdf ? fmt(r.givenCdf) : "—"}</td>
                 <td className="num">{r.givenUsd ? `$${fmt(r.givenUsd)}` : "—"}</td>
+                <td className="num">{r.expensedCdf ? fmt(r.expensedCdf) : "—"}</td>
+                <td className="num">{r.expensedUsd ? `$${fmt(r.expensedUsd)}` : "—"}</td>
                 <td className="num">{r.paidCdf ? fmt(r.paidCdf) : "—"}</td>
                 <td className="num">{r.paidUsd ? `$${fmt(r.paidUsd)}` : "—"}</td>
                 <td className="num" style={{ fontWeight: 700, color: negColor(r.balanceCdf) }}>{fmt(r.balanceCdf)}</td>

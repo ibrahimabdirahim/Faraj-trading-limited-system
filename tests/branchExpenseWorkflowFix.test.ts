@@ -70,17 +70,15 @@ describe("the root cause — one shared rule for which lines are saved", () => {
   test("source: createDailyReport, updateDailyReport, the wizard and the edit modal all stopped requiring a description", () => {
     const actions = read("app/actions.ts");
     assert.doesNotMatch(actions, /e\.description && e\.amount/, "no description-required filter left in the actions");
-    assert.equal((actions.match(/normalizeBranchExpenseLines\(input\.expenses\)/g) ?? []).length, 2, "both actions run the ONE normalizer");
+    // 2026-09-27 "Completely remove Expenses from Daily Reports": neither action collects expenses
+    // any more, so neither runs the normalizer (it stays in lib/branchExpenses for the historical
+    // rows' contract, pinned above); the wizard and edit modal carry no expense inputs at all.
+    assert.equal((actions.match(/normalizeBranchExpenseLines\(input\.expenses\)/g) ?? []).length, 0, "no action collects expense lines any more");
     for (const f of ["components/daily-reports/ReportWizard.tsx", "components/daily-reports/ReportRowActions.tsx"]) {
       const src = read(f);
       assert.doesNotMatch(src, /e\.description && e\.amount/, `${f}: no description-required filter`);
-      assert.match(src, /parseNum\(e\.amount\) > 0/, `${f}: any line with an amount is submitted`);
+      assert.doesNotMatch(src, /parseNum\(e\.amount\) > 0|Description \(optional\)/, `${f}: no expense input left`);
     }
-    // 2026-09-23 "Remove Description field from Daily Report Expenses": the wizard row no longer
-    // renders the input at all (description stays "" → the normalizer's category default); the
-    // edit modal keeps its optional field for existing records.
-    assert.doesNotMatch(read("components/daily-reports/ReportWizard.tsx"), /placeholder="Description \(optional\)"/, "wizard: no description input");
-    assert.match(read("components/daily-reports/ReportRowActions.tsx"), /placeholder="Description \(optional\)"/, "edit modal: the field says it's optional");
   });
 });
 
@@ -174,10 +172,14 @@ describe("§6-§10/§18: reporting only — no balance, cash, cash-flow, supplie
       assert.equal(after.customerRows, before.customerRows, "§10 nothing touched customers");
     } finally { await cleanup(branch.id); }
   });
-  test("source: no customer/supplier statement or balance code reads BranchExpense", () => {
+  test("source: no customer/supplier statement or balance code reads the Daily-Report BranchExpense table", () => {
+    // 2026-09-27 "Expense Settlement": the branch statement/ledger now read APPROVED CompanyExpense rows
+    // saved under the branch-balance rule (affectsBranchBalance) — a different model. The reporting-only
+    // BranchExpense table (Daily Report lines) is still never read by any balance/statement code.
     for (const f of ["lib/statementBuilders.ts", "lib/branchGoodsLedger.ts", "lib/accountSigns.ts"]) {
-      assert.doesNotMatch(read(f), /branchExpense|\.expenses\b/i, `${f} never reads branch expenses`);
+      assert.doesNotMatch(read(f), /prisma\.branchExpense|client\.branchExpense|from "\.\/branchExpenses"|BranchExpenseRow|branchExpense\.(find|group|aggregate|count)/, `${f} never reads the reporting-only BranchExpense table`);
     }
+    assert.match(read("lib/statementBuilders.ts"), /companyExpenses: \{ where: \{ status: "approved", affectsBranchBalance: true \}/, "the statement reads only approved, balance-affecting CompanyExpense rows");
   });
 });
 

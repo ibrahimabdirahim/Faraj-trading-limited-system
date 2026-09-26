@@ -15,7 +15,7 @@ const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submi
 // without needing an editable form (only available for draft/rejected) or approving/rejecting it
 // just to look. Outstanding Before/After come from getBranchGoodsSettlementBalanceContext, the
 // exact same canonical foldBranchGoodsBalance/computeBranchPaymentEffect functions everywhere
-// else uses — never a separate calculation, never Math.abs()'d. Makes the Branch -> Central
+// else uses — never a separate calculation, never sign-flipped. Makes the Branch -> Central
 // Stock direction explicit — this is a RETURN, not a receipt.
 export default function BranchGoodsSettlementDetailModal({ row, onClose }: { row: BranchGoodsSettlementRow; onClose: () => void }) {
   const [ctx, setCtx] = useState<{ beforeCdf: number; beforeUsd: number; afterCdf: number; afterUsd: number } | null>(null);
@@ -39,8 +39,19 @@ export default function BranchGoodsSettlementDetailModal({ row, onClose }: { row
             <div className="review-line"><span className="rl">Destination</span><span className="rv">{row.centralBranchName ?? "Central Stock"}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
             <div className="review-line"><span className="rl">Reference</span><span className="rv">{branchGoodsSettlementNumber(row.seq)}</span></div>
-            <div className="review-line"><span className="rl">Amount Settled (CDF)</span><span className="rv num">{row.amountCdf > 0 ? `${fmt(row.amountCdf)} FC` : "—"}</span></div>
-            <div className="review-line"><span className="rl">Amount Settled (USD)</span><span className="rv num">{row.amountUsd > 0 ? `$${fmt(row.amountUsd, 2)}` : "—"}</span></div>
+            {/* A goods-accounted settlement (2026-09-27) stores goods value + additional amount as its
+                effect: show that split. A row saved earlier keeps the single Amount Settled it always had. */}
+            {row.goodsAccounted && row.lines.length > 0 && (
+              <div className="review-line"><span className="rl">Goods Returned Value</span><span className="rv num">{unitMoney(row.totalValue, row.currency as "CDF" | "USD")}</span></div>
+            )}
+            {row.goodsAccounted && row.lines.length > 0 && (
+              <div className="review-line"><span className="rl">Additional Settlement</span><span className="rv num">{[
+                (row.amountCdf - (row.currency === "CDF" ? row.totalValue : 0)) > 0.005 ? `${fmt(row.amountCdf - (row.currency === "CDF" ? row.totalValue : 0))} FC` : "",
+                (row.amountUsd - (row.currency === "USD" ? row.totalValue : 0)) > 0.005 ? `$${fmt(row.amountUsd - (row.currency === "USD" ? row.totalValue : 0), 2)}` : "",
+              ].filter(Boolean).join(" + ") || "—"}</span></div>
+            )}
+            <div className="review-line"><span className="rl">{row.goodsAccounted && row.lines.length > 0 ? "Total Reduction (CDF)" : "Amount Settled (CDF)"}</span><span className="rv num">{row.amountCdf > 0 ? `${fmt(row.amountCdf)} FC` : "—"}</span></div>
+            <div className="review-line"><span className="rl">{row.goodsAccounted && row.lines.length > 0 ? "Total Reduction (USD)" : "Amount Settled (USD)"}</span><span className="rv num">{row.amountUsd > 0 ? `$${fmt(row.amountUsd, 2)}` : "—"}</span></div>
             <div className="review-line"><span className="rl">Rate</span><span className="rv num">{row.exchangeRate ?? "—"}</span></div>
             <div className="review-line"><span className="rl">Status</span><span className="rv">{STATUS_LABEL[row.status] ?? row.status}</span></div>
           </div>

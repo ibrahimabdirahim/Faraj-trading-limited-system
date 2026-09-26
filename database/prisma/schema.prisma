@@ -651,6 +651,16 @@ model SupplierGoodsSettlement {
   // rewritten.
   amountUsd    Float    @default(0)
   amountCdf    Float    @default(0)
+  // 2026-09-27 "Supplier Goods Settlement — Central Stock + Supplier balance": true = the itemized
+  // goods' value (Σ line quantity × unitValue, in `currency`) is INCLUDED in amountCdf/amountUsd
+  // above (the server adds it to any additional settlement amount the user entered), AND the
+  // lines' quantities leave Central Stock while the settlement is approved (read live from the
+  // approved lines — getWarehouseStockMaps' supplierSettlementOut bucket — so unapproving restores
+  // them and nothing is ever deducted twice). false (the default, and EVERY row saved before this
+  // column existed) = the previous rule: the lines are descriptive, amountCdf/amountUsd is
+  // whatever the user entered, and Central Stock is untouched — those rows keep folding and
+  // counting exactly as they always did, so no historical balance or stock figure changes.
+  goodsAccounted Boolean @default(false)
   // Purely informational (2026-09-08, same convention as SupplierPurchase.exchangeRate/
   // BranchGoodsDispatch.exchangeRate) — never recalculated from a later current rate. Required
   // (validated) whenever both amountCdf and amountUsd are nonzero, since applying "both" needs a
@@ -923,6 +933,22 @@ model CompanyExpense {
   paymentMethod String          @default("Cash") // Cash | Bank | Mobile Money
   receiptImage  String? // base64 data URL, see lib/image.ts resizeToDataUrl
   notes         String          @default("")
+  // 2026-09-27 "Expense Settlement — branch balance": an approved expense recorded AGAINST A BRANCH
+  // (branchId set) with affectsBranchBalance = true INCREASES that branch's outstanding balance by
+  // `amount` — Faraj paid the expense on the branch's behalf, so the branch owes Faraj more, the
+  // same direction as Give Cash (see foldBranchGoodsBalance's `expenses` term, sign from
+  // lib/accountSigns.ts). It has NO cash effect (2026-09-27 "Correct Branch Expense accounting"):
+  // an expense with affectsBranchBalance = true never reduces Available Cash and never appears in
+  // the cash ledger / Cash Flow (getCashLedger excludes it) — only an expense saved BEFORE the rule
+  // (false) is a company cash outflow. exchangeRate is snapshotted at entry
+  // (same convention as BranchCashGiven/BranchGoodsDispatch.exchangeRate — never today's rate) and
+  // gives the amount its equivalent in the OTHER currency for the balance, the same "both" rule
+  // every other branch movement uses; required whenever the expense is branch-scoped.
+  // affectsBranchBalance defaults to false, so EVERY row saved before this column existed keeps
+  // exactly the behaviour it always had (no branch balance effect) — no historical balance moves.
+  // Every new or re-saved branch-scoped expense is written true; a Head Office expense stays false.
+  exchangeRate         Float?
+  affectsBranchBalance Boolean  @default(false)
 
   status             String    @default("draft") // draft | submitted | approved | rejected | cancelled
   createdById        String?
@@ -945,6 +971,8 @@ model CompanyExpense {
   @@index([categoryId])
   @@index([branchId])
   @@index([date])
+  // getBranchGoodsBalanceOnly & co. read approved, balance-affecting expenses per branch.
+  @@index([branchId, status, affectsBranchBalance])
 }
 
 // A category+scope's own starting expense balance — the Expense Management counterpart to
@@ -1302,6 +1330,18 @@ model BranchGoodsSettlement {
   amountUsd       Float    @default(0)
   amountCdf       Float    @default(0)
   exchangeRate    Float?
+  // 2026-09-27 "Goods Settlement redesign": true = the itemized goods' value (Σ line quantity ×
+  // unitCost, in `currency`) is INCLUDED in amountCdf/amountUsd above — the server adds it to any
+  // additional settlement amount the user entered, so returned goods reduce the branch's
+  // outstanding balance by their own value, through the SAME amountCdf/amountUsd effect every
+  // reader already folds (foldBranchGoodsBalance, statements, history, reports — no second
+  // formula, nothing counted twice). false (the default, and EVERY row saved before this column
+  // existed) = the previous rule: lines are descriptive and amountCdf/amountUsd is whatever the
+  // user entered — those rows keep folding exactly as they always did, so no historical balance
+  // changes. It also switches how Central Stock values the returned units: a goodsAccounted
+  // settlement's units enter at their own line unitCost (converted at this settlement's stored
+  // rate), historical ones stay at the catalog base cost as before (getCentralStockCostEvents).
+  goodsAccounted  Boolean  @default(false)
 
   status             String    @default("draft") // draft | submitted | approved | rejected | cancelled
   createdById        String?

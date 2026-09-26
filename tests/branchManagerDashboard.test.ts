@@ -412,7 +412,7 @@ describe("§7 My Branch, Daily Reports and Transactions pages — branch-scoped,
       await seedBranch(f, b, wh.id, other);
       const all = await getBranchTransactionsFeed(b.id, 100);
       assert.equal(all.length, 6, "opening balance is not a transaction; 6 seeded rows (dispatch, give cash, payment, settlement, B2B out, B2B in)");
-      for (const k of BRANCH_TRANSACTION_KINDS.filter((k) => k !== "Branch Expense" && k !== "Daily Report")) assert.ok(all.some((r) => r.kind === k), k);
+      for (const k of BRANCH_TRANSACTION_KINDS.filter((k) => k !== "Branch Expense" && k !== "Daily Report" && k !== "Expense")) assert.ok(all.some((r) => r.kind === k), k);
       const byKind = await getBranchTransactionsFeed(b.id, 100, { kind: "Branch Payment" });
       assert.deepEqual(byKind.map((r) => r.kind), ["Branch Payment"]);
       const byDate = await getBranchTransactionsFeed(b.id, 100, { from: "2026-09-08", to: "2026-09-09" });
@@ -560,9 +560,9 @@ describe("§8 Branch Manager MOBILE UI — same data, phone layout (320–430px)
 });
 
 describe("§9 SCOPE: the Branch Manager UI wraps the EXISTING Daily Report workflow — nothing in it was rebuilt", () => {
-  test("the existing ReportWizard is unchanged: Setup → Stock In → Branch Payment → Expenses → Review, with the Goods Dispatch 'Confirm Received' step", () => {
+  test("the existing ReportWizard is unchanged apart from the removed Expenses step (2026-09-27): Setup → Stock In → Branch Payment → Review, with the Goods Dispatch 'Confirm Received' step", () => {
     const wizard = read("components/daily-reports/ReportWizard.tsx");
-    assert.match(wizard, /const STEP_LABELS = \["Setup", "Stock In", "Branch Payment", "Expenses", "Review"\];/);
+    assert.match(wizard, /const STEP_LABELS = \["Setup", "Stock In", "Branch Payment", "Review"\];/);
     assert.match(wizard, /the EXACT Goods Dispatched form from Branches → Goods Dispatched/);
     const receipt = read("components/daily-reports/DispatchReceiptConfirm.tsx");
     assert.match(receipt, /Goods dispatched to this branch/); assert.match(receipt, /Confirm Received/);

@@ -25,11 +25,10 @@ describe("TEST 1: the old Step 2 is gone", () => {
     assert.doesNotMatch(code, /pendingDispatches|confirmDispatch|Confirm Received|getPendingDispatchesForBranchDate/);
   });
 
-  test("stepper is still five steps, Step 2 titled 'Stock In' — no extra step was added", () => {
+  test("stepper is four steps (Expenses removed 2026-09-27): Setup → Stock In → Branch Payment → Review", () => {
     const m = wizard.match(/const STEP_LABELS = \[(.*?)\];/)!;
     const labels = m[1].split(",").map((x) => x.trim().replace(/"/g, ""));
-    assert.equal(labels.length, 5);
-    assert.equal(labels[0], "Setup"); assert.equal(labels[1], "Stock In"); assert.equal(labels[4], "Review");
+    assert.deepEqual(labels, ["Setup", "Stock In", "Branch Payment", "Review"]);
   });
 });
 
@@ -242,9 +241,9 @@ describe("TEST 20: Review shows the recorded Goods Dispatch itself", () => {
 });
 
 describe("Steps 3–5 of the wizard are untouched", () => {
-  test("Branch Payment, Expenses and the final submit are exactly as before", () => {
+  test("Branch Payment and the final submit are exactly as before; no Expenses step", () => {
     assert.match(wizard, /computeBranchPaymentEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\)/);
     assert.match(wizard, /payment: hasPayment \? \{ amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes: paymentNotes \} : undefined,/);
-    assert.match(wizard, /Add another expense/);
+    assert.doesNotMatch(wizard, /Add another expense|Expenses today/);
   });
 });

@@ -21,7 +21,7 @@ import { getDashboardOverview } from "../lib/dashboardOverview";
 import { eligibleSinceOpening } from "../lib/openingEligibility";
 import { applyCurrencySettlementDirection } from "../lib/currencySettlementMath";
 import { getBranchExpenseRows } from "../lib/branchExpenses";
-import { branchGiveCashAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGoodsSettlementAccountSign, storedOpeningBalanceSign } from "../lib/accountSigns";
+import { branchGiveCashAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGoodsSettlementAccountSign, storedOpeningBalanceSign, branchExpenseAccountSign } from "../lib/accountSigns";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -172,12 +172,15 @@ describe("§11/§12 READ-ONLY RECONCILIATION over the real production branches",
         settled: eligibleSinceOpening(await prisma.branchGoodsSettlement.findMany({ where: { branchId: b.id, status: "approved" } }), opening),
         out: eligibleSinceOpening(await prisma.branchToBranchPayment.findMany({ where: { fromBranchId: b.id, status: "approved" } }), opening),
         inn: eligibleSinceOpening(await prisma.branchToBranchPayment.findMany({ where: { toBranchId: b.id, status: "approved" } }), opening),
+        // Expense Settlement (2026-09-27): approved expenses saved under the branch-balance rule.
+        expenses: eligibleSinceOpening(await prisma.companyExpense.findMany({ where: { branchId: b.id, status: "approved", affectsBranchBalance: true } }), opening),
       };
       const conv = (cdf: number, usd: number, rate: number | null) => applyCurrencySettlementDirection(cdf, usd, "both", rate).cdf;
       const openingCdf = opening ? (opening.convention === "legacy" ? storedOpeningBalanceSign() : 1) * opening.amountCdf : 0;
       const independent = openingCdf
         + branchGoodsDispatchAccountSign() * rows.dispatches.reduce((a, d) => a + conv(d.currency === "CDF" ? d.totalValue : 0, d.currency === "USD" ? d.totalValue : 0, d.exchangeRate), 0)
         + branchGiveCashAccountSign() * rows.given.reduce((a, g) => a + conv(g.amountCdf, g.amountUsd, g.exchangeRate), 0)
+        + branchExpenseAccountSign() * rows.expenses.reduce((a, e) => a + conv(e.currency === "CDF" ? e.amount : 0, e.currency === "USD" ? e.amount : 0, e.exchangeRate), 0)
         + rows.paid.reduce((a, p) => a + branchPaymentAccountSign(p.flowDirection) * applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, p.settlementDirection as "both", p.exchangeRate).cdf, 0)
         + branchGoodsSettlementAccountSign() * rows.settled.reduce((a, s) => a + conv(s.amountCdf || (s.currency === "CDF" ? s.totalValue : 0), s.amountUsd || (s.currency === "USD" ? s.totalValue : 0), s.exchangeRate), 0)
         - rows.out.reduce((a, x) => a + conv(x.amountCdf, x.amountUsd, x.exchangeRate), 0)

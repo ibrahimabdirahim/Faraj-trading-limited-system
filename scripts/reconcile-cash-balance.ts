@@ -27,7 +27,7 @@ export async function loadAllCashRows(): Promise<CashRow[]> {
     prisma.dailyReport.findMany({ where: { status: "approved", deletedAt: null }, include: { branch: { select: { name: true } } } }),
     prisma.supplierPayment.findMany({ where: { status: "approved" }, include: { supplier: { select: { name: true } } } }),
     prisma.branchPayment.findMany({ where: { status: "approved" }, include: { branch: { select: { name: true } }, dailyReport: { select: { status: true, deletedAt: true } } } }),
-    prisma.companyExpense.findMany({ where: { status: "approved" }, include: { category: { select: { name: true } } } }),
+    prisma.companyExpense.findMany({ where: { status: "approved", affectsBranchBalance: false }, include: { category: { select: { name: true } } } }),
     prisma.currencyConversion.findMany({ where: { status: "approved", deletedAt: null } }),
     prisma.declarerPayment.findMany({ where: { status: "approved" }, include: { declarer: { select: { name: true } } } }),
     prisma.customerPayment.findMany({ where: { status: "approved" }, include: { customer: { select: { name: true } } } }),

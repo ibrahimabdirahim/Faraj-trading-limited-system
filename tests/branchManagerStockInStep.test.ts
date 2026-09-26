@@ -153,10 +153,10 @@ describe("6-12: real balance, real products, canonical maths, currency and notes
 describe("13-17: wizard flow, existing action, existing screens", () => {
   test("13-14: Back returns to the previous step; Continue on Step 2 saves the dispatch then advances to Step 3 'Branch Payment'", () => {
     assert.match(wizard, /<button className="btn" onClick=\{\(\) => setStep\(\(s\) => Math\.max\(0, s - 1\)\)\}/);
-    assert.match(wizard, /const STEP_LABELS = \["Setup", "Stock In", "Branch Payment", "Expenses", "Review"\];/);
+    assert.match(wizard, /const STEP_LABELS = \["Setup", "Stock In", "Branch Payment", "Review"\];/);
     assert.match(wizard, /if \(!ok\) return;\s*\}\s*\}\s*if \(step === 2\)/);
-    assert.match(wizard, /setStep\(\(s\) => Math\.min\(4, s \+ 1\)\)/);
-    assert.match(wizard, /Step \{step \+ 1\} of 5/);
+    assert.match(wizard, /setStep\(\(s\) => Math\.min\(LAST_STEP, s \+ 1\)\)/);
+    assert.match(wizard, /Step \{step \+ 1\} of \{STEP_LABELS\.length\}/);
   });
   test("15: the existing BranchGoodsDispatch model and actions are the only creation path — no Branch Manager dispatch model, action or form", () => {
     assert.match(form, /const res = target \? await updateBranchGoodsDispatch\(\{ id: target\.id, version: target\.version, \.\.\.input \}\) : await createBranchGoodsDispatch\(input\);/);

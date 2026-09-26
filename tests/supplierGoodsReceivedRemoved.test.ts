@@ -67,7 +67,7 @@ describe("preserved — historical data, inventory, accounting and the Purchase 
     const dist = read("lib/distribution.ts");
     assert.match(dist, /goodsReceiptId: \{ not: null \}, goodsReceipt: \{ status: "approved" \}/);
     assert.match(read("database/prisma/schema.prisma"), /model GoodsReceipt \{/); assert.match(read("database/prisma/schema.prisma"), /model StockReceipt \{/);
-    assert.equal(fs.readdirSync(path.join(root, "database/prisma/migrations")).filter((d) => /goods|receipt/i.test(d) && d > "20260923").length, 0, "no migration added");
+    assert.equal(fs.readdirSync(path.join(root, "database/prisma/migrations")).filter((d) => /goods|receipt/i.test(d) && d > "20260923" && !d.includes("goods_accounted")).length, 0, "no migration added (the later, unrelated Goods Settlement goodsAccounted columns are not a Goods Receipt change)");
     if (!dbAvailable) return t.skip(dbSkipReason);
     const before = await prisma.goodsReceipt.count();
     const wh = await prisma.branch.create({ data: { name: `[test] wh ${uniq()}`, type: "warehouse" } });

@@ -4,7 +4,8 @@ import { getSettings } from "@/lib/settings";
 import { getCompanyExpenseDetail } from "@/lib/expenses";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
-import { companyExpenseNumber, fmtDate, money } from "@/lib/format";
+import { companyExpenseNumber, fmtDate, fmt, money } from "@/lib/format";
+import { getCompanyExpenseBalanceContext } from "@/app/actions";
 import { getConfiguredTimezone, formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import { DOC_THEME } from "@/lib/docTheme";
 import AutoPrint from "@/components/reports/AutoPrint";
@@ -37,6 +38,8 @@ export default async function PrintExpensePage({ params }: { params: Promise<{ i
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const canView = access.allBranches || (e.branchId ? canAccessBranch(access, e.branchId) : false);
   if (!canView) return <div style={{ padding: 40 }}><AccessDenied module="this expense" reason="You are not assigned to the branch this expense belongs to." /></div>;
+  // Branch balance impact (2026-09-27) — the same canonical before/after the detail page shows.
+  const impact = e.affectsBranchBalance ? await getCompanyExpenseBalanceContext(e.id) : null;
 
   const now = new Date();
 
@@ -78,11 +81,17 @@ export default async function PrintExpensePage({ params }: { params: Promise<{ i
           <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Branch</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{e.branchName || "Head Office"}</div></div>
           <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Amount</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{money(e.amount, e.currency as "CDF" | "USD")}</div></div>
           <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Payment Method</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{e.paymentMethod}</div></div>
+          {e.exchangeRate != null && <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Exchange Rate</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>1 USD = {fmt(e.exchangeRate)} CDF</div></div>}
           <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Recorded By</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{e.createdByName}</div></div>
         </div>
 
         <div style={{ fontSize: 12 }}><b>Description: </b>{e.description}</div>
         {e.notes && <div style={{ marginTop: 10, fontSize: 12 }}><b>Notes: </b>{e.notes}</div>}
+        {impact && (
+          <div style={{ marginTop: 10, fontSize: 12 }}>
+            <b>Branch outstanding balance ({e.branchName}): </b>{fmt(impact.beforeCdf)} FC / ${fmt(impact.beforeUsd, 2)} before → {fmt(impact.afterCdf)} FC / ${fmt(impact.afterUsd, 2)} {e.status === "approved" ? "after this expense" : "after approval (projected)"}
+          </div>
+        )}
         {e.approvedByName && <div style={{ marginTop: 10, fontSize: 12 }}><b>Approved By: </b>{e.approvedByName}{e.approvedAt ? ` · ${formatLocalDate(e.approvedAt, tz)}` : ""}</div>}
 
         <div style={{ display: "flex", gap: 40, marginTop: 30, flexWrap: "wrap" }}>

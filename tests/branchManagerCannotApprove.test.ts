@@ -149,7 +149,7 @@ describe("UI — a Branch Manager never sees Approve (or Unlock) anywhere", () =
   test("the wizard's Review step has no approval action for anyone — Submit saves as pending; the Branch Manager dashboard's latest-report card shows status only", () => {
     const wizard = code("components/daily-reports/ReportWizard.tsx");
     assert.doesNotMatch(wizard, /approveReport|Submit & Approve|ApproveButton/);
-    assert.match(read("components/daily-reports/ReportWizard.tsx"), /\{step === 4 \? \(saving \? "Submitting…" : "Submit Daily Report"\)/);
+    assert.match(read("components/daily-reports/ReportWizard.tsx"), /\{step === LAST_STEP \? \(saving \? "Submitting…" : "Submit Daily Report"\)/);
     const card = code("components/branch-manager/LatestDailyReportCard.tsx");
     assert.doesNotMatch(card, /approve|Approve/i.source === "approve|Approve" ? /approveReport|ApproveButton|>Approve</ : /x/);
     assert.match(read("components/branch-manager/LatestDailyReportCard.tsx"), /label=\{latestReport\.data\.status === "approved" \? "Approved" : "Submitted"\}/);

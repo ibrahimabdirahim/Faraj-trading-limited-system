@@ -52,8 +52,8 @@ describe("Branch Goods Settlement's product picker now uses the same ProductQuic
     assert.match(branchFormSrc, /products=\{\(rows \?\? \[\]\)\.map\(\(r\) => \(\{ id: r\.productId, name: r\.productName, unit: r\.unit, barcode: null \}\)\)\}/);
   });
 
-  test("save-time stock validation is completely unchanged — same client-side exceedingLine check, same server action calls", () => {
-    assert.match(branchFormSrc, /const exceedingLine = \(l: Line\)/);
+  test("save-time: the stock check is REMOVED (2026-09-27, goods returns aren't limited by calculated stock) — same server action calls remain", () => {
+    assert.doesNotMatch(branchFormSrc, /exceedingLine/);
     assert.match(branchFormSrc, /await createBranchGoodsSettlement\(/);
     assert.match(branchFormSrc, /await updateBranchGoodsSettlement\(/);
     // Never introduces a second stock source/validator.
@@ -62,7 +62,7 @@ describe("Branch Goods Settlement's product picker now uses the same ProductQuic
 
   test("2026-09-20 follow-up: rows use the same gs-line-row grid/columns (PRODUCT/DESCRIPTION, QTY, UNIT VALUE, TOTAL) as Supplier Goods Settlement's own 'Goods Taken' table", () => {
     assert.match(branchFormSrc, /className="gs-line-row gs-line-head"/);
-    assert.match(branchFormSrc, /<div>PRODUCT \/ DESCRIPTION<\/div><div>QTY<\/div><div>UNIT VALUE<\/div><div>TOTAL<\/div><div \/>/);
+    assert.match(branchFormSrc, /<div>PRODUCT \/ DESCRIPTION<\/div><div>RETURN QTY<\/div><div>UNIT VALUE \(\{currencyLabel\}\)<\/div><div>TOTAL \(\{currencyLabel\}\)<\/div><div \/>/);
     assert.match(branchFormSrc, /className="gs-line-rows-scroll"/);
     assert.match(branchFormSrc, /className="num gs-line-total"/);
     assert.match(supplierFormSrc, /className="gs-line-row gs-line-head"/);
@@ -74,17 +74,17 @@ describe("Branch Goods Settlement's product picker now uses the same ProductQuic
   });
 
   test("Unit Value is an editable input, prefilled from this branch's own real stock cost (2026-09-21 'make Unit Price editable') — no longer disabled", () => {
-    assert.match(branchFormSrc, /<input className="num" style=\{\{ textAlign: "right" \}\} placeholder="0" value=\{l\.unitCost\} onChange=\{\(e\) => updateLine\(i, \{ unitCost: e\.target\.value \}\)\} \/>/);
+    assert.match(branchFormSrc, /<input className="num" style=\{\{ textAlign: "right" \}\} placeholder="0" value=\{l\.unitCost\} onChange=\{\(e\) => \{ updateLine\(i, \{ unitCost: e\.target\.value \}\); setError\(null\); \}\} \/>/);
     assert.doesNotMatch(branchFormSrc, /<input className="num" style=\{\{ textAlign: "right" \}\} value=\{opt \? fmt\(unitCost/);
   });
 
   test("Total shows '—' when zero and the computed amount otherwise, matching the gs-line-total convention used elsewhere", () => {
-    assert.match(branchFormSrc, /\{rowTotal > 0 \? fmt\(rowTotal\) : "—"\}/);
+    assert.match(branchFormSrc, /\{rowTotal > 0 \? fmt\(rowTotal, rowTotal % 1 === 0 \? 0 : 2\) : "—"\}/);
   });
 
-  test("2026-09-20 'remove stock balances' follow-up: the plain 'Available: X unit' informational hint is REMOVED (superseded — was previously preserved here), but the insufficient-stock validation error (with its own available/requested numbers) is kept", () => {
+  test("2026-09-27: the 'Available: X unit' hint stays removed AND the insufficient-stock validation error is now removed too — a return isn't limited by calculated stock", () => {
     assert.doesNotMatch(branchFormSrc, /\{opt && \(\s*<div style=\{\{ fontSize: 11, color: "var\(--muted\)"/);
-    assert.match(branchFormSrc, /Insufficient Branch Stock\. Available: \{fmt\(over\.available\)\} \{over\.unit\} — requested/);
+    assert.doesNotMatch(branchFormSrc, /Insufficient Branch Stock/);
   });
 
   test("Supplier Goods Settlement's own picker keeps its distinct constraint (free-text/quick-create allowed, no requireSelection) — only its auto-fill price was added later (see tests/goodsSettlementLastPurchasePrice.test.ts), the selection rule itself is unchanged", () => {

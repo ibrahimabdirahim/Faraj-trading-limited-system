@@ -1419,10 +1419,6 @@ tbody tr:hover td{background:var(--surface-2)}
    .dash-fit-charts' own fix below for the identical "height:100% needs a resolved row height"
    issue — a percentage height against an otherwise auto-sized grid row can collapse to just the
    card's title with nothing to anchor it to. */
-.expenses-summary-grid{display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin-top:24px}
-.expenses-summary-grid > .report-chart-card.compact{height:240px}
-@media (max-width:1080px){ .expenses-summary-grid{grid-template-columns:repeat(2,1fr)} }
-@media (max-width:640px){ .expenses-summary-grid{grid-template-columns:1fr} }
 
 /* ---- Branches Overview dashboard (Branches → Overview tab only) ---- */
 /* 3-panel financial/risk row: trend chart gets more room than the two compact side panels,

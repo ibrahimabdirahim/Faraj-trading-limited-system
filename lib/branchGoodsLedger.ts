@@ -2,17 +2,17 @@
 // components/branches/accounts/BranchGoodsDetailModal.tsx (2026-09-21). It is pure (no React, no
 // server action), so the pop-up and scripts/reconcile-account-balances.ts both import this ONE
 // function; the component file itself imports app/actions.ts, which a plain Node process cannot load.
-import { fmt, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchGoodsSettlementNumber } from "./format";
+import { fmt, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchGoodsSettlementNumber, companyExpenseNumber } from "./format";
 import type { BranchGoodsDetail } from "./metrics";
 import { applyCurrencySettlementDirection, goodsSettlementNativeAmounts, type SettlementDirection } from "./currencySettlementMath";
-import { branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign } from "./accountSigns";
+import { branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchExpenseAccountSign } from "./accountSigns";
 
 // date is a "YYYY-MM-DD" string throughout — see BranchGoodsDetail's own comment in
 // lib/metrics.ts for why (never a Date object crossing into this client component).
 export type Txn = { date: string; type: string; reference: string; description: string; amount: number; status: string };
 
-// Merges approved dispatches (+), Give Cash (+), approved payments (−) and approved goods
-// settlements (−) into one running-balance ledger, CDF and USD kept as separate running totals.
+// Merges approved dispatches (+), Give Cash (+), approved branch expenses (+), approved payments
+// (−) and approved goods settlements (−) into one running-balance ledger, CDF and USD kept as separate running totals.
 // POSITIVE = the branch owes Faraj; every sign comes from lib/accountSigns.ts, the same source
 // foldBranchGoodsBalance uses, so this running balance always lands on the exact same final number
 // as detail.balanceCdf/balanceUsd (the "Outstanding balance" shown above it in the same modal).
@@ -47,6 +47,18 @@ export function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") 
     const amt = currency === "CDF" ? applied.cdf : applied.usd;
     if (!amt) continue;
     txns.push({ date: g.date, type: "Give Cash", reference: branchCashGivenNumber(g.seq), description: g.method, amount: branchGiveCashAccountSign() * amt, status: "—" });
+  }
+  for (const e of detail.expenses) {
+    if (e.status !== "approved" || !counted(e.date)) continue;
+    // Expense Faraj paid on the branch's behalf (2026-09-27) — the branch owes MORE, same direction
+    // as Give Cash; one amount in one currency, converted into the other at ITS OWN stored rate,
+    // exactly as foldBranchGoodsBalance's `expenses` term does. Only rows the fold counts
+    // (affectsBranchBalance) are in detail.expenses at all.
+    const applied = applyCurrencySettlementDirection(e.currency === "CDF" ? e.amount : 0, e.currency === "USD" ? e.amount : 0, "both", e.exchangeRate);
+    const amt = currency === "CDF" ? applied.cdf : applied.usd;
+    if (!amt) continue;
+    const description = e.currency === currency ? e.categoryName : `${e.categoryName} · ${e.currency === "USD" ? "$" : ""}${fmt(e.amount)}${e.currency === "CDF" ? " CDF" : ""} @ ${fmt(e.exchangeRate ?? 0)}`;
+    txns.push({ date: e.date, type: "Expense", reference: companyExpenseNumber(e.seq), description, amount: branchExpenseAccountSign() * amt, status: e.status });
   }
   for (const p of detail.payments) {
     if (p.status !== "approved" || !counted(p.date)) continue;

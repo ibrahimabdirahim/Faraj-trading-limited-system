@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
@@ -19,6 +19,10 @@ export type ExpenseListRow = {
   id: string; seq: number; date: string; categoryName: string; description: string;
   vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
   paymentMethod: string; status: string; createdByName: string;
+  // Stored exchange rate + notes — exports only (the on-screen columns are unchanged).
+  exchangeRate?: number | null; notes?: string;
+  // True for a branch expense (increases its branch's balance, no cash effect); false/absent = a historical cash expense.
+  affectsBranchBalance?: boolean;
 };
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
@@ -35,7 +39,6 @@ const SORTERS = {
   branch: (r: ExpenseListRow) => r.branchName || "Head Office", amount: (r: ExpenseListRow) => r.amount,
   method: (r: ExpenseListRow) => r.paymentMethod, status: (r: ExpenseListRow) => r.status, user: (r: ExpenseListRow) => r.createdByName,
 };
-const PAGE_SIZE_OPTIONS = [15, 30, 50];
 
 export default function ExpensesTable({
   rows, categories, branches, canEdit, canApprove, canDelete, canExport, tz,
@@ -44,8 +47,6 @@ export default function ExpensesTable({
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
   const [{ q, status, branch, category, method, from, to }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0]);
 
   // Payment types offered in the filter come from what's actually been recorded, not a
   // hand-duplicated copy of NewExpenseForm's own PAYMENT_METHODS list — stays correct on its own
@@ -73,24 +74,17 @@ export default function ExpensesTable({
   const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.amount, 0), [sorted]);
   const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.amount, 0), [sorted]);
 
-  // Clamped, not effect-reset — narrowing a filter or changing page size never strands the user
-  // on a now-empty page N; the displayed page silently steps back to the last valid one instead
-  // of needing a render-triggering effect to "fix" the stored page number after the fact.
-  const pageCount = Math.max(1, Math.ceil(sorted.length / pageSize));
-  const currentPage = Math.min(page, pageCount);
-  const pageRows = sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-
-  const exportColumns = ["Reference", "Date", "Category", "Description", "Vendor", "Branch", "Amount", "Currency", "Method", "Status", "Recorded By"];
-  const exportRows = sorted.map((r) => [companyExpenseNumber(r.seq), fmtDate(r.date), r.categoryName, r.description, r.vendorName || "—", r.branchName || "Head Office", r.amount, r.currency, r.paymentMethod, STATUS_LABEL[r.status] ?? r.status, r.createdByName]);
+  const exportColumns = ["Reference", "Date", "Category", "Description", "Vendor", "Branch", "Amount", "Currency", "Exchange Rate", "Method", "Status", "Recorded By", "Notes"];
+  const exportRows = sorted.map((r) => [companyExpenseNumber(r.seq), fmtDate(r.date), r.categoryName, r.description, r.vendorName || "—", r.branchName || "Head Office", r.amount, r.currency, r.exchangeRate ?? "—", r.paymentMethod, STATUS_LABEL[r.status] ?? r.status, r.createdByName, r.notes ?? ""]);
 
   if (rows.length === 0) {
-    return <EmptyState icon="coins" title="No expenses yet" description="Record a Head Office expense — rent, salaries, utilities — to track it separately from branch Daily Reports." />;
+    return <EmptyState icon="coins" title="No expenses yet" description="Record an expense against a branch with New Expense — once approved it is added to that branch's outstanding balance. It does not affect Available Cash." />;
   }
 
   return (
-    // A single wrapping element, not a bare Fragment — this component's filter toolbar, table
-    // card, and pagination bar are three separate top-level pieces; without this wrapper they'd
-    // render as three separate DOM siblings wherever this component is placed, which breaks badly
+    // A single wrapping element, not a bare Fragment — this component's filter toolbar and table
+    // card are separate top-level pieces; without this wrapper they'd
+    // render as separate DOM siblings wherever this component is placed, which breaks badly
     // if a parent ever lays this out as a multi-column grid/flex row (each piece would land in
     // its own column instead of staying together as one block).
     <div className="expenses-table-block">
@@ -140,7 +134,7 @@ export default function ExpensesTable({
                 {h("Method", "method")}{h("Status", "status")}{h("Recorded By", "user")}<th></th>
               </tr></thead>
               <tbody>
-                {pageRows.map((r) => (
+                {sorted.map((r) => (
                   <tr key={r.id}>
                     <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{companyExpenseNumber(r.seq)}</td>
                     <td className="num">{fmtDate(r.date)}</td>
@@ -163,11 +157,11 @@ export default function ExpensesTable({
               </tr></tfoot>
             </table>
           </div>
-          {/* Mobile card list (§12, .expenses-mobile-list hidden ≥769px) — same pageRows/fields
+          {/* Mobile card list (§12, .expenses-mobile-list hidden ≥769px) — same rows/fields
               as the table above, including the exact same ExpenseRowActions component for
               edit/approve/delete (never a second copy of that logic). */}
           <div className="expenses-mobile-list">
-            {pageRows.map((r) => (
+            {sorted.map((r) => (
               <div key={r.id} className="exp-card">
                 <div className="exp-card-top">
                   <div>
@@ -183,21 +177,6 @@ export default function ExpensesTable({
                 </div>
               </div>
             ))}
-          </div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, flexWrap: "wrap", gap: 10 }}>
-            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
-              Showing {(currentPage - 1) * pageSize + 1} to {Math.min(currentPage * pageSize, sorted.length)} of {sorted.length} expense{sorted.length === 1 ? "" : "s"}
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <select className="field" style={{ width: "auto" }} value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} aria-label="Rows per page">
-                {PAGE_SIZE_OPTIONS.map((n) => <option key={n} value={n}>{n} / page</option>)}
-              </select>
-              <div style={{ display: "flex", gap: 4 }}>
-                <button className="btn" style={{ padding: "5px 10px" }} disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)} aria-label="Previous page">‹</button>
-                <span style={{ fontSize: 12.5, padding: "5px 10px", color: "var(--muted)" }}>{currentPage} / {pageCount}</span>
-                <button className="btn" style={{ padding: "5px 10px" }} disabled={currentPage >= pageCount} onClick={() => setPage(currentPage + 1)} aria-label="Next page">›</button>
-              </div>
-            </div>
           </div>
         </>
       )}

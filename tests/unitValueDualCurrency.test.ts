@@ -120,7 +120,7 @@ describe("4–9: Branch Goods Settlement lines (real last purchase prices, mixed
 
 describe("wiring: every audited Unit Value renders the one shared component with THAT screen's own rate", () => {
   const SITES: [string, RegExp][] = [
-    ["components/branches/accounts/RecordBranchGoodsSettlementForm.tsx", /<UnitValueEquivalent amount=\{parseNum\(l\.unitCost\)\} currency=\{rowCurrency\} rate=\{rateVal\} \/>/],
+    ["components/branches/accounts/RecordBranchGoodsSettlementForm.tsx", /<UnitValueEquivalent amount=\{parseNum\(l\.unitCost\)\} currency=\{goodsCurrency\} rate=\{rateVal\} \/>/],
     ["components/suppliers/RecordGoodsSettlementForm.tsx", /<UnitValueEquivalent amount=\{parseNum\(l\.value\)\} currency=\{lineCurrency as "CDF" \| "USD"\} rate=\{rateVal\} \/>/],
     ["components/branches/accounts/RecordBranchDispatchForm.tsx", /<UnitValueEquivalent amount=\{parseNum\(l\.unitPrice\)\} currency=\{currency as "CDF" \| "USD"\} rate=\{rateNum\} \/>/],
     ["components/suppliers/TransactionProductLines.tsx", /<UnitValueEquivalent amount=\{price\} currency=\{currency\} rate=\{rateNum\} \/>/],
@@ -138,7 +138,7 @@ describe("wiring: every audited Unit Value renders the one shared component with
   for (const [file, pattern] of SITES) test(file, () => assert.match(read(file), pattern));
 
   test("the editable source inputs are untouched — still bound to their own line state, never to the converted value", () => {
-    assert.match(read("components/branches/accounts/RecordBranchGoodsSettlementForm.tsx"), /<input className="num" style=\{\{ textAlign: "right" \}\} placeholder="0" value=\{l\.unitCost\} onChange=\{\(e\) => updateLine\(i, \{ unitCost: e\.target\.value \}\)\} \/>/);
+    assert.match(read("components/branches/accounts/RecordBranchGoodsSettlementForm.tsx"), /<input className="num" style=\{\{ textAlign: "right" \}\} placeholder="0" value=\{l\.unitCost\} onChange=\{\(e\) => \{ updateLine\(i, \{ unitCost: e\.target\.value \}\); setError\(null\); \}\} \/>/);
     assert.match(read("components/customers/SaleProductLines.tsx"), /value=\{l\.unitPrice\} onChange=\{\(e\) => updateLine\(i, \{ unitPrice: e\.target\.value \}\)\} \/>/);
     assert.doesNotMatch(read("components/shared/UnitValueEquivalent.tsx"), /<input|onChange/);
   });

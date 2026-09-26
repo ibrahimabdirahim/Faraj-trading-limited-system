@@ -6,7 +6,7 @@ import { WidgetError } from "./WidgetErrorBoundary";
 
 const KIND_STYLE: Record<BranchTransactionRow["kind"], { icon: string; tone: string }> = {
   "Branch Payment": { icon: "coins", tone: "warn" }, "Goods Dispatch": { icon: "truck", tone: "info" }, "Give Cash": { icon: "upload", tone: "good" },
-  "Goods Settlement": { icon: "inventory", tone: "cdf" }, "Branch Expense": { icon: "alert", tone: "crit" }, "Branch-to-Branch Payment": { icon: "transfer", tone: "info" }, "Daily Report": { icon: "report", tone: "purple" },
+  "Goods Settlement": { icon: "inventory", tone: "cdf" }, "Expense": { icon: "coins", tone: "crit" }, "Branch Expense": { icon: "alert", tone: "crit" }, "Branch-to-Branch Payment": { icon: "transfer", tone: "info" }, "Daily Report": { icon: "report", tone: "purple" },
 };
 export const kindStyle = (k: BranchTransactionRow["kind"]) => KIND_STYLE[k];
 

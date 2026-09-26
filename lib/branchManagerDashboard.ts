@@ -17,7 +17,7 @@ import { getBranchesWithGoodsBalances, getAvailableCash, getAllTimeBranchPerform
 import { getBranchStockRowsForBranches } from "./distribution";
 import { getConfiguredTimezone, formatLocalDateTime, formatLocalMonthLabel } from "./timezone";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "./dailyReports";
-import { fmtDateInput, timeAgo, parseBusinessDate, reportNumber, branchPaymentNumber, branchDispatchNumber, branchCashGivenNumber, branchGoodsSettlementNumber, branchExpenseNumber, branchToBranchNumber } from "./format";
+import { fmtDateInput, timeAgo, parseBusinessDate, reportNumber, branchPaymentNumber, branchDispatchNumber, branchCashGivenNumber, companyExpenseNumber, branchGoodsSettlementNumber, branchExpenseNumber, branchToBranchNumber } from "./format";
 
 export type Section<T> = { ok: true; data: T } | { ok: false };
 
@@ -34,7 +34,7 @@ export type BranchManagerLatestReport = {
   submittedAt: string; submittedBy: string; locked: boolean;
 } | null;
 export type BranchManagerPerformance = { month: string; paidCdf: number; givenCdf: number; dispatchedCdf: number; settledCdf: number };
-export type BranchTransactionKind = "Branch Payment" | "Goods Dispatch" | "Give Cash" | "Goods Settlement" | "Branch Expense" | "Branch-to-Branch Payment" | "Daily Report";
+export type BranchTransactionKind = "Branch Payment" | "Goods Dispatch" | "Give Cash" | "Goods Settlement" | "Expense" | "Branch Expense" | "Branch-to-Branch Payment" | "Daily Report";
 export type BranchTransactionRow = {
   id: string; kind: BranchTransactionKind; reference: string; date: string;
   amountCdf: number; amountUsd: number;
@@ -62,7 +62,7 @@ async function settle<T>(p: Promise<T>): Promise<Section<T>> {
   try { return { ok: true, data: await p }; } catch (err) { console.error("[branch-manager-dashboard]", err); return { ok: false }; }
 }
 
-export const BRANCH_TRANSACTION_KINDS: BranchTransactionKind[] = ["Branch Payment", "Goods Dispatch", "Give Cash", "Goods Settlement", "Branch Expense", "Branch-to-Branch Payment", "Daily Report"];
+export const BRANCH_TRANSACTION_KINDS: BranchTransactionKind[] = ["Branch Payment", "Goods Dispatch", "Give Cash", "Goods Settlement", "Expense", "Branch Expense", "Branch-to-Branch Payment", "Daily Report"];
 export type BranchTransactionFilters = { from?: string; to?: string; kind?: BranchTransactionKind | ""; status?: "" | "approved" | "pending"; q?: string };
 
 // The branch-owned records of every kind, merged into ONE chronological feed — the dashboard's
@@ -80,7 +80,7 @@ export async function getBranchTransactionsFeed(branchId: string, limit: number,
   const wantUnstatused = (k: BranchTransactionKind) => want(k) && !filters.status;
   const orderBy = [{ date: "desc" as const }, { createdAt: "desc" as const }];
   const none = <T,>(): Promise<T[]> => Promise.resolve([]);
-  const [payments, dispatches, cashGiven, settlements, transfers, reports, expenses] = await Promise.all([
+  const [payments, dispatches, cashGiven, settlements, transfers, reports, expenses, companyExpenses] = await Promise.all([
     want("Branch Payment") ? prisma.branchPayment.findMany({ where: { branchId, ...dateWhere, ...statusWhere }, orderBy, take }) : none<never>(),
     want("Goods Dispatch") ? prisma.branchGoodsDispatch.findMany({ where: { branchId, ...dateWhere, ...statusWhere }, orderBy, take }) : none<never>(),
     // Give Cash is read THROUGH the Branch relation (the statement builder's own pattern) — the
@@ -91,6 +91,10 @@ export async function getBranchTransactionsFeed(branchId: string, limit: number,
     want("Branch-to-Branch Payment") ? prisma.branchToBranchPayment.findMany({ where: { OR: [{ fromBranchId: branchId }, { toBranchId: branchId }], ...dateWhere, ...statusWhere }, orderBy, take, include: { fromBranch: { select: { name: true } }, toBranch: { select: { name: true } } } }) : none<never>(),
     want("Daily Report") ? prisma.dailyReport.findMany({ where: { branchId, deletedAt: null, ...dateWhere, ...statusWhere }, orderBy, take, include: { branch: { select: { name: true } } } }) : none<never>(),
     wantUnstatused("Branch Expense") ? prisma.branchExpense.findMany({ where: { report: { branchId, deletedAt: null, ...dateWhere } }, orderBy: [{ report: { date: "desc" } }, { seq: "desc" }], take, include: { report: { select: { date: true, createdAt: true, status: true } } } }) : none<never>(),
+    // Expense Settlement (2026-09-27) — an expense recorded against THIS branch under the branch-balance
+    // rule (affectsBranchBalance); its own status lifecycle, so the status filter applies (Pending =
+    // draft + submitted). Only approved ones move the balance — the row says so by its status.
+    want("Expense") ? prisma.companyExpense.findMany({ where: { branchId, affectsBranchBalance: true, ...dateWhere, ...(filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {}) }, orderBy, take }) : none<never>(),
   ]);
   const rows: BranchTransactionRow[] = [
     ...payments.map((p) => ({ id: p.id, kind: "Branch Payment" as const, reference: branchPaymentNumber(p.seq), date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, status: labelOf(p.status), statusTone: toneOf(p.status), createdAt: p.createdAt })),
@@ -100,6 +104,7 @@ export async function getBranchTransactionsFeed(branchId: string, limit: number,
     // FROM side shows "→ other" (outgoing), TO side "← other" (incoming) — the one BranchToBranchPayment row, read from either end.
     ...transfers.map((t) => ({ id: t.id, kind: "Branch-to-Branch Payment" as const, reference: `${t.referenceNumber || branchToBranchNumber(t.seq)} · ${t.fromBranchId === branchId ? `→ ${t.toBranch.name}` : `← ${t.fromBranch.name}`}`, date: fmtDateInput(t.date), amountCdf: t.amountCdf, amountUsd: t.amountUsd, status: labelOf(t.status), statusTone: toneOf(t.status), createdAt: t.createdAt })),
     ...reports.map((r) => ({ id: r.id, kind: "Daily Report" as const, reference: reportNumber(r.branch.name, r.date), date: fmtDateInput(r.date), amountCdf: r.cashCdf, amountUsd: r.cashUsd, status: r.status === "approved" ? "Approved" : "Submitted", statusTone: (r.status === "approved" ? "approved" : "pending") as BranchTransactionRow["statusTone"], createdAt: r.createdAt })),
+    ...companyExpenses.map((e) => ({ id: e.id, kind: "Expense" as const, reference: companyExpenseNumber(e.seq), date: fmtDateInput(e.date), amountCdf: e.currency === "CDF" ? e.amount : 0, amountUsd: e.currency === "USD" ? e.amount : 0, status: labelOf(e.status), statusTone: toneOf(e.status), createdAt: e.createdAt })),
     // Reporting-only — listed for visibility, exactly like the Daily Report shows it; never a balance/cash figure.
     ...expenses.map((e) => ({ id: e.id, kind: "Branch Expense" as const, reference: branchExpenseNumber(e.seq), date: fmtDateInput(e.report.date), amountCdf: e.currency === "CDF" ? e.amount : 0, amountUsd: e.currency === "USD" ? e.amount : 0, status: "Reported", statusTone: "pending" as const, createdAt: e.report.createdAt })),
   ].map((r) => ({ ...r, relative: timeAgo(r.createdAt) }));
