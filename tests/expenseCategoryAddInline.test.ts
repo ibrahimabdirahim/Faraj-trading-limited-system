@@ -108,6 +108,6 @@ describe("the New Expense form", () => {
   test("scope: the expense create/update actions and the accounting code are untouched by this feature", () => {
     const actions = read("app/actions.ts");
     assert.doesNotMatch(strip(fnBody(actions, "createCompanyExpense")), /createExpenseCategory|categoryName/);
-    assert.match(strip(fnBody(actions, "createCompanyExpense")), /description: v\.category\.name/);
+    assert.match(strip(fnBody(actions, "createCompanyExpense")), /description: v\.description/);
   });
 });

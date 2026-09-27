@@ -90,13 +90,13 @@ describe("the balance: the ONE existing fold, counting the settlement exactly on
   });
 });
 
-// A supplier owing nothing yet (opening −1,000,000 FC: Faraj owes), a second supplier, a regular branch,
+// A supplier owing nothing yet (opening −1,000,000 FC: Faraj owes), a second supplier (no branch — a settlement is branchless since 2026-09-27),
 // two fresh products with a known Central Stock (openingQuantity), and the ONE Central Branch.
 // `recordSettlement` reproduces createSupplierGoodsSettlement's write set — same shared helpers, same
 // rows (settlement + lines) in one transaction; `approve` performs approveSupplierGoodsSettlement's
 // compare-and-swap. Stock effect is then read through the canonical Central Stock functions.
 async function withFixture(fn: (c: {
-  supplierId: string; otherSupplierId: string; branchId: string; centralId: string; productId: string; secondProductId: string; userId: string;
+  supplierId: string; otherSupplierId: string; centralId: string; productId: string; secondProductId: string; userId: string;
   record: (i: { lines: { productId: string; quantity: number; value: number }[]; goodsCurrency?: "CDF" | "USD"; additionalCdf?: number; additionalUsd?: number; accounted?: boolean; legacyAmountCdf?: number; supplierId?: string }) => Promise<{ id: string; seq: number }>;
   setStatus: (id: string, from: string, to: string) => Promise<number>;
 }) => Promise<void>) {
@@ -107,7 +107,6 @@ async function withFixture(fn: (c: {
   const user = await prisma.user.create({ data: { name: `[test] gs ${tag}`, email: `gs-${tag}@example.invalid`, username: `gs${tag}`, passwordHash: "x", roleId: role.id, allBranches: true } });
   const supplier = await prisma.supplier.create({ data: { name: `[test] supplier ${tag}` } });
   const other = await prisma.supplier.create({ data: { name: `[test] other supplier ${tag}` } });
-  const branch = await prisma.branch.create({ data: { name: `[test] gs-branch ${tag}`, type: "branch" } });
   const product = await prisma.product.create({ data: { name: `[test] CEMENT ${tag}`, unit: "Bag", baseCost: 100, currency: "CDF", openingQuantity: 100 } });
   const second = await prisma.product.create({ data: { name: `[test] BISCUIT ${tag}`, unit: "Box", baseCost: 200, currency: "CDF", openingQuantity: 40 } });
   for (const s of [supplier, other]) await prisma.supplierOpeningBalance.create({ data: { supplierId: s.id, amountCdf: -1_000_000, amountUsd: 0, effectiveDate: OPENING_DATE } });
@@ -119,7 +118,7 @@ async function withFixture(fn: (c: {
     const effect = accounted ? settlementEffectAmounts(goodsValue, goodsCurrency, i.additionalCdf ?? 0, i.additionalUsd ?? 0) : { amountCdf: i.legacyAmountCdf ?? 0, amountUsd: 0 };
     const created = await prisma.supplierGoodsSettlement.create({
       data: {
-        supplierId: i.supplierId ?? supplier.id, branchId: branch.id, date: DATE, currency: goodsCurrency, totalValue: goodsValue, notes: "", amountCdf: effect.amountCdf, amountUsd: effect.amountUsd,
+        supplierId: i.supplierId ?? supplier.id, branchId: null, date: DATE, currency: goodsCurrency, totalValue: goodsValue, notes: "", amountCdf: effect.amountCdf, amountUsd: effect.amountUsd,
         exchangeRate: RATE, goodsAccounted: accounted, createdById: user.id,
         lines: { create: i.lines.map((l) => ({ productId: l.productId, productName: "x", quantity: l.quantity, unitValue: l.value, lineTotal: l.quantity * l.value })) },
       },
@@ -130,12 +129,11 @@ async function withFixture(fn: (c: {
   // The compare-and-swap approve/unapprove/reject/cancel all use.
   const setStatus = async (id: string, from: string, to: string) => (await prisma.supplierGoodsSettlement.updateMany({ where: { id, status: from }, data: { status: to } })).count;
   try {
-    await fn({ supplierId: supplier.id, otherSupplierId: other.id, branchId: branch.id, centralId: central.id, productId: product.id, secondProductId: second.id, userId: user.id, record, setStatus });
+    await fn({ supplierId: supplier.id, otherSupplierId: other.id, centralId: central.id, productId: product.id, secondProductId: second.id, userId: user.id, record, setStatus });
   } finally {
     await prisma.supplierGoodsSettlement.deleteMany({ where: { id: { in: ids } } });
     await prisma.supplierOpeningBalance.deleteMany({ where: { supplierId: { in: [supplier.id, other.id] } } });
     await prisma.supplier.deleteMany({ where: { id: { in: [supplier.id, other.id] } } });
-    await prisma.branch.delete({ where: { id: branch.id } });
     await prisma.product.deleteMany({ where: { id: { in: [product.id, second.id] } } });
     await prisma.user.delete({ where: { id: user.id } });
   }

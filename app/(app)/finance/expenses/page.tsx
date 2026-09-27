@@ -8,17 +8,22 @@ import Icon from "@/components/shared/Icon";
 import PageHeader from "@/components/shared/PageHeader";
 import NewExpenseForm from "@/components/expenses/NewExpenseForm";
 import ExpensesTable from "@/components/expenses/ExpensesTable";
+import PaymentsTypeSwitch from "@/components/suppliers/PaymentsTypeSwitch";
 import { getConfiguredTimezone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
-// Finance → Expenses (2026-09-27 "Complete Expenses page redesign"): ONE unified expense list —
-// header (title, description, New Expense), the filters/export toolbar and the table, nothing else.
-// No General/Branch tabs, no KPI cards, no pagination footer, no summary or chart panels, and no
-// Manage Categories / Expense Opening Balances buttons (both features and their routes still exist;
-// Categories stays in the sidebar). The list is every CompanyExpense the caller may see — the same
-// getCompanyExpenses query, scoped by branch access exactly as before — and the table shows ALL of
-// them (filtering, sorting and export all run over the complete set, never a first page).
+// Finance → Expenses (2026-09-27 "Separate Expense Settlement and General Expense"): ONE page, two
+// sections switched by tabs, each with its own list, creation button, filters, totals and exports:
+//   • Expense Settlement — expenses charged to a branch (CompanyExpense.affectsBranchBalance = true).
+//     Approval increases that branch's outstanding balance; no cash effect.
+//   • General Expense — expenses paid by the company (affectsBranchBalance = false, no branch).
+//     Approval deducts Available Cash and shows in Cash Flow; no branch effect. Every expense saved
+//     before the branch rule existed already behaves exactly this way, so historical rows are listed
+//     here unchanged (a historical branch-tagged cash expense keeps its branch in the export).
+// ONE query (getCompanyExpenses, scoped by branch access exactly as before) split by type — never two
+// competing fetches. No KPI cards, pagination, summary charts or Manage Categories / Opening Balances
+// buttons (those features and their routes still exist; categories are added from inside the forms).
 export default async function ExpensesPage() {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
   if (!allowed) return <AccessDenied module="Expenses" />;
@@ -37,22 +42,50 @@ export default async function ExpensesPage() {
     getCompanyExpenses(access.allBranches ? {} : { branchIds: access.branchIds }),
     getExpenseCategories(false),
     // Real branches only, scoped to the caller's own branch access — the same "select a branch to
-    // attribute this record to" pattern every other branch-owned-record page uses (Branch
-    // Payments, Goods Dispatch, Supplier Payments, etc.). Warehouses are stock-holding locations
-    // for Inventory, never a valid expense branch, so they're deliberately not included here.
+    // attribute this record to" pattern every other branch-owned-record page uses. Warehouses are
+    // stock-holding locations for Inventory, never a valid expense branch.
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
+  const settlements = rows.filter((r) => r.affectsBranchBalance);
+  const generalExpenses = rows.filter((r) => !r.affectsBranchBalance);
+  // A branch-scoped user can't file a company-wide (branchless) expense — the same rule
+  // createCompanyExpense enforces server-side (checkBranchAccess with a null branch).
+  const canCreateGeneral = canCreate && access.allBranches;
+  const tableProps = { categories, branches, canEdit, canApprove, canDelete, canExport, tz };
 
   return (
     <>
-      <PageHeader
-        title="Expenses" subtitle="Manage and track company expenses in one place."
-        actions={canCreate ? <NewExpenseForm categories={categories} branches={branches} tz={tz} /> : undefined}
-      />
+      <PageHeader title="Expenses" subtitle="Manage and track all company expenses in one place." />
       {categories.length === 0 && (
-        <div className="notice" style={{ marginBottom: 16 }}><Icon name="alert" className="ico" size={18} /><div>No active expense categories yet — <Link href="/finance/expenses/categories">create one</Link> before recording an expense.</div></div>
+        <div className="notice" style={{ marginBottom: 16 }}><Icon name="alert" className="ico" size={18} /><div>No active expense categories yet — add one from inside the expense form, or <Link href="/finance/expenses/categories">manage categories</Link>.</div></div>
       )}
-      <ExpensesTable rows={rows} categories={categories} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} />
+      <PaymentsTypeSwitch
+        variant="brand" unmountInactive idPrefix="expenses-type" label="Expense type"
+        tabs={[
+          {
+            key: "settlement", label: "Expense Settlement", icon: <Icon name="branch" size={15} />,
+            action: canCreate ? <NewExpenseForm type="settlement" categories={categories} branches={branches} tz={tz} /> : null,
+            panel: (
+              <>
+                <div className="notice" style={{ marginBottom: 14 }}><Icon name="branch" className="ico" size={18} />
+                  <div><b>Expense Settlement</b> — expenses charged to a branch. When approved, the expense increases the selected branch&apos;s outstanding balance. It does not affect Available Cash or Cash Flow.</div></div>
+                <ExpensesTable {...tableProps} rows={settlements} variant="settlement" />
+              </>
+            ),
+          },
+          {
+            key: "general", label: "General Expense", icon: <Icon name="finance" size={15} />,
+            action: canCreateGeneral ? <NewExpenseForm type="general" categories={categories} branches={branches} tz={tz} /> : null,
+            panel: (
+              <>
+                <div className="notice" style={{ marginBottom: 14 }}><Icon name="finance" className="ico" size={18} />
+                  <div><b>General Expense</b> — expenses paid by the company. When approved, the expense is deducted from Available Cash and appears in the company Cash Flow. It never affects a branch&apos;s balance.</div></div>
+                <ExpensesTable {...tableProps} rows={generalExpenses} variant="general" />
+              </>
+            ),
+          },
+        ]}
+      />
     </>
   );
 }

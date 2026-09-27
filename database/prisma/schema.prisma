@@ -628,8 +628,13 @@ model SupplierGoodsSettlement {
   version      Int      @default(1)
   supplierId   String
   supplier     Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
-  branchId     String
-  branch       Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  // Optional since 2026-09-27 ("Remove branch selection"): a Supplier Goods Settlement is between
+  // the supplier and the company — the goods leave the ONE Central Branch (see the
+  // supplierSettlementOut bucket in getWarehouseStockMaps) and no branch is involved, so new rows
+  // store null. Every settlement saved before then keeps the branch it was recorded under, purely
+  // as a historical fact (displayed where it exists, never used for stock or balances).
+  branchId     String?
+  branch       Branch?  @relation(fields: [branchId], references: [id], onDelete: Cascade)
   date         DateTime
   // currency/totalValue/lines describe the goods themselves — which currency the physical goods
   // are itemized/priced in, and the resulting Quantity × Unit Value breakdown (see

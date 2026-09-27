@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { branchWhere, type BranchAccess } from "./branchAccess";
+import { branchWhere, type BranchAccess, branchOrBranchlessWhere } from "./branchAccess";
 import { parseBusinessDate, endOfBusinessDate } from "./format";
 
 // The list pages' filter definitions (search text, status, date range, branch) — one per list,
@@ -67,7 +67,8 @@ export function branchCashGivenWhere(filters: BranchCashGivenExportFilters, acce
 // the totals/export. Authorization scope is part of it, never optional.
 export function goodsSettlementsWhere(filters: GoodsSettlementsExportFilters, access: BranchAccess): Prisma.SupplierGoodsSettlementWhereInput {
   return {
-    ...branchWhere(access),
+    // Branchless since 2026-09-27 (historical rows may still carry a branch) — see branchOrBranchlessWhere.
+    ...branchOrBranchlessWhere(access),
     ...(filters.status && filters.status !== "all" ? { status: filters.status } : {}),
     ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ supplier: { name: { contains: filters.q, mode: "insensitive" } } }, { branch: { name: { contains: filters.q, mode: "insensitive" } } }, { notes: { contains: filters.q, mode: "insensitive" } }] } : {}),

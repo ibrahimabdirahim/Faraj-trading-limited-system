@@ -1592,20 +1592,22 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
     orderBy: [{ date: "desc" }, { seq: "desc" }],
   });
   const STATUS: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
-  const columns = ["Reference", "Date", "Branch", "Category", "Description", "Payment Method", "Status", "Currency", "Exchange Rate", "Total USD", "Total CDF", "Notes"];
+  // "Type" (2026-09-27): Expense Settlement (branch balance) vs General Expense (company cash) — the
+  // two accounting surfaces an expense can belong to; both are listed, each labelled.
+  const columns = ["Reference", "Type", "Date", "Branch", "Category", "Description", "Payment Method", "Status", "Currency", "Exchange Rate", "Total USD", "Total CDF", "Notes"];
   const rows = expenses.map((e) => [
-    companyExpenseNumber(e.seq), fmtDate(e.date), e.branch?.name ?? "Head Office", e.category.name, e.description, e.paymentMethod, STATUS[e.status] ?? e.status,
+    companyExpenseNumber(e.seq), e.affectsBranchBalance ? "Expense Settlement" : "General Expense", fmtDate(e.date), e.branch?.name ?? "Head Office", e.category.name, e.description, e.paymentMethod, STATUS[e.status] ?? e.status,
     e.currency, e.exchangeRate ?? "—", e.currency === "USD" ? e.amount : 0, e.currency === "CDF" ? e.amount : 0, e.notes,
   ]);
   const rowIds = expenses.map((e) => e.id);
   const approved = expenses.filter((e) => e.status === "approved");
   const totalUsd = approved.reduce((a, e) => a + (e.currency === "USD" ? e.amount : 0), 0);
   const totalCdf = approved.reduce((a, e) => a + (e.currency === "CDF" ? e.amount : 0), 0);
-  const totals = ["Total (approved)", "", "", "", "", "", "", "", "", totalUsd, totalCdf, ""];
+  const totals = ["Total (approved)", "", "", "", "", "", "", "", "", "", totalUsd, totalCdf, ""];
   return {
     slug: "company-expense", title: "Expenses Report",
     subtitle: unboundedSubtitle("Expenses", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [8, 9, 10],
+    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [9, 10, 11],
     resolvedFrom: from, resolvedTo: to,
   };
 }

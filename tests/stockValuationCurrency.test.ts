@@ -90,6 +90,20 @@ async function makeCentralPurchaseFixture(opts: { unitCost: number; exchangeRate
   };
 }
 
+// Declarer Stock's cross-currency side is a documented fallback to the CURRENT company rate (see
+// getDeclarerStockRows' own comment in lib/declarers.ts) — never a historical per-purchase rate, so
+// there is no "isolated" rate to fabricate for it. On a database with zero ExchangeRate rows (a
+// fresh seed has none), getCurrentExchangeRate() legitimately returns null and the conversion is
+// legitimately 0 — not a bug. Tests that specifically exercise this fallback need SOME current rate
+// to exist; this supplies one only when none exists at all (never overwrites or mutates an existing
+// row, matching this file's own "insert a new row, don't touch the existing one" convention above).
+async function ensureCurrentExchangeRate(): Promise<() => Promise<void>> {
+  const current = await getCurrentExchangeRate();
+  if (current) return async () => {};
+  const created = await prisma.exchangeRate.create({ data: { rate: 2850, effectiveAt: new Date(Date.now() - 60_000), notes: "[test] stockValuationCurrency — Declarer Stock current-rate fallback fixture" } });
+  return async () => { await prisma.exchangeRate.delete({ where: { id: created.id } }); };
+}
+
 async function centralRowFor(productId: string) {
   const central = await getCentralBranch();
   if (!central) return null;
@@ -148,13 +162,15 @@ describe("Declarer Stock — FC-only / USD-only / mixed-currency (3 tests, §21)
         lines: { create: [{ productId: product.id, productName: product.name, quantity: 1, unitCost: 1_000_000, lineTotal: 1_000_000, declarationFee: 0 }] },
       },
     });
+    const releaseRate = await ensureCurrentExchangeRate();
     try {
       const rows = await getDeclarerStockRows(declarer.id);
       const row = rows.find((r) => r.productId === product.id);
       assert.ok(row, "expected a Declarer Stock row");
       assert.equal(row!.stockValueCdf, 1_000_000, "FC-only declarer stock's stockValueCdf must equal its native total");
-      assert.ok(row!.stockValueUsd > 0, "must produce a genuine positive USD conversion via the purchase's own historical rate");
+      assert.ok(row!.stockValueUsd > 0, "must produce a genuine positive USD conversion via the current company rate (Declarer Stock's documented fallback — see lib/declarers.ts)");
     } finally {
+      await releaseRate();
       await prisma.supplierPurchaseLine.deleteMany({ where: { purchaseId: purchase.id } });
       await prisma.supplierPurchase.delete({ where: { id: purchase.id } });
       await prisma.product.delete({ where: { id: product.id } });
@@ -175,13 +191,15 @@ describe("Declarer Stock — FC-only / USD-only / mixed-currency (3 tests, §21)
         lines: { create: [{ productId: product.id, productName: product.name, quantity: 1, unitCost: 350.88, lineTotal: 350.88, declarationFee: 0 }] },
       },
     });
+    const releaseRate = await ensureCurrentExchangeRate();
     try {
       const rows = await getDeclarerStockRows(declarer.id);
       const row = rows.find((r) => r.productId === product.id);
       assert.ok(row, "expected a Declarer Stock row");
       assert.equal(row!.stockValueUsd, 350.88, "USD-only declarer stock's stockValueUsd must equal its native total");
-      assert.ok(row!.stockValueCdf > 0, "must produce a genuine positive CDF conversion via the purchase's own historical rate");
+      assert.ok(row!.stockValueCdf > 0, "must produce a genuine positive CDF conversion via the current company rate (Declarer Stock's documented fallback — see lib/declarers.ts)");
     } finally {
+      await releaseRate();
       await prisma.supplierPurchaseLine.deleteMany({ where: { purchaseId: purchase.id } });
       await prisma.supplierPurchase.delete({ where: { id: purchase.id } });
       await prisma.product.delete({ where: { id: product.id } });

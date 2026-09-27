@@ -44,7 +44,7 @@ describe("pagination is gone; every record is still shown", () => {
   test("the loader has no cap either: getCompanyExpenses takes no `take`, and the page passes its rows straight through", () => {
     const lib = code("lib/expenses.ts"), start = lib.indexOf("export async function getCompanyExpenses");
     assert.doesNotMatch(lib.slice(start, lib.indexOf("\nexport ", start + 10)), /take:/);
-    assert.match(code("app/(app)/finance/expenses/page.tsx"), /<ExpensesTable rows=\{rows\}/);
+    assert.match(code("app/(app)/finance/expenses/page.tsx"), /rows=\{settlements\}/); assert.match(code("app/(app)/finance/expenses/page.tsx"), /rows=\{generalExpenses\}/);
   });
   test("real data: the loader returns exactly as many rows as are stored (no silent limit)", async (t) => {
     if (!dbAvailable) return t.skip("no local test database");
@@ -74,21 +74,26 @@ describe("the four sections beneath the table are gone", () => {
   });
 });
 
-describe("one unified page: header + filters + table — nothing else", () => {
+describe("one page, two sections: Expense Settlement | General Expense — header + tabs + per-tab filters and table, nothing else", () => {
   const page = code("app/(app)/finance/expenses/page.tsx");
   const table = code("components/expenses/ExpensesTable.tsx");
-  test("no tabs or selectors, no KPI cards, no Manage Categories / Expense Opening Balances buttons", () => {
-    assert.doesNotMatch(page, /PaymentsTypeSwitch|General Expenses|Branch Expenses|BranchExpensesTable|BranchExpenseMonthlySummary|getBranchExpenseRows|SummaryCard|kpi-grid|Total Expenses|Expenses Count|Average Expense|avgExpense|getExpenseManagementDashboardSummary/);
-    assert.doesNotMatch(page, /Manage Categories|ExpenseOpeningBalancesButton|getExpenseOpeningBalances|openingBalances/);
+  test("exactly two tabs, no old General/Branch Expenses tabs, no KPI cards, no Manage Categories / Expense Opening Balances buttons, no summary panels", () => {
+    assert.match(page, /key: "settlement", label: "Expense Settlement"/); assert.match(page, /key: "general", label: "General Expense"/);
+    assert.equal((page.match(/key: "/g) ?? []).length, 2);
+    assert.doesNotMatch(page, /General Expenses|Branch Expenses|BranchExpensesTable|BranchExpenseMonthlySummary|getBranchExpenseRows|SummaryCard|kpi-grid|Total Expenses|Expenses Count|Average Expense|avgExpense|getExpenseManagementDashboardSummary/);
+    assert.doesNotMatch(page, /Manage Categories|ExpenseOpeningBalancesButton|getExpenseOpeningBalances|openingBalances|ExpenseSummaryPanel/);
   });
-  test("header: title, the short description and the New Expense button (permission-gated); the page is exactly header → notice (only when no categories) → table", () => {
-    assert.match(page, /<PageHeader\s+title="Expenses" subtitle="Manage and track company expenses in one place\."/);
-    assert.match(page, /actions=\{canCreate \? <NewExpenseForm categories=\{categories\} branches=\{branches\} tz=\{tz\} \/> : undefined\}/);
-    assert.equal((page.match(/<ExpensesTable /g) ?? []).length, 1, "ONE table");
-    assert.equal((page.match(/<[A-Z][A-Za-z]+ /g) ?? []).filter((x) => x !== "<PageHeader " && x !== "<NewExpenseForm " && x !== "<ExpensesTable " && x !== "<Link " && x !== "<Icon " && x !== "<AccessDenied ").length, 0, "no other component on the page");
+  test("header: title + short description; each tab carries its OWN creation button (settlement for anyone who may create, general only for an all-branches user); each tab renders ONE table of its own type", () => {
+    assert.match(page, /<PageHeader title="Expenses" subtitle="Manage and track all company expenses in one place\." \/>/);
+    assert.match(page, /action: canCreate \? <NewExpenseForm type="settlement"/); assert.match(page, /action: canCreateGeneral \? <NewExpenseForm type="general"/);
+    assert.equal((page.match(/<ExpensesTable /g) ?? []).length, 2, "one table per tab");
+    assert.match(page, /rows=\{settlements\} variant="settlement"/); assert.match(page, /rows=\{generalExpenses\} variant="general"/);
+    assert.equal((page.match(/<[A-Z][A-Za-z]+ /g) ?? []).filter((x) => !["<PageHeader ", "<NewExpenseForm ", "<ExpensesTable ", "<PaymentsTypeSwitch", "<Link ", "<Icon ", "<AccessDenied "].includes(x)).length, 0, "no other component on the page");
   });
-  test("the list is the same access-scoped loader as before and the authorization/permission gates are unchanged", () => {
+  test("the list is ONE access-scoped loader (as before), split by the existing affectsBranchBalance column; the authorization/permission gates are unchanged", () => {
     assert.match(page, /getCompanyExpenses\(access\.allBranches \? \{\} : \{ branchIds: access\.branchIds \}\)/);
+    assert.equal((page.match(/getCompanyExpenses\(/g) ?? []).length, 1);
+    assert.match(page, /const settlements = rows\.filter\(\(r\) => r\.affectsBranchBalance\);/); assert.match(page, /const generalExpenses = rows\.filter\(\(r\) => !r\.affectsBranchBalance\);/);
     assert.match(page, /checkPageAccess\("expense-management", "view"\)/);
     for (const perm of ["create", "edit", "approve", "delete", "export"]) assert.ok(page.includes(`hasPermission(user.id, "expense-management", "${perm}")`), perm);
     assert.match(page, /prisma\.branch\.findMany\(\{ where: \{ type: "branch", active: true, \.\.\.branchIdWhere\(access\) \}/);
@@ -100,15 +105,19 @@ describe("one unified page: header + filters + table — nothing else", () => {
     assert.ok(exists("components/expenses/BranchExpensesTable.tsx")); assert.match(code("lib/branchExpenses.ts"), /export async function getBranchExpenseRows\(/);
     assert.match(code("app/(app)/finance/page.tsx"), /getExpenseManagementDashboardSummary/, "the Finance page's own expense summary still uses it");
   });
-  test("status filters, search, branch/category/payment-type/date filters, exports (which carry the complete filtered set), mobile quick dates, columns and row actions", () => {
-    for (const s of ['["", "draft", "submitted", "approved", "rejected", "cancelled"]', 'placeholder="Search expenses…"', 'allLabel="All branches"', 'allLabel="All categories"', 'allLabel="All payment types"', 'aria-label="Start date"', 'aria-label="End date"', "<ExportToolbar", "exp-mobile-quickdate", "<ExpenseRowActions"]) assert.ok(table.includes(s), s);
-    for (const col of ['"Reference"', '"Category"', '"Description"', '"Vendor"', '"Branch"', '"Method"', '"Status"', '"Recorded By"']) assert.ok(table.includes(col), col);
+  test("per tab: status filters, search, category/payment-type/date filters (branch filter on settlements only), separate URL keys, exports with the complete filtered set, mobile quick dates, row actions, per-variant columns", () => {
+    for (const s of ['["", "draft", "submitted", "approved", "rejected", "cancelled"]', 'placeholder={general ? "Search general expenses…" : "Search expense settlements…"}', '{!general && <EntityFilter value={branch}', 'allLabel="All categories"', 'allLabel="All payment types"', 'aria-label="Start date"', 'aria-label="End date"', "<ExportToolbar", "exp-mobile-quickdate", "<ExpenseRowActions"]) assert.ok(table.includes(s), s);
+    assert.match(table, /const GENERAL_FILTER_KEYS = \{ q: "gq", status: "gstatus", branch: "gbranch", category: "gcategory", method: "gmethod", from: "gfrom", to: "gto" \}/, "the two tabs never share a filter key");
+    for (const col of ['"Reference"', '"Category"', '"Currency"', '"Payment Method"', '"Status"', '"Recorded By"']) assert.ok(table.includes(col), col);
+    assert.match(table, /\{general \? h\("Description", "description"\) : h\("Branch", "branch"\)\}/);
     assert.match(table, /useSortableRows\(filtered, SORTERS, \{ key: "date", dir: "desc" \}\)/);
     assert.match(table, /const exportRows = sorted\.map\(/, "CSV/Excel/PDF/Print rows are the full filtered + sorted set, not a page");
     assert.match(table, /if \(from && r\.date < from\) return false;[\s\S]*if \(to && r\.date > to\) return false;/);
+    assert.match(table, /TOTAL — ALL FILTERED RESULTS/); assert.doesNotMatch(table, /totalCdf \+ totalUsd/, "CDF and USD totals are never added together");
   });
-  test("historical rows still display: description, vendor and the Head Office fallback for a legacy branchless expense", () => {
-    assert.match(table, /<td className="t-sub">\{r\.description\}<\/td>/); assert.match(table, /r\.vendorName \|\| "—"/); assert.match(table, /r\.branchName \|\| "Head Office"/);
+  test("historical rows still display: a general expense's description on screen, vendor + branch in the export, 'Head Office' for a legacy branchless expense", () => {
+    assert.match(table, /\{general \? <td className="t-sub">\{r\.description\}<\/td> : <td className="t-sub">\{r\.branchName \|\| "—"\}<\/td>\}/);
+    assert.match(table, /r\.vendorName \|\| "—"/); assert.match(table, /r\.branchName \|\| "Head Office"/);
   });
   test("the accounting and approval workflow are untouched by this change: the expense actions still approve through the locked, status-gated transaction", () => {
     const actions = read("app/actions.ts");

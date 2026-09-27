@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCompanyExpense, updateCompanyExpense, getCompanyExpenseDetailAction, getBranchGoodsBalanceForExpenseForm } from "@/app/actions";
-import { EXPENSE_NOTES_MAX } from "@/lib/expenseLimits";
+import { EXPENSE_NOTES_MAX, EXPENSE_DESCRIPTION_MAX } from "@/lib/expenseLimits";
+import type { CompanyExpenseType } from "@/app/actions";
 import AddExpenseCategoryDialog from "./AddExpenseCategoryDialog";
 import { resizeToDataUrl } from "@/lib/image";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -21,7 +22,7 @@ const ADD_CATEGORY = "__add_category__";
 // A function of `tz`, not a module-level constant — "today" must be resolved in the COMPANY
 // timezone (see lib/format.ts's todayInZone), which this module has no way to know until the
 // component itself receives it as a prop (2026-09-16 "Trace One Wrong Date Against Audit Log").
-const emptyForm = (tz: string) => ({ date: todayInZone(tz), categoryId: "", branchId: "", currency: "CDF", amount: "", exchangeRate: "", paymentMethod: "Cash", receiptImage: "", notes: "" });
+const emptyForm = (tz: string) => ({ date: todayInZone(tz), categoryId: "", branchId: "", description: "", currency: "CDF", amount: "", exchangeRate: "", paymentMethod: "Cash", receiptImage: "", notes: "" });
 type ExpenseFormState = ReturnType<typeof emptyForm>;
 
 // Searchable branch picker (2026-09-27 "Expense Settlement" redesign) — a plain text input that
@@ -78,39 +79,36 @@ function BranchCombobox({ branches, value, onChange, disabled }: { branches: Bra
   );
 }
 
-// Expense form — redesigned 2026-09-27 ("Expense Settlement"), simplified the same day to BRANCH
-// EXPENSES ONLY: no Description, no Vendor and no Expense Scope (Head Office) any more. Sections:
-// Expense Information (date, category, searchable branch) → Current Outstanding Balance (live, from
-// the ONE canonical reader) → Amount (one amount in one currency + the exchange rate that gives its
-// equivalent in the other) → Payment (method, receipt) → Settlement Summary (the branch-balance
-// impact and projected balance, an estimate until approved) → Notes.
-//
-// An approved expense INCREASES the selected branch's outstanding balance by its amount (and the
-// equivalent in the other currency at the entered rate) — the same direction as Give Cash — through
-// foldBranchGoodsBalance's `expenses` term. The projected balance here calls the SAME
-// computeBranchExpenseEffect the server's detail context uses, so the preview can never disagree
-// with what approval actually does; the server re-validates every figure and never trusts it. A branch
-// expense has NO cash effect: it is not deducted from Available Cash and never appears in Cash Flow.
-// Expenses saved before this simplification (Head Office ones, or with a typed
-// description/vendor) are untouched and still listed; editing one here asks for a branch.
+// ONE form, two expense types (2026-09-27 "Separate Expense Settlement and General Expense") — `type`
+// decides which:
+//   • "settlement" — EXPENSE SETTLEMENT, charged to a branch: Expense Information (date, category,
+//     searchable branch) → Current Outstanding Balance (live, from the ONE canonical reader) → Amount
+//     (one amount in one currency + the REQUIRED exchange rate and its equivalent) → Payment →
+//     Settlement Summary (the branch-balance impact and projected balance, an estimate until approved)
+//     → Notes. Once approved it INCREASES the selected branch's outstanding balance (the same
+//     computeBranchExpenseEffect the server's detail context uses, so the preview can never disagree
+//     with approval) and has NO cash effect — it is never deducted from Available Cash and never
+//     appears in Cash Flow.
+//   • "general" — GENERAL EXPENSE, paid by the company: Expense Information (date, category, optional
+//     description) → Amount (currency, amount, OPTIONAL rate + equivalent, informational) → Payment →
+//     Cash Impact summary → Notes. No branch, no balance, no branch impact. Once approved it is
+//     deducted from Available Cash in its own currency and appears in the company Cash Flow — never
+//     any branch's balance.
+// The server re-validates every figure per type and never trusts a preview. Neither variant has the
+// removed Vendor / Head Office / Expense Scope fields; the type is fixed once a record exists.
 export default function NewExpenseForm({
-  categories, branches, expenseId, trigger, open: controlledOpen, onOpenChange, tz,
+  type, categories, branches, expenseId, trigger, open: controlledOpen, onOpenChange, tz,
 }: {
-  categories: Category[]; branches: Branch[]; expenseId?: string; trigger?: React.ReactNode; tz: string;
+  type: CompanyExpenseType; categories: Category[]; branches: Branch[]; expenseId?: string; trigger?: React.ReactNode; tz: string;
   // Optional controlled-open mode (2026-09-09) — for a caller whose own trigger element lives
   // inside something that unmounts as part of the SAME click that's supposed to open this modal
   // (e.g. ExpenseRowActions' "More" dropdown, which closes itself via router-state the instant an
-  // item inside it is clicked). Rendering this form's trigger there meant its own `open` state —
-  // local to THIS component — was discarded before it ever committed, since the dropdown's own
-  // conditional render removed this component from the tree in the very same batch: the click
-  // handler ran, but the component holding the result was already gone. Passing `open`/
-  // `onOpenChange` instead lets the PARENT (which never unmounts) hold the boolean, exactly like
-  // ExpenseRowActions' own showReject/showCancel/showDelete already do for its other modals — the
-  // uncontrolled/trigger-click path below is untouched and still exactly how the page's own
-  // "+ New Expense" button works.
+  // item inside it is clicked). Passing `open`/`onOpenChange` lets the PARENT (which never unmounts)
+  // hold the boolean; the uncontrolled/trigger-click path is how the page's own button works.
   open?: boolean; onOpenChange?: (open: boolean) => void;
 }) {
   const router = useRouter();
+  const general = type === "general";
   const editing = !!expenseId;
   const isControlled = controlledOpen !== undefined;
   const [internalOpen, setInternalOpen] = useState(false);
@@ -153,6 +151,8 @@ export default function NewExpenseForm({
         setF({
           date: d.date, categoryId: d.categoryId,
           branchId: d.branchId ?? "",
+          // A general expense whose description is just its category name (the auto default) opens blank.
+          description: d.affectsBranchBalance || d.description === d.categoryName ? "" : d.description,
           currency: d.currency, amount: String(d.amount), exchangeRate: d.exchangeRate ? String(d.exchangeRate) : "",
           paymentMethod: d.paymentMethod, receiptImage: d.receiptImage ?? "", notes: d.notes,
         });
@@ -168,11 +168,11 @@ export default function NewExpenseForm({
     return () => { cancelled = true; };
   }, [open, expenseId]);
 
-  // The selected branch's live outstanding balance — refetched whenever the branch changes, from
-  // the same canonical reader every Branch Accounts screen uses. Informational only: the server
-  // re-reads the authoritative balance when the expense is approved.
+  // Settlement only: the selected branch's live outstanding balance — refetched whenever the branch
+  // changes, from the same canonical reader every Branch Accounts screen uses. Informational only:
+  // the server re-reads the authoritative balance when the expense is approved.
   useEffect(() => {
-    if (!open || !f.branchId) return;
+    if (!open || general || !f.branchId) return;
     let cancelled = false;
     const branchId = f.branchId;
     getBranchGoodsBalanceForExpenseForm(branchId)
@@ -190,7 +190,7 @@ export default function NewExpenseForm({
         if (!cancelled) setBalanceError({ branchId, message: "Could not load this branch's balance. You can still save the expense; the server will use the real balance on approval." });
       });
     return () => { cancelled = true; };
-  }, [open, f.branchId]);
+  }, [open, general, f.branchId]);
 
   function reset() {
     setF({ ...emptyForm(tz), categoryId: categoryList[0]?.id ?? "" }); setVersion(null); setAddingCategory(false); setLoaded(false); setLoadError(null);
@@ -216,25 +216,27 @@ export default function NewExpenseForm({
   }
 
   const branch = branches.find((b) => b.id === f.branchId) ?? null;
-  const balance = balanceData?.branchId === f.branchId ? balanceData : null;
-  const balanceFailed = balanceError?.branchId === f.branchId ? balanceError.message : null;
-  const balanceLoading = !!f.branchId && !balance && !balanceFailed;
+  const balance = !general && balanceData?.branchId === f.branchId ? balanceData : null;
+  const balanceFailed = !general && balanceError?.branchId === f.branchId ? balanceError.message : null;
+  const balanceLoading = !general && !!f.branchId && !balance && !balanceFailed;
   const amount = parseNum(f.amount), rateVal = parseNum(f.exchangeRate);
   const currency: "CDF" | "USD" = f.currency === "USD" ? "USD" : "CDF";
   const otherCurrency: "CDF" | "USD" = currency === "USD" ? "CDF" : "USD";
   // The equivalent in the other currency at the ENTERED rate — null (shown as "—") whenever the
   // rate is missing/invalid, never a guess.
   const equivalent = amount > 0 ? convertOneWay(amount, currency, rateVal > 0 ? rateVal : null) : null;
-  // THE canonical effect (computeBranchExpenseEffect — the same function the server's detail
-  // context uses): the branch owes MORE. Only computed once the balance and a valid rate are known.
-  const effect = balance && amount > 0 && rateVal > 0 ? computeBranchExpenseEffect(balance.balanceCdf, balance.balanceUsd, amount, currency, rateVal) : null;
+  // Settlement: THE canonical effect (computeBranchExpenseEffect — the same function the server's
+  // detail context uses): the branch owes MORE. Only computed once the balance and a valid rate are known.
+  const effect = !general && balance && amount > 0 && rateVal > 0 ? computeBranchExpenseEffect(balance.balanceCdf, balance.balanceUsd, amount, currency, rateVal) : null;
 
   function validate(): string | null {
     if (!f.categoryId) return "Category is required.";
     if (!f.date) return "Date is required.";
-    if (!f.branchId) return "Select the branch this expense belongs to.";
+    if (!general && !f.branchId) return "Select the branch this expense belongs to.";
+    if (general && f.description.trim().length > EXPENSE_DESCRIPTION_MAX) return `Description can't be longer than ${EXPENSE_DESCRIPTION_MAX} characters.`;
     if (!(amount > 0)) return "Enter an amount greater than zero.";
-    if (!(rateVal > 0)) return "Enter the exchange rate — a branch expense affects the branch's balance in both currencies.";
+    if (!general && !(rateVal > 0)) return "Enter the exchange rate — a branch expense affects the branch's balance in both currencies.";
+    if (general && f.exchangeRate.trim() && !(rateVal > 0)) return "Exchange rate must be a positive number, or leave it blank.";
     if (f.notes.length > EXPENSE_NOTES_MAX) return `Notes can't be longer than ${EXPENSE_NOTES_MAX} characters.`;
     return null;
   }
@@ -247,15 +249,16 @@ export default function NewExpenseForm({
     setSaving(true);
     try {
       const input = {
-        date: f.date, categoryId: f.categoryId,
-        branchId: f.branchId, currency, amount, exchangeRate: rateVal,
+        type, date: f.date, categoryId: f.categoryId,
+        branchId: general ? "" : f.branchId, currency, amount, exchangeRate: general ? (rateVal > 0 ? rateVal : null) : rateVal,
+        description: general ? f.description.trim() : "",
         paymentMethod: f.paymentMethod, receiptImage: f.receiptImage, notes: f.notes,
       };
       const res = editing ? await updateCompanyExpense({ ...input, id: expenseId!, version: version! }) : await createCompanyExpense(input);
       if (res.ok) {
         setOpen(false);
         if (!editing) reset();
-        toast(editing ? "Expense updated" : "Expense created as draft", "Submit it for approval — the branch's balance changes only once it is approved");
+        toast(editing ? "Expense updated" : (general ? "General Expense created as draft" : "Expense Settlement created as draft"), general ? "Submit it for approval — Available Cash changes only once it is approved" : "Submit it for approval — the branch's balance changes only once it is approved");
         router.refresh();
       } else setError(res.error ?? "Could not save this expense.");
     } catch (err) {
@@ -269,19 +272,20 @@ export default function NewExpenseForm({
 
   const sym = currency === "USD" ? "$" : "FC";
   const showMoney = (n: number, cur: "CDF" | "USD") => (cur === "USD" ? `$${fmt(n, 2)}` : `${fmt(n)} FC`);
+  const title = editing ? (general ? "Edit General Expense" : "Edit Expense Settlement") : (general ? "New General Expense" : "New Expense Settlement");
 
   return (
     <>
       {trigger ? (
         <span onClick={() => setOpen(true)}>{trigger}</span>
       ) : !isControlled ? (
-        <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />New Expense</button>
+        <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />{general ? "New General Expense" : "New Expense Settlement"}</button>
       ) : null}
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal modal-ws" role="dialog" aria-modal="true" aria-labelledby="expense-form-title">
-            <div className="modal-head"><Icon name="coins" size={20} stroke={2} />
-              <div className="ws-title"><h3 id="expense-form-title">{editing ? "Edit Expense" : "New Expense"}</h3><div className="ws-subtitle">An approved expense increases what the branch owes</div></div>
+            <div className="modal-head"><Icon name={general ? "finance" : "coins"} size={20} stroke={2} />
+              <div className="ws-title"><h3 id="expense-form-title">{title}</h3><div className="ws-subtitle">{general ? "Paid by the company — reduces Available Cash and appears in Cash Flow once approved" : "Charged to a branch — increases what the branch owes once approved; no cash effect"}</div></div>
               <div className="ws-meta"><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(f.date)}</b><span>{tz}</span></div></div>
               <button className="close" aria-label="Close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
@@ -292,9 +296,7 @@ export default function NewExpenseForm({
               ) : (
                 <>
                   <section className="ws-section">
-                    <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="branch" size={18} /></span><div><h4>Expense Information</h4><p>When it was paid, its category, and the branch it belongs to</p></div></div>
-                    {/* Date + Category on one row, the branch picker full width beneath — three fields, no gaps.
-                        A legacy Head Office expense opened for editing arrives with no branch and must pick one. */}
+                    <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name={general ? "finance" : "branch"} size={18} /></span><div><h4>Expense Information</h4><p>{general ? "When it was paid, its category, and what it was for" : "When it was paid, its category, and the branch it belongs to"}</p></div></div>
                     <div className="field-row">
                       <div className="fg"><label className="field-label" htmlFor="exp-date">Date</label>
                         <input id="exp-date" type="date" className="field num" value={f.date} onChange={(e) => set("date", e.target.value)} /></div>
@@ -309,11 +311,16 @@ export default function NewExpenseForm({
                         </select>
                       </div>
                     </div>
-                    <div className="fg" style={{ marginTop: 12 }}><label className="field-label">Branch</label>
-                      <BranchCombobox branches={branches} value={f.branchId} onChange={(id) => { set("branchId", id); setError(null); }} /></div>
+                    {general ? (
+                      <div className="fg" style={{ marginTop: 12 }}><label className="field-label" htmlFor="exp-description">Description (optional)</label>
+                        <input id="exp-description" className="field" maxLength={EXPENSE_DESCRIPTION_MAX} value={f.description} onChange={(e) => { set("description", e.target.value); setError(null); }} placeholder="e.g. Office electricity — blank uses the category name" /></div>
+                    ) : (
+                      <div className="fg" style={{ marginTop: 12 }}><label className="field-label">Branch</label>
+                        <BranchCombobox branches={branches} value={f.branchId} onChange={(id) => { set("branchId", id); setError(null); }} /></div>
+                    )}
                   </section>
 
-                  {f.branchId && (
+                  {!general && f.branchId && (
                     <section className="ws-balance" aria-live="polite">
                       <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>Current Outstanding Balance</h4><p>{branch?.name ?? "This branch"} — what it owes Faraj right now, before this expense (positive = owes)</p></div></div>
                       {balanceFailed ? (
@@ -328,7 +335,7 @@ export default function NewExpenseForm({
                   )}
 
                   <section className="ws-section">
-                    <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="download" size={18} /></span><div><h4>Amount</h4><p>One amount in one currency — the exchange rate gives its equivalent in the other for the branch&apos;s balance</p></div></div>
+                    <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="download" size={18} /></span><div><h4>Amount</h4><p>{general ? "One amount in one currency — that is the cash that leaves; the rate only shows its equivalent" : "One amount in one currency — the exchange rate gives its equivalent in the other for the branch’s balance"}</p></div></div>
                     <div className="field-row" style={{ marginBottom: 10 }}>
                       <div className="fg" style={{ maxWidth: 150 }}><label className="field-label" htmlFor="exp-currency">Currency</label>
                         <select id="exp-currency" className="field" value={f.currency} onChange={(e) => { set("currency", e.target.value); setError(null); }}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>
@@ -336,11 +343,11 @@ export default function NewExpenseForm({
                         <div className="cur-input"><span className="pre">{sym}</span><input id="exp-amount" className="num" inputMode="decimal" value={f.amount} onChange={(e) => { set("amount", e.target.value); setError(null); }} placeholder="0" /></div></div>
                     </div>
                     <div className="field-row">
-                      <div className="fg"><label className="field-label" htmlFor="exp-rate">Exchange Rate (FC per $1)</label>
+                      <div className="fg"><label className="field-label" htmlFor="exp-rate">Exchange Rate (FC per $1){general ? " — optional" : ""}</label>
                         <div className="cur-input"><span className="pre">FC/$</span><input id="exp-rate" className="num" inputMode="decimal" value={f.exchangeRate} onChange={(e) => { set("exchangeRate", e.target.value); setError(null); }} placeholder="e.g. 2290" /></div></div>
                       <div className="fg"><label className="field-label">Equivalent in {otherCurrency}</label>
                         <div className="field num" style={{ display: "flex", alignItems: "center", color: equivalent == null ? "var(--muted)" : undefined }} aria-live="polite">
-                          {equivalent == null ? (amount > 0 ? "— enter the rate" : "—") : showMoney(equivalent, otherCurrency)}
+                          {equivalent == null ? (amount > 0 && !general ? "— enter the rate" : "—") : showMoney(equivalent, otherCurrency)}
                         </div></div>
                     </div>
                   </section>
@@ -368,7 +375,7 @@ export default function NewExpenseForm({
                   {/* Settlement Summary — every figure comes from the same inputs above and the same
                       canonical effect the server applies. Nothing is shown until the amount and rate
                       are valid, so a missing rate can never produce a misleading total. */}
-                  {f.branchId && amount > 0 && (
+                  {!general && f.branchId && amount > 0 && (
                     <section className="ws-section" aria-live="polite">
                       <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="report" size={18} /></span><div><h4>Settlement Summary</h4><p>Effect on {branch?.name ?? "the branch"}&apos;s outstanding balance once this expense is approved</p></div></div>
                       <div className="review-block">
@@ -388,7 +395,24 @@ export default function NewExpenseForm({
                         )}
                       </div>
                       <div className="notice" style={{ margin: "10px 0 0" }}><Icon name="info" className="ico" size={16} />
-                        <div>Projected figures are an estimate. The branch&apos;s balance changes only when this expense is <b>approved</b>, and the server recalculates it from the real records at that moment. A branch expense does not affect Available Cash or the company Cash Flow.</div></div>
+                        <div>Projected figures are an estimate. The branch&apos;s balance changes only when this expense is <b>approved</b>, and the server recalculates it from the real records at that moment. An Expense Settlement does not affect Available Cash or the company Cash Flow.</div></div>
+                    </section>
+                  )}
+
+                  {/* Cash Impact — a General Expense's only accounting effect: its own amount leaves
+                      Available Cash in its own currency once approved. Never converted, never a branch. */}
+                  {general && amount > 0 && (
+                    <section className="ws-section" aria-live="polite">
+                      <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="report" size={18} /></span><div><h4>Cash Impact</h4><p>Effect on the company&apos;s Available Cash once this expense is approved</p></div></div>
+                      <div className="review-block">
+                        <div className="review-line"><span className="rl">Expense Amount ({currency})</span><span className="rv num">{showMoney(amount, currency)}</span></div>
+                        <div className="review-line"><span className="rl">Exchange Rate</span><span className="rv num">{rateVal > 0 ? `1 USD = ${fmt(rateVal)} CDF` : "—"}</span></div>
+                        <div className="review-line"><span className="rl">Equivalent in {otherCurrency}</span><span className="rv num">{equivalent == null ? "—" : showMoney(equivalent, otherCurrency)}</span></div>
+                        <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Available Cash Impact ({currency})</span><span className="rv num" style={{ fontWeight: 700 }}>−{showMoney(amount, currency)}</span></div>
+                        <div className="review-line"><span className="rl">Branch Balance Impact</span><span className="rv">None — a General Expense never affects a branch</span></div>
+                      </div>
+                      <div className="notice" style={{ margin: "10px 0 0" }}><Icon name="info" className="ico" size={16} />
+                        <div>Available Cash changes only when this expense is <b>approved</b>; it then appears in the company Cash Flow in {currency} — the equivalent above is informational only.</div></div>
                     </section>
                   )}
 

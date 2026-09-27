@@ -54,7 +54,7 @@ import { recentSubmitWindow, DUPLICATE_SUBMIT_ERROR } from "@/lib/dedup";
 import { PROFIT_ADJUSTMENT_TYPES, PROFIT_ADJUSTMENT_TYPE_LABELS, signedAdjustmentAmount, type ProfitAdjustmentType } from "@/lib/profitAdjustmentMath";
 import { MONTH_NAMES } from "@/lib/branchPerformanceReport";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
-import { EXPENSE_NOTES_MAX } from "@/lib/expenseLimits";
+import { EXPENSE_NOTES_MAX, EXPENSE_DESCRIPTION_MAX } from "@/lib/expenseLimits";
 import { categoryNameError, normalizeCategoryName, findDuplicateCategory } from "@/lib/expenseCategoryName";
 import { getTransportPayableRows, getTransportOpeningBalances, transportPaymentAmountError, buildTransporterStatement, getTransportDetail, resolveTransporterName, dispatchDriverSnapshot } from "@/lib/transport";
 import { goodsReturnedValue, settlementEffectAmounts, unitCostInCurrency, goodsSettlementError } from "@/lib/goodsSettlementTotals";
@@ -3057,15 +3057,17 @@ export async function unapproveSupplierPayment(id: string) {
 // Draft/Submitted/Approved/Rejected/Cancelled, mirroring
 // CompanyExpense's exact lifecycle (not the simpler Pending/Approved-only shape used by
 // SupplierPayment/GoodsReceipt) specifically because it needs distinct Reject and Cancel
-// terminal states. Scoped to regular branches only for the record's own branch (the supplier comes
-// to the store); the stock leaves the ONE Central Branch.
+// terminal states. No branch is involved (2026-09-27 "Remove branch selection"): the settlement is
+// between the supplier and the company and the stock leaves the ONE Central Branch — branchId is
+// stored null; a settlement saved before then keeps the branch it was recorded under, as history
+// only (its own branch-access gate still applies to that row — see checkSettlementBranchAccess).
 // `value` is the agreed PER-UNIT value of goods taken for that product — the line's financial
 // effect is Quantity × Value (see settlementLineData below), same convention as
 // SupplierPurchaseLine.unitCost/BranchGoodsDispatchLine.unitPrice. Every line must be a
 // REGISTERED product (productId) — the server takes the name from the Products table.
 export type SupplierGoodsSettlementLineInput = { productId?: string; productName: string; quantity: number; value: number };
 export type SupplierGoodsSettlementInput = {
-  supplierId: string; branchId: string; date: string; currency: string; notes: string;
+  supplierId: string; date: string; currency: string; notes: string;
   // With product lines (2026-09-27): the ADDITIONAL settlement amount, on top of the goods' own
   // value — optional, either can be 0. The client never sends a total: the server sums the lines
   // and stores goods value + these amounts as the settlement's effect (see
@@ -3093,7 +3095,6 @@ function settlementLineData(l: SupplierGoodsSettlementLineInput) {
 // submitted quantities/values — never a client-supplied total.
 async function validateGoodsSettlementInput(input: SupplierGoodsSettlementInput) {
   if (!input.supplierId) return { error: "Supplier is required." };
-  if (!input.branchId) return { error: "Branch is required." };
   if (!input.date) return { error: "Date is required." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
   const additionalCdf = Number.isFinite(input.amountCdf) ? input.amountCdf : 0;
@@ -3123,10 +3124,15 @@ async function validateGoodsSettlementInput(input: SupplierGoodsSettlementInput)
   const currency = accounted ? goodsCurrency : (effect.amountCdf > 0 ? "CDF" : "USD");
   const supplier = await prisma.supplier.findUnique({ where: { id: input.supplierId } });
   if (!supplier) return { error: "Supplier not found." };
-  const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
-  if (!branch) return { error: "Branch not found." };
-  if (branch.type !== "branch") return { error: "Goods settlements can only be recorded against a regular branch, not a warehouse." };
-  return { date: parseBusinessDate(input.date), lines, totalValue, currency, amountCdf: effect.amountCdf, amountUsd: effect.amountUsd, goodsValue, accounted, supplier, branch };
+  return { date: parseBusinessDate(input.date), lines, totalValue, currency, amountCdf: effect.amountCdf, amountUsd: effect.amountUsd, goodsValue, accounted, supplier };
+}
+
+// A settlement recorded under a branch (historical rows only) keeps that branch's access gate; a
+// branchless one — every settlement since 2026-09-27 — is a supplier/company record, gated by the
+// suppliers module permission the calling action already required. Never checkBranchAccess(null),
+// whose "company-wide = admin-tier only" rule belongs to CompanyExpense, not here.
+async function checkSettlementBranchAccess(userId: string, roleKey: string | null | undefined, branchId: string | null) {
+  return branchId ? checkBranchAccess(userId, roleKey, branchId) : null;
 }
 
 function describeSettlementLines(lines: unknown[]): string {
@@ -3164,21 +3170,19 @@ export async function createSupplierGoodsSettlement(input: SupplierGoodsSettleme
   const user = await requirePermission("suppliers", "create");
   const v = await validateGoodsSettlementInput(input);
   if ("error" in v) return { ok: false, error: v.error };
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
-  if (branchError) return branchError;
   let s;
   try {
     s = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
       // Two submissions are the same submission only when the header AND the goods match.
       const candidates = await tx.supplierGoodsSettlement.findMany({
-        where: { supplierId: input.supplierId, branchId: input.branchId, date: v.date, amountCdf: v.amountCdf, amountUsd: v.amountUsd, createdAt: { gte: recentSubmitWindow() } },
+        where: { supplierId: input.supplierId, date: v.date, amountCdf: v.amountCdf, amountUsd: v.amountUsd, createdAt: { gte: recentSubmitWindow() } },
         select: { lines: { select: { productId: true, quantity: true } } },
       });
       const incoming = settlementLinesSignature(v.lines);
       if (candidates.some((c) => settlementLinesSignature(c.lines) === incoming)) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       return tx.supplierGoodsSettlement.create({
         data: {
-          supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: v.currency, totalValue: v.totalValue, notes: input.notes || "",
+          supplierId: input.supplierId, branchId: null, date: v.date, currency: v.currency, totalValue: v.totalValue, notes: input.notes || "",
           amountCdf: v.amountCdf, amountUsd: v.amountUsd, exchangeRate: input.exchangeRate ?? null, goodsAccounted: v.accounted,
           createdById: user.id,
           lines: { create: v.lines.map(settlementLineData) },
@@ -3199,12 +3203,10 @@ export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettleme
   const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id: input.id } });
   if (!existing) return { ok: false, error: "Settlement not found." };
   if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected settlements can be edited." };
-  const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  const existingBranchError = await checkSettlementBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (existingBranchError) return existingBranchError;
   const v = await validateGoodsSettlementInput(input);
   if ("error" in v) return { ok: false, error: v.error };
-  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
-  if (newBranchError) return newBranchError;
 
   let s;
   try {
@@ -3215,7 +3217,8 @@ export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettleme
       const claim = await tx.supplierGoodsSettlement.updateMany({
         where: { id: input.id, version: input.version, status: { in: ["draft", "rejected"] } },
         data: {
-          supplierId: input.supplierId, branchId: input.branchId, date: v.date, currency: v.currency, totalValue: v.totalValue, notes: input.notes || "",
+          // branchId is deliberately NOT written: a historical row keeps the branch it was recorded under.
+          supplierId: input.supplierId, date: v.date, currency: v.currency, totalValue: v.totalValue, notes: input.notes || "",
           amountCdf: v.amountCdf, amountUsd: v.amountUsd, exchangeRate: input.exchangeRate ?? null, goodsAccounted: v.accounted,
           // Editing a rejected settlement resets it to draft, same rule as CompanyExpense.
           status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
@@ -3241,7 +3244,7 @@ export async function submitSupplierGoodsSettlement(id: string) {
   const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true } });
   if (!existing) return { ok: false, error: "Settlement not found." };
   if (existing.status !== "draft") return { ok: false, error: "Only draft settlements can be submitted." };
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  const branchError = await checkSettlementBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
   await prisma.supplierGoodsSettlement.update({ where: { id }, data: { status: "submitted", submittedAt: new Date() } });
   await audit(user.id, "submit", "SupplierGoodsSettlement", `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} submitted for approval`);
@@ -3265,7 +3268,7 @@ export async function approveSupplierGoodsSettlement(id: string) {
   const user = await requirePermission("suppliers", "approve");
   const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true, lines: true } });
   if (!existing) return { ok: false, error: "Settlement not found." };
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  const branchError = await checkSettlementBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
 
   let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
@@ -3319,7 +3322,7 @@ export async function unapproveSupplierGoodsSettlement(id: string) {
   const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true } });
   if (!existing) return { ok: false, error: "Settlement not found." };
   if (existing.status !== "approved") return { ok: false, error: "Only approved settlements can be unapproved." };
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  const branchError = await checkSettlementBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
 
   let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
@@ -3355,7 +3358,7 @@ export async function rejectSupplierGoodsSettlement(id: string, reason?: string)
   const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true } });
   if (!existing) return { ok: false, error: "Settlement not found." };
   if (existing.status !== "submitted") return { ok: false, error: "Only submitted settlements can be rejected." };
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  const branchError = await checkSettlementBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
   await prisma.supplierGoodsSettlement.update({ where: { id }, data: { status: "rejected", rejectedById: user.id, rejectedAt: new Date(), rejectionReason: reason || "" } });
   await audit(user.id, "reject", "SupplierGoodsSettlement", `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} rejected${reason ? ` — ${reason}` : ""}`);
@@ -3368,7 +3371,7 @@ export async function cancelSupplierGoodsSettlement(id: string, reason?: string)
   const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true } });
   if (!existing) return { ok: false, error: "Settlement not found." };
   if (!["draft", "submitted"].includes(existing.status)) return { ok: false, error: "Only draft or submitted settlements can be cancelled." };
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  const branchError = await checkSettlementBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
   await prisma.supplierGoodsSettlement.update({ where: { id }, data: { status: "cancelled", cancelledById: user.id, cancelledAt: new Date(), cancellationReason: reason || "" } });
   await audit(user.id, "cancel", "SupplierGoodsSettlement", `${goodsSettlementNumber(existing.seq)}: ${existing.supplier.name} cancelled${reason ? ` — ${reason}` : ""}`);
@@ -3382,7 +3385,7 @@ export async function deleteSupplierGoodsSettlement(id: string, password: string
   const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true } });
   if (!existing) return { ok: false, error: "Settlement not found." };
   if (!["draft", "rejected", "cancelled"].includes(existing.status)) return { ok: false, error: "Only draft, rejected, or cancelled settlements can be deleted." };
-  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  const branchError = await checkSettlementBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
   const gone = await prisma.supplierGoodsSettlement.deleteMany({ where: { id, status: existing.status } });
   if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
@@ -3473,12 +3476,12 @@ export async function getGoodsSettlementsPage(offset: number, filters: GoodsSett
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const settlements = await prisma.supplierGoodsSettlement.findMany({
     where: goodsSettlementsWhere(filters, access),
-    orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, lines: true },
+    orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, branch: { select: { name: true } }, lines: true },
     skip: offset, take: SUPPLIER_LIST_PAGE_SIZE + 1,
   });
   const hasMore = settlements.length > SUPPLIER_LIST_PAGE_SIZE;
   const items = settlements.slice(0, SUPPLIER_LIST_PAGE_SIZE).map((s) => ({
-    id: s.id, version: s.version, seq: s.seq, supplierId: s.supplierId, supplierName: s.supplier.name, branchId: s.branchId,
+    id: s.id, version: s.version, seq: s.seq, supplierId: s.supplierId, supplierName: s.supplier.name, branchName: s.branch?.name ?? null,
     date: fmtDateInput(s.date), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
     amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate, goodsAccounted: s.goodsAccounted,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, value: l.unitValue, lineTotal: l.lineTotal })),
@@ -3514,7 +3517,7 @@ export async function getGoodsSettlementsExportData(filters: GoodsSettlementsExp
     // though `lines` was already being fetched above; this was a missing field in the returned
     // row, never a missing relationship or query.
     const goodsSummary = s.lines.length > 0 ? s.lines.map((l) => `${l.productName} ×${fmtQty(l.quantity)}`).join(", ") : "—";
-    return { seq: s.seq, date: s.date, supplierName: s.supplier.name, branchName: s.branch.name, totalValue: s.totalValue, currency: s.currency, amountCdf: rowCdf, amountUsd: rowUsd, exchangeRate: s.exchangeRate, lineCount: s.lines.length, goodsSummary, status: s.status, notes: s.notes };
+    return { seq: s.seq, date: s.date, supplierName: s.supplier.name, branchName: s.branch?.name ?? "—", totalValue: s.totalValue, currency: s.currency, amountCdf: rowCdf, amountUsd: rowUsd, exchangeRate: s.exchangeRate, lineCount: s.lines.length, goodsSummary, status: s.status, notes: s.notes };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -5463,67 +5466,99 @@ export async function deleteExpenseCategory(id: string, password: string) {
 
 // ---- Company Expenses ----
 
-// Branch expenses ONLY (2026-09-27 "Simplify the New Expense form"): the form no longer collects a
-// description, a vendor or an Expense Scope, so none of them is in this payload — `branchId` is
-// required and every expense saved through here is a branch expense that affects that branch's
-// balance. The description column stays (required in the database) and is stored as the category's
-// name, the same default the Daily Report's reporting lines have always used; vendorName is left
-// "". Every existing row — including Head Office ones and any with a typed description/vendor — is
-// untouched, and editing one keeps its stored description/vendor (see updateCompanyExpense).
+// Two expense types on ONE model (2026-09-27 "Separate Expense Settlement and General Expense"),
+// told apart by the existing CompanyExpense.affectsBranchBalance column — no schema change:
+//   • "settlement" (affectsBranchBalance = true): an EXPENSE SETTLEMENT — charged to a branch. A branch
+//     and an exchange rate are required; once approved it INCREASES that branch's outstanding balance
+//     (foldBranchGoodsBalance's `expenses` term) and NOTHING else — no cash effect, ever.
+//   • "general" (affectsBranchBalance = false, branchId null): a GENERAL EXPENSE — paid by the company.
+//     No branch; once approved it is deducted from Available Cash in its own currency and appears in
+//     the company Cash Flow (the canonical cash ledger) — exactly the behaviour every historical
+//     expense already has, so a historical row IS a General Expense and nothing is reclassified.
+// The type is decided and enforced HERE from `type`, never from what the client happens to send in
+// branchId, and an existing record's type can never be changed by an edit.
+export type CompanyExpenseType = "settlement" | "general";
 export type CompanyExpenseInput = {
-  date: string; categoryId: string; branchId: string;
+  type: CompanyExpenseType;
+  date: string; categoryId: string;
+  // Expense Settlement only — ignored (stored null) for a General Expense.
+  branchId: string;
   currency: string; amount: number; paymentMethod: string; receiptImage: string; notes: string;
-  // Expense Settlement (2026-09-27): the rate this expense's single amount converts at for the
-  // branch's OTHER-currency balance (see CompanyExpense.exchangeRate's schema comment). Required.
+  // Settlement: required — the rate its single amount converts at for the branch's OTHER-currency
+  // balance (see CompanyExpense.exchangeRate's schema comment). General: optional, informational only
+  // (the cash side is single-currency and never converted).
   exchangeRate?: number | null;
+  // General Expense only, optional free text; blank → the category name (the same default an Expense
+  // Settlement always gets — its description IS its category).
+  description?: string;
 };
+
+// Module-private on purpose: a "use server" file may export only async functions (types are fine).
+function expenseTypeOf(row: { affectsBranchBalance: boolean }): CompanyExpenseType { return row.affectsBranchBalance ? "settlement" : "general"; }
+const EXPENSE_TYPE_LABEL: Record<CompanyExpenseType, string> = { settlement: "Expense Settlement", general: "General Expense" };
 
 // Every rule the form also applies, decided again here from the raw input — never trusting the
 // client's projected balance or converted amount, which are previews only.
 async function validateCompanyExpenseInput(input: CompanyExpenseInput) {
+  if (input.type !== "settlement" && input.type !== "general") return { error: "Expense type must be Expense Settlement or General Expense." };
+  const settlement = input.type === "settlement";
   if (!input.categoryId) return { error: "Category is required." };
-  if (!input.branchId) return { error: "Select the branch this expense belongs to." };
+  if (settlement && !input.branchId) return { error: "Select the branch this expense belongs to." };
   if ((input.notes ?? "").length > EXPENSE_NOTES_MAX) return { error: `Notes can't be longer than ${EXPENSE_NOTES_MAX} characters.` };
+  const description = settlement ? "" : (input.description ?? "").replace(/\s+/g, " ").trim();
+  if (description.length > EXPENSE_DESCRIPTION_MAX) return { error: `Description can't be longer than ${EXPENSE_DESCRIPTION_MAX} characters.` };
   if (input.currency !== "CDF" && input.currency !== "USD") return { error: "Currency must be CDF or USD." };
   if (!Number.isFinite(input.amount) || input.amount <= 0) return { error: "Enter an amount greater than zero." };
   if (!input.date) return { error: "Date is required." };
-  // A branch expense increases that branch's balance in BOTH currencies (its own amount plus the
-  // equivalent at this rate), so the rate is required and must be valid — the same rule Give Cash /
-  // Branch Payment enforce. Never today's rate silently: only what was entered.
-  const rateInput = input.exchangeRate == null ? null : Number(input.exchangeRate);
-  if (rateInput === null || rateInput === 0) return { error: "Enter the exchange rate — a branch expense affects the branch's balance in both currencies." };
+  // A settlement increases the branch's balance in BOTH currencies (its own amount plus the
+  // equivalent at this rate), so its rate is required and must be valid — the same rule Give Cash /
+  // Branch Payment enforce. A general expense's rate is optional (a blank/0 is simply "none"), but
+  // when given it must be valid. Never today's rate silently: only what was entered.
+  const rawRate = input.exchangeRate == null ? null : Number(input.exchangeRate);
+  const rateInput = !settlement && rawRate === 0 ? null : rawRate;
+  if (settlement && (rateInput === null || rateInput === 0)) return { error: "Enter the exchange rate — a branch expense affects the branch's balance in both currencies." };
   const rateError = validateOptionalExchangeRate(rateInput);
   if (rateError) return { error: rateError };
   const category = await prisma.expenseCategory.findUnique({ where: { id: input.categoryId } });
   if (!category) return { error: "Category not found." };
   if (category.status !== "Active") return { error: "This category is archived — reactivate it or choose another." };
-  const branch = await prisma.branch.findUnique({ where: { id: input.branchId }, select: { id: true, type: true, active: true } });
-  if (!branch) return { error: "Branch not found." };
-  if (branch.type !== "branch") return { error: "An expense can only be recorded against a regular branch, not a warehouse." };
-  return { date: parseBusinessDate(input.date), category, exchangeRate: rateInput, affectsBranchBalance: true as const };
+  if (settlement) {
+    const branch = await prisma.branch.findUnique({ where: { id: input.branchId }, select: { id: true, type: true, active: true } });
+    if (!branch) return { error: "Branch not found." };
+    if (branch.type !== "branch") return { error: "An expense can only be recorded against a regular branch, not a warehouse." };
+  }
+  return {
+    date: parseBusinessDate(input.date), category, exchangeRate: rateInput,
+    affectsBranchBalance: settlement, branchId: settlement ? input.branchId : null,
+    description: description || category.name,
+  };
 }
 
 export async function createCompanyExpense(input: CompanyExpenseInput) {
   return withPerf("action:createCompanyExpense", async () => {
     const user = await requirePermission("expense-management", "create");
-    // No Head Office (branchId null) expense can be created any more — a branch is required, and
-    // the caller must actually be assigned to it.
-    if (!input.branchId) return { ok: false, error: "Select the branch this expense belongs to." };
-    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+    // Authorize against the caller's OWN requested target — the branch for a settlement, or
+    // company-wide (null) for a general expense — BEFORE any deeper validation runs. Validation
+    // below can reveal a branch's existence/type (e.g. "not a regular branch"); that must never
+    // happen for a target the caller isn't authorized for in the first place. Settlement: the
+    // caller must actually be assigned to the branch. General: only an allBranches/admin-tier user
+    // may file one — the same rule checkBranchAccess has always applied to a branchless expense.
+    const requestedBranchId = input.type === "settlement" ? (input.branchId || null) : null;
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, requestedBranchId);
     if (branchError) return branchError;
     const v = await validateCompanyExpenseInput(input);
     if ("error" in v) return { ok: false, error: v.error };
     let e;
     try {
-      e = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
+      e = await withAdvisoryLock(LOCK.CREATE_DEDUP, v.branchId ?? "company-wide", async (tx) => {
         const dup = await tx.companyExpense.findFirst({
-          where: { date: v.date, categoryId: input.categoryId, branchId: input.branchId, currency: input.currency, amount: input.amount, createdAt: { gte: recentSubmitWindow() } },
+          where: { date: v.date, categoryId: input.categoryId, branchId: v.branchId, currency: input.currency, amount: input.amount, createdAt: { gte: recentSubmitWindow() } },
         });
         if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
         return tx.companyExpense.create({
           data: {
-            date: v.date, categoryId: input.categoryId, description: v.category.name, vendorName: "",
-            branchId: input.branchId, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
+            date: v.date, categoryId: input.categoryId, description: v.description, vendorName: "",
+            branchId: v.branchId, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
             receiptImage: input.receiptImage || null, notes: input.notes || "", createdById: user.id,
             exchangeRate: v.exchangeRate, affectsBranchBalance: v.affectsBranchBalance,
           },
@@ -5533,7 +5568,7 @@ export async function createCompanyExpense(input: CompanyExpenseInput) {
       if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
       throw err;
     }
-    await auditChange(user.id, "create", "CompanyExpense", `${companyExpenseNumber(e.seq)}: ${v.category.name} — ${money(input.amount, input.currency as "CDF" | "USD")} (draft)`, null, companyExpenseSnapshot(e));
+    await auditChange(user.id, "create", "CompanyExpense", `${companyExpenseNumber(e.seq)} (${EXPENSE_TYPE_LABEL[input.type]}): ${v.category.name} — ${money(input.amount, input.currency as "CDF" | "USD")} (draft)`, null, companyExpenseSnapshot(e));
     revalidateExpenseManagement();
     return { ok: true, id: e.id };
   });
@@ -5544,10 +5579,18 @@ export async function updateCompanyExpense(input: CompanyExpenseInput & { id: st
   const existing = await prisma.companyExpense.findUnique({ where: { id: input.id }, include: { category: { select: { name: true } } } });
   if (!existing) return { ok: false, error: "Expense not found." };
   if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected expenses can be edited." };
+  // Authorize against the EXISTING record's branch first — before revealing anything about the
+  // record (its type) or the requested target (a new branch's existence/type) to a caller who
+  // isn't authorized to touch this record at all.
   const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (existingBranchError) return existingBranchError;
-  if (!input.branchId) return { ok: false, error: "Select the branch this expense belongs to." };
-  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId);
+  // A record's type is fixed at creation — an Expense Settlement can never be turned into a General
+  // Expense (or the reverse) by an edit, since that would move it between two accounting surfaces.
+  if (input.type !== expenseTypeOf(existing)) return { ok: false, error: `This is ${existing.affectsBranchBalance ? "an Expense Settlement" : "a General Expense"} — its type can't be changed.` };
+  // Then authorize against the REQUESTED target, again before deeper validation can reveal
+  // anything about a branch the caller isn't authorized for.
+  const requestedBranchId = input.type === "settlement" ? (input.branchId || null) : null;
+  const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, requestedBranchId);
   if (newBranchError) return newBranchError;
   const v = await validateCompanyExpenseInput(input);
   if ("error" in v) return { ok: false, error: v.error };
@@ -5555,12 +5598,13 @@ export async function updateCompanyExpense(input: CompanyExpenseInput & { id: st
   const claim = await prisma.companyExpense.updateMany({
     where: { id: input.id, version: input.version, status: { in: ["draft", "rejected"] } },
     data: {
-      // The form has no description/vendor: a stored one is kept as it is. Only a description that
-      // was just the old category's name (the auto default) follows a category change.
-      date: v.date, categoryId: input.categoryId, description: existing.description.trim() === existing.category.name ? v.category.name : existing.description,
-      branchId: input.branchId, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
+      // Settlement: no description field — a stored one is kept as it is, and only a description that
+      // was just the old category's name (the auto default) follows a category change. General: the
+      // typed description (blank → category name).
+      date: v.date, categoryId: input.categoryId,
+      description: v.affectsBranchBalance ? (existing.description.trim() === existing.category.name ? v.category.name : existing.description) : v.description,
+      branchId: v.branchId, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
       receiptImage: input.receiptImage || null, notes: input.notes || "",
-      // Re-saved under the 2026-09-27 rule: a branch-scoped expense affects the branch balance
       // (only ever a draft/rejected row here — an approved row's effect is never changed by an edit).
       exchangeRate: v.exchangeRate, affectsBranchBalance: v.affectsBranchBalance,
       // Editing a rejected expense resets it to draft so it can be corrected and resubmitted —
@@ -5571,7 +5615,7 @@ export async function updateCompanyExpense(input: CompanyExpenseInput & { id: st
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   const e = await prisma.companyExpense.findUniqueOrThrow({ where: { id: input.id } });
-  await auditChange(user.id, "update", "CompanyExpense", `${companyExpenseNumber(e.seq)}: ${v.category.name} — ${money(input.amount, input.currency as "CDF" | "USD")}`, companyExpenseSnapshot(existing), companyExpenseSnapshot(e));
+  await auditChange(user.id, "update", "CompanyExpense", `${companyExpenseNumber(e.seq)} (${EXPENSE_TYPE_LABEL[input.type]}): ${v.category.name} — ${money(input.amount, input.currency as "CDF" | "USD")}`, companyExpenseSnapshot(existing), companyExpenseSnapshot(e));
   revalidateExpenseManagement();
   return { ok: true };
 }

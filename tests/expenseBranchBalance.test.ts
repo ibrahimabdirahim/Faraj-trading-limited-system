@@ -220,34 +220,46 @@ describe("real database — approval moves the selected branch's balance exactly
   });
 });
 
-describe("simplified form (2026-09-27): branch expenses only — no Description, Vendor or Expense Scope", () => {
+describe("simplified form (2026-09-27): the Expense Settlement variant — no Description, Vendor or Expense Scope (a General Expense has its own optional description)", () => {
   const actions = read("app/actions.ts");
   const create = strip(fnBody(actions, "createCompanyExpense")), update = strip(fnBody(actions, "updateCompanyExpense"));
   // JSX comments (multi-line) are prose, not markup — removed before checking what the form renders.
   const form = read("components/expenses/NewExpenseForm.tsx").replace(/\{\/\*[\s\S]*?\*\/\}/g, "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-  test("the form no longer renders or submits Description, Vendor, Head Office / Company Expense or the scope radios", () => {
-    assert.doesNotMatch(form, /Description|exp-description|Vendor|exp-vendor|Head Office|Company Expense|Expense Scope|expense-scope|type="radio"|f\.scope|branchScoped|vendorName|description/);
+  test("no Vendor, Head Office / Company Expense or scope radios anywhere; a Description input exists ONLY on the General Expense branch of the markup", () => {
+    assert.doesNotMatch(form, /Vendor|exp-vendor|Head Office|Company Expense|Expense Scope|expense-scope|type="radio"|f\.scope|branchScoped|vendorName/);
+    assert.match(form, /\{general \? \(\s*<div className="fg" style=\{\{ marginTop: 12 \}\}><label className="field-label" htmlFor="exp-description">Description \(optional\)<\/label>/, "description only when general");
+    assert.equal((form.match(/exp-description/g) ?? []).length, 2, "one input (id + htmlFor), nowhere else");
     const labels = [...form.matchAll(/<h4>([^<]+)<\/h4>/g)].map((m) => m[1]);
-    assert.deepEqual(labels, ["Expense Information", "Current Outstanding Balance", "Amount", "Payment", "Settlement Summary", "Notes"]);
+    assert.deepEqual(labels, ["Expense Information", "Current Outstanding Balance", "Amount", "Payment", "Settlement Summary", "Cash Impact", "Notes"]);
   });
-  test("Expense Information is exactly Date, Category and the searchable Branch; the branch is required client-side too", () => {
+  test("Expense Information is Date, Category and — for a settlement — the searchable Branch (the general branch of the ternary shows the description instead); the branch is required client-side for a settlement", () => {
     const info = form.slice(form.indexOf("<h4>Expense Information</h4>"), form.indexOf("<h4>Current Outstanding Balance</h4>"));
     assert.match(info, /htmlFor="exp-date"/); assert.match(info, /htmlFor="exp-category"/); assert.match(info, /<BranchCombobox/);
-    assert.equal((info.match(/<label className="field-label"/g) ?? []).length, 3, "three labelled fields, no extras");
-    assert.match(form, /if \(!f\.branchId\) return "Select the branch this expense belongs to\.";/);
+    assert.equal((info.match(/<label className="field-label"/g) ?? []).length, 4, "Date, Category, Description (general only), Branch (settlement only)");
+    assert.match(form, /if \(!general && !f\.branchId\) return "Select the branch this expense belongs to\.";/);
   });
   test("the rest is unchanged: live balance on branch pick, amount/currency, rate + equivalent, method, receipt, summary, notes, Create draft", () => {
     for (const s of ["getBranchGoodsBalanceForExpenseForm(branchId)", "computeBranchExpenseEffect(balance.balanceCdf", "convertOneWay(amount, currency", "PAYMENT_METHODS", "onFile", "Settlement Summary", "EXPENSE_NOTES_MAX", '"Create draft"']) assert.ok(form.includes(s) || read("components/expenses/NewExpenseForm.tsx").includes(s), s);
-    assert.match(form, /if \(!open \|\| !f\.branchId\) return;/);
+    assert.match(form, /if \(!open \|\| general \|\| !f\.branchId\) return;/, "settlement only: no balance fetch for a general expense");
   });
-  test("server: no description/vendor in the payload type; a branch is required on create AND update (no Head Office through this action); description is stored as the category name", () => {
+  test("server: no vendor in the payload type; the SERVER decides branch/description/type — a settlement's branch is required, a settlement's description is its category name, the client's branchId is never trusted", () => {
     const type = strip(actions.slice(actions.indexOf("export type CompanyExpenseInput"), actions.indexOf("// Every rule the form also applies")));
-    assert.doesNotMatch(type, /description|vendorName/);
-    for (const f of [create, update]) { assert.match(f, /if \(!input\.branchId\) return \{ ok: false, error: "Select the branch this expense belongs to\." \}/); assert.doesNotMatch(f, /input\.branchId \|\| null|input\.description|input\.vendorName/); }
-    assert.match(create, /description: v\.category\.name, vendorName: ""/); assert.match(create, /branchId: input\.branchId,/);
+    assert.doesNotMatch(type, /vendorName/); assert.match(type, /type: CompanyExpenseType;/); assert.match(type, /description\?: string;/);
+    // input.branchId/input.type ARE read once each, before validation, only to decide which branch to
+    // authorize against (so an unauthorized caller is rejected before deeper validation can reveal
+    // anything about a branch or record they aren't cleared for). Past that point only the
+    // server-validated v.branchId is ever trusted — never for the actual data written.
+    const afterValidate = (f: string) => f.slice(f.indexOf("const v = await validateCompanyExpenseInput"));
+    for (const f of [create, update]) {
+      assert.doesNotMatch(f, /input\.description|input\.vendorName/);
+      assert.doesNotMatch(afterValidate(f), /input\.branchId/, "once validated, only the server-decided v.branchId is trusted");
+    }
+    assert.match(create, /description: v\.description, vendorName: ""/); assert.match(create, /branchId: v\.branchId,/);
+    const validate = strip(actions.slice(actions.indexOf("async function validateCompanyExpenseInput"), actions.indexOf("export async function createCompanyExpense")));
+    assert.match(validate, /const description = settlement \? "" : /); assert.match(validate, /description: description \|\| category\.name,/);
   });
   test("historical rows are preserved on edit: a stored description/vendor is kept, only an auto (category-name) description follows a category change", () => {
-    assert.match(update, /description: existing\.description\.trim\(\) === existing\.category\.name \? v\.category\.name : existing\.description/);
+    assert.match(update, /description: v\.affectsBranchBalance \? \(existing\.description\.trim\(\) === existing\.category\.name \? v\.category\.name : existing\.description\) : v\.description/);
     assert.doesNotMatch(update, /vendorName:/, "vendorName is never written by an edit");
     assert.match(update, /status: \{ in: \["draft", "rejected"\] \}/, "approved rows are still never edited");
   });
@@ -276,11 +288,11 @@ describe("source: actions, form, readers, schema — and Daily Reports stay expe
   const validate = strip(actions.slice(actions.indexOf("async function validateCompanyExpenseInput"), actions.indexOf("export async function createCompanyExpense")));
 
   test("validation: a branch is REQUIRED, with a valid exchange rate and a regular branch; notes are length-limited; the server decides affectsBranchBalance (always true)", () => {
-    assert.match(validate, /Select the branch this expense belongs to\./);
-    assert.match(validate, /Enter the exchange rate — a branch expense affects the branch's balance in both currencies\./);
+    assert.match(validate, /if \(settlement && !input\.branchId\) return \{ error: "Select the branch this expense belongs to\." \}/);
+    assert.match(validate, /if \(settlement && \(rateInput === null \|\| rateInput === 0\)\) return \{ error: "Enter the exchange rate — a branch expense affects the branch's balance in both currencies\." \}/);
     assert.match(validate, /validateOptionalExchangeRate\(rateInput\)/); assert.match(validate, /not a warehouse/);
-    assert.match(validate, /EXPENSE_NOTES_MAX/); assert.doesNotMatch(validate, /description|Description/);
-    assert.match(validate, /affectsBranchBalance: true as const/); assert.match(validate, /exchangeRate: rateInput/);
+    assert.match(validate, /EXPENSE_NOTES_MAX/); assert.match(validate, /const description = settlement \? "" : /, "a settlement never carries a description");
+    assert.match(validate, /affectsBranchBalance: settlement, branchId: settlement \? input\.branchId : null/); assert.match(validate, /exchangeRate: rateInput/);
     for (const f of [create, update]) assert.match(f, /exchangeRate: v\.exchangeRate, affectsBranchBalance: v\.affectsBranchBalance/);
     assert.match(update, /status: \{ in: \["draft", "rejected"\] \}/, "approved expenses are still never edited");
   });
@@ -323,7 +335,7 @@ describe("source: actions, form, readers, schema — and Daily Reports stay expe
     assert.match(f, /computeBranchExpenseEffect\(balance\.balanceCdf, balance\.balanceUsd, amount, currency, rateVal\)/);
     assert.match(f, /convertOneWay\(amount, currency, rateVal > 0 \? rateVal : null\)/);
     assert.match(f, /Settlement Summary/); assert.match(f, /Projected Outstanding \(CDF\)/); assert.match(f, /maxLength=\{EXPENSE_NOTES_MAX\}/);
-    assert.match(f, /branchId: f\.branchId, currency, amount, exchangeRate: rateVal,/);
+    assert.match(f, /branchId: general \? "" : f\.branchId, currency, amount, exchangeRate: general \? \(rateVal > 0 \? rateVal : null\) : rateVal,/);
     assert.doesNotMatch(f, /Math\.abs\(/);
     const d = code("app/(app)/finance/expenses/[id]/page.tsx");
     assert.match(d, /getCompanyExpenseBalanceContext\(e\.id\)/); assert.match(d, /Outstanding Before/); assert.match(d, /Exchange Rate/);

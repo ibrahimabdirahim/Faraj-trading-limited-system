@@ -15,7 +15,6 @@ import ProductQuickEntry, { type ProductOption } from "@/components/shared/Produ
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
-type Branch = { id: string; name: string };
 // Each line's financial value is Quantity × Unit Value — computed live here for display, but the
 // server (app/actions.ts's settlementLineData) independently recalculates and stores the
 // authoritative lineTotal; this component's total is never trusted as-is. Quantity and value are
@@ -28,7 +27,7 @@ type Branch = { id: string; name: string };
 // determine the settlement's own financial effect (amountCdf/amountUsd below do that).
 type SettlementLine = { productId: string | null; productName: string; quantity: string; value: string; autoFilled?: boolean };
 type Settlement = {
-  id: string; version: number; supplierId: string; branchId: string; date: string; currency: string; notes: string;
+  id: string; version: number; supplierId: string; date: string; currency: string; notes: string;
   amountCdf: number; amountUsd: number; exchangeRate: number | null;
   // true = amountCdf/amountUsd already INCLUDE the goods' value (saved under the 2026-09-27 rule);
   // false = a settlement saved earlier, where the lines were descriptive.
@@ -42,8 +41,9 @@ const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const parseQty = (s: string) => { const n = Number(s.replace(/[^0-9.-]/g, "")); return Number.isFinite(n) ? n : 0; };
 const EMPTY_LINE: SettlementLine = { productId: null, productName: "", quantity: "", value: "" };
 
-// A supplier takes physical goods instead of a cash payment (2026-09-27 redesign). Layout: Supplier
-// (+ current outstanding balance) → Branch / Date → Goods Settled (registered products, quantity, unit
+// A supplier takes physical goods instead of a cash payment (2026-09-27 redesign; branch removed the
+// same day — a settlement is between the supplier and the company, never a branch). Layout: Supplier
+// (+ current outstanding balance) → Date → Goods Settled (registered products, quantity, unit
 // value in ONE goods currency — these goods leave Central Stock once approved) → Additional Amount
 // Settled (optional CDF and/or USD on top of the goods) + Exchange Rate → Settlement Summary
 // (goods value + additional = the reduction to the supplier's balance, and the resulting balances).
@@ -61,8 +61,8 @@ function initialAdditional(s?: Settlement): { cdf: string; usd: string } {
   return { cdf: a.additionalCdf ? String(a.additionalCdf) : "", usd: a.additionalUsd ? String(a.additionalUsd) : "" };
 }
 
-export default function RecordGoodsSettlementForm({ suppliers, branches, settlement, products = [], canCreateProduct = false, tz }: {
-  suppliers: Supplier[]; branches: Branch[]; settlement?: Settlement; products?: ProductOption[]; canCreateProduct?: boolean; tz: string;
+export default function RecordGoodsSettlementForm({ suppliers, settlement, products = [], canCreateProduct = false, tz }: {
+  suppliers: Supplier[]; settlement?: Settlement; products?: ProductOption[]; canCreateProduct?: boolean; tz: string;
 }) {
   const router = useRouter();
   const editing = !!settlement;
@@ -70,7 +70,6 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [supplierId, setSupplierId] = useState(settlement?.supplierId ?? suppliers[0]?.id ?? "");
-  const [branchId, setBranchId] = useState(settlement?.branchId ?? branches[0]?.id ?? "");
   const [date, setDate] = useState(settlement?.date ?? todayInZone(tz));
   const [amountCdf, setAmountCdf] = useState(() => initialAdditional(settlement).cdf);
   const [amountUsd, setAmountUsd] = useState(() => initialAdditional(settlement).usd);
@@ -133,7 +132,7 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
   const afterUsd = balance ? balance.balanceUsd + supplierGoodsSettlementAccountSign() * applied.usd : null;
 
   function reset() {
-    setSupplierId(suppliers[0]?.id ?? ""); setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
+    setSupplierId(suppliers[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
     setNotes(""); setLineCurrency("CDF"); setLines([{ ...EMPTY_LINE }]);
     setError(null);
   }
@@ -156,7 +155,7 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
 
   async function save() {
     setError(null);
-    if (!supplierId || !branchId) { setError("Supplier and branch are required."); return; }
+    if (!supplierId) { setError("Supplier is required."); return; }
     const lineError = validateLines();
     if (lineError) { setError(lineError); return; }
     const problem = goodsSettlementError({ goodsValue, hasLines: hasGoods, additionalCdf: cdfVal, additionalUsd: usdVal, rate: rateVal || null, goodsLabel: "goods taken" });
@@ -164,7 +163,7 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
     setSaving(true);
     try {
       const input = {
-        supplierId, branchId, date, currency: lineCurrency, notes,
+        supplierId, date, currency: lineCurrency, notes,
         amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal,
         // amountCdf/amountUsd are the ADDITIONAL amounts only — the server adds the goods' value.
         lines: validLines.map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseQty(l.quantity), value: parseNum(l.value) })),
@@ -219,15 +218,15 @@ export default function RecordGoodsSettlementForm({ suppliers, branches, settlem
                 </div>
               </div>
 
+              {/* No branch (2026-09-27): a Goods Settlement is between the supplier and the company —
+                  approved goods leave Central Stock only. */}
               <div className="field-row" style={{ marginTop: 14 }}>
-                <div className="fg"><label className="field-label">Branch / Store</label>
-                  <select className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
-                    {branches.length === 0 && <option value="">No branches available</option>}
-                    {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                  </select>
-                </div>
-                <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Date</label>
+                <div className="fg" style={{ maxWidth: 180 }}><label className="field-label">Date</label>
                   <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                <div className="fg">
+                  <div className="notice" style={{ margin: "22px 0 0" }}><Icon name="info" className="ico" size={16} />
+                    <div>Settled with the selected supplier. Once approved, the goods are deducted from <b>Central Stock</b> and the supplier&apos;s balance is updated — no branch stock or balance, and no Available Cash or Cash Flow, is affected.</div></div>
+                </div>
               </div>
 
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginTop: 14, marginBottom: 6, letterSpacing: ".04em" }}>

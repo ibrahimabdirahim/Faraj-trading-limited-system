@@ -179,6 +179,7 @@ export default function ExpenseRowActions({
 
       {canShowEdit && (
         <NewExpenseForm
+          type={row.affectsBranchBalance ? "settlement" : "general"}
           categories={categories} branches={branches} expenseId={row.id} tz={tz}
           open={showEdit} onOpenChange={setShowEdit}
         />

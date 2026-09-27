@@ -109,7 +109,7 @@ describe("relationships & Transporter resolution (13–15, 32–33)", () => {
     // existing FKs). The one migration since is `driver_opening_balance` (2026-09-26), for a
     // genuinely new capability — see the dedicated describe block below for its own tests.
     const migrations = fs.readdirSync(path.join(__dirname, "../database/prisma/migrations")).filter((d) => /2026092[5-9]/.test(d));
-    assert.deepEqual(migrations.filter((d) => !d.includes("driver_opening_balance") && !d.includes("goods_accounted") && !d.includes("company_expense_branch_balance")), [], "no OTHER migration was added by this or the earlier connection ticket (the later Goods Settlement redesigns' additive goodsAccounted columns (branch + supplier) and the Expense Settlement columns (company_expense_branch_balance) are named, not tripped)");
+    assert.deepEqual(migrations.filter((d) => !d.includes("driver_opening_balance") && !d.includes("goods_accounted") && !d.includes("company_expense_branch_balance") && !d.includes("supplier_settlement_branch_optional")), [], "no OTHER migration was added by this or the earlier connection ticket (the later Goods Settlement redesigns' additive goodsAccounted columns (branch + supplier), the Expense Settlement columns (company_expense_branch_balance), and the Supplier Goods Settlement branch removal (supplier_settlement_branch_optional) are named, not tripped)");
   });
 
   test("schema: DriverOpeningBalance is additive-only — one new table, no change to any existing table (2026-09-26 audit)", () => {

@@ -154,7 +154,7 @@ describe("making search complete never widens authorization", () => {
 
   test("every branch-owned filter spreads branchWhere(access) unconditionally; list actions keep their own permission checks", () => {
     const src = read("lib/listFilters.ts");
-    for (const fn of ["dailyReportsWhere", "goodsSettlementsWhere", "branchGoodsDispatchesWhere", "supplierPaymentsWhere", "goodsReceivedWhere", "branchGoodsSettlementsWhere"]) {
+    for (const fn of ["dailyReportsWhere", "branchGoodsDispatchesWhere", "supplierPaymentsWhere", "goodsReceivedWhere", "branchGoodsSettlementsWhere"]) {
       const body = src.slice(src.indexOf(`export function ${fn}(`));
       assert.match(body.slice(0, body.indexOf("\n}\n")), /return \{\n(\s+deletedAt: null,\n)?\s+\.\.\.branchWhere\(access\),/, `${fn} must scope by branch first`);
     }
@@ -163,6 +163,23 @@ describe("making search complete never widens authorization", () => {
       const body = actions.slice(actions.indexOf(`export async function ${fn}(`));
       assert.match(body.slice(0, 400), new RegExp(`requirePermission\\("${module}", "view"\\)`), `${fn} still authorizes server-side`);
     }
+  });
+
+  // 2026-09-27 "Remove branch selection" — Supplier Goods Settlement is no longer branch-owned (the
+  // settlement is between the supplier and the company; approved goods leave Central Stock, never a
+  // branch). It is deliberately EXEMPTED from the bare branchWhere(access) rule above: a settlement
+  // with branchId === null must be visible to every authorized supplier-module viewer regardless of
+  // their own branch assignment (there is no branch to restrict it to), while a HISTORICAL settlement
+  // that still carries a branch (recorded before this change) keeps being scoped to that branch's own
+  // assigned viewers — never a bare `{}` that would leak someone else's branch-tagged history.
+  test("goodsSettlementsWhere is the ONE documented exception: branchless rows pass for everyone, a branch-tagged (historical) row is still scoped to that branch's own assigned viewers — never unconditionally open", () => {
+    const src = read("lib/listFilters.ts");
+    const body = src.slice(src.indexOf("export function goodsSettlementsWhere("));
+    const fnBody = body.slice(0, body.indexOf("\n}\n"));
+    assert.match(fnBody, /\.\.\.branchOrBranchlessWhere\(access\),/, "goodsSettlementsWhere must use the branchless-aware scope, not bare branchWhere or no scope at all");
+    const helper = read("lib/branchAccess.ts");
+    const helperBody = helper.slice(helper.indexOf("export function branchOrBranchlessWhere("));
+    assert.match(helperBody.slice(0, helperBody.indexOf("\n}\n")), /OR: \[\{ branchId: \{ in: access\.branchIds \} \}, \{ branchId: null \}\]/, "a branch-restricted caller still only sees THEIR branch's historical rows, plus every branchless one — never another branch's");
   });
 });
 

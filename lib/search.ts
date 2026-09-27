@@ -4,7 +4,7 @@ import { getEffectivePermissions } from "./permissions";
 import type { PermissionMap } from "./permissionTypes";
 import { REPORTS } from "./reports";
 import { companyExpenseNumber, fmtDate, fmtDateInput, warehouseDisplayName } from "./format";
-import { getBranchAccess, branchWhere, branchIdWhere } from "./branchAccess";
+import { getBranchAccess, branchWhere, branchIdWhere, branchOrBranchlessWhere } from "./branchAccess";
 import { ADMIN_TIER_ROLE_KEYS, type RoleKey } from "./permissionTypes";
 
 // Global search — every query below reads straight from the database on each call (no
@@ -237,14 +237,15 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
 
     tasks.push(
       prisma.supplierGoodsSettlement.findMany({
-        where: { ...branchWhere(access), ...keywordWhere(keywords, (k) => [
+        where: { ...branchOrBranchlessWhere(access), ...keywordWhere(keywords, (k) => [
           { supplier: { name: ci(k) } }, { branch: { name: ci(k) } }, { notes: ci(k) },
         ]) },
         include: { supplier: true, branch: true },
         orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((s) => ({
-        module: "Supplier Goods Settlements", id: s.id, title: `${s.supplier.name} → ${s.branch.name}`,
+        // Branchless since 2026-09-27 — goods leave Central Stock; a historical row still names its branch.
+        module: "Supplier Goods Settlements", id: s.id, title: s.branch ? `${s.supplier.name} → ${s.branch.name}` : `${s.supplier.name} → Central Stock`,
         subtitle: [`${s.currency} ${s.totalValue}`, s.notes].filter(Boolean).join(" · "),
         createdAt: s.createdAt, status: s.status, href: "/suppliers/goods-settlement",
         rank: rankOf(s.supplier.name, keywords, s.createdAt),

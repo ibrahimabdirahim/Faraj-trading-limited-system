@@ -12,10 +12,11 @@ import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Supplier = { id: string; name: string };
-type Branch = { id: string; name: string };
 
 export type GoodsSettlementRow = {
-  id: string; version: number; seq: number; supplierId: string; supplierName: string; branchId: string; date: string;
+  id: string; version: number; seq: number; supplierId: string; supplierName: string;
+  // Historical only — the branch a settlement was recorded under before 2026-09-27; null since.
+  branchName: string | null; date: string;
   // currency/totalValue describe the itemized goods lines only (see the schema's own comment on
   // SupplierGoodsSettlement) — never the settlement's own financial effect, which is always
   // amountCdf/amountUsd below (2026-09-08 — mirrors SupplierPayment exactly).
@@ -76,9 +77,9 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function GoodsSettlementRowActions({
-  row, suppliers, branches, branchName, canEdit, canApprove, canDelete, products, canCreateProduct, onDeleted, tz,
+  row, suppliers, canEdit, canApprove, canDelete, products, canCreateProduct, onDeleted, tz,
 }: {
-  row: GoodsSettlementRow; suppliers: Supplier[]; branches: Branch[]; branchName: string;
+  row: GoodsSettlementRow; suppliers: Supplier[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean;
   products: ProductOption[]; canCreateProduct: boolean;
   // Removes this row from GoodsSettlementsTable's own client-side state directly instead of
@@ -142,8 +143,8 @@ export default function GoodsSettlementRowActions({
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {["draft", "rejected"].includes(row.status) && canEdit && (
         <RecordGoodsSettlementForm
-          suppliers={suppliers} branches={branches} products={products} canCreateProduct={canCreateProduct} tz={tz}
-          settlement={{ id: row.id, version: row.version, supplierId: row.supplierId, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, goodsAccounted: row.goodsAccounted, lines: row.lines }}
+          suppliers={suppliers} products={products} canCreateProduct={canCreateProduct} tz={tz}
+          settlement={{ id: row.id, version: row.version, supplierId: row.supplierId, date: row.date, currency: row.currency, notes: row.notes, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, goodsAccounted: row.goodsAccounted, lines: row.lines }}
         />
       )}
       {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}
@@ -182,7 +183,7 @@ export default function GoodsSettlementRowActions({
           onSuccess={() => { setShowDelete(false); toast("Settlement deleted", goodsSettlementNumber(row.seq)); onDeleted(row.id); }}
         />
       )}
-      {showView && <GoodsSettlementDetailModal row={row} branchName={branchName} onClose={() => setShowView(false)} />}
+      {showView && <GoodsSettlementDetailModal row={row} onClose={() => setShowView(false)} />}
     </div>
   );
 }

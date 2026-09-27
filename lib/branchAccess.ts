@@ -35,6 +35,15 @@ export function branchWhere(access: BranchAccess): Record<string, unknown> {
   return access.allBranches ? {} : { branchId: { in: access.branchIds } };
 }
 
+// For a model whose branchId became OPTIONAL (Supplier Goods Settlement, 2026-09-27): a branchless
+// row is a supplier/company record, visible to anyone with the module permission, while a
+// historical row recorded under a branch keeps branchWhere's own scoping. Never used for a model
+// where a null branch means "company-wide, admin-tier only" (CompanyExpense) — that rule is
+// canAccessBranch's, unchanged.
+export function branchOrBranchlessWhere(access: BranchAccess): Record<string, unknown> {
+  return access.allBranches ? {} : { OR: [{ branchId: { in: access.branchIds } }, { branchId: null }] };
+}
+
 // Same as branchWhere, but for querying the Branch model directly — its own primary key is
 // `id`, not `branchId`. Using branchWhere() against prisma.branch.findMany would ask Prisma
 // to filter on a field that doesn't exist on that model.

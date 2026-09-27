@@ -142,7 +142,7 @@ export default function SupplierDetailModal({ supplierId, onClose, tz }: { suppl
                     <div key={s.id} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
                       <div className="review-line" style={{ padding: 0, border: "none" }}>
                         <span className="rl">
-                          <b>{goodsSettlementNumber(s.seq)}</b> · {fmtDate(s.date)} · {s.branchName}
+                          <b>{goodsSettlementNumber(s.seq)}</b> · {fmtDate(s.date)}{s.branchName ? ` · ${s.branchName}` : " · Central Stock"}
                           {" "}<span className={`status ${s.status === "approved" ? "locked" : s.status === "rejected" || s.status === "cancelled" ? "blocked" : "pending"}`} style={{ marginLeft: 6 }}><i />{s.status.charAt(0).toUpperCase() + s.status.slice(1)}</span>
                         </span>
                         <span className="rv num">{s.currency === "USD" ? "$" : ""}{fmt(s.totalValue)}{s.currency === "CDF" ? " FC" : ""}</span>

@@ -21,7 +21,7 @@ function settledAmountsOf(r: { totalValue: number; currency: string; amountCdf: 
 // line-item breakdown (Product / Qty / Unit Value / Total) is visible for any status, without
 // needing an editable form (only available for draft/rejected) or approving/rejecting it just
 // to look. Always available regardless of status.
-export default function GoodsSettlementDetailModal({ row, branchName, onClose }: { row: GoodsSettlementRow; branchName: string; onClose: () => void }) {
+export default function GoodsSettlementDetailModal({ row, onClose }: { row: GoodsSettlementRow; onClose: () => void }) {
   const { cdf, usd } = settledAmountsOf(row);
   // A goods-accounted settlement's stored amounts already INCLUDE the goods' value (2026-09-27) —
   // split back into "goods value" and "additional amount" for display only; the balance itself
@@ -38,7 +38,8 @@ export default function GoodsSettlementDetailModal({ row, branchName, onClose }:
         <div className="modal-body">
           <div className="review-block">
             <div className="review-line"><span className="rl">Supplier</span><span className="rv">{row.supplierName}</span></div>
-            <div className="review-line"><span className="rl">Branch</span><span className="rv">{branchName}</span></div>
+            {/* Branchless since 2026-09-27 — the goods leave Central Stock. A historical row still shows the branch it was recorded under. */}
+            <div className="review-line"><span className="rl">Goods from</span><span className="rv">Central Stock{row.branchName ? ` · recorded under ${row.branchName}` : ""}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
             {row.goodsAccounted && <div className="review-line"><span className="rl">Goods Settled Value</span><span className="rv num">{fmt(goodsValue, goodsCur === "USD" ? 2 : 0)} {goodsCur}</span></div>}
             {row.goodsAccounted && <div className="review-line"><span className="rl">Additional Amount</span><span className="rv num">{extraText || "—"}</span></div>}

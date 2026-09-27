@@ -1378,7 +1378,7 @@ export type SupplierDetail = {
   }[];
   payments: { id: string; seq: number; kind: string; date: Date; amountUsd: number; amountCdf: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; status: string; locked: boolean; branchName: string | null; createdByName: string }[];
   goodsSettlements: {
-    id: string; seq: number; date: Date; branchName: string; currency: string; totalValue: number; notes: string; status: string;
+    id: string; seq: number; date: Date; branchName: string | null; currency: string; totalValue: number; notes: string; status: string;
     // amountCdf/amountUsd (2026-09-08 dual-currency redesign) are the settlement's REAL,
     // independently-entered effect — mirrors payments.amountUsd/amountCdf above exactly. Legacy
     // rows (created before this redesign) carry 0/0 here; UI falls back to currency/totalValue.
@@ -1427,7 +1427,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
     })),
     payments: s.payments.map((p) => ({ id: p.id, seq: p.seq, kind: p.kind, date: p.date, amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, status: p.status, locked: p.locked, branchName: p.branch?.name ?? null, createdByName: p.createdBy?.name ?? "—" })),
     goodsSettlements: s.goodsSettlements.map((g) => ({
-      id: g.id, seq: g.seq, date: g.date, branchName: g.branch.name, currency: g.currency, totalValue: g.totalValue, notes: g.notes, status: g.status,
+      id: g.id, seq: g.seq, date: g.date, branchName: g.branch?.name ?? null, currency: g.currency, totalValue: g.totalValue, notes: g.notes, status: g.status,
       amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate,
       lines: g.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, unitValue: l.unitValue, lineTotal: l.lineTotal })),
     })),

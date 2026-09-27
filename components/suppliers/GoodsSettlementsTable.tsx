@@ -17,7 +17,6 @@ import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 const PAGE_SIZE = 300;
 
 type Supplier = { id: string; name: string };
-type Branch = { id: string; name: string };
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approved", rejected: "blocked", cancelled: "blocked" } as const;
@@ -49,9 +48,9 @@ function goodsSummaryOf(r: { lines: { productName: string; quantity: number }[] 
 }
 
 export default function GoodsSettlementsTable({
-  rows: initialRows, suppliers, branches, branchNames, canEdit, canApprove, canDelete, canExport, products, canCreateProduct, tz,
+  rows: initialRows, suppliers, canEdit, canApprove, canDelete, canExport, products, canCreateProduct, tz,
 }: {
-  rows: GoodsSettlementRow[]; suppliers: Supplier[]; branches: Branch[]; branchNames: Record<string, string>;
+  rows: GoodsSettlementRow[]; suppliers: Supplier[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
@@ -74,20 +73,19 @@ export default function GoodsSettlementsTable({
 
   const filtered = useMemo(() => rows.filter((r) => {
     if (status && r.status !== status) return false;
-    if (q && !`${r.supplierName} ${branchNames[r.branchId] ?? ""} ${r.notes}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (q && !`${goodsSettlementNumber(r.seq)} ${r.supplierName} ${r.branchName ?? ""} ${r.notes}`.toLowerCase().includes(q.toLowerCase())) return false;
     // Plain string comparison — never round-tripped through Date (see SORTERS' comment above).
     if (from && r.date < from) return false;
     if (to && r.date > to) return false;
     return true;
-  }), [rows, status, q, branchNames, from, to]);
+  }), [rows, status, q, from, to]);
 
-  // Branch is looked up from branchNames (a prop), so these sorters live in component scope.
   const sorters = useMemo(() => ({
     ...SORTERS,
     seq: (r: GoodsSettlementRow) => r.seq, supplier: (r: GoodsSettlementRow) => r.supplierName,
-    branch: (r: GoodsSettlementRow) => branchNames[r.branchId], rate: (r: GoodsSettlementRow) => r.exchangeRate,
+    rate: (r: GoodsSettlementRow) => r.exchangeRate,
     status: (r: GoodsSettlementRow) => r.status,
-  }), [branchNames]);
+  }), []);
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, sorters, { key: "date", dir: "desc" });
   const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
@@ -113,8 +111,9 @@ export default function GoodsSettlementsTable({
   // CDF Paid/USD Paid/Rate as explicit real-amount columns (2026-09-08 dual-currency redesign) —
   // both are the settlement's OWN actual amounts (never one converted into the other), mirroring
   // PaymentsTable's own export shape exactly.
+  // "Branch" stays in the export for HISTORICAL rows only (recorded under a branch before 2026-09-27); "—" otherwise.
   const exportColumns = ["Reference", "Date", "Supplier", "Branch", "Goods / Products", "CDF Paid", "USD Paid", "Rate", "Status", "Notes"];
-  const exportRows = sorted.map((r) => { const { cdf, usd } = settledAmountsOf(r); return [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, branchNames[r.branchId] ?? "—", goodsSummaryOf(r), cdf || "—", usd || "—", r.exchangeRate ?? "—", STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]; });
+  const exportRows = sorted.map((r) => { const { cdf, usd } = settledAmountsOf(r); return [goodsSettlementNumber(r.seq), fmtDate(r.date), r.supplierName, r.branchName ?? "—", goodsSummaryOf(r), cdf || "—", usd || "—", r.exchangeRate ?? "—", STATUS_LABEL[r.status] ?? r.status, r.notes || "—"]; });
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching AuditLogTable/PurchasesTable/PaymentsTable.
   const fetchAllExportRows = () => getGoodsSettlementsExportData({ q: q || undefined, status: status || undefined, from: from || undefined, to: to || undefined }).then((data) =>
@@ -133,7 +132,7 @@ export default function GoodsSettlementsTable({
             {s ? STATUS_LABEL[s] : "All"}
           </button>
         ))}
-        <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search supplier, branch, notes…" width={260} />
+        <SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search reference, supplier, notes…" width={260} />
         <input type="date" className="field" style={{ width: "auto" }} value={from} onChange={(e) => setFilter("from", e.target.value)} aria-label="Start date" />
         <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
         <input type="date" className="field" style={{ width: "auto" }} value={to} onChange={(e) => setFilter("to", e.target.value)} aria-label="End date" />
@@ -147,7 +146,7 @@ export default function GoodsSettlementsTable({
             <thead><tr>
               {h("Reference", "seq")}
               <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              {h("Supplier", "supplier")}{h("Branch", "branch")}
+              {h("Supplier", "supplier")}
               <SortableHeader label="CDF Paid" sortKey="cdf" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               <SortableHeader label="USD Paid" sortKey="usd" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
               {h("Rate", "rate")}
@@ -161,12 +160,11 @@ export default function GoodsSettlementsTable({
                   <td className="t-name" style={{ fontFamily: "var(--mono)" }}>{goodsSettlementNumber(r.seq)}</td>
                   <td className="num">{fmtDate(r.date)}</td>
                   <td className="t-sub">{r.supplierName}</td>
-                  <td className="t-sub">{branchNames[r.branchId] ?? "—"}</td>
                   <td className="num" style={{ fontWeight: 600 }}>{cdf > 0 ? `${fmt(cdf)} FC` : "—"}</td>
                   <td className="num" style={{ fontWeight: 600 }}>{usd > 0 ? `$${fmt(usd, 2)}` : "—"}</td>
                   <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                  <td><GoodsSettlementRowActions row={r} suppliers={suppliers} branches={branches} branchName={branchNames[r.branchId] ?? "—"} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} tz={tz} /></td>
+                  <td><GoodsSettlementRowActions row={r} suppliers={suppliers} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} onDeleted={handleDeleted} tz={tz} /></td>
                 </tr>
                 );
               })}

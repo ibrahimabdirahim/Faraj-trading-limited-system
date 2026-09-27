@@ -59,6 +59,7 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
           <span className={`status ${STATUS_CLASS[e.status] ?? "missing"}`}><i />{STATUS_LABEL[e.status] ?? e.status}</span>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: "10px 18px" }}>
+          <div><div className="field-label">Type</div><div style={{ fontWeight: 650 }}>{e.affectsBranchBalance ? "Expense Settlement" : "General Expense"}</div></div>
           <div><div className="field-label">Category</div><div style={{ fontWeight: 650 }}>{e.categoryName}</div></div>
           <div><div className="field-label">Amount</div><div style={{ fontWeight: 650 }}>{money(e.amount, e.currency as "CDF" | "USD")}</div></div>
           <div><div className="field-label">Vendor</div><div style={{ fontWeight: 650 }}>{e.vendorName || "—"}</div></div>
