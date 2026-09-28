@@ -27,7 +27,7 @@ export default async function ExpenseCategoriesPage() {
         <div><div className="page-title">Manage Expense Categories</div><div className="page-sub">Rent, salaries, utilities, and any other custom category</div></div>
         <div className="head-actions">
           <Link href="/finance/expenses" className="btn"><Icon name="history" className="ico" size={15} />Back to Expenses</Link>
-          {canCreate && <NewCategoryForm />}
+          {canCreate && <NewCategoryForm existing={categories} />}
         </div>
       </div>
       <CategoriesTable categories={categories} canEdit={canEdit} canDelete={canDelete} tz={tz} />

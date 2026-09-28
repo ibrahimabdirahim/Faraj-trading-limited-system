@@ -77,16 +77,20 @@ describe("the four sections beneath the table are gone", () => {
 describe("one page, two sections: Expense Settlement | General Expense — header + tabs + per-tab filters and table, nothing else", () => {
   const page = code("app/(app)/finance/expenses/page.tsx");
   const table = code("components/expenses/ExpensesTable.tsx");
-  test("exactly two tabs, no old General/Branch Expenses tabs, no KPI cards, no Manage Categories button, no summary panels; the General tab DOES carry its own company-wide-only Opening Balances button (2026-09-28)", () => {
+  test("exactly two tabs, no old General/Branch Expenses tabs, no KPI cards, no summary panels; a Manage Categories link in the header (2026-09-28, restored at the user's request); the General tab DOES carry its own company-wide-only Opening Balances button (2026-09-28)", () => {
     assert.match(page, /key: "settlement", label: "Expense Settlement"/); assert.match(page, /key: "general", label: "General Expense"/);
     assert.equal((page.match(/key: "/g) ?? []).length, 2);
     assert.doesNotMatch(page, /General Expenses|Branch Expenses|BranchExpensesTable|BranchExpenseMonthlySummary|getBranchExpenseRows|SummaryCard|kpi-grid|Total Expenses|Expenses Count|Average Expense|avgExpense|getExpenseManagementDashboardSummary/);
-    assert.doesNotMatch(page, /Manage Categories|ExpenseSummaryPanel/);
+    assert.doesNotMatch(page, /ExpenseSummaryPanel/);
+    // 2026-09-28: "Manage Categories" is back in the page header, at the user's explicit request —
+    // the Categories page had become unreachable once any category existed (its only link lived in
+    // a banner shown only when the list was empty).
+    assert.match(page, /<Link href="\/finance\/expenses\/categories" className="btn"><Icon name="coins" className="ico" size=\{15\} \/>Manage Categories<\/Link>/);
     assert.match(page, /const generalOpeningBalances = openingBalances\.filter\(\(o\) => o\.branchId === null\);/, "company-wide only — never a branch-scoped opening balance");
     assert.match(page, /<ExpenseOpeningBalancesButton\s+rows=\{generalOpeningBalances\}/);
   });
-  test("header: title + short description; each tab carries its OWN creation button (settlement for anyone who may create, general only for an all-branches user); each tab renders ONE table of its own type", () => {
-    assert.match(page, /<PageHeader title="Expenses" subtitle="Manage and track all company expenses in one place\." \/>/);
+  test("header: title + short description + Manage Categories link; each tab carries its OWN creation button (settlement for anyone who may create, general only for an all-branches user); each tab renders ONE table of its own type", () => {
+    assert.match(page, /<PageHeader\s+title="Expenses" subtitle="Manage and track all company expenses in one place\."\s+actions=\{<Link href="\/finance\/expenses\/categories"/);
     assert.match(page, /action: canCreate \? <NewExpenseForm type="settlement"/); assert.match(page, /action: canCreateGeneral \? \(/);
     assert.equal((page.match(/<ExpensesTable /g) ?? []).length, 2, "one table per tab");
     assert.match(page, /rows=\{settlements\} variant="settlement"/); assert.match(page, /rows=\{generalExpenses\} variant="general"/);

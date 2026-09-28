@@ -5415,18 +5415,40 @@ export async function createExpenseCategory(input: ExpenseCategoryInput) {
 
 export type ExpenseCategoryUpdateInput = ExpenseCategoryInput & { id: string };
 
+function expenseCategorySnapshot(c: { name: string; code: string | null; description: string; icon: string | null; color: string | null; status: string }) {
+  return { name: c.name, code: c.code, description: c.description, icon: c.icon, color: c.color, status: c.status };
+}
+
+// Same rule set as createExpenseCategory (2026-09-28 "Expense Category Management" — previously
+// this path only trimmed and did an exact-case lookup, so renaming "rent" to "RENT" beside an
+// existing "Rent" slipped through a check the create path would have rejected). A rename never
+// touches any expense or opening balance: both reference the category by id (see the schema —
+// CompanyExpense.categoryId and ExpenseOpeningBalance.categoryId, both onDelete: Restrict) and every
+// list/report reads the name live through that relation, so history follows the new name with its
+// amounts, statuses and dates untouched. Audited with a before/after snapshot so a rename is traceable.
 export async function updateExpenseCategory(input: ExpenseCategoryUpdateInput) {
   const user = await requirePermission("expense-management", "edit");
-  if (!input.name.trim()) return { ok: false, error: "Category name is required." };
-  const duplicate = await prisma.expenseCategory.findFirst({ where: { name: input.name.trim(), NOT: { id: input.id } } });
-  if (duplicate) return { ok: false, error: "Another category already has this name." };
-  const c = await prisma.expenseCategory.update({
-    where: { id: input.id },
-    data: { name: input.name.trim(), code: input.code || null, description: input.description || "", icon: input.icon || null, color: input.color || null, updatedById: user.id, updatedAt: new Date() },
-  });
-  await audit(user.id, "update", "ExpenseCategory", c.name);
+  const nameError = categoryNameError(input.name);
+  if (nameError) return { ok: false, error: nameError };
+  const name = normalizeCategoryName(input.name);
+  const existing = await prisma.expenseCategory.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Category not found." };
+  const others = await prisma.expenseCategory.findMany({ where: { NOT: { id: input.id } }, select: { name: true, status: true } });
+  const duplicate = findDuplicateCategory(others, name);
+  if (duplicate) return { ok: false, error: duplicate.status === "Active" ? "Another category already has this name." : "Another category already has this name but is archived — reactivate that one instead." };
+  let c;
+  try {
+    c = await prisma.expenseCategory.update({
+      where: { id: input.id },
+      data: { name, code: input.code || null, description: input.description || "", icon: input.icon || null, color: input.color || null, updatedById: user.id, updatedAt: new Date() },
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") return { ok: false, error: "Another category already has this name." };
+    throw err;
+  }
+  await auditChange(user.id, "update", "ExpenseCategory", existing.name === c.name ? c.name : `${existing.name} → ${c.name}`, expenseCategorySnapshot(existing), expenseCategorySnapshot(c));
   revalidateExpenseManagement();
-  return { ok: true };
+  return { ok: true, name: c.name };
 }
 
 export async function archiveExpenseCategory(id: string) {

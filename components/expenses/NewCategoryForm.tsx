@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createExpenseCategory, updateExpenseCategory } from "@/app/actions";
+import { EXPENSE_CATEGORY_NAME_MAX, categoryNameError, findDuplicateCategory } from "@/lib/expenseCategoryName";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 // A curated subset of components/shared/Icon.tsx's existing names — not every icon makes
@@ -14,7 +15,11 @@ const ICON_OPTIONS = ["coins", "finance", "building", "truck", "box", "inventory
 type Category = { id: string; name: string; code: string | null; description: string; icon: string | null; color: string | null };
 const EMPTY = { name: "", code: "", description: "", icon: "", color: "" };
 
-export default function NewCategoryForm({ category, trigger }: { category?: Category; trigger?: React.ReactNode }) {
+// existing (2026-09-28 "Expense Category Management") — the same duplicate-name pre-check
+// AddExpenseCategoryDialog already gives a faster message with, here for both Add and Edit. The
+// server (createExpenseCategory/updateExpenseCategory) re-checks against the live table regardless
+// — this is never trusted as the actual guarantee, only a quicker error before the round trip.
+export default function NewCategoryForm({ category, existing = [], trigger }: { category?: Category; existing?: { id: string; name: string }[]; trigger?: React.ReactNode }) {
   const router = useRouter();
   const editing = !!category;
   const [open, setOpen] = useState(false);
@@ -25,7 +30,9 @@ export default function NewCategoryForm({ category, trigger }: { category?: Cate
 
   async function save() {
     setError(null);
-    if (!f.name.trim()) { setError("Category name is required."); return; }
+    const others = editing ? existing.filter((c) => c.id !== category.id) : existing;
+    const problem = categoryNameError(f.name) ?? (findDuplicateCategory(others, f.name) ? (editing ? "Another category already has this name." : "A category with this name already exists.") : null);
+    if (problem) { setError(problem); return; }
     setSaving(true);
     try {
       const res = editing ? await updateExpenseCategory({ ...f, id: category.id }) : await createExpenseCategory(f);
@@ -59,7 +66,7 @@ export default function NewCategoryForm({ category, trigger }: { category?: Cate
             <div className="modal-body">
               <div className="field-row">
                 <div className="fg"><label className="field-label">Category Name</label>
-                  <input className="field" value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Rent" /></div>
+                  <input className="field" maxLength={EXPENSE_CATEGORY_NAME_MAX} value={f.name} onChange={(e) => { set("name", e.target.value); setError(null); }} placeholder="e.g. Rent" /></div>
                 <div className="fg" style={{ maxWidth: 140 }}><label className="field-label">Code (optional)</label>
                   <input className="field" value={f.code} onChange={(e) => set("code", e.target.value)} placeholder="e.g. RENT" /></div>
               </div>

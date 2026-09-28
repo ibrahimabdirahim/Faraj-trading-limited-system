@@ -24,10 +24,12 @@ export const dynamic = "force-dynamic";
 //     before the branch rule existed already behaves exactly this way, so historical rows are listed
 //     here unchanged (a historical branch-tagged cash expense keeps its branch in the export).
 // ONE query (getCompanyExpenses, scoped by branch access exactly as before) split by type — never two
-// competing fetches. No KPI cards, pagination, or summary charts. No Manage Categories button
-// (categories are added from inside the forms; the page still exists at its own route). The General
-// Expense tab DOES carry its own Opening Balances button (2026-09-28 "General Expense: Add Edit and
-// Opening Balance") — company-wide only (branchId null), reusing the pre-existing
+// competing fetches. No KPI cards, pagination, or summary charts. A "Manage Categories" link sits in
+// the page header (2026-09-28 "Expense Category Management" — restored at the user's explicit
+// request; the prior "page simplification" ticket had removed it, leaving the Categories page
+// reachable only via a banner that disappears the moment a category exists, or a typed-in URL). The
+// General Expense tab DOES carry its own Opening Balances button (2026-09-28 "General Expense: Add
+// Edit and Opening Balance") — company-wide only (branchId null), reusing the pre-existing
 // ExpenseOpeningBalance model/actions; the Expense Settlement tab carries none, unchanged.
 export default async function ExpensesPage() {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
@@ -67,7 +69,10 @@ export default async function ExpensesPage() {
 
   return (
     <>
-      <PageHeader title="Expenses" subtitle="Manage and track all company expenses in one place." />
+      <PageHeader
+        title="Expenses" subtitle="Manage and track all company expenses in one place."
+        actions={<Link href="/finance/expenses/categories" className="btn"><Icon name="coins" className="ico" size={15} />Manage Categories</Link>}
+      />
       {categories.length === 0 && (
         <div className="notice" style={{ marginBottom: 16 }}><Icon name="alert" className="ico" size={18} /><div>No active expense categories yet — add one from inside the expense form, or <Link href="/finance/expenses/categories">manage categories</Link>.</div></div>
       )}

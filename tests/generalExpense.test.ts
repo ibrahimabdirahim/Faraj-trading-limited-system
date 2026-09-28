@@ -235,7 +235,7 @@ describe("source: the type is decided and enforced on the server; the UI splits 
     const approve = strip(fnBody(actions, "approveCompanyExpense"));
     assert.match(approve, /affectsBranch \? \[\[LOCK\.BRANCH_GOODS_BALANCE, existing\.branchId!\]\] : \[\[LOCK\.AVAILABLE_CASH, "global"\]\]/);
   });
-  test("the page: exactly two tabs (Expense Settlement | General Expense), one query split by type, a creation button per tab; no KPI cards, pagination, charts or Manage Categories button; the General tab DOES carry its own company-wide-only Opening Balances button (2026-09-28)", () => {
+  test("the page: exactly two tabs (Expense Settlement | General Expense), one query split by type, a creation button per tab; no KPI cards, pagination or charts; a Manage Categories link in the header (2026-09-28, restored at the user's request); the General tab DOES carry its own company-wide-only Opening Balances button (2026-09-28)", () => {
     const page = strip(read("app/(app)/finance/expenses/page.tsx"));
     assert.match(page, /key: "settlement", label: "Expense Settlement"/); assert.match(page, /key: "general", label: "General Expense"/);
     assert.equal((page.match(/key: "/g) ?? []).length, 2, "exactly two tabs");
@@ -244,7 +244,8 @@ describe("source: the type is decided and enforced on the server; the UI splits 
     assert.match(page, /<NewExpenseForm type="settlement"/); assert.match(page, /<NewExpenseForm type="general"/);
     assert.match(page, /<ExpensesTable \{\.\.\.tableProps\} rows=\{settlements\} variant="settlement" \/>/); assert.match(page, /<ExpensesTable \{\.\.\.tableProps\} rows=\{generalExpenses\} variant="general" \/>/);
     assert.match(page, /canCreateGeneral = canCreate && access\.allBranches/);
-    assert.doesNotMatch(page, /SummaryCard|kpi-grid|Manage Categories|BranchExpensesTable|Total Expenses|Expenses Count|ExpenseSummaryPanel/);
+    assert.doesNotMatch(page, /SummaryCard|kpi-grid|BranchExpensesTable|Total Expenses|Expenses Count|ExpenseSummaryPanel/);
+    assert.match(page, /<Link href="\/finance\/expenses\/categories" className="btn"><Icon name="coins" className="ico" size=\{15\} \/>Manage Categories<\/Link>/);
     // 2026-09-28: the General tab's own Opening Balances button, company-wide only — filtered to
     // branchId===null rows, never touching a branch-scoped (Expense Settlement) opening balance.
     assert.match(page, /import ExpenseOpeningBalancesButton from "@\/components\/expenses\/ExpenseOpeningBalancesButton";/);

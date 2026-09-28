@@ -23,7 +23,7 @@ export type CategoryRow = {
   status: string; createdByName: string; createdAt: Date; expenseCount: number; openingBalanceCount: number;
 };
 
-function RowActions({ row, canEdit, canDelete }: { row: CategoryRow; canEdit: boolean; canDelete: boolean }) {
+function RowActions({ row, allCategories, canEdit, canDelete }: { row: CategoryRow; allCategories: CategoryRow[]; canEdit: boolean; canDelete: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
@@ -57,7 +57,7 @@ function RowActions({ row, canEdit, canDelete }: { row: CategoryRow; canEdit: bo
 
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-      {canEdit && <NewCategoryForm category={row} trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>} />}
+      {canEdit && <NewCategoryForm category={row} existing={allCategories} trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>} />}
       {canEdit && (row.status === "Active" ? (
         <button className="icon-btn" title="Archive" aria-label="Archive" disabled={busy} onClick={doArchive}><Icon name="lock" size={15} /></button>
       ) : (
@@ -132,7 +132,7 @@ export default function CategoriesTable({ categories, canEdit, canDelete, tz }: 
                 <td className="num">{c.expenseCount}</td>
                 <td className="t-sub">{c.createdByName}</td>
                 <td className="num">{formatLocalDate(c.createdAt, tz)}</td>
-                <td><RowActions row={c} canEdit={canEdit} canDelete={canDelete} /></td>
+                <td><RowActions row={c} allCategories={categories} canEdit={canEdit} canDelete={canDelete} /></td>
               </tr>
             ))}
           </tbody>
