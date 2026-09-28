@@ -14,9 +14,9 @@ type Category = { id: string; name: string };
 type Branch = { id: string; name: string };
 export type ExpenseOpeningBalanceListRow = ExpenseOpeningBalanceRow & { categoryName: string; branchName: string };
 
-function RowActions({ row, categories, branches, canEdit, canDelete, onSaved, tz }: {
+function RowActions({ row, categories, branches, canEdit, canDelete, onSaved, tz, companyWideOnly }: {
   row: ExpenseOpeningBalanceListRow; categories: Category[]; branches: Branch[]; canEdit: boolean; canDelete: boolean;
-  onSaved: () => void; tz: string;
+  onSaved: () => void; tz: string; companyWideOnly: boolean;
 }) {
   const router = useRouter();
   const [showDelete, setShowDelete] = useState(false);
@@ -24,7 +24,7 @@ function RowActions({ row, categories, branches, canEdit, canDelete, onSaved, tz
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       {canEdit && (
         <ExpenseOpeningBalanceForm
-          categories={categories} branches={branches} existing={row} onSaved={onSaved} tz={tz}
+          categories={categories} branches={branches} existing={row} onSaved={onSaved} tz={tz} companyWideOnly={companyWideOnly}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
         />
       )}
@@ -49,9 +49,17 @@ function RowActions({ row, categories, branches, canEdit, canDelete, onSaved, tz
 // use their own simple self-managed open state — no controlled-open plumbing needed, unlike the
 // Expense Edit fix this component's sibling required (see NewExpenseForm's own comment for why
 // that one case was different: its trigger lived inside a dropdown that unmounted on click).
-export default function ExpenseOpeningBalancesButton({ rows, categories, branches, canCreate, canEdit, canDelete, tz }: {
+export default function ExpenseOpeningBalancesButton({
+  rows, categories, branches, canCreate, canEdit, canDelete, tz,
+  title = "Expense Opening Balances", companyWideOnly = false,
+}: {
   rows: ExpenseOpeningBalanceListRow[]; categories: Category[]; branches: Branch[];
   canCreate: boolean; canEdit: boolean; canDelete: boolean; tz: string;
+  // 2026-09-28 "General Expense: Add Edit and Opening Balance" — the General Expense tab renders
+  // this with title="General Expense Opening Balances" and companyWideOnly, which the caller also
+  // enforces by only ever passing branchId-null rows here (this component trusts `rows` as given,
+  // same as ExpensesTable trusts its own `rows` prop — it never re-filters by branch itself).
+  title?: string; companyWideOnly?: boolean;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -66,36 +74,37 @@ export default function ExpenseOpeningBalancesButton({ rows, categories, branche
 
   return (
     <>
-      <button className="btn" onClick={() => setOpen(true)}><Icon name="coins" className="ico" size={15} />Expense Opening Balances</button>
+      <button className="btn" onClick={() => setOpen(true)}><Icon name="coins" className="ico" size={15} />{title}</button>
       {open && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal" style={{ maxWidth: 760 }}>
-            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>Expense Opening Balances</h3>
+            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{title}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
                 <p style={{ fontSize: 12.5, color: "var(--muted)", margin: 0 }}>
-                  Set the starting expense balance for a category/branch/currency — this is folded into the Expenses Report as
-                  Opening Balance, never as a normal expense transaction.
+                  {companyWideOnly
+                    ? "Set the starting General Expense balance for a category — this is folded into the Expenses Report as an Opening Balance, never as a normal expense transaction (it never touches Available Cash or Cash Flow a second time)."
+                    : "Set the starting expense balance for a category/branch/currency — this is folded into the Expenses Report as Opening Balance, never as a normal expense transaction."}
                 </p>
-                {canCreate && <ExpenseOpeningBalanceForm categories={categories} branches={branches} onSaved={refresh} tz={tz} />}
+                {canCreate && <ExpenseOpeningBalanceForm categories={categories} branches={branches} onSaved={refresh} tz={tz} companyWideOnly={companyWideOnly} />}
               </div>
               {rows.length === 0 ? (
-                <EmptyState icon="coins" title="No opening balances yet" description="Add one to give a category/branch a real starting figure instead of assuming it began at zero." />
+                <EmptyState icon="coins" title="No opening balances yet" description={companyWideOnly ? "Add one to give a General Expense category a real starting figure instead of assuming it began at zero." : "Add one to give a category/branch a real starting figure instead of assuming it began at zero."} />
               ) : (
                 <div className="table-wrap">
                   <table>
-                    <thead><tr><th>Category</th><th>Branch</th><th>Currency</th><th>Opening Balance</th><th>Effective Date</th><th>Notes</th><th></th></tr></thead>
+                    <thead><tr><th>Category</th>{!companyWideOnly && <th>Branch</th>}<th>Currency</th><th>Opening Balance</th><th>Effective Date</th><th>Notes</th><th></th></tr></thead>
                     <tbody>
                       {rows.map((r) => (
                         <tr key={r.id}>
                           <td className="t-name">{r.categoryName}</td>
-                          <td className="t-sub">{r.branchName}</td>
+                          {!companyWideOnly && <td className="t-sub">{r.branchName}</td>}
                           <td className="t-sub">{r.currency}</td>
                           <td className="num" style={{ fontWeight: 600 }}>{r.currency === "USD" ? `$${fmt(r.amount, 2)}` : `${fmt(r.amount)} FC`}</td>
                           <td className="num">{fmtDate(r.effectiveDate)}</td>
                           <td className="t-sub">{r.notes || "—"}</td>
-                          <td><RowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canDelete={canDelete} onSaved={refresh} tz={tz} /></td>
+                          <td><RowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canDelete={canDelete} onSaved={refresh} tz={tz} companyWideOnly={companyWideOnly} /></td>
                         </tr>
                       ))}
                     </tbody>

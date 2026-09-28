@@ -77,18 +77,20 @@ describe("the four sections beneath the table are gone", () => {
 describe("one page, two sections: Expense Settlement | General Expense — header + tabs + per-tab filters and table, nothing else", () => {
   const page = code("app/(app)/finance/expenses/page.tsx");
   const table = code("components/expenses/ExpensesTable.tsx");
-  test("exactly two tabs, no old General/Branch Expenses tabs, no KPI cards, no Manage Categories / Expense Opening Balances buttons, no summary panels", () => {
+  test("exactly two tabs, no old General/Branch Expenses tabs, no KPI cards, no Manage Categories button, no summary panels; the General tab DOES carry its own company-wide-only Opening Balances button (2026-09-28)", () => {
     assert.match(page, /key: "settlement", label: "Expense Settlement"/); assert.match(page, /key: "general", label: "General Expense"/);
     assert.equal((page.match(/key: "/g) ?? []).length, 2);
     assert.doesNotMatch(page, /General Expenses|Branch Expenses|BranchExpensesTable|BranchExpenseMonthlySummary|getBranchExpenseRows|SummaryCard|kpi-grid|Total Expenses|Expenses Count|Average Expense|avgExpense|getExpenseManagementDashboardSummary/);
-    assert.doesNotMatch(page, /Manage Categories|ExpenseOpeningBalancesButton|getExpenseOpeningBalances|openingBalances|ExpenseSummaryPanel/);
+    assert.doesNotMatch(page, /Manage Categories|ExpenseSummaryPanel/);
+    assert.match(page, /const generalOpeningBalances = openingBalances\.filter\(\(o\) => o\.branchId === null\);/, "company-wide only — never a branch-scoped opening balance");
+    assert.match(page, /<ExpenseOpeningBalancesButton\s+rows=\{generalOpeningBalances\}/);
   });
   test("header: title + short description; each tab carries its OWN creation button (settlement for anyone who may create, general only for an all-branches user); each tab renders ONE table of its own type", () => {
     assert.match(page, /<PageHeader title="Expenses" subtitle="Manage and track all company expenses in one place\." \/>/);
-    assert.match(page, /action: canCreate \? <NewExpenseForm type="settlement"/); assert.match(page, /action: canCreateGeneral \? <NewExpenseForm type="general"/);
+    assert.match(page, /action: canCreate \? <NewExpenseForm type="settlement"/); assert.match(page, /action: canCreateGeneral \? \(/);
     assert.equal((page.match(/<ExpensesTable /g) ?? []).length, 2, "one table per tab");
     assert.match(page, /rows=\{settlements\} variant="settlement"/); assert.match(page, /rows=\{generalExpenses\} variant="general"/);
-    assert.equal((page.match(/<[A-Z][A-Za-z]+ /g) ?? []).filter((x) => !["<PageHeader ", "<NewExpenseForm ", "<ExpensesTable ", "<PaymentsTypeSwitch", "<Link ", "<Icon ", "<AccessDenied "].includes(x)).length, 0, "no other component on the page");
+    assert.equal((page.match(/<[A-Z][A-Za-z]+ /g) ?? []).filter((x) => !["<PageHeader ", "<NewExpenseForm ", "<ExpensesTable ", "<PaymentsTypeSwitch", "<Link ", "<Icon ", "<AccessDenied ", "<ExpenseOpeningBalancesButton"].includes(x)).length, 0, "no other component on the page");
   });
   test("the list is ONE access-scoped loader (as before), split by the existing affectsBranchBalance column; the authorization/permission gates are unchanged", () => {
     assert.match(page, /getCompanyExpenses\(access\.allBranches \? \{\} : \{ branchIds: access\.branchIds \}\)/);

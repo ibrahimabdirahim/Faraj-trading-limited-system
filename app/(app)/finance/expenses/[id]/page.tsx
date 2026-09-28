@@ -1,12 +1,14 @@
 import Link from "next/link";
+import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
-import { getCompanyExpenseDetail } from "@/lib/expenses";
+import { getCompanyExpenseDetail, getExpenseCategories } from "@/lib/expenses";
 import { getCompanyExpenseBalanceContext } from "@/app/actions";
-import { getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
+import { getBranchAccess, canAccessBranch, branchIdWhere } from "@/lib/branchAccess";
 import { getConfiguredTimezone, formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import { companyExpenseNumber, fmtDate, fmt, money } from "@/lib/format";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
+import NewExpenseForm from "@/components/expenses/NewExpenseForm";
 
 export const dynamic = "force-dynamic";
 
@@ -19,8 +21,9 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
   // canExport/params/tz/access are all mutually independent (none needs another's result) —
   // batched into one round-trip. getCompanyExpenseDetail below genuinely needs `id` from
   // `params`, so it can't join this same batch.
-  const [canExport, { id }, tz, access] = await Promise.all([
+  const [canExport, canEdit, { id }, tz, access] = await Promise.all([
     hasPermission(user.id, "expense-management", "export"),
+    hasPermission(user.id, "expense-management", "edit"),
     params,
     getConfiguredTimezone(),
     // Company expenses are branch-scoped (see getCompanyExpenses' own comment: a
@@ -40,6 +43,16 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
   // Head Office expense or one saved before the rule existed.
   const impact = e.affectsBranchBalance ? await getCompanyExpenseBalanceContext(e.id) : null;
   const cur = e.currency as "CDF" | "USD";
+  // Edit (2026-09-28 "General Expense: Add Edit and Opening Balance") — same gate ExpenseRowActions
+  // already uses on the list (canShowEdit = ["draft","rejected"].includes(status) && canEdit): an
+  // approved expense must be unapproved first, same asymmetry as every other approval workflow in
+  // this app. categories/branches are only fetched once we know the caller can actually view/edit
+  // this record — never needed for a denied/missing expense above.
+  const canShowEdit = canEdit && ["draft", "rejected"].includes(e.status);
+  const [categories, branches] = await Promise.all([
+    getExpenseCategories(false),
+    prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+  ]);
 
   return (
     <>
@@ -51,6 +64,12 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
         <div className="head-actions">
           <Link href="/finance/expenses" className="btn"><Icon name="history" className="ico" size={15} />Back</Link>
           {canExport && <Link href={`/print/expense/${e.id}`} target="_blank" className="btn"><Icon name="printer" className="ico" size={15} />Print</Link>}
+          {canShowEdit && (
+            <NewExpenseForm
+              type={e.affectsBranchBalance ? "settlement" : "general"} categories={categories} branches={branches} expenseId={e.id} tz={tz}
+              trigger={<button type="button" className="btn"><Icon name="edit" className="ico" size={15} />Edit</button>}
+            />
+          )}
         </div>
       </div>
 

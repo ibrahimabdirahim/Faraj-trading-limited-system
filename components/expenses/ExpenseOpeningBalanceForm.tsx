@@ -28,11 +28,19 @@ type OpeningBalanceFormState = ReturnType<typeof emptyForm>;
 // something that conditionally unmounts on the same click, which is what broke the Expense Edit
 // flow this form's own sibling, NewExpenseForm, had to add controlled-open support for — no such
 // risk here, so the simpler self-managed `open` state is safe and deliberate).
-export default function ExpenseOpeningBalanceForm({ categories, branches, existing, trigger, onSaved, tz }: {
+export default function ExpenseOpeningBalanceForm({ categories, branches, existing, trigger, onSaved, tz, companyWideOnly = false }: {
   categories: Category[]; branches: Branch[]; existing?: ExpenseOpeningBalanceRow; trigger?: React.ReactNode;
   // Called after a successful save — ExpenseOpeningBalancesButton uses this to refresh its own
   // list instead of router.refresh() (see that component's own comment for why).
   onSaved: () => void; tz: string;
+  // 2026-09-28 "General Expense: Add Edit and Opening Balance" — the General Expense tab is
+  // inherently company-wide (branchId null, same as a General Expense itself: see
+  // CompanyExpense.branchId's own schema comment), so an opening balance entered from THERE must
+  // never be attributable to a specific branch — that's the Expense Settlement side's own concern,
+  // untouched by this ticket. Hides the Head Office/Branch scope choice entirely and always saves
+  // branchId null; does not change the shared model, action, or the Branch-scoped path any other
+  // caller of this same form still uses.
+  companyWideOnly?: boolean;
 }) {
   const router = useRouter();
   const editing = !!existing;
@@ -89,7 +97,7 @@ export default function ExpenseOpeningBalanceForm({ categories, branches, existi
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal modal-ws">
-            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{editing ? "Edit Expense Opening Balance" : "Expense Opening Balance"}</h3>
+            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{companyWideOnly ? (editing ? "Edit General Expense Opening Balance" : "General Expense Opening Balance") : (editing ? "Edit Expense Opening Balance" : "Expense Opening Balance")}</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <label className="field-label">Category</label>
@@ -98,26 +106,37 @@ export default function ExpenseOpeningBalanceForm({ categories, branches, existi
                 {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
 
-              {/* Same "Head Office vs Branch" scope pattern NewExpenseForm already uses — a
-                  branchId=null opening balance is simply Head Office, exactly like CompanyExpense. */}
-              <label className="field-label" style={{ marginTop: 10 }}>Branch / Scope</label>
-              <div style={{ display: "flex", gap: 16, marginBottom: f.branchId || f.scope === "branch" ? 8 : 0 }}>
-                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
-                  <input type="radio" name="opening-balance-scope" checked={f.scope !== "branch"} onChange={() => { set("scope", "company"); set("branchId", ""); }} />
-                  Head Office
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
-                  <input type="radio" name="opening-balance-scope" checked={f.scope === "branch"} onChange={() => set("scope", "branch")} />
-                  Branch
-                </label>
-              </div>
-              {f.scope === "branch" ? (
-                <select className="field" value={f.branchId} onChange={(e) => set("branchId", e.target.value)}>
-                  <option value="">Select branch…</option>
-                  {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                </select>
+              {companyWideOnly ? (
+                // General Expense is always company-wide (branchId null) — no Head Office/Branch
+                // choice to make, matching NewExpenseForm's own general variant having no branch field.
+                <>
+                  <label className="field-label" style={{ marginTop: 10 }}>Scope</label>
+                  <div className="field" style={{ color: "var(--muted)", display: "flex", alignItems: "center" }}>Head Office (General Expense is company-wide)</div>
+                </>
               ) : (
-                <div className="field" style={{ color: "var(--muted)", display: "flex", alignItems: "center" }}>Head Office</div>
+                <>
+                  {/* Same "Head Office vs Branch" scope pattern NewExpenseForm already uses — a
+                      branchId=null opening balance is simply Head Office, exactly like CompanyExpense. */}
+                  <label className="field-label" style={{ marginTop: 10 }}>Branch / Scope</label>
+                  <div style={{ display: "flex", gap: 16, marginBottom: f.branchId || f.scope === "branch" ? 8 : 0 }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
+                      <input type="radio" name="opening-balance-scope" checked={f.scope !== "branch"} onChange={() => { set("scope", "company"); set("branchId", ""); }} />
+                      Head Office
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
+                      <input type="radio" name="opening-balance-scope" checked={f.scope === "branch"} onChange={() => set("scope", "branch")} />
+                      Branch
+                    </label>
+                  </div>
+                  {f.scope === "branch" ? (
+                    <select className="field" value={f.branchId} onChange={(e) => set("branchId", e.target.value)}>
+                      <option value="">Select branch…</option>
+                      {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </select>
+                  ) : (
+                    <div className="field" style={{ color: "var(--muted)", display: "flex", alignItems: "center" }}>Head Office</div>
+                  )}
+                </>
               )}
 
               <div className="field-row" style={{ marginTop: 10 }}>

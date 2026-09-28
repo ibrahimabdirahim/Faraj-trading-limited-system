@@ -235,7 +235,7 @@ describe("source: the type is decided and enforced on the server; the UI splits 
     const approve = strip(fnBody(actions, "approveCompanyExpense"));
     assert.match(approve, /affectsBranch \? \[\[LOCK\.BRANCH_GOODS_BALANCE, existing\.branchId!\]\] : \[\[LOCK\.AVAILABLE_CASH, "global"\]\]/);
   });
-  test("the page: exactly two tabs (Expense Settlement | General Expense), one query split by type, a creation button per tab; no KPI cards, pagination, charts or Manage Categories / Opening Balances buttons", () => {
+  test("the page: exactly two tabs (Expense Settlement | General Expense), one query split by type, a creation button per tab; no KPI cards, pagination, charts or Manage Categories button; the General tab DOES carry its own company-wide-only Opening Balances button (2026-09-28)", () => {
     const page = strip(read("app/(app)/finance/expenses/page.tsx"));
     assert.match(page, /key: "settlement", label: "Expense Settlement"/); assert.match(page, /key: "general", label: "General Expense"/);
     assert.equal((page.match(/key: "/g) ?? []).length, 2, "exactly two tabs");
@@ -244,7 +244,18 @@ describe("source: the type is decided and enforced on the server; the UI splits 
     assert.match(page, /<NewExpenseForm type="settlement"/); assert.match(page, /<NewExpenseForm type="general"/);
     assert.match(page, /<ExpensesTable \{\.\.\.tableProps\} rows=\{settlements\} variant="settlement" \/>/); assert.match(page, /<ExpensesTable \{\.\.\.tableProps\} rows=\{generalExpenses\} variant="general" \/>/);
     assert.match(page, /canCreateGeneral = canCreate && access\.allBranches/);
-    assert.doesNotMatch(page, /SummaryCard|kpi-grid|Manage Categories|ExpenseOpeningBalancesButton|BranchExpensesTable|Total Expenses|Expenses Count|ExpenseSummaryPanel/);
+    assert.doesNotMatch(page, /SummaryCard|kpi-grid|Manage Categories|BranchExpensesTable|Total Expenses|Expenses Count|ExpenseSummaryPanel/);
+    // 2026-09-28: the General tab's own Opening Balances button, company-wide only — filtered to
+    // branchId===null rows, never touching a branch-scoped (Expense Settlement) opening balance.
+    assert.match(page, /import ExpenseOpeningBalancesButton from "@\/components\/expenses\/ExpenseOpeningBalancesButton";/);
+    assert.match(page, /const generalOpeningBalances = openingBalances\.filter\(\(o\) => o\.branchId === null\);/);
+    assert.match(page, /<ExpenseOpeningBalancesButton\s+rows=\{generalOpeningBalances\} categories=\{categories\} branches=\{\[\]\} tz=\{tz\}/);
+    assert.match(page, /title="General Expense Opening Balances" companyWideOnly/);
+    // The button lives strictly inside the "general" tab's own block, never the "settlement" one —
+    // sliced by tab boundary rather than a single unanchored regex (both tabs' source is on the
+    // same page, so a naive whole-file match would span across them).
+    const settlementBlock = page.slice(page.indexOf('key: "settlement"'), page.indexOf('key: "general"'));
+    assert.doesNotMatch(settlementBlock, /ExpenseOpeningBalancesButton/, "the Expense Settlement tab never renders this button");
     assert.match(read("components/layout/Sidebar.tsx"), /href: "\/finance\/expenses"|\/finance\/expenses"/, "the one Expenses sidebar entry");
   });
   test("the table: per-variant columns, its own URL filter keys per tab, branch filter only for settlements, exports per variant, no pagination", () => {

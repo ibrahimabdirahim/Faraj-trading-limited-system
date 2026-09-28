@@ -2,12 +2,14 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getCompanyExpenses, getExpenseCategories } from "@/lib/expenses";
+import { getExpenseOpeningBalances } from "@/app/actions";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import AccessDenied from "@/components/shared/AccessDenied";
 import Icon from "@/components/shared/Icon";
 import PageHeader from "@/components/shared/PageHeader";
 import NewExpenseForm from "@/components/expenses/NewExpenseForm";
 import ExpensesTable from "@/components/expenses/ExpensesTable";
+import ExpenseOpeningBalancesButton from "@/components/expenses/ExpenseOpeningBalancesButton";
 import PaymentsTypeSwitch from "@/components/suppliers/PaymentsTypeSwitch";
 import { getConfiguredTimezone } from "@/lib/timezone";
 
@@ -22,8 +24,11 @@ export const dynamic = "force-dynamic";
 //     before the branch rule existed already behaves exactly this way, so historical rows are listed
 //     here unchanged (a historical branch-tagged cash expense keeps its branch in the export).
 // ONE query (getCompanyExpenses, scoped by branch access exactly as before) split by type — never two
-// competing fetches. No KPI cards, pagination, summary charts or Manage Categories / Opening Balances
-// buttons (those features and their routes still exist; categories are added from inside the forms).
+// competing fetches. No KPI cards, pagination, or summary charts. No Manage Categories button
+// (categories are added from inside the forms; the page still exists at its own route). The General
+// Expense tab DOES carry its own Opening Balances button (2026-09-28 "General Expense: Add Edit and
+// Opening Balance") — company-wide only (branchId null), reusing the pre-existing
+// ExpenseOpeningBalance model/actions; the Expense Settlement tab carries none, unchanged.
 export default async function ExpensesPage() {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
   if (!allowed) return <AccessDenied module="Expenses" />;
@@ -38,16 +43,23 @@ export default async function ExpensesPage() {
     getConfiguredTimezone(),
     getBranchAccess(user.id, user.roleRef?.key),
   ]);
-  const [rows, categories, branches] = await Promise.all([
+  const [rows, categories, branches, openingBalances] = await Promise.all([
     getCompanyExpenses(access.allBranches ? {} : { branchIds: access.branchIds }),
     getExpenseCategories(false),
     // Real branches only, scoped to the caller's own branch access — the same "select a branch to
     // attribute this record to" pattern every other branch-owned-record page uses. Warehouses are
     // stock-holding locations for Inventory, never a valid expense branch.
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
+    // 2026-09-28 "General Expense: Add Edit and Opening Balance" — getExpenseOpeningBalances
+    // returns every category's opening balance the caller can see (branch-scoped ones included);
+    // filtered to branchId === null below so the General Expense tab's own button only ever shows
+    // and edits company-wide rows, never reaching into a branch-scoped one (that stays the Expense
+    // Settlement side's own concern, untouched here).
+    getExpenseOpeningBalances(),
   ]);
   const settlements = rows.filter((r) => r.affectsBranchBalance);
   const generalExpenses = rows.filter((r) => !r.affectsBranchBalance);
+  const generalOpeningBalances = openingBalances.filter((o) => o.branchId === null);
   // A branch-scoped user can't file a company-wide (branchless) expense — the same rule
   // createCompanyExpense enforces server-side (checkBranchAccess with a null branch).
   const canCreateGeneral = canCreate && access.allBranches;
@@ -75,7 +87,16 @@ export default async function ExpensesPage() {
           },
           {
             key: "general", label: "General Expense", icon: <Icon name="finance" size={15} />,
-            action: canCreateGeneral ? <NewExpenseForm type="general" categories={categories} branches={branches} tz={tz} /> : null,
+            action: canCreateGeneral ? (
+              <div style={{ display: "flex", gap: 8 }}>
+                <NewExpenseForm type="general" categories={categories} branches={branches} tz={tz} />
+                <ExpenseOpeningBalancesButton
+                  rows={generalOpeningBalances} categories={categories} branches={[]} tz={tz}
+                  canCreate={canCreateGeneral} canEdit={canEdit} canDelete={canDelete}
+                  title="General Expense Opening Balances" companyWideOnly
+                />
+              </div>
+            ) : null,
             panel: (
               <>
                 <div className="notice" style={{ marginBottom: 14 }}><Icon name="finance" className="ico" size={18} />
