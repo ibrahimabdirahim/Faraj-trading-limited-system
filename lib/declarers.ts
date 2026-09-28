@@ -3,6 +3,7 @@ import { getDeclarerAverageLandedPurchaseCost, declarerUnitCost, declarerStockVa
 import { eligibleSinceOpening } from "./openingEligibility";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
+import { transportInCurrency } from "./lineTransport";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { fmtDateInput, fmt } from "./format";
 import type { PrismaOrTx } from "./distribution";
@@ -293,9 +294,10 @@ export type DeclarerStockRow = {
   unitCost: number; currency: string; unitCostSource: DeclarerUnitCostSource;
   stockValue: number;
   // The components of that same figure, in `landedCurrency` (=== `currency`): quantity-weighted
-  // supplier price + declaration fee = landed cost === unitCost. Also what a Declarer Dispatch
-  // snapshots onto its lines (the true cost at which goods enter Central Stock).
-  supplierPrice: number; declarationFee: number; landedCost: number; landedCurrency: string;
+  // supplier price + declaration fee + transport = landed cost === unitCost (2026-09-28 — transport
+  // was the one component missing here; see lib/declarerStockCost.ts's own comment). Also what a
+  // Declarer Dispatch snapshots onto its lines (the true cost at which goods enter Central Stock).
+  supplierPrice: number; declarationFee: number; transportCost: number; landedCost: number; landedCurrency: string;
   // The SAME quantity × unit cost expressed in both currencies: the unit cost's own currency is
   // exact; the other is converted at the CURRENT company rate (declarerStockValue), 0 when no rate
   // exists — never fabricated. Nothing from a minority-currency pool is blended in.
@@ -321,7 +323,10 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     // approval status; `voidedAt` is the only exclusion) — the helper's documented input.
     prisma.supplierPurchaseLine.findMany({
       where: { productId: { not: null }, purchase: { voidedAt: null, declarerId } },
-      select: { productId: true, quantity: true, unitCost: true, declarationFee: true, purchase: { select: { currency: true } } },
+      select: {
+        productId: true, quantity: true, unitCost: true, declarationFee: true, transportCost: true,
+        purchase: { select: { currency: true, exchangeRate: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
+      },
     }),
     // Opening Goods joins the SAME pool a purchase line would — its unitCost is already a full
     // landed cost (it never passed through a customs declaration), so its declaration fee is 0.
@@ -336,8 +341,18 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
 
   const linesByProduct = new Map<string, LandedCostLine[]>();
   const push = (productId: string, line: LandedCostLine) => linesByProduct.set(productId, [...(linesByProduct.get(productId) ?? []), line]);
-  for (const l of lines) if (l.productId) push(l.productId, { quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, currency: l.purchase.currency });
-  for (const o of opening) push(o.productId, { quantity: o.quantity, unitCost: o.unitCost, declarationFee: 0, currency: o.currency });
+  for (const l of lines) {
+    if (!l.productId) continue;
+    // The line's transport is recorded in the purchase's ONE lineAllocated Transport row's own
+    // currency (see Transport/SupplierPurchaseLine.transportCost's schema comments), which can
+    // differ from the purchase's own currency — expressed into that currency at the purchase's own
+    // stored rate (never today's), through the SAME canonical helper the Record Purchase form's own
+    // "Inventory Value" preview uses. No rate and a currency mismatch -> 0, never fabricated.
+    const transportCurrency = l.purchase.transports[0]?.currency ?? l.purchase.currency;
+    const transportCost = transportInCurrency(l.transportCost, transportCurrency as "CDF" | "USD", l.purchase.currency as "CDF" | "USD", l.purchase.exchangeRate) ?? 0;
+    push(l.productId, { quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost, currency: l.purchase.currency });
+  }
+  for (const o of opening) push(o.productId, { quantity: o.quantity, unitCost: o.unitCost, declarationFee: 0, transportCost: 0, currency: o.currency });
 
   const rows: DeclarerStockRow[] = [];
   for (const [productId, quantity] of stockMap) {
@@ -350,7 +365,7 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
       productId, productName: p?.name ?? "—", unit: p?.unit ?? "Unit",
       quantity, unitCost: cost.unitCost, currency: cost.currency, unitCostSource: cost.source,
       stockValue: value.native, stockValueCdf: value.cdf, stockValueUsd: value.usd,
-      supplierPrice: landed.supplierPrice, declarationFee: landed.declarationFee, landedCost: landed.landedCost, landedCurrency: landed.currency,
+      supplierPrice: landed.supplierPrice, declarationFee: landed.declarationFee, transportCost: landed.transportCost, landedCost: landed.landedCost, landedCurrency: landed.currency,
     });
   }
   return rows.sort((a, b) => a.productName.localeCompare(b.productName));
@@ -529,7 +544,12 @@ export type DeclarerProductStockDetail = {
   productId: string; productName: string; unit: string; category: string | null; status: string;
   openingQuantity: number; openingUnitCost: number; openingCurrency: string;
   // exchangeRate = THAT purchase's own stored rate (null when none was recorded) — display only.
-  purchases: { id: string; date: Date; supplierName: string; invoiceNumber: string; quantity: number; unitCost: number; declarationFee: number; currency: string; exchangeRate: number | null }[];
+  // transportCost is this line's own share of the purchase's transport, PER UNIT (the stored
+  // SupplierPurchaseLine.transportCost is a line amount — this divides by quantity, same convention
+  // as unitCost/declarationFee), already expressed in the purchase's own `currency` (2026-09-28 —
+  // same conversion getDeclarerStockRows itself uses, so this audit trail's own
+  // unitCost + declarationFee + transportCost always reconciles to the summary landedCost below).
+  purchases: { id: string; date: Date; supplierName: string; invoiceNumber: string; quantity: number; unitCost: number; declarationFee: number; transportCost: number; currency: string; exchangeRate: number | null }[];
   dispatches: { id: string; date: Date; reference: string; status: string; quantity: number; unitCost: number; currency: string }[];
   purchasedQuantity: number; approvedDispatchedQuantity: number;
   // unitCost/stockValue/currency = the Declarer Unit Cost (the Average Landed Purchase Cost);
@@ -553,7 +573,10 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
     prisma.declarerOpeningStock.findUnique({ where: { declarerId_productId: { declarerId, productId } } }),
     prisma.supplierPurchaseLine.findMany({
       where: { productId, purchase: { declarerId, voidedAt: null } },
-      select: { id: true, quantity: true, unitCost: true, declarationFee: true, purchase: { select: { date: true, invoiceNumber: true, currency: true, exchangeRate: true, supplier: { select: { name: true } } } } },
+      select: {
+        id: true, quantity: true, unitCost: true, declarationFee: true, transportCost: true,
+        purchase: { select: { date: true, invoiceNumber: true, currency: true, exchangeRate: true, supplier: { select: { name: true } }, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
+      },
       orderBy: { purchase: { date: "asc" } },
     }),
     prisma.declarerDispatchLine.findMany({
@@ -570,10 +593,19 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
     declarerId, declarerName: declarer.name,
     productId, productName: product.name, unit: product.unit, category: product.category?.name ?? null, status: product.status,
     openingQuantity: opening?.quantity ?? 0, openingUnitCost: opening?.unitCost ?? 0, openingCurrency: opening?.currency ?? product.currency,
-    purchases: purchaseLines.map((l) => ({
-      id: l.id, date: l.purchase.date, supplierName: l.purchase.supplier.name, invoiceNumber: l.purchase.invoiceNumber,
-      quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate,
-    })),
+    purchases: purchaseLines.map((l) => {
+      const transportCurrency = l.purchase.transports[0]?.currency ?? l.purchase.currency;
+      // Converted into the purchase's own currency, THEN divided by this line's own quantity — a
+      // PER-UNIT figure, matching unitCost/declarationFee's own per-unit meaning, so this row's own
+      // three numbers always reconcile by simple addition to the summary landedCost above (unlike
+      // the raw stored SupplierPurchaseLine.transportCost, which is a LINE amount).
+      const transportTotal = transportInCurrency(l.transportCost, transportCurrency as "CDF" | "USD", l.purchase.currency as "CDF" | "USD", l.purchase.exchangeRate) ?? 0;
+      const transportCost = l.quantity > 0 ? transportTotal / l.quantity : 0;
+      return {
+        id: l.id, date: l.purchase.date, supplierName: l.purchase.supplier.name, invoiceNumber: l.purchase.invoiceNumber,
+        quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate,
+      };
+    }),
     dispatches: dispatchLines.map((l) => ({
       id: l.dispatchId, date: l.dispatch.date, reference: l.dispatch.reference, status: l.dispatch.status,
       quantity: l.quantity, unitCost: l.unitCost, currency: l.currency,

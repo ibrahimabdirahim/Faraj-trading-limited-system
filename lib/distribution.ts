@@ -29,6 +29,7 @@ import { convertOneWay } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { computeMovingAverageCosts, type StockCostEvent, type StockUnitCost, type MovingAverageCost } from "./stockCosting";
 import { calculateCentralStockPrice } from "./centralStockPrice";
+import { transportInCurrency } from "./lineTransport";
 
 // Accepts either the module-level PrismaClient (the default, for ordinary reads) or an
 // in-progress transaction client. Exported so app/actions.ts's purchase edit/void safety checks
@@ -325,13 +326,21 @@ export type WarehouseStockRow = {
 // reverse — quantity itself still comes from getWarehouseStockMaps, never from here.
 //
 // Cost of each inflow:
-//  - direct Supplier Purchase line: its own unitCost; the other currency via THAT purchase's
-//    stored historical exchangeRate (never today's; no rate -> contributes 0, never fabricated).
-//  - approved Declarer Dispatch line: its snapshotted landed unitCost/currency; cross-currency
-//    via the current company rate (this line stores no rate of its own).
+//  - direct Supplier Purchase line: its own unitCost PLUS this line's own share of the purchase's
+//    transport (2026-09-28 "Fix Purchase Transport Cost and Declarer Stock Valuation" — transport
+//    is part of landed cost, matching the Record Purchase form's own "Inventory Value" figure and
+//    lib/declarerStockCost.ts's identical rule for Declarer Stock; a line with no transport
+//    recorded is unaffected). The other currency via THAT purchase's stored historical exchangeRate
+//    (never today's; no rate -> contributes 0, never fabricated) — transport is converted into the
+//    purchase's own currency the SAME way, via lib/lineTransport.ts's transportInCurrency, before
+//    being added.
+//  - approved Declarer Dispatch line: its snapshotted landed unitCost/currency (which itself
+//    already includes the purchase's transport, via getDeclarerStockRows — see that function's own
+//    comment); cross-currency via the current company rate (this line stores no rate of its own).
 //  - Goods Received stock linked to a Supplier Purchase: that purchase's price for the same
-//    product (quantity-weighted across its lines). The purchase is the real cost of those exact
-//    goods — without this, stock received this way stayed at the catalog price forever.
+//    product (quantity-weighted across its lines, transport included the same way as the direct
+//    bucket above). The purchase is the real cost of those exact goods — without this, stock
+//    received this way stayed at the catalog price forever.
 //  - anything with no cost data at all (opening quantity, unlinked receipts, positive
 //    adjustments, Branch Goods Settlement returns): Product.baseCost, as before.
 // Exported for the read-only trace (scripts/trace-central-stock-price.ts) and tests — the SAME
@@ -342,7 +351,17 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
       where: { branchId: centralBranchId, OR: [{ goodsReceiptId: null }, { goodsReceipt: { status: "approved" } }] },
       select: {
         productId: true, quantity: true, date: true,
-        goodsReceipt: { select: { purchases: { where: { voidedAt: null }, select: { currency: true, exchangeRate: true, lines: { select: { productId: true, quantity: true, unitCost: true } } } } } },
+        goodsReceipt: {
+          select: {
+            purchases: {
+              where: { voidedAt: null },
+              select: {
+                currency: true, exchangeRate: true, lines: { select: { productId: true, quantity: true, unitCost: true, transportCost: true } },
+                transports: { where: { lineAllocated: true }, select: { currency: true } },
+              },
+            },
+          },
+        },
       },
     }),
     prisma.distributionLine.findMany({
@@ -355,7 +374,10 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     }),
     prisma.supplierPurchaseLine.findMany({
       where: { productId: { not: null }, purchase: { voidedAt: null, goodsReceiptId: null, declarerId: null } },
-      select: { productId: true, quantity: true, unitCost: true, purchase: { select: { currency: true, exchangeRate: true, date: true, createdAt: true } } },
+      select: {
+        productId: true, quantity: true, unitCost: true, transportCost: true,
+        purchase: { select: { currency: true, exchangeRate: true, date: true, createdAt: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
+      },
     }),
     prisma.declarerDispatchLine.findMany({
       where: { dispatch: { status: "approved" } },
@@ -384,6 +406,14 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     const p = productById.get(productId);
     return p ? costFrom(p.baseCost, p.currency, p.currency) : { native: 0, cdf: 0, usd: 0 };
   };
+  // This line's own transport share, converted into `purchaseCurrency` (the SAME conversion
+  // lib/declarerStockCost.ts's identical rule uses for Declarer Stock) — 0 when there is none, or
+  // when it can't be converted (a currency mismatch with no rate — never fabricated).
+  const transportPerUnit = (line: { quantity: number; transportCost: number }, purchaseCurrency: string, transportCurrency: string, historicalRate: number | null): number => {
+    if (!(line.quantity > 0) || !line.transportCost) return 0;
+    const t = transportInCurrency(line.transportCost, transportCurrency as "CDF" | "USD", purchaseCurrency as "CDF" | "USD", historicalRate) ?? 0;
+    return t / line.quantity;
+  };
 
   const events: StockCostEvent[] = [];
   const push = (productId: string | null, quantity: number | null | undefined, date: Date, createdAt: Date | null, source: string, cost?: StockUnitCost) => {
@@ -399,7 +429,9 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
       let qty = 0; const sum = { native: 0, cdf: 0, usd: 0 };
       for (const pu of r.goodsReceipt?.purchases ?? []) for (const l of pu.lines) {
         if (l.productId !== r.productId || l.quantity <= 0) continue;
-        const c = costFrom(l.unitCost, pu.currency, productCurrency, pu.exchangeRate ?? null);
+        const transportCurrency = pu.transports[0]?.currency ?? pu.currency;
+        const unitWithTransport = l.unitCost + transportPerUnit(l, pu.currency, transportCurrency, pu.exchangeRate ?? null);
+        const c = costFrom(unitWithTransport, pu.currency, productCurrency, pu.exchangeRate ?? null);
         qty += l.quantity; sum.native += l.quantity * c.native; sum.cdf += l.quantity * c.cdf; sum.usd += l.quantity * c.usd;
       }
       // The received lot's own price = its total value ÷ its quantity — the same canonical formula
@@ -413,7 +445,11 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
   for (const m of movements) push(m.productId, m.quantity, m.dispatch?.date ?? m.date, m.dispatch?.createdAt ?? null, m.dispatch ? "branch dispatch (out)" : "stock adjustment");
   for (const l of purchaseLines) {
     const productCurrency = l.productId ? productById.get(l.productId)?.currency : undefined;
-    if (productCurrency) push(l.productId, l.quantity, l.purchase.date, l.purchase.createdAt, "supplier purchase (own unit cost)", costFrom(l.unitCost, l.purchase.currency, productCurrency, l.purchase.exchangeRate ?? null));
+    if (productCurrency) {
+      const transportCurrency = l.purchase.transports[0]?.currency ?? l.purchase.currency;
+      const unitWithTransport = l.unitCost + transportPerUnit(l, l.purchase.currency, transportCurrency, l.purchase.exchangeRate ?? null);
+      push(l.productId, l.quantity, l.purchase.date, l.purchase.createdAt, "supplier purchase (own unit cost)", costFrom(unitWithTransport, l.purchase.currency, productCurrency, l.purchase.exchangeRate ?? null));
+    }
   }
   for (const l of declarerLines) {
     const productCurrency = productById.get(l.productId)?.currency;

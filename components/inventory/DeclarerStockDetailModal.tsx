@@ -60,7 +60,7 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
               ) : (
                 <div className="table-wrap" style={{ border: "1px solid var(--border)", borderRadius: 10, marginBottom: 14 }}>
                   <table>
-                    <thead><tr><th>Date</th><th>Supplier</th><th>Invoice</th><th className="num">Qty</th><th className="num">Unit Cost</th><th className="num">Decl. Fee</th></tr></thead>
+                    <thead><tr><th>Date</th><th>Supplier</th><th>Invoice</th><th className="num">Qty</th><th className="num">Unit Cost</th><th className="num">Decl. Fee</th><th className="num">Transport</th></tr></thead>
                     <tbody>
                       {detail.purchases.map((p) => (
                         <tr key={p.id}>
@@ -71,6 +71,10 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
                           {/* Equivalent at THIS purchase's own stored rate — never today's. */}
                           <td className="num">{unitMoney(p.unitCost, cur(p.currency))}<UnitValueEquivalent amount={p.unitCost} currency={cur(p.currency)} rate={p.exchangeRate} /></td>
                           <td className="num">{unitMoney(p.declarationFee, cur(p.currency))}<UnitValueEquivalent amount={p.declarationFee} currency={cur(p.currency)} rate={p.exchangeRate} /></td>
+                          {/* p.transportCost (2026-09-28) is already this line's own share, expressed
+                              in the purchase's own currency (`p.currency`) — see
+                              getDeclarerProductStockDetail's own comment (lib/declarers.ts). */}
+                          <td className="num">{p.transportCost > 0 ? <>{unitMoney(p.transportCost, cur(p.currency))}<UnitValueEquivalent amount={p.transportCost} currency={cur(p.currency)} rate={p.exchangeRate} /></> : "—"}</td>
                         </tr>
                       ))}
                     </tbody>

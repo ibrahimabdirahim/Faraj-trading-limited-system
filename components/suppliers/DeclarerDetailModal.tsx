@@ -139,14 +139,15 @@ export default function DeclarerDetailModal({ declarerId, onClose }: { declarerI
                           {fmt(r.quantity)} units{r.quantity < 0 ? " (Deficit)" : ""} · {money(r.stockValue, r.currency as "CDF" | "USD")}
                         </span>
                       </div>
-                      {/* Landed Cost = Purchase Cost + Declaration Fee (§3 of the 2026-09-14 fix)
-                          — shown explicitly, never silently collapsed into a single figure that
-                          could be mistaken for the declaration fee alone. supplierPrice/
-                          declarationFee are the quantity-weighted average across every purchase
+                      {/* Landed Cost = Purchase Cost + Declaration Fee + Transport Cost (§3 of the
+                          2026-09-14 fix, extended 2026-09-28 to include transport) — shown
+                          explicitly, never silently collapsed into a single figure that could be
+                          mistaken for the declaration fee alone. supplierPrice/declarationFee/
+                          transportCost are the quantity-weighted average across every purchase
                           that makes up this declarer's current stock of this product — see
                           getDeclarerStockRows' own comment (lib/declarers.ts). */}
                       <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
-                        Unit Cost (Avg Landed Purchase Cost): {unitMoney(r.unitCost, r.currency as "CDF" | "USD")}/unit = Purchase Cost: {unitMoney(r.supplierPrice, r.landedCurrency as "CDF" | "USD")}/unit + Declaration Fee: {unitMoney(r.declarationFee, r.landedCurrency as "CDF" | "USD")}/unit
+                        Unit Cost (Avg Landed Purchase Cost): {unitMoney(r.unitCost, r.currency as "CDF" | "USD")}/unit = Purchase Cost: {unitMoney(r.supplierPrice, r.landedCurrency as "CDF" | "USD")}/unit + Declaration Fee: {unitMoney(r.declarationFee, r.landedCurrency as "CDF" | "USD")}/unit{r.transportCost > 0 && <> + Transport Cost: {unitMoney(r.transportCost, r.landedCurrency as "CDF" | "USD")}/unit</>}
                       </div>
                     </div>
                   ))}

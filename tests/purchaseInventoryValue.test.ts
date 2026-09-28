@@ -98,7 +98,11 @@ describe("the three account totals stay separate — transport is never in the S
     assert.match(actions, /transportCost: input\.transport \? l\.transportCost \|\| 0 : 0, lineTotal: calculateLineTotal\(l\.quantity, l\.unitCost\)/, "lineTotal = qty × unitCost, transport beside it");
     assert.doesNotMatch(actions, /totalAmount:\s*input\.totalAmount\s*\+/, "the Supplier amount is never inflated");
     assert.match(actions, /syncLineTransport\(tx, \{ purchaseId: created\.id \}, lineTransportTotal\(lines\)/, "transport becomes its own obligation");
-    for (const f of ["lib/stockCosting.ts", "lib/centralStockPrice.ts", "lib/declarerStockCost.ts"]) assert.doesNotMatch(read(f), /transportCost|transportPerUnit/, `${f}: the stored costing formulas are untouched by this fix`);
+    // The pure moving-average formula/engine never read transport directly (lib/declarerStockCost.ts
+    // is the cost-AGGREGATION seam, not the formula/engine — it DOES fold transport into landed cost
+    // as of 2026-09-28, see tests/purchaseTransportLandedCost.test.ts; this line is the one true
+    // "never" boundary: the pure formula/engine files).
+    for (const f of ["lib/stockCosting.ts", "lib/centralStockPrice.ts"]) assert.doesNotMatch(read(f), /transportCost|transportPerUnit/, `${f}: the pure formula/engine is untouched by this fix`);
   });
 });
 

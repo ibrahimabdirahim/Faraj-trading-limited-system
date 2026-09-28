@@ -45,7 +45,7 @@ after(async () => {
 
 const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
 const code = (p: string) => read(p).replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
-const L = (quantity: number, unitCost: number, declarationFee: number, currency = "CDF") => ({ quantity, unitCost, declarationFee, currency });
+const L = (quantity: number, unitCost: number, declarationFee: number, currency = "CDF", transportCost = 0) => ({ quantity, unitCost, declarationFee, transportCost, currency });
 
 async function world() {
   const tag = `[test] duc ${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -160,7 +160,7 @@ describe("three independent costing concepts — Product Base Cost, Declarer Uni
 describe("the canonical helper (pure) — getDeclarerAverageLandedPurchaseCost", () => {
   test("TEST 1/9: quantity-weighted supplier price + quantity-weighted declaration fee, full precision; the unit cost IS that figure", () => {
     const landed = getDeclarerAverageLandedPurchaseCost([L(2_000, 27_500, 500), L(1_000, 27_620, 500)]);
-    assert.deepEqual(landed, { supplierPrice: 27_540, declarationFee: 500, landedCost: 28_040, currency: "CDF", poolQuantity: 3_000, source: "average-landed-purchase-cost" });
+    assert.deepEqual(landed, { supplierPrice: 27_540, declarationFee: 500, transportCost: 0, landedCost: 28_040, currency: "CDF", poolQuantity: 3_000, source: "average-landed-purchase-cost" });
     assert.deepEqual(declarerUnitCost(landed), { unitCost: 28_040, currency: "CDF", source: "average-landed-purchase-cost" });
     const fees = getDeclarerAverageLandedPurchaseCost([L(10, 1_000, 100), L(30, 1_000, 300)]);
     assert.equal(fees.declarationFee, 250, "fees are weighted by quantity, never averaged as plain numbers");
@@ -188,7 +188,7 @@ describe("the canonical helper (pure) — getDeclarerAverageLandedPurchaseCost",
   });
 
   test("zero / missing: no lines → 0 in the product's currency, flagged; ≤ 0 quantity lines are ignored; an opening-stock line is a full landed cost with fee 0; deficits stay negative", () => {
-    assert.deepEqual(getDeclarerAverageLandedPurchaseCost([], "USD"), { supplierPrice: 0, declarationFee: 0, landedCost: 0, currency: "USD", poolQuantity: 0, source: "no-purchase-history" });
+    assert.deepEqual(getDeclarerAverageLandedPurchaseCost([], "USD"), { supplierPrice: 0, declarationFee: 0, transportCost: 0, landedCost: 0, currency: "USD", poolQuantity: 0, source: "no-purchase-history" });
     assert.equal(getDeclarerAverageLandedPurchaseCost([L(0, 999, 999), L(-5, 999, 999)]).source, "no-purchase-history");
     assert.equal(getDeclarerAverageLandedPurchaseCost([L(100, 27_500, 540), L(100, 28_040, 0)]).landedCost, 28_040, "opening stock @ 28,040 blends with a purchase landing at 28,040");
     assert.equal(declarerStockValue(-5, { unitCost: 100, currency: "CDF" }, null).native, -500);

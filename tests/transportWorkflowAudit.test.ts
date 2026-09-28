@@ -151,10 +151,17 @@ describe("end-to-end trace — purchase (free-text transporter, no driver) + dis
 });
 
 describe("policy boundaries the audit must confirm are still in place", () => {
-  test("Inventory Value (purchase form) includes transport once; stock costing and Declarer landed cost do NOT read transport; no Math.abs in the transport/driver seams", () => {
+  test("Inventory Value (purchase form) includes transport once; the SAME transport now feeds Declarer/Central Stock landed cost (2026-09-28 fix — see tests/purchaseTransportLandedCost.test.ts); the pure moving-average formula/engine files never read it directly; no Math.abs in the transport/driver seams", () => {
     assert.match(code("components/suppliers/RecordPurchaseForm.tsx"), /transactionInventoryValue\(/);
     assert.match(code("components/suppliers/TransactionProductLines.tsx"), /inventoryValue: transportInPurchaseCurrency == null \? null : totals\.stockValue \+ transportInPurchaseCurrency,/);
-    for (const f of ["lib/stockCosting.ts", "lib/centralStockPrice.ts", "lib/declarerStockCost.ts", "lib/distribution.ts"]) assert.doesNotMatch(read(f), /transportCost|transportPerUnit/, `${f}: costing policy unchanged`);
+    // lib/stockCosting.ts and lib/centralStockPrice.ts are the PURE moving-average formula/engine —
+    // they only ever see already-computed cost VALUES, never transport specifics, exactly like they
+    // never see declarationFee either (see tests/declarerUnitCost.test.ts's own source-inspection
+    // suite). lib/declarerStockCost.ts and lib/distribution.ts are the two cost-AGGREGATION seams —
+    // as of 2026-09-28 they deliberately DO read transport, folding it into landed cost before it
+    // ever reaches the formula/engine, the same way they already fold in declarationFee.
+    for (const f of ["lib/stockCosting.ts", "lib/centralStockPrice.ts"]) assert.doesNotMatch(read(f), /transportCost|transportPerUnit/, `${f}: the pure formula/engine never reads transport directly`);
+    for (const f of ["lib/declarerStockCost.ts", "lib/distribution.ts"]) assert.match(read(f), /transportCost/, `${f}: landed cost now includes transport (2026-09-28)`);
     for (const f of ["lib/drivers.ts", "components/suppliers/TransportPayableTable.tsx", "components/suppliers/PayTransportButton.tsx", "components/suppliers/DriversListPanel.tsx", "components/inventory/DriverProfile.tsx"]) assert.doesNotMatch(code(f), /Math\.abs\(/, f);
     // Two segments only; + Pay Transport and + Add Driver where the ticket keeps them.
     const ws = code("components/suppliers/TransportWorkspace.tsx");

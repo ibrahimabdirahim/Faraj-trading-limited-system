@@ -150,8 +150,8 @@ describe("Tests 6–8: edit, historical, server authority", () => {
 });
 
 describe("Test 9 + parity: inventory costing untouched; Purchase and Declarer Dispatch share one helper", () => {
-  test("9: purchase transport never enters lineTotal, the supplier amount, stock costing or metrics; the obligation stays a separate Transport row", () => {
-    for (const f of ["lib/stockCosting.ts", "lib/metrics.ts", "lib/centralStockPrice.ts", "lib/distribution.ts"]) assert.doesNotMatch(read(f), /transportCost|transportPerUnit/, f);
+  test("9: purchase transport never enters lineTotal, the supplier amount, the pure moving-average formula/engine, or Supplier balance metrics; the obligation stays a separate Transport row. It DOES feed landed/stock cost as of 2026-09-28 (tests/purchaseTransportLandedCost.test.ts) — see that fix's own comment in lib/distribution.ts for why this is not a contradiction: the cost AGGREGATION seam folds transport in before the pure formula/engine ever sees a value.", () => {
+    for (const f of ["lib/stockCosting.ts", "lib/metrics.ts", "lib/centralStockPrice.ts"]) assert.doesNotMatch(read(f), /transportCost|transportPerUnit/, f);
     const actions = code("app/actions.ts");
     assert.match(actions, /transportCost: input\.transport \? l\.transportCost \|\| 0 : 0, lineTotal: calculateLineTotal\(l\.quantity, l\.unitCost\)/, "lineTotal = qty × unitCost, transport beside it, never inside");
     assert.doesNotMatch(actions, /totalAmount:\s*input\.totalAmount\s*\+/, "the supplier amount is never inflated by transport");

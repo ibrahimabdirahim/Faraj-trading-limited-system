@@ -343,7 +343,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                                   )}
                                 </td>
                                 <td className="num"><input className="field num" placeholder="0" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} style={over ? { borderColor: "var(--crit)", color: "var(--crit)" } : undefined} /></td>
-                                <td className="num" title="Declarer Unit Cost = average landed purchase cost (supplier price + declaration fee) — the real cost these goods enter Central Stock at; not editable here">{c.opt ? unitMoney(c.opt.landedCost, c.cur) : "—"}</td>
+                                <td className="num" title="Declarer Unit Cost = average landed purchase cost (supplier price + declaration fee + purchase transport) — the real cost these goods enter Central Stock at; not editable here">{c.opt ? unitMoney(c.opt.landedCost, c.cur) : "—"}</td>
                                 {canRecordTransport && <td className="num"><div className="cur-input"><span className="pre">{sym(tCur)}</span><input className="num" inputMode="decimal" placeholder="0" value={l.transportPerUnit} onChange={(e) => updateLine(i, { transportPerUnit: e.target.value })} aria-label="Transport per unit" /></div></td>}
                                 {canRecordTransport && <td className="num" title={c.started ? `${fmt(c.qty)} × ${unitMoney(c.transportPerUnit, tCur)}` : undefined}>{c.started && c.transport > 0 ? money(c.transport, tCur) : "—"}</td>}
                                 <td className="num">{c.started && c.valueCdf != null ? fmt(c.valueCdf) : "—"}</td>
