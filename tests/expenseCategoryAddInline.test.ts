@@ -57,7 +57,11 @@ describe("the server action: one shared rule set, server-enforced", () => {
     assert.doesNotMatch(create, /findUnique\(\{ where: \{ name/, "the old case-sensitive lookup is gone");
   });
   test("the Categories page still uses the very same action (no second creation path)", () => {
-    assert.match(read("components/expenses/NewCategoryForm.tsx"), /createExpenseCategory\(f\)/);
+    // 2026-09-29 "Add Opening Balance and Currency to Expense Category Edit" — NewCategoryForm's
+    // own state (`f`) now also carries obCurrency/obAmount (opening-balance fields, saved through
+    // the SEPARATE saveExpenseOpeningBalance action); createExpenseCategory itself still receives
+    // only the category's own fields, destructured out first.
+    assert.match(read("components/expenses/NewCategoryForm.tsx"), /createExpenseCategory\(categoryFields\)/);
     assert.equal((actions.match(/export async function createExpenseCategory/g) ?? []).length, 1);
   });
   test("DATABASE: the duplicate rule against the real table — an existing category is found by any case/spacing variant, a new name is free", async (t) => {

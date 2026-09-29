@@ -199,10 +199,10 @@ describe("source: server-side authorization, validation, dedup, and audit for up
     assert.match(form, /categoryNameError\(f\.name\) \?\? \(findDuplicateCategory\(others, f\.name\)/);
     assert.match(form, /maxLength=\{EXPENSE_CATEGORY_NAME_MAX\}/);
     const page = strip(read("app/(app)/finance/expenses/categories/page.tsx"));
-    assert.match(page, /<NewCategoryForm existing=\{categories\} \/>/);
+    assert.match(page, /<NewCategoryForm existing=\{categories\} tz=\{tz\} \/>/);
     const table = strip(read("components/expenses/CategoriesTable.tsx"));
-    assert.match(table, /<NewCategoryForm category=\{row\} existing=\{allCategories\}/);
-    assert.match(table, /<RowActions row=\{c\} allCategories=\{categories\}/);
+    assert.match(table, /<NewCategoryForm category=\{row\} existing=\{allCategories\} openingBalances=\{row\.openingBalances\} tz=\{tz\}/);
+    assert.match(table, /<RowActions row=\{c\} allCategories=\{categories\} canEdit=\{canEdit\} canDelete=\{canDelete\} tz=\{tz\}/);
   });
 
   test("the two expense-type forms (Expense Settlement and General Expense) both render from the ONE getExpenseCategories query on the Expenses page — no separate or filtered category list per type", () => {
