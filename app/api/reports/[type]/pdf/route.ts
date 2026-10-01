@@ -3,7 +3,7 @@ import autoTable, { type CellHookData } from "jspdf-autotable";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings, type AppSettings } from "@/lib/settings";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError, type ReportTable, type StatementSection } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError, ReportDateRangeError, reportFilenamePeriod, type ReportTable, type StatementSection } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
@@ -218,6 +218,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     ]);
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return NextResponse.json({ error: err.message }, { status: 403 });
+    if (err instanceof ReportDateRangeError) return NextResponse.json({ error: err.message }, { status: 400 });
     throw err;
   }
   const userName = historical ? historical.generatedByName : user.name;
@@ -329,7 +330,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   }
 
   const buffer = Buffer.from(doc.output("arraybuffer"));
-  const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}.pdf`;
+  const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}${reportFilenamePeriod(meta.slug, filters)}.pdf`;
   return new NextResponse(new Uint8Array(buffer), {
     headers: {
       "Content-Type": "application/pdf",

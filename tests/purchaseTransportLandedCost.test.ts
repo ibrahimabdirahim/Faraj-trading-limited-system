@@ -239,10 +239,13 @@ describe("source inspection — one canonical formula, reused, never a second ca
     const src = code("lib/distribution.ts");
     assert.match(src, /import \{ transportInCurrency \} from "\.\/lineTransport";/);
     assert.match(src, /const unitWithTransport = l\.unitCost \+ transportPerUnit\(l, l\.purchase\.currency, transportCurrency, l\.purchase\.exchangeRate \?\? null\);/);
-    // Still exactly the pre-existing declarer-dispatch bucket, unchanged (it enters at its own
-    // already-landed, already-transport-inclusive snapshot — see DeclarerDispatchLine's schema
-    // comment) — a second transport fold here would double count.
-    assert.match(src, /for \(const l of declarerLines\) \{\n\s+const productCurrency = productById\.get\(l\.productId\)\?\.currency;\n\s+if \(productCurrency\) push\(l\.productId, l\.quantity, l\.dispatch\.date, l\.dispatch\.createdAt, "declarer dispatch \(snapshotted landed cost\)", costFrom\(l\.unitCost, l\.currency, productCurrency\)\);/);
+    // The declarer-dispatch bucket enters at the line's own already-landed snapshot (which already
+    // carries the PURCHASE's transport — see DeclarerDispatchLine's schema comment), so the
+    // purchase transport is never folded in a second time there. What IS added on top, since
+    // 2026-10-01, is the DISPATCH's own separate transport leg (DeclarerDispatchLine.transportCost)
+    // — a different cost, counted once; see tests/dispatchTransportLandedCost.test.ts.
+    assert.match(src, /for \(const l of declarerLines\) \{\n\s+const productCurrency = productById\.get\(l\.productId\)\?\.currency;\n\s+if \(productCurrency\) \{[\s\S]*?costFrom\(unitWithTransport, l\.currency, productCurrency\)/);
+    assert.doesNotMatch(src, /for \(const l of declarerLines\)[\s\S]{0,600}transportPerUnit\(l, l\.currency, transportCurrency, l\.dispatch\.exchangeRate/, "a dispatch has no stored rate — never read one");
   });
 
   test("transport is never read when computing a Declarer's own fee-based balance (DECLARER_PURCHASE_FOLD_SELECT) — that stays declaration fees only, a separate ledger from Transport/TransportPayment", () => {

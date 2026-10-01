@@ -3,6 +3,7 @@ import Icon from "@/components/shared/Icon";
 import StatementHeader from "./StatementHeader";
 import StatementExportButtons from "./StatementExportButtons";
 import { buildCrossCurrencyLedgerRows, statementCurrencyLine, type LedgerRow } from "@/lib/statementExportRows";
+import { applyStatementViewToStatements, normalizeStatementView, STATEMENT_VIEW_LABEL } from "@/lib/statementSummary";
 import { money } from "@/lib/format";
 import { PREVIOUS_CONVENTION_NOTICE } from "@/lib/balanceConvention";
 import type { CurrencyStatement } from "@/lib/statementReport";
@@ -223,6 +224,10 @@ export default function StatementLedger({
   // currency: undefined stored in its filters — fall back to CDF rather than fail to render it.
   // Every LIVE generation from StatementWorkspace.tsx now always sets a definite value.
   const currency = usedFilters.currency ?? "CDF";
+  // Detailed (default, and what every saved/legacy document is) or Summary — a pure presentation
+  // projection of the same statements (lib/statementSummary.ts); the closing balance is identical.
+  const view = normalizeStatementView(usedFilters.view);
+  const viewEntities = entities.map((e) => ({ ...e, statements: applyStatementViewToStatements(e.statements, view) }));
 
   const hasAnyData = entities.length > 0;
 
@@ -230,7 +235,7 @@ export default function StatementLedger({
     <div className="card statement-doc">
       <StatementHeader
         companyName={companyName} companyLogo={companyLogo} reportType={reportType} entityLine={entityLine}
-        periodLabel={periodLabel} currencyLine={statementCurrencyLine(currency)}
+        periodLabel={periodLabel} currencyLine={statementCurrencyLine(currency)} viewLine={STATEMENT_VIEW_LABEL[view]}
         generatedAt={generatedAt} tz={tz}
       />
 
@@ -247,7 +252,7 @@ export default function StatementLedger({
             return statement ? <StatementSummaryCards kind={kind} statement={statement} previousConvention={previousConvention} /> : null;
           })()}
           <LedgerTable
-            rows={buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency)}
+            rows={buildCrossCurrencyLedgerRows(viewEntities.map((e) => ({ name: e.name, statements: e.statements })), currency)}
             entityLabel={entityLabel}
           />
           {(() => {

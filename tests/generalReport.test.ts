@@ -138,6 +138,7 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
       suppliers: { cdf: 0, usd: 0 }, branches: { cdf: 0, usd: 0 }, customers: { cdf: 0, usd: 0 }, declarers: { cdf: 0, usd: 0 },
       centralStock: { cdf: 0, usd: 0 }, declarerStock: { cdf: 0, usd: 0 }, transport: { cdf: 0, usd: 0 },
       cash: { cdf: 4_530_000, usd: 812.5 }, expenses: { cdf: 1_275_000, usd: 90 },
+      unconvertedCdf: { suppliers: 0, branches: 0, customers: 0, declarers: 0 },
     };
     const result = await getGeneralReportUsd(fixtureSummary);
     const expectedCash = fixtureSummary.cash.usd + (convertOneWay(fixtureSummary.cash.cdf, "CDF", rate?.rate ?? null) ?? 0);

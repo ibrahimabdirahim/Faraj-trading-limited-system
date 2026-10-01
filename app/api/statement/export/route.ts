@@ -12,6 +12,7 @@ import {
   resolveDateRange, type DateRangePreset, type CurrencyStatement, type AllSuppliersStatement, type AllBranchesStatement,
 } from "@/lib/statementReport";
 import { buildCrossCurrencyLedgerRows, statementCurrencyLine, type LedgerRow } from "@/lib/statementExportRows";
+import { applyStatementViewToStatements, normalizeStatementView, STATEMENT_VIEW_LABEL } from "@/lib/statementSummary";
 import { addDays } from "@/lib/metrics";
 import { THIN_BORDER, safeSheetName, drawPdfPageHeader, drawPdfFooters, looksNegative } from "@/lib/exportDoc";
 import { DOC_THEME, docColor } from "@/lib/docTheme";
@@ -38,6 +39,8 @@ type Body = {
   kind: "supplier" | "branch" | "declarer" | "customer"; format: "pdf" | "excel" | "csv"; entityId?: string;
   preset: DateRangePreset; customFrom?: string; customTo?: string; currency?: "CDF" | "USD";
   savedStatementId?: string;
+  // "detailed" (default) | "summary" — sent by the on-screen selector so the export is the SAME view.
+  view?: string;
 };
 
 const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Rate", "Equivalent", "Balance"];
@@ -108,15 +111,15 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
 }
 
 async function buildLedgerPdf(opts: {
-  settings: AppSettings; reportType: string; entityLine: string; periodLabel: string; currencyLine?: string; entityLabel: string;
+  settings: AppSettings; reportType: string; entityLine: string; periodLabel: string; currencyLine?: string; viewLine?: string; entityLabel: string;
   rows: LedgerRow[];
 }): Promise<ArrayBuffer> {
-  const { settings, reportType, entityLine, periodLabel, currencyLine, entityLabel, rows } = opts;
+  const { settings, reportType, entityLine, periodLabel, currencyLine, viewLine, entityLabel, rows } = opts;
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
   const margin = { left: 28, right: 28, top: 74, bottom: 40 };
   const critColor = docColor("var(--crit)");
   const title = "Statement of Account";
-  const subtitle = [reportType, entityLine, periodLabel, currencyLine].filter(Boolean).join(" · ");
+  const subtitle = [reportType, viewLine, entityLine, periodLabel, currencyLine].filter(Boolean).join(" · ");
   let headerDrawnOnPage = 0;
   const drawHeaderOncePerPage = () => {
     const pageNumber = doc.getNumberOfPages();
@@ -154,10 +157,10 @@ async function buildLedgerPdf(opts: {
 }
 
 async function buildLedgerExcel(opts: {
-  settings: AppSettings; reportType: string; entityLine: string; periodLabel: string; currencyLine?: string; entityLabel: string;
+  settings: AppSettings; reportType: string; entityLine: string; periodLabel: string; currencyLine?: string; viewLine?: string; entityLabel: string;
   rows: LedgerRow[];
 }): Promise<ArrayBuffer> {
-  const { settings, reportType, entityLine, periodLabel, currencyLine, entityLabel, rows } = opts;
+  const { settings, reportType, entityLine, periodLabel, currencyLine, viewLine, entityLabel, rows } = opts;
   const wb = new ExcelJS.Workbook();
   wb.creator = "Faraj OS";
   wb.created = new Date();
@@ -174,6 +177,11 @@ async function buildLedgerExcel(opts: {
   ws.getCell(r, 1).value = reportType;
   ws.getCell(r, 1).font = { size: 9.5, color: { argb: "FF69766F" } };
   r++;
+  if (viewLine) {
+    ws.getCell(r, 1).value = `View: ${viewLine}`;
+    ws.getCell(r, 1).font = { size: 9.5, color: { argb: "FF69766F" } };
+    r++;
+  }
   ws.getCell(r, 1).value = entityLine;
   ws.getCell(r, 1).font = { size: 9.5, color: { argb: "FF69766F" } };
   r++;
@@ -457,12 +465,15 @@ export async function POST(req: Request) {
   // currency whenever it has real history, so this never has to special-case an empty result.
   // Every statement kind — Branch and Customer included — exports the canonical signed balance
   // exactly as built; no export-layer sign handling exists.
-  const rows = entities.length === 0 ? [] : buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: e.statements })), currency);
+  // Detailed (default) or Summary — the same projection the on-screen ledger applies, over the SAME
+  // statements, so the export's rows and closing balance always equal what the user is looking at.
+  const view = normalizeStatementView(body.savedStatementId ? undefined : body.view);
+  const rows = entities.length === 0 ? [] : buildCrossCurrencyLedgerRows(entities.map((e) => ({ name: e.name, statements: applyStatementViewToStatements(e.statements, view) })), currency);
 
   await audit(user.id, "export", "Table", `Exported "${reportType}" as ${body.format.toUpperCase()} (${entities.length} ${entities.length === 1 ? entityLabel.toLowerCase() : entityLabelPlural.toLowerCase()})${body.savedStatementId ? " · from saved statement" : ""}`);
 
-  const filename = safeSheetName(reportType).toLowerCase().replace(/\s+/g, "-");
-  const opts = { settings, reportType, entityLine, periodLabel, currencyLine: statementCurrencyLine(currency), entityLabel, rows };
+  const filename = safeSheetName(reportType).toLowerCase().replace(/\s+/g, "-") + (view === "summary" ? "-summary" : "");
+  const opts = { settings, reportType, entityLine, periodLabel, currencyLine: statementCurrencyLine(currency), viewLine: STATEMENT_VIEW_LABEL[view], entityLabel, rows };
   if (body.format === "excel") {
     const buffer = await buildLedgerExcel(opts);
     return new NextResponse(buffer, {

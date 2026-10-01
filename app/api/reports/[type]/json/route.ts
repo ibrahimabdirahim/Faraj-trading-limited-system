@@ -2,7 +2,7 @@ import { jsonNoStore } from "@/lib/apiResponse";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone } from "@/lib/timezone";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError, ReportDateRangeError } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
@@ -42,6 +42,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     ]);
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return jsonNoStore({ error: err.message }, { status: 403 });
+    if (err instanceof ReportDateRangeError) return jsonNoStore({ error: err.message }, { status: 400 });
     throw err;
   }
   // table.summary always carries real revenue/cash/expense/payment totals, computed

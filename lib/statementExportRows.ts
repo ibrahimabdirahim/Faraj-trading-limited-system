@@ -152,7 +152,7 @@ export function buildEntityLedgerRows(entityName: string, statement: CurrencySta
   const summary = buildSummaryRow(entityName, statement);
   // summary.opening already carries its own currency marker (money()) — no redundant
   // " USD"/" CDF" suffix appended here anymore.
-  const rows: LedgerRow[] = [{ kind: "separator", entityName, openingLabel: `Opening Balance: ${summary.opening}` }];
+  const rows: LedgerRow[] = [{ kind: "separator", entityName, openingLabel: `Opening Balance: ${summary.opening}${statement.openingNote ? ` (${statement.openingNote})` : ""}` }];
   const openingDebitValue = Math.abs(statement.openingBalance);
   rows.push({
     kind: "data", entityName, date: "Opening", reference: "—", description: "Opening Balance",
@@ -189,7 +189,7 @@ export function buildCrossCurrencyEntityLedgerRows(entityName: string, statement
   if (!other || other.rows.length === 0) return buildEntityLedgerRows(entityName, primary);
 
   const summary = buildSummaryRow(entityName, primary);
-  const rows: LedgerRow[] = [{ kind: "separator", entityName, openingLabel: `Opening Balance: ${summary.opening}` }];
+  const rows: LedgerRow[] = [{ kind: "separator", entityName, openingLabel: `Opening Balance: ${summary.opening}${primary.openingNote ? ` (${primary.openingNote})` : ""}` }];
   const openingDebitValue = Math.abs(primary.openingBalance);
   rows.push({
     kind: "data", entityName, date: "Opening", reference: "—", description: "Opening Balance",

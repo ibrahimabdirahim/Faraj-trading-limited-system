@@ -1,0 +1,82 @@
+// Summary Statement view (2026-10-01) — a pure, client-safe projection of an ALREADY-BUILT
+// CurrencyStatement (lib/statementBuilders.ts). Same records, same opening balance, same closing
+// balance: only the presentation changes, from one row per product line to ONE row per original
+// transaction. Nothing here touches the database, parses formatted strings, or re-derives a
+// formula — it groups rows by the stable `txn` identity the builders stamp from each source
+// record's own id (never by reference, date, description or amount), sums their real numeric
+// debit/credit/quantity, and carries the balance the detailed statement already computed after the
+// transaction's last row.
+import type { CurrencyStatement, StatementRow } from "./statementBuilders";
+
+export type StatementView = "detailed" | "summary";
+export const STATEMENT_VIEWS: readonly StatementView[] = ["detailed", "summary"];
+export const STATEMENT_VIEW_LABEL: Record<StatementView, string> = { detailed: "Detailed Statement", summary: "Summary Statement" };
+
+// Anything other than "summary" is the unchanged detailed statement — an old client, a saved
+// document or a malformed request never lands anywhere unexpected.
+export function normalizeStatementView(v: unknown): StatementView {
+  return v === "summary" ? "summary" : "detailed";
+}
+
+// "Goods Dispatched — Jimbo" → "Goods Dispatched" (only when the suffix IS this row's own product),
+// and a mixed-payment component suffix is dropped so the transaction reads as one event.
+function transactionLabel(r: StatementRow): string {
+  let d = r.description;
+  if (r.productName) {
+    const suffix = ` — ${r.productName}`;
+    if (d.endsWith(suffix)) d = d.slice(0, -suffix.length);
+  }
+  return d.replace(/ — (FC|USD) component$/, "");
+}
+
+export function summarizeStatement(statement: CurrencyStatement): CurrencyStatement {
+  const groups: { rows: StatementRow[]; indexes: number[] }[] = [];
+  const byTxn = new Map<string, number>();
+  statement.rows.forEach((r, i) => {
+    // A row without an identity (a legacy saved snapshot built before ids were stamped) is its own
+    // transaction — never merged with a neighbour on a guess.
+    const key = r.txn;
+    if (key !== undefined && byTxn.has(key)) {
+      const g = groups[byTxn.get(key) as number];
+      g.rows.push(r); g.indexes.push(i);
+      return;
+    }
+    if (key !== undefined) byTxn.set(key, groups.length);
+    groups.push({ rows: [r], indexes: [i] });
+  });
+
+  // The detailed statement's own per-row balance is the source of truth. A transaction's rows are
+  // contiguous in it (the builders push them together), so the balance after the group is the
+  // balance after its last row. If a group were ever NOT contiguous, the balance is rebuilt from
+  // each row's own balance step so the closing figure still matches exactly.
+  const contiguous = groups.every((g) => g.indexes.every((ix, k) => k === 0 || ix === g.indexes[k - 1] + 1));
+  const stepOf = (i: number) => statement.rows[i].balance - (i === 0 ? statement.openingBalance : statement.rows[i - 1].balance);
+
+  let running = statement.openingBalance;
+  const rows: StatementRow[] = groups.map((g) => {
+    const first = g.rows[0], last = g.rows[g.rows.length - 1];
+    const qtyRows = g.rows.filter((r) => r.quantity != null);
+    const rated = g.rows.find((r) => r.exchangeRate != null);
+    if (contiguous) running = last.balance;
+    else running += g.indexes.reduce((a, i) => a + stepOf(i), 0);
+    return {
+      date: first.date, reference: first.reference, description: transactionLabel(first),
+      debit: g.rows.reduce((a, r) => a + r.debit, 0),
+      credit: g.rows.reduce((a, r) => a + r.credit, 0),
+      balance: running, kind: first.kind,
+      quantity: qtyRows.length > 0 ? qtyRows.reduce((a, r) => a + (r.quantity as number), 0) : undefined,
+      exchangeRate: rated ? rated.exchangeRate : null,
+      dualCurrency: g.rows.some((r) => r.dualCurrency) || undefined,
+      txn: first.txn,
+    };
+  });
+  return { ...statement, rows };
+}
+
+export function applyStatementView<T extends { statements: CurrencyStatement[] }>(entity: T, view: StatementView): T {
+  return view === "summary" ? { ...entity, statements: entity.statements.map(summarizeStatement) } : entity;
+}
+
+export function applyStatementViewToStatements(statements: CurrencyStatement[], view: StatementView): CurrencyStatement[] {
+  return view === "summary" ? statements.map(summarizeStatement) : statements;
+}

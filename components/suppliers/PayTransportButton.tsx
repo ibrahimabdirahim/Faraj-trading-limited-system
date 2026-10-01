@@ -5,7 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createTransportPayment } from "@/app/actions";
 import { todayInZone, money, declarerDispatchNumber } from "@/lib/format";
-import { transportPaymentAmountError, transportNumber, foldTransportByDriver, applyDriverOpeningBalance, type TransportPayableRow } from "@/lib/transport";
+import { transportPaymentAmountError, transportRoom, transportNumber, foldTransportByDriver, applyDriverOpeningBalance, type TransportPayableRow } from "@/lib/transport";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import type { DriverListEntry } from "./DriversListPanel";
 
@@ -37,8 +37,8 @@ export default function PayTransportButton({ drivers, rows, tz }: { drivers: Dri
   // Transport row — see this file's own header comment); an opening balance alone with no
   // Transport at all has nothing to record a payment against.
   const byDriver = useMemo(() => foldTransportByDriver(rows), [rows]);
-  const payable = useMemo(() => drivers.filter((d) => byDriver.some((t) => t.driverId === d.id && t.outstanding > 0)), [drivers, byDriver]);
-  const openObligations = useMemo(() => rows.filter((r) => r.driverId === driverId && r.outstanding > 0), [rows, driverId]);
+  const payable = useMemo(() => drivers.filter((d) => rows.some((r) => r.driverId === d.id && transportRoom(r) > 0)), [drivers, rows]);
+  const openObligations = useMemo(() => rows.filter((r) => r.driverId === driverId && transportRoom(r) > 0), [rows, driverId]);
   const obligation = openObligations.find((r) => r.id === transportId) ?? null;
   // "Current Outstanding" DISPLAY includes the driver's own Opening Balance (applyDriverOpeningBalance,
   // the SAME formula the Drivers List/Driver Profile use) — informational only; the payment itself
@@ -52,29 +52,29 @@ export default function PayTransportButton({ drivers, rows, tz }: { drivers: Dri
 
   function pickDriver(id: string) {
     setDriverId(id);
-    const opens = rows.filter((r) => r.driverId === id && r.outstanding > 0);
+    const opens = rows.filter((r) => r.driverId === id && transportRoom(r) > 0);
     // Exactly one open obligation → preselect it; several → the user chooses which one.
     const first = opens.length === 1 ? opens[0] : null;
     setTransportId(first?.id ?? "");
-    setAmount(first ? String(first.outstanding) : "");
+    setAmount(first ? String(transportRoom(first)) : "");
   }
   function pickObligation(id: string) {
     setTransportId(id);
     const ob = openObligations.find((r) => r.id === id);
-    setAmount(ob ? String(ob.outstanding) : "");
+    setAmount(ob ? String(transportRoom(ob)) : "");
   }
   function reset() {
     setDriverId(""); setTransportId(""); setAmount(""); setDate(todayInZone(tz)); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setError(null);
   }
 
   const amountNum = parseNum(amount);
-  const liveError = obligation && amount !== "" ? transportPaymentAmountError(amountNum, obligation.outstanding) : null;
+  const liveError = obligation && amount !== "" ? transportPaymentAmountError(amountNum, transportRoom(obligation)) : null;
 
   async function save() {
     setError(null);
     if (!driverId) { setError("Please select a driver."); return; }
     if (!obligation) { setError("Please select which transport obligation this payment is for."); return; }
-    const validationError = transportPaymentAmountError(amountNum, obligation.outstanding);
+    const validationError = transportPaymentAmountError(amountNum, transportRoom(obligation));
     if (validationError) { setError(validationError); return; }
     setSaving(true);
     try {

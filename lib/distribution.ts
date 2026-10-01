@@ -318,7 +318,20 @@ export async function checkPurchaseStockReduction(
 export type WarehouseStockRow = {
   productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number;
   stockValueCdf: number; stockValueUsd: number;
+  // 2026-10-01 — a BREAKDOWN of the same landed figures above, never a second valuation: the part
+  // of unitCost/stockValue that is Declarer Dispatch transport (walked through the identical moving
+  // average, see getWarehouseStockRowsForWarehouses), and the goods remainder — which already holds
+  // the supplier price, declaration fee and PURCHASE transport carried in each dispatch line's
+  // snapshot. goodsValue + dispatchTransportValue === stockValue (each currency); goodsUnitCost +
+  // dispatchTransportUnitCost === unitCost. 0 transport for every product with no dispatch transport.
+  goodsUnitCost: number; goodsValue: number; goodsValueCdf: number; goodsValueUsd: number;
+  dispatchTransportUnitCost: number; dispatchTransportValue: number; dispatchTransportValueCdf: number; dispatchTransportValueUsd: number;
 };
+
+// A Central Stock cost event plus, for an approved Declarer Dispatch inflow, the portion of its
+// per-unit `cost` that is the dispatch's own transport (2026-10-01) — so the one reader can
+// decompose the landed average into goods vs dispatch transport by walking the SAME events twice.
+export type CentralStockCostEvent = StockCostEvent & { transport?: StockUnitCost };
 
 // Every event that moves Central Stock, with a per-unit cost on the ones that bring stock IN.
 // The filters mirror getWarehouseStockMaps' own buckets one-for-one (same approved-only gates,
@@ -335,8 +348,14 @@ export type WarehouseStockRow = {
 //    purchase's own currency the SAME way, via lib/lineTransport.ts's transportInCurrency, before
 //    being added.
 //  - approved Declarer Dispatch line: its snapshotted landed unitCost/currency (which itself
-//    already includes the purchase's transport, via getDeclarerStockRows — see that function's own
-//    comment); cross-currency via the current company rate (this line stores no rate of its own).
+//    already includes the PURCHASE's transport, via getDeclarerStockRows — see that function's own
+//    comment) PLUS this line's own share of the DISPATCH's transport (2026-10-01 "Declarer Dispatch
+//    transport not included in cost of goods" — the second, separate transport leg: moving the
+//    cleared goods from the declarer into Central Stock; DeclarerDispatchLine.transportCost, a
+//    line amount in the dispatch's lineAllocated Transport row's currency, never in the snapshot).
+//    Cross-currency via the current company rate — a dispatch stores no rate of its own (see
+//    lib/dispatchSummary.ts's header for the same rule), so that is also how a transport recorded
+//    in a different currency than the line is expressed; unconvertible -> 0, never fabricated.
 //  - Goods Received stock linked to a Supplier Purchase: that purchase's price for the same
 //    product (quantity-weighted across its lines, transport included the same way as the direct
 //    bucket above). The purchase is the real cost of those exact goods — without this, stock
@@ -345,7 +364,7 @@ export type WarehouseStockRow = {
 //    adjustments, Branch Goods Settlement returns): Product.baseCost, as before.
 // Exported for the read-only trace (scripts/trace-central-stock-price.ts) and tests — the SAME
 // loader the screens use, so a trace can never disagree with what is displayed.
-export async function getCentralStockCostEvents(centralBranchId: string, products: { id: string; baseCost: number; currency: string; openingQuantity: number }[], rate: number | null): Promise<StockCostEvent[]> {
+export async function getCentralStockCostEvents(centralBranchId: string, products: { id: string; baseCost: number; currency: string; openingQuantity: number }[], rate: number | null): Promise<CentralStockCostEvent[]> {
   const [receipts, committed, movements, purchaseLines, declarerLines, settlementLines, supplierSettlementLines] = await Promise.all([
     prisma.stockReceipt.findMany({
       where: { branchId: centralBranchId, OR: [{ goodsReceiptId: null }, { goodsReceipt: { status: "approved" } }] },
@@ -381,7 +400,10 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     }),
     prisma.declarerDispatchLine.findMany({
       where: { dispatch: { status: "approved" } },
-      select: { productId: true, quantity: true, unitCost: true, currency: true, dispatch: { select: { date: true, createdAt: true } } },
+      select: {
+        productId: true, quantity: true, unitCost: true, currency: true, transportCost: true,
+        dispatch: { select: { date: true, createdAt: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
+      },
     }),
     prisma.branchGoodsSettlementLine.findMany({
       where: { productId: { not: null }, settlement: { status: "approved" } },
@@ -406,19 +428,21 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     const p = productById.get(productId);
     return p ? costFrom(p.baseCost, p.currency, p.currency) : { native: 0, cdf: 0, usd: 0 };
   };
-  // This line's own transport share, converted into `purchaseCurrency` (the SAME conversion
+  // This line's own transport share, converted into `lineCurrency` (the SAME conversion
   // lib/declarerStockCost.ts's identical rule uses for Declarer Stock) — 0 when there is none, or
-  // when it can't be converted (a currency mismatch with no rate — never fabricated).
-  const transportPerUnit = (line: { quantity: number; transportCost: number }, purchaseCurrency: string, transportCurrency: string, historicalRate: number | null): number => {
+  // when it can't be converted (a currency mismatch with no rate — never fabricated). Shared by the
+  // purchase bucket (at the purchase's own stored rate) and the dispatch bucket (at the current
+  // company rate — a dispatch stores none); each caller passes the rate its own convention uses.
+  const transportPerUnit = (line: { quantity: number; transportCost: number }, lineCurrency: string, transportCurrency: string, rateForConversion: number | null): number => {
     if (!(line.quantity > 0) || !line.transportCost) return 0;
-    const t = transportInCurrency(line.transportCost, transportCurrency as "CDF" | "USD", purchaseCurrency as "CDF" | "USD", historicalRate) ?? 0;
+    const t = transportInCurrency(line.transportCost, transportCurrency as "CDF" | "USD", lineCurrency as "CDF" | "USD", rateForConversion) ?? 0;
     return t / line.quantity;
   };
 
-  const events: StockCostEvent[] = [];
-  const push = (productId: string | null, quantity: number | null | undefined, date: Date, createdAt: Date | null, source: string, cost?: StockUnitCost) => {
+  const events: CentralStockCostEvent[] = [];
+  const push = (productId: string | null, quantity: number | null | undefined, date: Date, createdAt: Date | null, source: string, cost?: StockUnitCost, transport?: StockUnitCost) => {
     if (!productId || !quantity || !productById.has(productId)) return;
-    events.push({ productId, at: date.getTime(), order: (createdAt ?? date).getTime(), quantity, cost: quantity > 0 ? (cost ?? catalogCost(productId)) : undefined, source: quantity > 0 && !cost ? `${source} (no cost of its own — catalog base cost)` : source });
+    events.push({ productId, at: date.getTime(), order: (createdAt ?? date).getTime(), quantity, cost: quantity > 0 ? (cost ?? catalogCost(productId)) : undefined, source: quantity > 0 && !cost ? `${source} (no cost of its own — catalog base cost)` : source, ...(quantity > 0 && transport ? { transport } : {}) });
   };
 
   for (const p of products) if (p.openingQuantity) events.push({ productId: p.id, at: -Infinity, order: -Infinity, quantity: p.openingQuantity, cost: catalogCost(p.id), source: "opening quantity (catalog base cost)" });
@@ -453,7 +477,16 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
   }
   for (const l of declarerLines) {
     const productCurrency = productById.get(l.productId)?.currency;
-    if (productCurrency) push(l.productId, l.quantity, l.dispatch.date, l.dispatch.createdAt, "declarer dispatch (snapshotted landed cost)", costFrom(l.unitCost, l.currency, productCurrency));
+    if (productCurrency) {
+      // The dispatch's own transport leg, per unit, expressed in the line's landed currency at the
+      // CURRENT company rate (`rate` — a dispatch has no stored rate; see this function's header).
+      // Added once here, on top of the snapshot — the snapshot itself never contains it.
+      const transportCurrency = l.dispatch.transports[0]?.currency ?? l.currency;
+      const dispatchShare = transportPerUnit(l, l.currency, transportCurrency, rate);
+      const unitWithTransport = l.unitCost + dispatchShare;
+      // The transport portion rides along (same conversion) so the reader can show it separately.
+      push(l.productId, l.quantity, l.dispatch.date, l.dispatch.createdAt, "declarer dispatch (snapshotted landed cost)", costFrom(unitWithTransport, l.currency, productCurrency), dispatchShare ? costFrom(dispatchShare, l.currency, productCurrency) : undefined);
+    }
   }
   for (const l of settlementLines) {
     // A goods-accounted settlement (2026-09-27) values its returned units at the unit value that
@@ -495,8 +528,15 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
   ]);
   const rate = currentRate?.rate ?? null;
   const centralRequested = !!centralBranch && warehouseBranchIds.includes(centralBranch.id);
-  const averages = centralRequested
-    ? computeMovingAverageCosts(await getCentralStockCostEvents(centralBranch.id, products, rate))
+  const events = centralRequested ? await getCentralStockCostEvents(centralBranch.id, products, rate) : [];
+  const averages = centralRequested ? computeMovingAverageCosts(events) : new Map<string, MovingAverageCost>();
+  // The SAME events walked once more with only each inflow's dispatch-transport portion as its
+  // cost (0 for every other inflow; outflows identical) — the moving average is linear in cost, so
+  // this is an EXACT decomposition of `averages` (unitCost = goods + dispatch transport), produced
+  // by the one canonical engine, never a second formula. 2026-10-01.
+  const ZERO_COST: StockUnitCost = { native: 0, cdf: 0, usd: 0 };
+  const transportAverages = centralRequested
+    ? computeMovingAverageCosts(events.map((e) => (e.quantity > 0 ? { ...e, cost: e.transport ?? ZERO_COST } : e)))
     : new Map<string, MovingAverageCost>();
   const result = new Map<string, WarehouseStockRow[]>();
   for (const id of warehouseBranchIds) {
@@ -505,6 +545,7 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
     result.set(id, products.map((p) => {
       const available = isCentral ? centralStockQuantity(stockMap, p) : (stockMap.get(p.id) ?? 0);
       const average = isCentral ? averages.get(p.id) : undefined;
+      const tUnit: StockUnitCost = (isCentral ? transportAverages.get(p.id)?.unitCost : undefined) ?? ZERO_COST;
       // No costed history at all (or not the Central Branch): catalog cost, the other currency via
       // today's company rate — 0 when none is configured, never fabricated.
       const unit: StockUnitCost = average?.unitCost ?? {
@@ -515,6 +556,8 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
       return {
         productId: p.id, productName: p.name, unit: p.unit, available, unitCost: unit.native, costCurrency: p.currency,
         stockValue: available * unit.native, stockValueCdf: available * unit.cdf, stockValueUsd: available * unit.usd,
+        goodsUnitCost: unit.native - tUnit.native, goodsValue: available * (unit.native - tUnit.native), goodsValueCdf: available * (unit.cdf - tUnit.cdf), goodsValueUsd: available * (unit.usd - tUnit.usd),
+        dispatchTransportUnitCost: tUnit.native, dispatchTransportValue: available * tUnit.native, dispatchTransportValueCdf: available * tUnit.cdf, dispatchTransportValueUsd: available * tUnit.usd,
       };
     }));
   }

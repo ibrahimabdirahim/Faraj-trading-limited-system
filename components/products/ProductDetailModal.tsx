@@ -31,7 +31,9 @@ const SORTERS = {
 export default function ProductDetailModal({ productId, productName, supplierPrice = null, valuation = null, onClose }: {
   productId: string; productName: string;
   supplierPrice?: { unitCost: number; currency: "CDF" | "USD" } | null;
-  valuation?: { unitCost: number; currency: "CDF" | "USD"; available: number; inventoryValue: number } | null;
+  // goodsUnitCost/goodsValue/dispatchTransportValue (2026-10-01): the breakdown of the same landed
+  // inventoryValue — optional so a caller without the breakdown still renders the totals.
+  valuation?: { unitCost: number; currency: "CDF" | "USD"; available: number; inventoryValue: number; goodsUnitCost?: number; goodsValue?: number; dispatchTransportValue?: number } | null;
   onClose: () => void;
 }) {
   const [detail, setDetail] = useState<ProductStockStats | null>(null);
@@ -93,10 +95,17 @@ export default function ProductDetailModal({ productId, productName, supplierPri
               <label className="field-label" style={{ marginTop: 12 }}>Valuation</label>
               <div className="review-block">
                 <div className="review-line"><span className="rl">Supplier Price</span><span className="rv num">{supplierPrice ? unitMoney(supplierPrice.unitCost, supplierPrice.currency) : "—"}</span></div>
-                <div className="review-line"><span className="rl">Inventory Unit Cost</span><span className="rv num">{valuation ? unitMoney(valuation.unitCost, valuation.currency) : "—"}</span></div>
                 <div className="review-line"><span className="rl">Available Quantity</span><span className="rv num">{valuation ? fmt(valuation.available) : "—"}</span></div>
+                {valuation && valuation.goodsValue !== undefined && valuation.goodsUnitCost !== undefined && valuation.dispatchTransportValue !== undefined && (
+                  <>
+                    <div className="review-line"><span className="rl">Goods Unit Cost</span><span className="rv num">{unitMoney(valuation.goodsUnitCost, valuation.currency)}</span></div>
+                    <div className="review-line"><span className="rl">Goods Value</span><span className="rv num">{money(valuation.goodsValue, valuation.currency)}</span></div>
+                    <div className="review-line"><span className="rl">Dispatch Transport</span><span className="rv num">{valuation.dispatchTransportValue ? money(valuation.dispatchTransportValue, valuation.currency) : "—"}</span></div>
+                  </>
+                )}
+                <div className="review-line"><span className="rl">Inventory Unit Cost</span><span className="rv num">{valuation ? unitMoney(valuation.unitCost, valuation.currency) : "—"}</span></div>
                 <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Inventory Value</span><span className="rv num" style={{ fontWeight: 700 }}>{valuation ? money(valuation.inventoryValue, valuation.currency) : "—"}</span></div>
-                <div className="t-sub" style={{ padding: "4px 0 6px" }}>Inventory Value = Available Quantity × Inventory Unit Cost (Central Stock Price). Supplier Price is the latest purchase price and is not used for valuation.</div>
+                <div className="t-sub" style={{ padding: "4px 0 6px" }}>Inventory Value = Available Quantity × Inventory Unit Cost (Central Stock Price) — the total landed value: Goods Value (supplier price + declaration fee + purchase transport) + Dispatch Transport. Supplier Price is the latest purchase price and is not used for valuation.</div>
               </div>
 
               <label className="field-label">Central Stock breakdown</label>

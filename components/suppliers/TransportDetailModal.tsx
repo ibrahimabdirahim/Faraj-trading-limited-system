@@ -7,7 +7,7 @@ import StatusBadge from "@/components/shared/StatusBadge";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { toast } from "@/lib/toast";
 import { fmt, fmtDate, money, unitMoney } from "@/lib/format";
-import { transportNumber, TRANSPORT_SOURCE_LABEL, type TransportDetail, type TransportPaymentStatus } from "@/lib/transport";
+import { transportNumber, transportRoom, TRANSPORT_SOURCE_LABEL, type TransportDetail, type TransportPaymentStatus } from "@/lib/transport";
 import { getTransportDetailAction, deleteTransportPayment } from "@/app/actions";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import RecordTransportPaymentForm from "./RecordTransportPaymentForm";
@@ -103,11 +103,12 @@ export default function TransportDetailModal({ transportId, canPay, canDelete = 
               ) : (
                 <div className="card table-wrap">
                   <table>
-                    <thead><tr><th>Date</th><th className="num">Amount</th><th>Method</th><th>Reference</th><th>Recorded By</th>{canDelete && <th></th>}</tr></thead>
+                    <thead><tr><th>Date</th><th className="num">Amount</th><th>Method</th><th>Reference</th><th>Recorded By</th><th>Status</th>{canDelete && <th></th>}</tr></thead>
                     <tbody>
                       {detail.payments.map((p) => (
                         <tr key={p.id}><td className="num">{fmtDate(p.date)}</td><td className="num">{money(p.amount, cur)}</td><td className="t-sub">{p.method}</td><td className="t-sub">{p.referenceNumber || "—"}</td><td className="t-sub">{p.createdByName}</td>
-                          {canDelete && <td><div style={{ display: "flex", justifyContent: "flex-end" }}><button type="button" className="icon-btn" title="Delete payment" aria-label="Delete payment" onClick={() => setDeleting(p)}><Icon name="trash" size={15} /></button></div></td>}</tr>
+                          <td><StatusBadge status={p.status ?? "approved"} tone={(p.status ?? "approved") === "approved" ? "locked" : "pending"} label={(p.status ?? "approved") === "approved" ? "Approved" : "Pending"} /></td>
+                          {canDelete && <td>{p.locked === false && <div style={{ display: "flex", justifyContent: "flex-end" }}><button type="button" className="icon-btn" title="Delete payment" aria-label="Delete payment" onClick={() => setDeleting(p)}><Icon name="trash" size={15} /></button></div>}</td>}</tr>
                       ))}
                     </tbody>
                   </table>
@@ -120,15 +121,15 @@ export default function TransportDetailModal({ transportId, canPay, canDelete = 
         <div className="modal-foot">
           <button type="button" className="btn" onClick={onClose}>Close</button>
           <div className="spacer" />
-          {detail && canPay && detail.outstanding > 0 && (
-            <RecordTransportPaymentForm transportId={detail.id} transportSeq={detail.seq} transporterName={detail.transporterName} driverName={detail.driverName} driverNo={detail.driverNo} transportCost={detail.amount} paidSoFar={detail.paid} currency={cur} outstanding={detail.outstanding} tz={tz} />
+          {detail && canPay && transportRoom(detail) > 0 && (
+            <RecordTransportPaymentForm transportId={detail.id} transportSeq={detail.seq} transporterName={detail.transporterName} driverName={detail.driverName} driverNo={detail.driverNo} transportCost={detail.amount} paidSoFar={detail.paid} currency={cur} outstanding={transportRoom(detail)} tz={tz} />
           )}
         </div>
       </div>
       {deleting && detail && (
         <ConfirmDeleteModal
           title="Delete this transport payment?"
-          description={`This restores ${detail.transporterName}'s outstanding balance and Available Cash by ${money(deleting.amount, cur)}. This can't be undone.`}
+          description={`This payment (${money(deleting.amount, cur)}) is still pending, so no balance or Available Cash has moved. Deleting it can't be undone.`}
           onClose={() => setDeleting(null)}
           onConfirm={(password) => deleteTransportPayment(deleting.id, password)}
           onSuccess={() => { setDeleting(null); toast("Transport payment deleted", detail.transporterName); setReload((n) => n + 1); router.refresh(); }}

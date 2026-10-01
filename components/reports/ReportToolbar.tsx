@@ -106,6 +106,7 @@ export default function ReportToolbar({
     if (filters.status) bits.push(filters.status === "approved" ? "Approved" : "Pending");
     bits.push(filters.currency ? `${filters.currency} only` : "Both currencies");
     if (filters.includeInactive === "1") bits.push("Includes inactive branches");
+    if (slug === "declarer-dispatch") bits.push(filters.view === "summary" ? "Summary Statement" : "Detailed Statement");
     return bits.join(" · ");
   }
 
@@ -156,6 +157,17 @@ export default function ReportToolbar({
             <select className="field" value={filters.declarerId} onChange={(e) => onFiltersChange({ ...filters, declarerId: e.target.value })}>
               <option value="">All declarers</option>
               {declarers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+          </div>
+        )}
+        {/* Declarer Dispatch Report only — Detailed (one row per product line, unchanged) or Summary
+            (one row per original dispatch). Presentation only; every other filter is untouched. */}
+        {slug === "declarer-dispatch" && (
+          <div className="fg" style={{ minWidth: 190 }}>
+            <label className="field-label">Statement View</label>
+            <select className="field" value={filters.view === "summary" ? "summary" : "detailed"} onChange={(e) => onFiltersChange({ ...filters, view: e.target.value === "summary" ? "summary" : "" })}>
+              <option value="detailed">Detailed Statement</option>
+              <option value="summary">Summary Statement</option>
             </select>
           </div>
         )}

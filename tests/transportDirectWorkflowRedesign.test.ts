@@ -87,8 +87,8 @@ describe("§2: creating a Transport Obligation never auto-creates a Transport Pa
 describe("§4: the Pay Transport modal — obligation number, cost, already paid, outstanding, defaulted payment amount", () => {
   test("Payment Amount defaults to the FULL remaining outstanding, and Confirm Payment is the button label", () => {
     const form = read("components/suppliers/RecordTransportPaymentForm.tsx");
-    assert.match(form, /useState\(outstanding > 0 \? String\(outstanding\) : ""\)/);
-    assert.match(form, /"Saving…" : "Confirm Payment"/);
+    assert.match(form, /outstanding > 0 \? String\(outstanding\) : ""\)/);
+    assert.match(form, /"Saving…" : editing \? "Save Changes" : "Save Payment"/, "2026-10-01: Pay Transport now SAVES a pending payment (it is approved separately)");
     assert.match(form, /<span className="rl">Transport obligation<\/span>/);
     assert.match(form, /<span className="rl">Transport cost<\/span>/);
     assert.match(form, /<span className="rl">Already paid<\/span>/);
@@ -142,11 +142,9 @@ describe("§9/§18: the Transport Balance Summary panel — one canonical fold, 
 });
 
 describe("Export Summary button — a single, clearly-labeled export of the canonical totals", () => {
-  test("page.tsx renders ONE ExportToolbar (formats=['csv'], singleLabel='Export Summary') fed from the SAME `totals` the summary panel uses", () => {
+  test("page.tsx no longer renders the Balance Summary or its 'Export Summary' toolbar (removed 2026-10-01); the shared singleLabel support in ExportToolbar is unchanged", () => {
     const page = read("app/(app)/suppliers/transport/page.tsx");
-    assert.match(page, /const totals = foldTransportTotals\(rows, openingBalances\);/);
-    assert.match(page, /<ExportToolbar filename="transport-balance-summary" title="Transport Balance Summary" columns=\{summaryColumns\} rows=\{summaryRows\} formats=\{\["csv"\]\} singleLabel="Export Summary" \/>/);
-    assert.match(page, /const summaryRows = totals\.map\(\(t\) => \[t\.currency, money\(t\.openingBalance, t\.currency\), money\(t\.transportCost, t\.currency\), money\(t\.paid, t\.currency\), money\(t\.outstanding, t\.currency\)\]\);/);
+    assert.doesNotMatch(page, /<ExportToolbar|filename="transport-balance-summary"|foldTransportTotals\(|<TransportBalanceSummary /);
   });
 
   test("ExportToolbar's singleLabel only applies when exactly one format is shown — every other existing caller (no singleLabel passed) is unaffected", () => {

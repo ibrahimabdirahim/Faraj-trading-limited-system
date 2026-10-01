@@ -31,7 +31,7 @@ export async function loadAllCashRows(): Promise<CashRow[]> {
     prisma.currencyConversion.findMany({ where: { status: "approved", deletedAt: null } }),
     prisma.declarerPayment.findMany({ where: { status: "approved" }, include: { declarer: { select: { name: true } } } }),
     prisma.customerPayment.findMany({ where: { status: "approved" }, include: { customer: { select: { name: true } } } }),
-    prisma.transportPayment.findMany({ include: { transport: { select: { transporterName: true } } } }),
+    prisma.transportPayment.findMany({ where: { status: "approved" }, include: { transport: { select: { transporterName: true } } } }),
     prisma.branchCashGiven.findMany({ include: { branch: { select: { name: true } } } }),
   ]);
   const rows: CashRow[] = [];

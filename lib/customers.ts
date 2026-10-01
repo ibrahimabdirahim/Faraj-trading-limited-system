@@ -1,9 +1,10 @@
 import type { Prisma } from "@prisma/client";
-import { eligibleSinceOpening } from "./openingEligibility";
+import { eligibleSinceOpening, openingAmountsAsOf } from "./openingEligibility";
 import { customerSaleAccountSign, customerPaymentAccountSign, openingBalanceSign } from "./accountSigns";
 import { prisma } from "./db";
-import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
+import { applyCurrencySettlementDirection, sumUnconverted, paymentSettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { fmtDateInput } from "./format";
+import { businessDayEndNow } from "./timezone";
 
 // Customer — a buyer of Faraj's products/services (2026-09-12). A COMPLETELY SEPARATE financial
 // party from Supplier/Declarer/Branch — see Customer's own schema comment. This file is the one
@@ -56,7 +57,7 @@ export function foldCustomerBalance(
   sales: { amountCdf: number; amountUsd: number; exchangeRate?: number | null; date: Date }[],
   payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; date: Date }[],
   opening?: { amountCdf: number; amountUsd: number; convention?: string | null } | null,
-): { balanceCdf: number; balanceUsd: number; soldCdf: number; soldUsd: number; paidCdf: number; paidUsd: number; openingCdf: number; openingUsd: number } {
+): { balanceCdf: number; balanceUsd: number; soldCdf: number; soldUsd: number; paidCdf: number; paidUsd: number; openingCdf: number; openingUsd: number; unconvertedCdf: number; unconvertedUsd: number } {
   const sold = settleSales(sales.map((s) => ({ amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate ?? null })));
   const paid = settleCustomerPayments(payments);
   // `|| 0` keeps a zero opening a plain 0, never −0.
@@ -65,10 +66,18 @@ export function foldCustomerBalance(
   const openingCdf = openingSign * (opening?.amountCdf ?? 0) || 0;
   const openingUsd = openingSign * (opening?.amountUsd ?? 0) || 0;
   const saleSign = customerSaleAccountSign(), paymentSign = customerPaymentAccountSign();
+  // unconvertedCdf/Usd (2026-10-01): the signed part of the balance with no counterpart in the
+  // other currency — the opening (no rate) plus every sale/payment with no stored rate, through
+  // the SAME direction rules settleSales/settleCustomerPayments used. Reported, never estimated.
+  const unconverted = sumUnconverted([
+    ...sales.map((x) => ({ amountCdf: x.amountCdf, amountUsd: x.amountUsd, direction: "both" as const, rate: x.exchangeRate ?? null, sign: saleSign })),
+    ...payments.map((x) => ({ amountCdf: x.amountCdf, amountUsd: x.amountUsd, direction: paymentSettlementDirection(x), rate: x.exchangeRate, sign: paymentSign })),
+  ]);
   return {
     balanceCdf: openingCdf + saleSign * sold.cdf + paymentSign * paid.cdf, balanceUsd: openingUsd + saleSign * sold.usd + paymentSign * paid.usd,
     soldCdf: sold.cdf, soldUsd: sold.usd, paidCdf: paid.cdf, paidUsd: paid.usd,
     openingCdf, openingUsd,
+    unconvertedCdf: openingCdf + unconverted.cdf, unconvertedUsd: openingUsd + unconverted.usd,
   };
 }
 
@@ -85,6 +94,8 @@ export type CustomerBalance = {
   balanceCdf: number; balanceUsd: number; soldCdf: number; soldUsd: number; paidCdf: number; paidUsd: number;
   openingCdf: number; openingUsd: number; openingEffectiveDate: string | null; openingNote: string;
   lastSaleAt: string | null; saleCount: number;
+  // The signed part of balanceCdf with no counterpart in balanceUsd (and vice versa) — see foldCustomerBalance.
+  unconvertedCdf: number; unconvertedUsd: number;
 };
 
 const SALE_FOLD_SELECT = { amountCdf: true, amountUsd: true, exchangeRate: true, date: true } as const;
@@ -101,15 +112,19 @@ export async function getCustomersWithBalances(): Promise<CustomerBalance[]> {
       openingBalance: true,
     },
   });
+  // LIVE = closing on today's business day: the opening counts only once in force by the end of
+  // today (openingAmountsAsOf with businessDayEndNow), the same rule every as-of balance and
+  // statement applies (2026-10-01 "Final accounting consistency").
+  const liveEnd = await businessDayEndNow();
   return customers.map((c) => {
     const sales = relevantSinceCustomer(c.sales, c.openingBalance);
     const payments = relevantSinceCustomer(c.payments, c.openingBalance);
-    const { balanceCdf, balanceUsd, soldCdf, soldUsd, paidCdf, paidUsd, openingCdf, openingUsd } = foldCustomerBalance(sales, payments, c.openingBalance);
+    const { balanceCdf, balanceUsd, soldCdf, soldUsd, paidCdf, paidUsd, openingCdf, openingUsd, unconvertedCdf, unconvertedUsd } = foldCustomerBalance(sales, payments, openingAmountsAsOf(c.openingBalance, liveEnd));
     const lastSale = c.sales.reduce<Date | null>((latest, s) => (!latest || s.date > latest ? s.date : latest), null);
     return {
       id: c.id, name: c.name, company: c.company, phone: c.phone, email: c.email, address: c.address,
       customerType: c.customerType, status: c.status, notes: c.notes,
-      balanceCdf, balanceUsd, soldCdf, soldUsd, paidCdf, paidUsd, openingCdf, openingUsd,
+      balanceCdf, balanceUsd, soldCdf, soldUsd, paidCdf, paidUsd, openingCdf, openingUsd, unconvertedCdf, unconvertedUsd,
       openingEffectiveDate: c.openingBalance ? fmtDateInput(c.openingBalance.effectiveDate) : null,
       openingNote: c.openingBalance?.notes ?? "",
       lastSaleAt: lastSale ? fmtDateInput(lastSale) : null, saleCount: c.sales.length,
@@ -136,7 +151,7 @@ export async function getCustomerPaymentsMadeInRange(from: Date, to: Date): Prom
 // `asOf` are excluded before folding, so the result is the balance as it stood at the end of
 // `asOf`, not today's live balance. Mirrors getSupplierBalancesAsOf's own shape exactly
 // (lib/metrics.ts) — "fetch once, filter by date, fold locally," just customer-side.
-export async function getCustomerBalancesAsOf(asOf: Date, customerIds?: string[]): Promise<{ id: string; name: string; balanceCdf: number; balanceUsd: number }[]> {
+export async function getCustomerBalancesAsOf(asOf: Date, customerIds?: string[]): Promise<{ id: string; name: string; balanceCdf: number; balanceUsd: number; unconvertedCdf: number; unconvertedUsd: number }[]> {
   const customers = await prisma.customer.findMany({
     where: customerIds ? { id: { in: customerIds } } : undefined,
     orderBy: { name: "asc" },
@@ -149,8 +164,10 @@ export async function getCustomerBalancesAsOf(asOf: Date, customerIds?: string[]
   return customers.map((c) => {
     const sales = relevantSinceCustomer(c.sales, c.openingBalance);
     const payments = relevantSinceCustomer(c.payments, c.openingBalance);
-    const { balanceCdf, balanceUsd } = foldCustomerBalance(sales, payments, c.openingBalance);
-    return { id: c.id, name: c.name, balanceCdf, balanceUsd };
+    // The opening counts only once in force by `asOf` (openingAmountsAsOf); rows before its
+    // effective date stay excluded either way (relevantSinceCustomer above).
+    const { balanceCdf, balanceUsd, unconvertedCdf, unconvertedUsd } = foldCustomerBalance(sales, payments, openingAmountsAsOf(c.openingBalance, asOf));
+    return { id: c.id, name: c.name, balanceCdf, balanceUsd, unconvertedCdf, unconvertedUsd };
   });
 }
 
@@ -169,7 +186,7 @@ export async function getCustomerBalanceOnly(customerId: string, client: PrismaO
   if (!c) return null;
   const sales = relevantSinceCustomer(c.sales, c.openingBalance);
   const payments = relevantSinceCustomer(c.payments, c.openingBalance);
-  const { balanceCdf, balanceUsd } = foldCustomerBalance(sales, payments, c.openingBalance);
+  const { balanceCdf, balanceUsd } = foldCustomerBalance(sales, payments, openingAmountsAsOf(c.openingBalance, await businessDayEndNow()));
   return { balanceCdf, balanceUsd };
 }
 
@@ -241,7 +258,7 @@ export async function getCustomerDetail(customerId: string): Promise<CustomerDet
 
   const salesForFold = relevantSinceCustomer(c.sales.filter((s) => !s.voidedAt), c.openingBalance);
   const paymentsForFold = relevantSinceCustomer(c.payments.filter((p) => p.status === "approved"), c.openingBalance);
-  const { balanceCdf, balanceUsd, soldCdf, soldUsd, paidCdf, paidUsd, openingCdf, openingUsd } = foldCustomerBalance(salesForFold, paymentsForFold, c.openingBalance);
+  const { balanceCdf, balanceUsd, soldCdf, soldUsd, paidCdf, paidUsd, openingCdf, openingUsd } = foldCustomerBalance(salesForFold, paymentsForFold, openingAmountsAsOf(c.openingBalance, await businessDayEndNow()));
 
   return {
     id: c.id, name: c.name, company: c.company, phone: c.phone, email: c.email, address: c.address,

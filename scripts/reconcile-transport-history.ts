@@ -54,7 +54,7 @@ export async function reconcileTransportHistory(): Promise<ReconcileResult> {
     prisma.declarerDispatch.findMany({ select: { id: true, driverId: true, driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } }),
     prisma.driver.findMany({ select: { id: true, name: true, driverNo: true } }),
     prisma.driverOpeningBalance.findMany(),
-    prisma.transportPayment.count(),
+    prisma.transportPayment.count({ where: { status: "approved" } }),
   ]);
   counts.transports = transports.length; counts.transportPayments = payments;
   counts.purchaseLines = purchaseLines.length; counts.dispatchLines = dispatchLines.length;

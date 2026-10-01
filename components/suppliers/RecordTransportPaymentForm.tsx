@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createTransportPayment } from "@/app/actions";
+import { createTransportPayment, updateTransportPayment } from "@/app/actions";
 import { todayInZone, money } from "@/lib/format";
 import { transportPaymentAmountError, transportNumber } from "@/lib/transport";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -11,8 +11,10 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 
-// TransportPayment has no pending/approved lifecycle — immediately effective on creation, unlike
-// Supplier/Declarer/Branch/Customer Payment (see TransportPayment's own schema comment). The
+// A saved Transport Payment follows the Supplier Payments lifecycle (2026-10-01): it is saved as
+// PENDING approval (no balance effect) and only counts once approved. With `payment` set this same
+// form EDITS that pending payment (updateTransportPayment — the existing row, never a new one),
+// exactly how PaySupplierForm doubles as Supplier Payments' edit form. The
 // payment currency is fixed to the Transport's own currency (server-validated in
 // createTransportPayment) — never a separate currency picker here, so a payment can never
 // silently record against the wrong currency. Unlike Supplier/Branch Payment, a Transport Payment
@@ -23,20 +25,26 @@ const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 // through its dispatch (lib/transport.ts resolveTransporterName) — shown so the payment clearly
 // identifies WHO is being paid ("Pay Driver"); null/absent for a purchase's free-text transporter.
 // buttonLabel lets the Driver Profile's compact rows say "Pay" — same form, same action.
-export default function RecordTransportPaymentForm({ transportId, transportSeq, transporterName, driverName = null, driverNo = null, transportCost, paidSoFar, currency, outstanding, tz, buttonLabel = "Pay Transport" }: {
-  transportId: string; transportSeq: number; transporterName: string; driverName?: string | null; driverNo?: string | null; transportCost: number; paidSoFar: number; currency: "CDF" | "USD"; outstanding: number; tz: string; buttonLabel?: string;
+export type EditableTransportPayment = { id: string; version: number; amount: number; date: string; method: string; referenceNumber: string; notes: string };
+
+export default function RecordTransportPaymentForm({ transportId, transportSeq, transporterName, driverName = null, driverNo = null, transportCost, paidSoFar, currency, outstanding, tz, buttonLabel = "Pay Transport", payment }: {
+  transportId: string; transportSeq: number; transporterName: string; driverName?: string | null; driverNo?: string | null; transportCost: number; paidSoFar: number; currency: "CDF" | "USD";
+  // Room left to pay (outstanding minus other saved payments). In edit mode: room INCLUDING this payment's own amount.
+  outstanding: number; tz: string; buttonLabel?: string; payment?: EditableTransportPayment;
 }) {
+  const editing = !!payment;
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [amount, setAmount] = useState(outstanding > 0 ? String(outstanding) : "");
-  const [date, setDate] = useState(todayInZone(tz));
-  const [method, setMethod] = useState("Cash");
-  const [referenceNumber, setReferenceNumber] = useState("");
-  const [notes, setNotes] = useState("");
+  const [amount, setAmount] = useState(payment ? String(payment.amount) : outstanding > 0 ? String(outstanding) : "");
+  const [date, setDate] = useState(payment?.date ?? todayInZone(tz));
+  const [method, setMethod] = useState(payment?.method ?? "Cash");
+  const [referenceNumber, setReferenceNumber] = useState(payment?.referenceNumber ?? "");
+  const [notes, setNotes] = useState(payment?.notes ?? "");
 
   function reset() {
+    if (payment) return;
     setAmount(outstanding > 0 ? String(outstanding) : ""); setDate(todayInZone(tz)); setMethod("Cash"); setReferenceNumber(""); setNotes("");
   }
 
@@ -51,11 +59,13 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
     if (validationError) { setError(validationError); return; }
     setSaving(true);
     try {
-      const res = await createTransportPayment({ transportId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined });
-      if (!res.ok) { setError(res.error ?? "Could not record payment."); return; }
+      const res = payment
+        ? await updateTransportPayment({ id: payment.id, version: payment.version, amount: amountNum, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined })
+        : await createTransportPayment({ transportId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined });
+      if (!res.ok) { setError(res.error ?? "Could not save payment."); return; }
       setOpen(false);
       reset();
-      toast("Transport payment recorded", transporterName || undefined);
+      toast(editing ? "Transport payment updated" : "Transport payment saved", editing ? transporterName || undefined : `${transporterName || "Transport"} · pending approval`);
       router.refresh();
     } catch (err) {
       if (isNextRedirectError(err)) throw err;
@@ -68,11 +78,13 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
 
   return (
     <>
-      <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}>{buttonLabel}</button>
+      {editing
+        ? <button type="button" className="icon-btn" title="Edit" aria-label="Edit" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
+        : <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}>{buttonLabel}</button>}
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal modal-ws">
-            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{driverName ? "Pay Driver" : "Pay Transport"}</h3>
+            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{editing ? "Edit Transport Payment" : driverName ? "Pay Driver" : "Pay Transport"}</h3>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
               <div className="review-block" style={{ marginBottom: 16 }}>
@@ -104,7 +116,7 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving || !!liveError} onClick={save}>{saving ? "Saving…" : "Confirm Payment"}</button></div>
+            <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving || !!liveError} onClick={save}>{saving ? "Saving…" : editing ? "Save Changes" : "Save Payment"}</button></div>
           </div>
         </div>
       )}

@@ -37,12 +37,13 @@ import {
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
 import { fmt, fmtDate, fmtDateInput, fmtQty, money, paymentNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate, warehouseDisplayName } from "@/lib/format";
-import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp } from "@/lib/timezone";
+import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp, businessDayEndNow } from "@/lib/timezone";
 import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type OperationStat } from "@/lib/perfMonitor";
 export type { PerfEntry, OperationStat };
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
+import { openingAmountsAsOf } from "@/lib/openingEligibility";
 import { revalidatePath } from "next/cache";
 import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, getDeclarerStatement, getAllDeclarersStatement, getCustomerStatement, getAllCustomersStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset, type AllBranchesStatement } from "@/lib/statementReport";
 import { saveStatementSnapshot, type StatementFilters } from "@/lib/statementHistory";
@@ -56,7 +57,7 @@ import { MONTH_NAMES } from "@/lib/branchPerformanceReport";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
 import { EXPENSE_NOTES_MAX, EXPENSE_DESCRIPTION_MAX } from "@/lib/expenseLimits";
 import { categoryNameError, normalizeCategoryName, findDuplicateCategory } from "@/lib/expenseCategoryName";
-import { getTransportPayableRows, getTransportOpeningBalances, transportPaymentAmountError, buildTransporterStatement, getTransportDetail, resolveTransporterName, dispatchDriverSnapshot } from "@/lib/transport";
+import { getTransportPayableRows, getTransportOpeningBalances, transportNumber, transportPaymentAmountError, buildTransporterStatement, getTransportDetail, resolveTransporterName, dispatchDriverSnapshot } from "@/lib/transport";
 import { goodsReturnedValue, settlementEffectAmounts, unitCostInCurrency, goodsSettlementError } from "@/lib/goodsSettlementTotals";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
@@ -1802,6 +1803,24 @@ export type TransportPaymentInput = {
   transportId: string; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string;
 };
 
+// Saved Transport Payments follow the Supplier Payments lifecycle exactly (2026-10-01):
+//   Pay Transport  → saved as PENDING (no balance / Available Cash effect, editable)
+//   Approve        → APPROVED + locked (counts in the obligation's paid/outstanding and in cash — once)
+//   Unapprove      → back to PENDING + unlocked (the effect is reversed; it must be approved again)
+// Every transition is a compare-and-set on status/locked inside the per-obligation advisory lock, so
+// a double click or two concurrent users can never apply a payment twice or skip a state.
+async function transportPaymentAuditText(p: { amount: number; currency: string; date: Date; transport: { seq: number; transporterName: string } }) {
+  return `${p.transport.transporterName || "no transporter"} (${transportNumber(p.transport.seq)}) · ${money(p.amount, p.currency as "CDF" | "USD")} · ${fmtDate(p.date)}`;
+}
+
+// What is still free to pay on an obligation: amount minus every OTHER saved payment, pending ones
+// included (they are reserved so two pending payments can never together overpay it — Transport's
+// one rule that differs from Supplier Payments, see transportPaymentAmountError).
+async function transportRoomFor(tx: Prisma.TransactionClient, transportId: string, amount: number, excludePaymentId?: string) {
+  const others = (await tx.transportPayment.aggregate({ where: { transportId, ...(excludePaymentId ? { id: { not: excludePaymentId } } : {}) }, _sum: { amount: true } }))._sum.amount ?? 0;
+  return amount - others;
+}
+
 export async function createTransportPayment(input: TransportPaymentInput) {
   const user = await requirePermission("suppliers", "create");
   if (!input.transportId) return { ok: false, error: "Transport is required." };
@@ -1822,12 +1841,9 @@ export async function createTransportPayment(input: TransportPaymentInput) {
     p = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.transportId, async (tx) => {
       // Recomputed INSIDE the lock (never trust the client's own outstanding figure) so two
       // near-simultaneous payments against the same obligation can never both pass the check and
-      // combine into an overpayment — the one explicit rule that differs from Supplier/Branch
-      // Payment, which deliberately allow overshooting into a credit (see
-      // transportPaymentAmountError's own comment, lib/transport.ts).
-      const existingPaid = (await tx.transportPayment.aggregate({ where: { transportId: input.transportId }, _sum: { amount: true } }))._sum.amount ?? 0;
-      const outstanding = transport.amount - existingPaid;
-      const amountError = transportPaymentAmountError(input.amount, outstanding);
+      // combine into an overpayment. Pending payments are reserved too.
+      const room = await transportRoomFor(tx, input.transportId, transport.amount);
+      const amountError = transportPaymentAmountError(input.amount, room);
       if (amountError) throw new RejectedError(amountError);
       const dup = await tx.transportPayment.findFirst({
         where: { transportId: input.transportId, amount: input.amount, currency: input.currency, createdAt: { gte: recentSubmitWindow() } },
@@ -1837,6 +1853,7 @@ export async function createTransportPayment(input: TransportPaymentInput) {
         data: {
           transportId: input.transportId, amount: input.amount, currency: input.currency, date,
           method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
+          status: "pending", locked: false, approvedAt: null,
         },
       });
     });
@@ -1844,25 +1861,119 @@ export async function createTransportPayment(input: TransportPaymentInput) {
     if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "TransportPayment", `Transport payment recorded — ${paidTo} · ${money(p.amount, p.currency as "CDF" | "USD")}`);
+  await audit(user.id, "create", "TransportPayment", `Transport payment recorded (pending approval) — ${paidTo} · ${money(p.amount, p.currency as "CDF" | "USD")}`);
+  revalidateSuppliers();
+  revalidatePath("/finance");
+  const admins = await resolveAdminTierUserIds();
+  await notifyUsers(admins, {
+    type: "transport-payment-pending",
+    title: `Transport payment awaiting approval — ${paidTo}`,
+    body: `${money(p.amount, p.currency as "CDF" | "USD")} recorded, not yet deducted from Available Cash.`,
+    href: "/suppliers/transport",
+  });
+  return { ok: true, id: p.id };
+}
+
+export type TransportPaymentUpdateInput = { id: string; version: number; amount: number; date: string; method?: string; referenceNumber?: string; notes?: string };
+
+// Edits the EXISTING payment row (never creates another). Only an unlocked (pending) payment can be
+// edited — an approved one must be unapproved first, which is what returns it to pending and so
+// guarantees an edited amount is always re-approved. The obligation and currency never change.
+export async function updateTransportPayment(input: TransportPaymentUpdateInput) {
+  const user = await requirePermission("suppliers", "edit");
+  if (!Number.isFinite(input.amount) || input.amount <= 0) return { ok: false, error: "Payment amount must be greater than zero." };
+  const existing = await prisma.transportPayment.findUnique({ where: { id: input.id }, include: { transport: { select: { id: true, amount: true, seq: true, transporterName: true } } } });
+  if (!existing) return { ok: false, error: "Transport payment not found." };
+  if (existing.locked || existing.status === "approved") return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
+  const date = parseBusinessDate(input.date);
+  try {
+    await withAdvisoryLock(LOCK.CREATE_DEDUP, existing.transportId, async (tx) => {
+      const room = await transportRoomFor(tx, existing.transportId, existing.transport.amount, existing.id);
+      const amountError = transportPaymentAmountError(input.amount, room);
+      if (amountError) throw new RejectedError(amountError);
+      const claim = await tx.transportPayment.updateMany({
+        where: { id: input.id, version: input.version, locked: false, status: "pending" },
+        data: { amount: input.amount, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 } },
+      });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+    });
+  } catch (err) {
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
+    throw err;
+  }
+  const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id: input.id }, include: { transport: { select: { seq: true, transporterName: true } } } });
+  await audit(user.id, "update", "TransportPayment", `Transport payment updated — ${await transportPaymentAuditText(p)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true, id: p.id };
 }
 
-// Hard delete (never a soft-delete/void flag on TransportPayment — see its own schema comment: no
-// pending/approved lifecycle, immediately effective on creation), same convention as
-// deleteBranchCashGiven/deleteSupplierPayment for a payment model with no approval lifecycle of its
-// own. Reversing a payment restores the obligation's outstanding balance and Available Cash by the
-// same amount, automatically — both are computed live (getTransportPayableRows / getCashLedger),
-// never stored, so deleting the row IS the reversal; there is no separate figure to roll back.
+// Hard delete, same rule as deleteSupplierPayment: only an unlocked (pending) payment can be
+// deleted, behind the user's own password. A pending payment never moved a balance or cash, so
+// removing it leaves every figure untouched; an approved one must be unapproved first.
 export async function deleteTransportPayment(id: string, password: string) {
   const user = await requirePermission("suppliers", "delete");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
   const p = await prisma.transportPayment.findUnique({ where: { id }, include: { transport: true } });
   if (!p) return { ok: false, error: "Transport payment not found." };
-  await prisma.transportPayment.delete({ where: { id } });
-  await audit(user.id, "delete", "TransportPayment", `Transport payment deleted — ${p.transport.transporterName || "no transporter"} · ${money(p.amount, p.currency as "CDF" | "USD")} · ${fmtDate(p.date)}`);
+  if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
+  const gone = await prisma.transportPayment.deleteMany({ where: { id, locked: false } });
+  if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await audit(user.id, "delete", "TransportPayment", `Transport payment deleted — ${await transportPaymentAuditText(p)}`);
+  revalidateSuppliers();
+  revalidatePath("/finance");
+  return { ok: true };
+}
+
+// Approving is what makes the payment count: it reduces the obligation's outstanding balance (and
+// the driver's) and deducts Available Cash — exactly once, because the pending → approved claim is
+// a compare-and-set inside the per-obligation lock.
+export async function approveTransportPayment(id: string) {
+  const user = await requirePermission("suppliers", "approve");
+  const existing = await prisma.transportPayment.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Transport payment not found." };
+  try {
+    await withAdvisoryLock(LOCK.CREATE_DEDUP, existing.transportId, async (tx) => {
+      const current = await tx.transportPayment.findUnique({ where: { id }, include: { transport: { select: { amount: true } } } });
+      if (!current) throw new RejectedError("Transport payment not found.");
+      if (current.status === "approved") throw new RejectedError("This payment was already approved.");
+      // Never let an approval push the obligation's APPROVED total past its amount.
+      const approvedOthers = (await tx.transportPayment.aggregate({ where: { transportId: current.transportId, status: "approved", id: { not: id } }, _sum: { amount: true } }))._sum.amount ?? 0;
+      const amountError = transportPaymentAmountError(current.amount, current.transport.amount - approvedOthers);
+      if (amountError) throw new RejectedError(amountError);
+      const claim = await tx.transportPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), version: { increment: 1 } } });
+      if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+  const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id }, include: { transport: { select: { seq: true, transporterName: true } } } });
+  await audit(user.id, "approve", "TransportPayment", `Transport payment approved — ${await transportPaymentAuditText(p)}`);
+  revalidateSuppliers();
+  revalidatePath("/finance");
+  return { ok: true };
+}
+
+// Unapprove = unlock (Supplier Payments' own name for it): back to pending and editable, effect
+// reversed (it stops counting the moment its status is no longer approved), reapproval required.
+export async function unapproveTransportPayment(id: string) {
+  const user = await requirePermission("suppliers", "edit");
+  const existing = await prisma.transportPayment.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Transport payment not found." };
+  try {
+    await withAdvisoryLock(LOCK.CREATE_DEDUP, existing.transportId, async (tx) => {
+      const claim = await tx.transportPayment.updateMany({ where: { id, status: "approved" }, data: { status: "pending", locked: false, approvedAt: null, version: { increment: 1 } } });
+      if (claim.count === 0) throw new RejectedError("Only an approved payment can be unapproved.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+  const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id }, include: { transport: { select: { seq: true, transporterName: true } } } });
+  await audit(user.id, "unapprove", "TransportPayment", `Transport payment unapproved — ${await transportPaymentAuditText(p)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };
@@ -5226,7 +5337,7 @@ export async function getCustomerSaleBalanceContext(saleId: string): Promise<{ b
     },
   });
   if (!customer) return null;
-  const before = foldCustomerBalance(relevantSinceCustomer(customer.sales, customer.openingBalance), relevantSinceCustomer(customer.payments, customer.openingBalance), customer.openingBalance);
+  const before = foldCustomerBalance(relevantSinceCustomer(customer.sales, customer.openingBalance), relevantSinceCustomer(customer.payments, customer.openingBalance), openingAmountsAsOf(customer.openingBalance, await businessDayEndNow()));
   const applied = applyCurrencySettlementDirection(sale.amountCdf, sale.amountUsd, "both", sale.exchangeRate);
   // Sale = + (positive = the customer owes Faraj) — the same helper the New Sale form previews with.
   return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, ...computeCustomerSaleEffect(before.balanceCdf, before.balanceUsd, applied) };
@@ -5273,7 +5384,7 @@ export async function getCustomerPaymentBalanceContext(paymentId: string): Promi
     },
   });
   if (!customer) return null;
-  const before = foldCustomerBalance(relevantSinceCustomer(customer.sales, customer.openingBalance), relevantSinceCustomer(customer.payments, customer.openingBalance), customer.openingBalance);
+  const before = foldCustomerBalance(relevantSinceCustomer(customer.sales, customer.openingBalance), relevantSinceCustomer(customer.payments, customer.openingBalance), openingAmountsAsOf(customer.openingBalance, await businessDayEndNow()));
   const direction: SettlementDirection = payment.usdSettlesCdf && payment.cdfSettlesUsd ? "both" : payment.usdSettlesCdf ? "usd_to_cdf" : payment.cdfSettlesUsd ? "cdf_to_usd" : "none";
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, direction, payment.exchangeRate);
   // Customer Payment = − (it reduces what the customer owes) — the same helper the form previews with.
@@ -5875,7 +5986,7 @@ export async function getCompanyExpenseBalanceContext(expenseId: string): Promis
     },
   });
   if (!branch) return null;
-  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance, branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
+  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, openingAmountsAsOf(branch.goodsOpeningBalance, await businessDayEndNow()), branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
   const effect = computeBranchExpenseEffect(before.balanceCdf, before.balanceUsd, e.amount, e.currency === "USD" ? "USD" : "CDF", e.exchangeRate);
   return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: effect.afterCdf, afterUsd: effect.afterUsd, appliedCdf: effect.appliedCdf, appliedUsd: effect.appliedUsd };
 }
@@ -6572,7 +6683,7 @@ export async function getBranchPaymentBalanceContext(paymentId: string): Promise
     },
   });
   if (!branch) return null;
-  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance, branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
+  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, openingAmountsAsOf(branch.goodsOpeningBalance, await businessDayEndNow()), branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, (payment.settlementDirection ?? "none") as SettlementDirection, payment.exchangeRate);
   // Same flowDirection sign as foldBranchGoodsBalance itself (lib/metrics.ts) — never a second
   // formula for which way this specific payment moves the balance.
@@ -6599,7 +6710,7 @@ export async function getSupplierPaymentBalanceContext(paymentId: string): Promi
     },
   });
   if (!supplier) return null;
-  const before = foldOpeningBalance(supplier.purchases, supplier.payments, supplier.goodsSettlements, supplier.openingBalance);
+  const before = foldOpeningBalance(supplier.purchases, supplier.payments, supplier.goodsSettlements, openingAmountsAsOf(supplier.openingBalance, await businessDayEndNow()));
   const direction: SettlementDirection = payment.usdSettlesCdf && payment.cdfSettlesUsd ? "both" : payment.usdSettlesCdf ? "usd_to_cdf" : payment.cdfSettlesUsd ? "cdf_to_usd" : "none";
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, direction, payment.exchangeRate);
   // Same sign foldOpeningBalance applies: a payment is + on the supplier account, a Receive Cash is −.
@@ -6626,7 +6737,7 @@ export async function getDeclarerPaymentBalanceContext(paymentId: string): Promi
   const purchasesForFold = relevantSince(declarer.purchases, declarer.openingBalance);
   const paymentsForFold = relevantSince(declarer.payments, declarer.openingBalance);
   const fees = purchasesForFold.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
-  const before = foldDeclarerBalance(fees, paymentsForFold, declarer.openingBalance);
+  const before = foldDeclarerBalance(fees, paymentsForFold, openingAmountsAsOf(declarer.openingBalance, await businessDayEndNow()));
   const direction: SettlementDirection = payment.usdSettlesCdf && payment.cdfSettlesUsd ? "both" : payment.usdSettlesCdf ? "usd_to_cdf" : payment.cdfSettlesUsd ? "cdf_to_usd" : "none";
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, direction, payment.exchangeRate);
   // Add, matching foldDeclarerBalance's corrected `opening − fees + paid` convention (2026-09-14
@@ -7457,7 +7568,7 @@ export async function getBranchGoodsSettlementBalanceContext(settlementId: strin
     },
   });
   if (!branch) return null;
-  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, branch.goodsOpeningBalance, branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
+  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, openingAmountsAsOf(branch.goodsOpeningBalance, await businessDayEndNow()), branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
   const effect = computeBranchGoodsSettlementEffect(before.balanceCdf, before.balanceUsd, settlement.amountCdf, settlement.amountUsd, settlement.exchangeRate);
   return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: effect.afterCdf, afterUsd: effect.afterUsd };
 }

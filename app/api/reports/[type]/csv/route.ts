@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError, ReportDateRangeError, reportFilenamePeriod } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
@@ -69,6 +69,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     ]);
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return NextResponse.json({ error: err.message }, { status: 403 });
+    if (err instanceof ReportDateRangeError) return NextResponse.json({ error: err.message }, { status: 400 });
     throw err;
   }
 
@@ -78,10 +79,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   // table, which every report type always has (see branchSummaryTable and friends).
   const lines = [toCsvRow(table.columns), ...table.rows.map(toCsvRow)];
   if (table.totals) lines.push(toCsvRow(table.totals));
+  // Notes (e.g. the General Report's missing-rate warning) — a CSV has no heading to carry them.
+  for (const note of table.notes ?? []) lines.push(toCsvRow(["Note", note]));
   const csv = lines.join("\r\n") + "\r\n";
 
   await audit(user.id, "export", "Report", `Exported ${meta.title} as CSV`);
-  const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}.csv`;
+  const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}${reportFilenamePeriod(meta.slug, filters)}.csv`;
   return new NextResponse(csv, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",

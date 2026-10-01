@@ -38,6 +38,45 @@ export function applyCurrencySettlementDirection(
   return { cdf: amountCdf, usd: amountUsd };
 }
 
+// What applyCurrencySettlementDirection could NOT carry across (2026-10-01 "General Report
+// accounting accuracy"): the CDF amount of a row that has no counterpart in its USD effect, and
+// the USD amount that has no counterpart in its CDF effect. Reported — never estimated — so a
+// USD-only figure can say exactly how much CDF it leaves out and why, instead of silently
+// printing a smaller number. Same direction rules, same "no rate = no conversion", no new formula:
+//   none        — each currency stays its own: the CDF amount is absent from USD and vice versa.
+//   both        — with a rate everything crosses (nothing left out); without one, nothing does.
+//   usd_to_cdf  — the whole effect lands in CDF (usd = 0): all of it is absent from USD.
+//   cdf_to_usd  — the whole effect lands in USD: nothing CDF-side; a rate-less row drops its CDF
+//                 amount entirely (it is in neither figure), so that amount is reported too.
+export function unconvertedAfterSettlement(
+  amountCdf: number, amountUsd: number, direction: SettlementDirection, rate: number | null,
+): { cdfNotInUsd: number; usdNotInCdf: number } {
+  const hasRate = !!rate && rate > 0;
+  if (direction === "usd_to_cdf") return { cdfNotInUsd: amountCdf + amountUsd * (rate ?? 0), usdNotInCdf: 0 };
+  if (direction === "cdf_to_usd") return { cdfNotInUsd: hasRate ? 0 : amountCdf, usdNotInCdf: 0 };
+  if (direction === "both") return hasRate ? { cdfNotInUsd: 0, usdNotInCdf: 0 } : { cdfNotInUsd: amountCdf, usdNotInCdf: amountUsd };
+  return { cdfNotInUsd: amountCdf, usdNotInCdf: amountUsd };
+}
+
+// Signed (account-convention) sum of the above over a fold's rows — `sign` is the same account
+// sign the fold applies to that row's converted effect, so the result is exactly the part of
+// balanceCdf (resp. balanceUsd) that has no representation in balanceUsd (resp. balanceCdf).
+export function sumUnconverted(rows: { amountCdf: number; amountUsd: number; direction: SettlementDirection; rate: number | null; sign: 1 | -1 }[]): { cdf: number; usd: number } {
+  let cdf = 0, usd = 0;
+  for (const r of rows) {
+    const u = unconvertedAfterSettlement(r.amountCdf, r.amountUsd, r.direction, r.rate);
+    cdf += r.sign * u.cdfNotInUsd; usd += r.sign * u.usdNotInCdf;
+  }
+  return { cdf, usd };
+}
+
+// The stored on-disk settlement direction of a Supplier/Declarer/Customer payment row — both
+// booleans = "both" (every payment since 2026-09-06), one = a legacy single-direction settlement,
+// neither = a plain unconverted payment. ONE mapping for every fold and every row builder.
+export function paymentSettlementDirection(p: { usdSettlesCdf: boolean; cdfSettlesUsd: boolean }): SettlementDirection {
+  return p.usdSettlesCdf && p.cdfSettlesUsd ? "both" : p.usdSettlesCdf ? "usd_to_cdf" : p.cdfSettlesUsd ? "cdf_to_usd" : "none";
+}
+
 // THE canonical Branch Payment direction rule. The business rule, in OUTSTANDING terms (the amount
 // the branch still owes), is:
 //   new outstanding = previous outstanding + goods dispatched + cash given − payments − settlements

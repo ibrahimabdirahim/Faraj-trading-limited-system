@@ -231,7 +231,10 @@ describe("Central Stock — through the real canonical function", () => {
 describe("one authoritative calculation", () => {
   const src = fs.readFileSync(path.join(__dirname, "../lib/distribution.ts"), "utf8");
   test("the canonical Central Stock function prices through computeMovingAverageCosts, and the old per-source bucket blend is gone", () => {
-    assert.match(src, /computeMovingAverageCosts\(await getCentralStockCostEvents\(/);
+    // 2026-10-01: the events are loaded once into `events` and walked by the engine twice (landed,
+    // and transport-portion-only — see tests/dispatchTransportLandedCost.test.ts); still ONE loader,
+    // ONE engine, nothing else pricing.
+    assert.match(src, /const events = centralRequested \? await getCentralStockCostEvents\(centralBranch\.id, products, rate\) : \[\];\n\s+const averages = centralRequested \? computeMovingAverageCosts\(events\) :/);
     assert.doesNotMatch(src, /purchaseQtyRemaining|declarerQtyRemaining|export async function getPurchaseCostByProductBothCurrencies/);
   });
   test("quantity still comes from getWarehouseStockMaps — stock movement rules are untouched", () => {

@@ -52,19 +52,19 @@ describe("16 — server-side authorization: every transport/driver action and pa
     };
     assert.deepEqual({
       getTransportDetailAction: gate("getTransportDetailAction"), getTransporterStatementAction: gate("getTransporterStatementAction"),
-      createTransport: gate("createTransport"), createTransportPayment: gate("createTransportPayment"), deleteTransportPayment: gate("deleteTransportPayment"),
+      createTransport: gate("createTransport"), createTransportPayment: gate("createTransportPayment"), updateTransportPayment: gate("updateTransportPayment"), approveTransportPayment: gate("approveTransportPayment"), unapproveTransportPayment: gate("unapproveTransportPayment"), deleteTransportPayment: gate("deleteTransportPayment"),
       getDriversAction: gate("getDriversAction"), getActiveDriversAction: gate("getActiveDriversAction"),
       createDriver: gate("createDriver"), updateDriver: gate("updateDriver"), deleteDriver: gate("deleteDriver"),
     }, {
       getTransportDetailAction: "suppliers:view", getTransporterStatementAction: "suppliers:view",
-      createTransport: "suppliers:create", createTransportPayment: "suppliers:create", deleteTransportPayment: "suppliers:delete",
+      createTransport: "suppliers:create", createTransportPayment: "suppliers:create", updateTransportPayment: "suppliers:edit", approveTransportPayment: "suppliers:approve", unapproveTransportPayment: "suppliers:edit", deleteTransportPayment: "suppliers:delete",
       getDriversAction: "inventory:view", getActiveDriversAction: "inventory:view",
       createDriver: "inventory:edit", updateDriver: "inventory:edit", deleteDriver: "inventory:edit",
     });
     // Deleting a payment is additionally password-gated (a permanent, unrecoverable reversal).
     assert.match(actions, /export async function deleteTransportPayment\(id: string, password: string\) \{\n\s+const user = await requirePermission\("suppliers", "delete"\);\n\s+if \(!\(await verifyOwnPassword\(user, password\)\)\) return/);
     // Concurrency: the payment's outstanding is recomputed INSIDE the advisory lock, never trusted from the client.
-    assert.match(actions, /withAdvisoryLock\(LOCK\.CREATE_DEDUP, input\.transportId, async \(tx\) => \{[\s\S]*?const existingPaid = \(await tx\.transportPayment\.aggregate/);
+    assert.match(actions, /withAdvisoryLock\(LOCK\.CREATE_DEDUP, input\.transportId, async \(tx\) => \{[\s\S]*?const room = await transportRoomFor\(tx, input\.transportId/);
   });
 
   test("page gates: Transport page needs suppliers:view; Managed Drivers and the Driver Profile need inventory:view, with transport money behind suppliers:view on both", () => {
@@ -166,7 +166,7 @@ describe("policy boundaries the audit must confirm are still in place", () => {
     // Two segments only; + Pay Transport and + Add Driver where the ticket keeps them.
     const ws = code("components/suppliers/TransportWorkspace.tsx");
     assert.equal((ws.match(/key: "/g) ?? []).length, 2);
-    assert.match(code("components/suppliers/TransportPayableTable.tsx"), /<PayTransportButton drivers=\{drivers\} rows=\{rows\} tz=\{tz\} \/>/);
+    assert.match(code("components/suppliers/SavedTransportPaymentsPanel.tsx"), /<PayTransportButton drivers=\{drivers\} rows=\{rows\} tz=\{tz\} \/>/);
     assert.match(code("components/suppliers/DriversListPanel.tsx"), /\{canManageDrivers && <DriverForm \/>\}/);
     assert.match(code("components/inventory/DriverForm.tsx"), /Opening Balance \(CDF\)/);
   });

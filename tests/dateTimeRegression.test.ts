@@ -100,9 +100,11 @@ describe("Module regression — Cash Flow", () => {
 });
 
 describe("Module regression — General Report", () => {
-  test("ManagementDashboard (Faraj General Report) uses lib/timezone.ts for its Date row, no unsafe pattern", () => {
+  test("ManagementDashboard (Faraj General Report) renders no date of its own (2026-10-01 simplification) and has no unsafe pattern; the generated date stays on the Reports page via lib/timezone.ts", () => {
     assertNoUnsafePatterns("components/reports/ManagementDashboard.tsx");
-    assertUsesTimezoneUtility("components/reports/ManagementDashboard.tsx");
+    const src = fs.readFileSync(path.join(__dirname, "../components/reports/ManagementDashboard.tsx"), "utf8");
+    assert.doesNotMatch(src, /generatedAt\b(?!: Date)|new Date\(|toLocale|fmtDate\(/, "the card itself formats no instant at all");
+    assertUsesTimezoneUtility("app/(app)/reports/page.tsx");
   });
 });
 

@@ -17,7 +17,12 @@ type Option = { id: string; name: string };
 // (lib/distribution.ts — purchase-sourced quantity converts via each purchase's own historical
 // exchangeRate, never today's rate); this table simply wasn't reading them before. No new
 // calculation here, only a wider local type + rendering both values.
-type StockRow = { productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number; stockValueCdf: number; stockValueUsd: number };
+type StockRow = {
+  productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number; stockValueCdf: number; stockValueUsd: number;
+  // 2026-10-01 breakdown of the same landed figures (lib/distribution.ts WarehouseStockRow).
+  goodsUnitCost: number; goodsValue: number; goodsValueCdf: number; goodsValueUsd: number;
+  dispatchTransportUnitCost: number; dispatchTransportValue: number; dispatchTransportValueCdf: number; dispatchTransportValueUsd: number;
+};
 
 // Module-level, not inline — useSortableRows depends on this staying stable across renders (same
 // convention SuppliersTable.tsx's own SORTERS constant uses for Outstanding Balance). `available`
@@ -64,6 +69,7 @@ export default function WarehouseStockTable({
     ...SORTERS,
     product: (r: StockRow) => r.productName, category: (r: StockRow) => productById.get(r.productId)?.categoryName,
     unitCost: (r: StockRow) => r.unitCost, stockValue: (r: StockRow) => r.stockValueCdf,
+    goodsUnitCost: (r: StockRow) => r.goodsUnitCost, goodsValue: (r: StockRow) => r.goodsValueCdf, dispatchTransport: (r: StockRow) => r.dispatchTransportValueCdf,
     status: (r: StockRow) => productById.get(r.productId)?.status,
   }), [productById]);
   const { sorted: rows_, sortKey, sortDir, toggleSort } = useSortableRows(rows, sorters);
@@ -100,7 +106,8 @@ export default function WarehouseStockTable({
             <thead><tr>
               {h("Product", "product")}{h("Category", "category")}
               <SortableHeader label="Quantity" sortKey="quantity" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              {h("Unit Cost", "unitCost", "num")}{h("Stock Value", "stockValue", "num")}{h("Status", "status")}<th></th>
+              {h("Goods Unit Cost", "goodsUnitCost", "num")}{h("Goods Value", "goodsValue", "num")}{h("Dispatch Transport", "dispatchTransport", "num")}
+              {h("Landed Unit Cost", "unitCost", "num")}{h("Landed Stock Value", "stockValue", "num")}{h("Status", "status")}<th></th>
             </tr></thead>
             <tbody>
               {rows_.map((r) => {
@@ -110,6 +117,17 @@ export default function WarehouseStockTable({
                     <td className="t-name">{r.productName}</td>
                     <td><span className="prod-cat">{product?.categoryName ?? "—"}</span></td>
                     <td className="num">{fmt(r.available)} {r.unit}</td>
+                    {/* Goods (snapshot: supplier price + declaration + purchase transport) and the
+                        dispatch's own transport, shown apart; Landed = the two together — the same
+                        figures as before, now broken down (2026-10-01). */}
+                    <td className="num t-sub">{unitMoney(r.goodsUnitCost, r.costCurrency as "CDF" | "USD")}</td>
+                    <td className="num">
+                      <div>{fmt(r.goodsValueCdf)} FC</div>
+                      <div className="t-sub">${fmt(r.goodsValueUsd, 2)}</div>
+                    </td>
+                    <td className="num">
+                      {r.dispatchTransportValue ? (<><div>{fmt(r.dispatchTransportValueCdf)} FC</div><div className="t-sub">${fmt(r.dispatchTransportValueUsd, 2)}</div></>) : <span className="t-sub">—</span>}
+                    </td>
                     <td className="num t-sub">{unitMoney(r.unitCost, r.costCurrency as "CDF" | "USD")}</td>
                     <td className="num" style={{ fontWeight: 640 }}>
                       <div>{fmt(r.stockValueCdf)} FC</div>

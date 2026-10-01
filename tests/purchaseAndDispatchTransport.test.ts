@@ -219,15 +219,19 @@ describe("13: Transport currency is single-currency, never blended CDF/USD into 
   });
 });
 
-describe("14: no pending/approved lifecycle on Transport or TransportPayment — immediately live", () => {
-  test("neither model has a status/locked/approvedAt field", () => {
+describe("14: the Transport obligation has no approval lifecycle; a saved TransportPayment has the SupplierPayment one (2026-10-01)", () => {
+  test("Transport has no status/locked/approvedAt; TransportPayment has status/locked/approvedAt/version, defaulting to the historical approved + locked state", () => {
     const schemaSrc = fs.readFileSync(path.join(__dirname, "../database/prisma/schema.prisma"), "utf8");
     const tStart = schemaSrc.indexOf("model Transport {");
     const tEnd = schemaSrc.indexOf("\nmodel TransportPayment", tStart);
     const pStart = schemaSrc.indexOf("model TransportPayment {");
     const pEnd = schemaSrc.indexOf("\n}", pStart);
     assert.doesNotMatch(schemaSrc.slice(tStart, tEnd), /\bstatus\b|\blocked\b|approvedAt/);
-    assert.doesNotMatch(schemaSrc.slice(pStart, pEnd), /\bstatus\b|\blocked\b|approvedAt/);
+    const payment = schemaSrc.slice(pStart, pEnd);
+    assert.match(payment, /status\s+String\s+@default\("approved"\)/, "pre-existing rows stay approved, so balances and cash do not move");
+    assert.match(payment, /locked\s+Boolean\s+@default\(true\)/);
+    assert.match(payment, /approvedAt\s+DateTime\?/);
+    assert.match(payment, /version\s+Int\s+@default\(1\)/);
   });
 });
 

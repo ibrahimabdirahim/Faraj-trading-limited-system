@@ -49,18 +49,20 @@ describe("the tab strip — the Payments page's segmented switch, Drivers List a
   test("CONDITIONAL rendering: only the active panel exists (unmountInactive) — the two panels are never stacked; each is rendered exactly once", () => {
     assert.match(sw, /\(unmountInactive && tab !== t\.key\) \? null :/);
     assert.equal((ws.match(/<DriversListPanel /g) ?? []).length, 1);
-    assert.equal((ws.match(/<TransportPayableTable /g) ?? []).length, 1);
-    assert.doesNotMatch(ws, /TransportPaymentsPanel|<TransportByDriver|import TransportByDriver/, "exactly two tabs — no Transport Payments tab, no Transport by Driver section");
+    assert.equal((ws.match(/<SavedTransportPaymentsPanel /g) ?? []).length, 1, "2026-10-01: the Transactions tab is the ONE saved-payment table");
+    assert.doesNotMatch(ws, /<TransportPayableTable /, "2026-10-01: the Transport Obligations list is no longer on this page");
+    assert.doesNotMatch(ws, /<TransportPaymentsPanel|import TransportPaymentsPanel|<TransportByDriver|import TransportByDriver/, "exactly two tabs — no separate Transport Payments tab, no Transport by Driver section");
+    assert.equal((ws.match(/key: "/g) ?? []).length, 2, "still exactly two tabs; the saved-payment lists live INSIDE Transport Transactions (2026-10-01)");
     assert.ok(!fs.existsSync(path.join(__dirname, "../components/suppliers/TransportPaymentsPanel.tsx")), "the payments panel is gone, not merely unmounted");
     const obligations = code("components/suppliers/TransportPayableTable.tsx");
     assert.doesNotMatch(obligations, /TransportPaymentsPanel|TransportPaymentHistorySection|flattenTransportPaymentHistory|TransportByDriver|foldTransportByDriver/, "the Transactions tab embeds neither a payments list nor a drivers list");
-    assert.match(obligations, /<h3 style=\{\{ fontSize: 17, fontWeight: 700, margin: 0 \}\}>Transport Transactions<\/h3>/);
-    assert.match(obligations, /All transport obligations and payments/);
+    assert.match(obligations, /<h3 style=\{\{ fontSize: 17, fontWeight: 700, margin: 0 \}\}>Transport Obligations<\/h3>/);
+    assert.match(obligations, /Recorded transport costs — separate from the saved payments above/);
     assert.match(obligations, /placeholder="Search driver, dispatch, transport…"/);
-    assert.match(obligations, /<PayTransportButton drivers=\{drivers\} rows=\{rows\} tz=\{tz\} \/>/, "+ Pay Transport at the top right");
+    assert.match(code("components/suppliers/SavedTransportPaymentsPanel.tsx"), /<PayTransportButton drivers=\{drivers\} rows=\{rows\} tz=\{tz\} \/>/, "+ Pay Transport at the top right of the saved-payments header (2026-10-01: moved from the obligations list)");
     assert.match(obligations, /<th>Dispatch \/ Transport<\/th>/); assert.match(obligations, /<th>Source Status<\/th>/);
     assert.doesNotMatch(obligations, /<th>Approval<\/th>/, "renamed 2026-09-26: Transport has no approval lifecycle of its own — never label the source dispatch's status as if it were Transport's");
-    assert.match(obligations, /\{r\.outstanding > 0 && \(\n\s+<RecordTransportPaymentForm /, "a fully paid obligation stays in the ledger; only its Pay button goes");
+    assert.match(obligations, /\{transportRoom\(r\) > 0 && \(\n\s+<RecordTransportPaymentForm /, "a fully paid obligation stays in the ledger; only its Pay button goes");
   });
 });
 
@@ -89,7 +91,7 @@ describe("Drivers List tab — every Managed Driver, Outstanding folded per driv
     assert.match(page, /getDrivers\(\),/); assert.doesNotMatch(page, /withTransport/);
     assert.equal((page.match(/getTransportPayableRows\(\)/g) ?? []).length, 1);
     assert.match(page, /hasPermission\(user\.id, "inventory", "edit"\),/);
-    assert.match(page, /<TransportWorkspace rows=\{rows\} drivers=\{drivers\} openingBalances=\{openingBalances\} sources=\{sources\} canCreate=\{canCreate\} canDelete=\{canDelete\} canExport=\{canExport\} canManageDrivers=\{canManageDrivers\} tz=\{tz\} \/>/);
+    assert.match(page, /<TransportWorkspace rows=\{rows\} drivers=\{drivers\} openingBalances=\{openingBalances\} sources=\{sources\} canCreate=\{canCreate\} canEdit=\{canEdit\} canApprove=\{canApprove\} canDelete=\{canDelete\} canExport=\{canExport\} canManageDrivers=\{canManageDrivers\} tz=\{tz\} \/>/);
   });
 });
 
@@ -98,7 +100,7 @@ describe("Pay Transport — page-level and row-level open the SAME payment workf
     const btn = code("components/suppliers/PayTransportButton.tsx");
     assert.match(btn, /import \{ createTransportPayment \} from "@\/app\/actions";/);
     assert.match(btn, /createTransportPayment\(\{ transportId: obligation\.id, amount: amountNum, currency, date, method,/);
-    assert.match(btn, /transportPaymentAmountError\(amountNum, obligation\.outstanding\)/);
+    assert.match(btn, /transportPaymentAmountError\(amountNum, transportRoom\(obligation\)\)/);
     assert.match(btn, /foldTransportByDriver\(rows\)/, "Current Outstanding is the canonical per-driver fold");
     assert.match(btn, /<label className="field-label">Driver \*<\/label>/); assert.match(btn, /Current Outstanding/); assert.match(btn, /Amount to Pay \*/); assert.match(btn, /Record Payment/);
     assert.match(btn, /const currency = \(obligation\?\.currency === "USD" \? "USD" : "CDF"\)/, "currency is the obligation's own, never a free choice");
@@ -111,7 +113,7 @@ describe("Pay Transport — page-level and row-level open the SAME payment workf
 describe("ONE source of truth across the two tabs", () => {
   test("both panels are handed the SAME `rows`; a transaction's payments are its own linked payments (View → TransportDetailModal, server-gated) — no second record", () => {
     const ws = read("components/suppliers/TransportWorkspace.tsx");
-    assert.match(ws, /<DriversListPanel drivers=\{drivers\} rows=\{rows\}/); assert.match(ws, /<TransportPayableTable rows=\{rows\} drivers=\{drivers\}/);
+    assert.match(ws, /<DriversListPanel drivers=\{drivers\} rows=\{rows\}/); assert.match(ws, /<SavedTransportPaymentsPanel rows=\{rows\} drivers=\{drivers\}/);
     const modal = code("components/suppliers/TransportDetailModal.tsx");
     assert.match(modal, /getTransportDetailAction\(transportId\)/);
     assert.match(modal, /PAYMENTS \(\{detail\.payments\.length\}\)/);
@@ -142,6 +144,7 @@ describe("+ Record Transport on the page — a second entry point, never a secon
     assert.match(fn, /prisma\.declarerDispatch\.findMany/);
     const page = read("app/(app)/suppliers/transport/page.tsx");
     assert.match(page, /getTransportSourceOptions\(\)/);
-    assert.match(read("components/suppliers/TransportPayableTable.tsx"), /\{canCreate && <div[^>]*><RecordTransportButton sources=\{sources\} tz=\{tz\} \/><PayTransportButton /, "gated by suppliers:create, like the per-row truck icon");
+    assert.match(read("components/suppliers/TransportPayableTable.tsx"), /\{canCreate && <div[^>]*><RecordTransportButton sources=\{sources\} tz=\{tz\} \/><\/div>\}/, "gated by suppliers:create, like the per-row truck icon");
+    assert.match(read("components/suppliers/SavedTransportPaymentsPanel.tsx"), /\{canCreate && <PayTransportButton drivers=\{drivers\} rows=\{rows\} tz=\{tz\} \/>\}/, "Pay Transport moved to the saved-payments header, same gate");
   });
 });

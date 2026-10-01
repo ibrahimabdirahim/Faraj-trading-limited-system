@@ -36,7 +36,8 @@ import { foldDeclarerBalance, purchaseDeclarationFeeTotal } from "./declarers";
 import { foldCustomerBalance } from "./customers";
 import { applyCurrencySettlementDirection, goodsSettlementNativeAmounts, type SettlementDirection } from "./currencySettlementMath";
 import { isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, branchExpenseAccountSign, customerSaleAccountSign, customerPaymentAccountSign } from "./accountSigns";
-import { eligibleSinceOpening } from "./openingEligibility";
+import { eligibleSinceOpening, openingAmountsAsOf, isOpeningEffectiveBy } from "./openingEligibility";
+import { formatBusinessDate } from "./businessDate";
 import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, declarerDispatchNumber, companyExpenseNumber, fmtQty, fmt } from "./format";
 
 export { resolveDateRange, type DateRangePreset };
@@ -68,6 +69,11 @@ type Entry = {
   // ONLY by that file's own duplicate-suppression logic (matched by `reference`, scoped to rows
   // flagged true here) — never affects delta/debit/credit/balance above.
   dualCurrency?: boolean;
+  // Stable identity of the ORIGINAL transaction this row belongs to (e.g. "purchase:<id>"), stamped
+  // by makeTxnStamper from the source record's own database id — never derived from a reference,
+  // date or description. The Summary Statement view groups rows by it (lib/statementSummary.ts);
+  // it never affects delta/debit/credit/balance.
+  txn?: string;
 };
 
 export type StatementRow = {
@@ -78,6 +84,8 @@ export type StatementRow = {
   exchangeRate: number | null;
   // See Entry.dualCurrency's own comment — carried through unchanged.
   dualCurrency?: boolean;
+  // See Entry.txn — carried through unchanged.
+  txn?: string;
 };
 
 export type CurrencyStatement = {
@@ -89,6 +97,11 @@ export type CurrencyStatement = {
   // purchase or as a payment made. 0 on every statement that has none.
   totalCashReceived: number;
   closingBalance: number;
+  // 2026-10-01 "General Report accounting accuracy" — set when the entity's opening balance is
+  // not simply "before this statement": either it becomes effective INSIDE the period (it is
+  // included in openingBalance above and the note says so) or only AFTER the period's end (it is
+  // excluded — the account has no recorded balance yet — and the note says that instead).
+  openingNote?: string;
 };
 
 // A purchase/settlement/dispatch header carries one authoritative total (what
@@ -104,11 +117,26 @@ export type CurrencyStatement = {
 // (only possible for a purchase whose totalAmount was manually edited after line entry), fall
 // back to a single row exactly as before, with the goods list folded into the description text
 // instead of invented per-product amounts.
+// Tags every Entry pushed between two begin() calls with the id of the source transaction being
+// processed, so rows of one transaction (every product line, both currencies' arrays, informational
+// and real rows) share one stable `txn`. Call begin(id) at the top of each loop iteration and end()
+// once before the builder returns. Purely a label — it never touches amounts or order.
+function makeTxnStamper(...lists: Entry[][]) {
+  let marks = lists.map((l) => l.length);
+  let current: string | null = null;
+  const flush = () => {
+    if (current !== null) lists.forEach((l, i) => { for (let j = marks[i]; j < l.length; j++) if (l[j].txn === undefined) l[j].txn = current as string; });
+    marks = lists.map((l) => l.length);
+  };
+  return { begin(id: string) { flush(); current = id; }, end() { flush(); current = null; } };
+}
+
 type LineLike = { productName: string; quantity: number | null; lineTotal: number; unitValue?: number };
 function splitEntriesByLines(
   lines: LineLike[],
   parentTotal: number,
   base: { date: Date; reference: string; description: string; kind: Kind; column: "debit" | "credit"; deltaSign: 1 | -1; exchangeRate: number | null; dualCurrency?: boolean },
+  tolerance = 0.01,
 ): Entry[] {
   // A per-product split row's description carries BOTH the transaction type and the product
   // ("Goods Settlement — Bunga"), same "Type — Goods" convention the no-lines-reconcile fallback
@@ -126,7 +154,7 @@ function splitEntriesByLines(
   if (lines.length === 0) return [mk(parentTotal, base.deltaSign * parentTotal)];
 
   const sumLines = lines.reduce((a, l) => a + l.lineTotal, 0);
-  if (Math.abs(sumLines - parentTotal) >= 0.01) {
+  if (Math.abs(sumLines - parentTotal) >= tolerance) {
     const goodsList = lines.map((l) => `${l.productName || "—"}${l.quantity != null ? ` (${fmtQty(l.quantity)})` : ""}`).join(", ");
     return [{ ...mk(parentTotal, base.deltaSign * parentTotal), description: `${base.description} — ${goodsList}` }];
   }
@@ -140,14 +168,14 @@ function splitEntriesByLines(
   });
 }
 
-function buildCurrencyStatement(currency: "CDF" | "USD", openingBalance: number, entries: Entry[]): CurrencyStatement {
+function buildCurrencyStatement(currency: "CDF" | "USD", openingBalance: number, entries: Entry[], openingNote?: string): CurrencyStatement {
   const sorted = [...entries].sort((a, b) => a.date.getTime() - b.date.getTime());
   let running = openingBalance;
   const rows: StatementRow[] = sorted.map((e) => {
     running = running + e.delta;
     return {
       date: e.date, reference: e.reference, description: e.description, debit: e.debit, credit: e.credit, balance: running, kind: e.kind,
-      productName: e.productName, quantity: e.quantity, unitValue: e.unitValue, exchangeRate: e.exchangeRate, dualCurrency: e.dualCurrency,
+      productName: e.productName, quantity: e.quantity, unitValue: e.unitValue, exchangeRate: e.exchangeRate, dualCurrency: e.dualCurrency, txn: e.txn,
     };
   });
   return {
@@ -158,6 +186,7 @@ function buildCurrencyStatement(currency: "CDF" | "USD", openingBalance: number,
     totalCashReceived: sorted.filter((e) => e.kind === "receipt").reduce((a, e) => a + e.debit, 0),
     totalGoodsQuantity: sorted.filter((e) => e.kind === "goods").reduce((a, e) => a + (e.quantity ?? 0), 0),
     closingBalance: running,
+    ...(openingNote ? { openingNote } : {}),
   };
 }
 
@@ -173,17 +202,29 @@ function buildCurrencyStatement(currency: "CDF" | "USD", openingBalance: number,
 // merged into the other) UNLESS it's the one the caller explicitly asked for.
 function selectStatements(
   currencyFilter: "CDF" | "USD" | undefined,
-  openingCdf: number, openingUsd: number, cdfEntries: Entry[], usdEntries: Entry[],
+  openingCdf: number, openingUsd: number, cdfEntries: Entry[], usdEntries: Entry[], openingNote?: string,
 ): CurrencyStatement[] {
   const out: CurrencyStatement[] = [];
   if (currencyFilter === "CDF" || openingCdf !== 0 || cdfEntries.length > 0) {
-    out.push(buildCurrencyStatement("CDF", openingCdf, cdfEntries));
+    out.push(buildCurrencyStatement("CDF", openingCdf, cdfEntries, openingNote));
   }
   if (currencyFilter === "USD" || openingUsd !== 0 || usdEntries.length > 0) {
-    out.push(buildCurrencyStatement("USD", openingUsd, usdEntries));
+    out.push(buildCurrencyStatement("USD", openingUsd, usdEntries, openingNote));
   }
-  if (out.length === 0) out.push(buildCurrencyStatement("CDF", 0, []));
+  if (out.length === 0) out.push(buildCurrencyStatement("CDF", 0, [], openingNote));
   return out;
+}
+
+// THE opening-balance eligibility rule for a statement period [from, to) (2026-10-01 — the same
+// openingAmountsAsOf every "as of" balance and the ranged branch balance use): the opening counts
+// only once in force by the period's END. It stays the statement's opening figure even when its
+// effective date falls inside the period (the closing still equals the canonical balance as at
+// `to`); the note makes either situation explicit instead of leaving it implied.
+function openingForStatement<T extends { effectiveDate: Date; amountCdf: number; amountUsd: number }>(opening: T | null | undefined, from: Date, to: Date): { opening: T | null; note?: string } {
+  if (!opening) return { opening: null };
+  if (!isOpeningEffectiveBy(opening, to)) return { opening: openingAmountsAsOf(opening, to), note: `opening balance effective ${formatBusinessDate(opening.effectiveDate)} is not yet in force in this period, so it is not included` };
+  if (opening.effectiveDate >= from) return { opening, note: `includes the opening balance effective ${formatBusinessDate(opening.effectiveDate)}` };
+  return { opening };
 }
 
 // Branch and Customer Statements show the CANONICAL signed balance directly (2026-09-21) — the
@@ -236,17 +277,20 @@ function buildSupplierStatement(supplierLedger: SupplierWithLedger, from: Date, 
   // Supplier account signs (lib/accountSigns.ts): Purchase −, Payment +, Receive Cash −, Goods
   // Settlement + (negative = Faraj owes the supplier). Column placement is unchanged.
   const purchaseSign = supplierPurchaseAccountSign(), settlementSign = supplierGoodsSettlementAccountSign(), paymentSign = supplierPaymentAccountSign("payment");
+  const openingRule = openingForStatement(supplier.openingBalance, from, to);
   const opening = foldOpeningBalance(
     supplier.purchases.filter((p) => p.date < from),
     supplier.payments.filter((p) => p.date < from),
     supplier.goodsSettlements.filter((s) => s.date < from),
-    supplier.openingBalance,
+    openingRule.opening,
   );
 
   const cdfEntries: Entry[] = [];
   const usdEntries: Entry[] = [];
+  const stamp = makeTxnStamper(cdfEntries, usdEntries);
 
   for (const p of supplier.purchases) {
+    stamp.begin(`purchase:${p.id}`);
     if (p.date < from || p.date >= to) continue;
     // 2026-09-09: a purchase now also reduces the OTHER currency via its own stored exchangeRate
     // (never today's rate) — mirrors the exact "both" treatment Branch Goods Dispatch already
@@ -297,6 +341,7 @@ function buildSupplierStatement(supplierLedger: SupplierWithLedger, from: Date, 
     }
   }
   for (const pay of supplier.payments) {
+    stamp.begin(`payment:${pay.id}`);
     if (pay.date < from || pay.date >= to) continue;
     const ref = pay.referenceNumber || paymentNumber(pay.seq);
     // Supplier account convention (see foldOpeningBalance): Purchases = −, Payment = +,
@@ -363,6 +408,7 @@ function buildSupplierStatement(supplierLedger: SupplierWithLedger, from: Date, 
     }
   }
   for (const s of supplier.goodsSettlements) {
+    stamp.begin(`goodsSettlement:${s.id}`);
     if (s.date < from || s.date >= to) continue;
     // Shown under "Credit" and ADDS to the balance, exactly like a cash payment — see
     // foldOpeningBalance (a goods settlement also reduces what we owe).
@@ -428,10 +474,11 @@ function buildSupplierStatement(supplierLedger: SupplierWithLedger, from: Date, 
     }
   }
 
+  stamp.end();
   return {
     supplier: { id: supplier.id, name: supplier.name, company: supplier.company, contactPerson: supplier.contactPerson, phone: supplier.phone },
     from, to, generatedAt,
-    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries),
+    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries, openingRule.note),
   };
 }
 
@@ -491,12 +538,15 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, from: Date, 
   };
   const openingFees = declarer.purchases.filter((p) => p.date < from).map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
   const openingPayments = declarer.payments.filter((p) => p.date < from);
-  const opening = foldDeclarerBalance(openingFees, openingPayments, declarer.openingBalance);
+  const openingRule = openingForStatement(declarer.openingBalance, from, to);
+  const opening = foldDeclarerBalance(openingFees, openingPayments, openingRule.opening);
 
   const cdfEntries: Entry[] = [];
   const usdEntries: Entry[] = [];
+  const stamp = makeTxnStamper(cdfEntries, usdEntries);
 
   for (const p of declarer.purchases) {
+    stamp.begin(`declaration:${p.id}`);
     if (p.date < from || p.date >= to) continue;
     const declTotal = purchaseDeclarationFeeTotal(p.lines);
     // A purchase with no declaration fee at all (declarerId set but every line's fee is 0 — rare,
@@ -533,6 +583,7 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, from: Date, 
   }
 
   for (const pay of declarer.payments) {
+    stamp.begin(`payment:${pay.id}`);
     if (pay.date < from || pay.date >= to) continue;
     const ref = pay.referenceNumber || paymentNumber(pay.seq);
     // delta is POSITIVE here (payments ADD — see the purchase loop's comment above for the full
@@ -575,6 +626,7 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, from: Date, 
   // above already apply by using `"settlement"` instead of `"goods"` (totalSettlements only sums
   // `credit`, so a `"settlement"`-kind row's `debit` is never summed anywhere).
   for (const d of declarer.dispatches) {
+    stamp.begin(`dispatch:${d.id}`);
     if (d.date < from || d.date >= to) continue;
     const ref = declarerDispatchNumber(d.seq);
     for (const l of d.lines) {
@@ -587,10 +639,11 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, from: Date, 
     }
   }
 
+  stamp.end();
   return {
     declarer: { id: declarer.id, name: declarer.name, company: declarer.company, contactPerson: declarer.contactPerson, phone: declarer.phone },
     from, to, generatedAt,
-    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries),
+    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries, openingRule.note),
   };
 }
 
@@ -662,16 +715,19 @@ function buildCustomerStatement(customerLedger: CustomerWithLedger, from: Date, 
   // Account signs (lib/accountSigns.ts): Sale +, Customer Payment − — positive = the customer owes
   // Faraj. A Sale still sits under Debit and a Payment under Credit; only `delta` carries the sign.
   const saleSign = customerSaleAccountSign(), paymentSign = customerPaymentAccountSign();
+  const openingRule = openingForStatement(customer.openingBalance, from, to);
   const opening = foldCustomerBalance(
     customer.sales.filter((s) => s.date < from),
     customer.payments.filter((p) => p.date < from),
-    customer.openingBalance,
+    openingRule.opening,
   );
 
   const cdfEntries: Entry[] = [];
   const usdEntries: Entry[] = [];
+  const stamp = makeTxnStamper(cdfEntries, usdEntries);
 
   for (const s of customer.sales) {
+    stamp.begin(`sale:${s.id}`);
     if (s.date < from || s.date >= to) continue;
     const ref = s.referenceNumber || `SAL-${s.id.slice(-8).toUpperCase()}`;
     // A sale now carries a genuine dual-currency amount directly (2026-09-13 redesign, same
@@ -731,6 +787,7 @@ function buildCustomerStatement(customerLedger: CustomerWithLedger, from: Date, 
   }
 
   for (const pay of customer.payments) {
+    stamp.begin(`payment:${pay.id}`);
     if (pay.date < from || pay.date >= to) continue;
     const ref = pay.referenceNumber || paymentNumber(pay.seq);
     // Shown under "Credit" and ADDS to the balance — see foldCustomerBalance (a payment reduces
@@ -763,10 +820,11 @@ function buildCustomerStatement(customerLedger: CustomerWithLedger, from: Date, 
     }
   }
 
+  stamp.end();
   return {
     customer: { id: customer.id, name: customer.name, company: customer.company, phone: customer.phone, email: customer.email },
     from, to, generatedAt,
-    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries),
+    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries, openingRule.note),
   };
 }
 
@@ -836,10 +894,11 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
   // Faraj. Column placement (Debit/Credit) is unchanged; only `delta` carries the sign.
   const dispatchSign = branchGoodsDispatchAccountSign(), giveSign = branchGiveCashAccountSign(), settlementSign = branchGoodsSettlementAccountSign(), expenseSign = branchExpenseAccountSign();
   const outSign = branchTransferOutAccountSign(), inSign = branchTransferInAccountSign();
+  const openingRule = openingForStatement(branch.goodsOpeningBalance, from, to);
   const opening = foldBranchGoodsBalance(
     branch.goodsDispatches.filter((d) => d.date < from),
     branch.payments.filter((p) => p.date < from),
-    branch.goodsOpeningBalance,
+    openingRule.opening,
     branch.branchGoodsSettlements.filter((s) => s.date < from),
     branch.cashGiven.filter((c) => c.date < from),
     branch.transfersOut.filter((t) => t.date < from),
@@ -849,8 +908,10 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
 
   const cdfEntries: Entry[] = [];
   const usdEntries: Entry[] = [];
+  const stamp = makeTxnStamper(cdfEntries, usdEntries);
 
   for (const d of branch.goodsDispatches) {
+    stamp.begin(`dispatch:${d.id}`);
     if (d.date < from || d.date >= to) continue;
     const nativeIsUsd = d.currency === "USD";
     // 2026-09-07: every dispatch now reduces BOTH currencies — its own native amount, PLUS the
@@ -877,19 +938,29 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
       exchangeRate: d.exchangeRate, dualCurrency,
     });
     (nativeIsUsd ? usdEntries : cdfEntries).push(...nativeEntries);
-    // Cross-currency equivalent — a single reference row (never split by product line; the native
-    // split above already makes the real per-product detail visible in the dispatch's own
-    // currency), pushed as a REAL row into the OTHER currency's own entries array so that
-    // currency's running balance genuinely reflects this dispatch, exactly like a "both" payment's
-    // own second real row.
+    // Cross-currency equivalent, pushed as REAL rows into the OTHER currency's own entries array so
+    // that currency's running balance genuinely reflects this dispatch, exactly like a "both"
+    // payment's own second real row. 2026-10-01 "Consistent detailed statements": the equivalent is
+    // now split into the SAME per-product rows the native currency shows, so a USD statement and a
+    // CDF statement list the same products for one dispatch. Each product line is converted at the
+    // dispatch's OWN stored rate with the identical expression applyCurrencySettlementDirection uses
+    // (CDF→USD ÷ rate, USD→CDF × rate); the last row absorbs any sub-cent remainder in its delta
+    // only, so the rows always sum to otherAmount and the closing balance cannot move. Split only
+    // when the native lines genuinely reconcile to the header total (never invented): otherwise it
+    // stays the single combined row it always was.
     if (otherAmount !== 0) {
-      const otherEntry: Entry = {
-        date: d.date, reference: branchDispatchNumber(d.seq),
-        description: `Goods Dispatched (${nativeIsUsd ? "CDF" : "USD"} equivalent)`,
-        debit: otherAmount, credit: 0, delta: dispatchSign * otherAmount, kind: "goods",
-        exchangeRate: d.exchangeRate, dualCurrency,
-      };
-      (nativeIsUsd ? cdfEntries : usdEntries).push(otherEntry);
+      const rate = d.exchangeRate as number; // otherAmount !== 0 implies a usable stored rate
+      const convert = (v: number) => (nativeIsUsd ? v * rate : v / rate);
+      const nativeReconciles = d.lines.length > 0 && Math.abs(d.lines.reduce((a, l) => a + l.lineTotal, 0) - d.totalValue) < 0.01;
+      const otherLines = nativeReconciles
+        ? d.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: convert(l.lineTotal), unitValue: convert(l.unitPrice) }))
+        : [];
+      const otherEntries = splitEntriesByLines(otherLines, otherAmount, {
+        date: d.date, reference: branchDispatchNumber(d.seq), description: `Goods Dispatched (${nativeIsUsd ? "CDF" : "USD"} equivalent)`,
+        kind: "goods", column: "debit", deltaSign: dispatchSign, exchangeRate: d.exchangeRate, dualCurrency,
+        // Converted lines inherit the native split's cent tolerance, scaled to this currency.
+      }, Math.max(0.01, 0.01 * (nativeIsUsd ? rate : 1)));
+      (nativeIsUsd ? cdfEntries : usdEntries).push(...otherEntries);
     }
   }
   // Give Cash — a SEPARATE transaction, never described as a payment. Shown under Debit and
@@ -897,6 +968,7 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
   // the same "both" effect foldBranchGoodsBalance applies: the real amount in its own currency plus
   // its equivalent in the other, at this record's own stored rate.
   for (const g of branch.cashGiven) {
+    stamp.begin(`cashGiven:${g.id}`);
     if (g.date < from || g.date >= to) continue;
     const ref = g.referenceNumber || branchCashGivenNumber(g.seq);
     const applied = applyCurrencySettlementDirection(g.amountCdf, g.amountUsd, "both", g.exchangeRate);
@@ -910,6 +982,7 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
   // own stored rate. Referenced by the expense's own EXP number so it is traceable to Finance →
   // Expenses; never described as a payment or a dispatch.
   for (const e of branch.companyExpenses) {
+    stamp.begin(`expense:${e.id}`);
     if (e.date < from || e.date >= to) continue;
     const ref = companyExpenseNumber(e.seq);
     const nativeIsUsd = e.currency === "USD";
@@ -924,6 +997,7 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
   // TO side: shown under Debit, increases it ("← other branch"). Same "both" effect
   // foldBranchGoodsBalance applies, at the transfer's own stored rate. Never a payment, never Give Cash.
   for (const t of branch.transfersOut) {
+    stamp.begin(`transferOut:${t.id}`);
     if (t.date < from || t.date >= to) continue;
     const ref = t.referenceNumber || branchToBranchNumber(t.seq);
     const applied = applyCurrencySettlementDirection(t.amountCdf, t.amountUsd, "both", t.exchangeRate);
@@ -933,6 +1007,7 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
     if (applied.usd !== 0) usdEntries.push({ date: t.date, reference: ref, description: t.amountUsd > 0 ? desc : `${desc} (USD equivalent)`, debit: 0, credit: applied.usd, delta: outSign * applied.usd, kind: "payment", exchangeRate: t.exchangeRate, dualCurrency });
   }
   for (const t of branch.transfersIn) {
+    stamp.begin(`transferIn:${t.id}`);
     if (t.date < from || t.date >= to) continue;
     const ref = t.referenceNumber || branchToBranchNumber(t.seq);
     const applied = applyCurrencySettlementDirection(t.amountCdf, t.amountUsd, "both", t.exchangeRate);
@@ -942,6 +1017,7 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
     if (applied.usd !== 0) usdEntries.push({ date: t.date, reference: ref, description: t.amountUsd > 0 ? desc : `${desc} (USD equivalent)`, debit: applied.usd, credit: 0, delta: inSign * applied.usd, kind: "goods", exchangeRate: t.exchangeRate, dualCurrency });
   }
   for (const p of branch.payments) {
+    stamp.begin(`payment:${p.id}`);
     if (p.date < from || p.date >= to) continue;
     const ref = p.referenceNumber || branchPaymentNumber(p.seq);
     // Same fold the server uses (applyCurrencySettlementDirection) — matching foldBranchGoodsBalance
@@ -970,12 +1046,34 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
     // createBranchPayment) so the Rate/Equivalent ledger columns can show the rate a genuinely-
     // settled payment converted at, purely informational — never fed into applied.cdf/applied.usd
     // above.
-    if (applied.cdf !== 0) cdfEntries.push(isReverse
-      ? { date: p.date, reference: ref, description: cdfDesc, debit: applied.cdf, credit: 0, delta: paymentSign * applied.cdf, kind: "payment", exchangeRate: p.exchangeRate }
-      : { date: p.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: paymentSign * applied.cdf, kind: "payment", exchangeRate: p.exchangeRate });
-    if (applied.usd !== 0) usdEntries.push(isReverse
-      ? { date: p.date, reference: ref, description: usdDesc, debit: applied.usd, credit: 0, delta: paymentSign * applied.usd, kind: "payment", exchangeRate: p.exchangeRate }
-      : { date: p.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: paymentSign * applied.usd, kind: "payment", exchangeRate: p.exchangeRate });
+    const paymentEntry = (description: string, amount: number, exchangeRate: number | null): Entry => isReverse
+      ? { date: p.date, reference: ref, description, debit: amount, credit: 0, delta: paymentSign * amount, kind: "payment", exchangeRate }
+      : { date: p.date, reference: ref, description, debit: 0, credit: amount, delta: paymentSign * amount, kind: "payment", exchangeRate };
+    // 2026-10-01 "Split every mixed FC/USD received payment": a payment that GENUINELY carries both a
+    // real FC component and a real USD component (the stored amountCdf and amountUsd — never the
+    // description) at a usable stored rate is shown as TWO adjacent rows, FC component first, with
+    // the payment's own date and reference on both. The rows are the two TERMS of the one fold
+    // applied.cdf = amountCdf + amountUsd × rate (and applied.usd = amountUsd + amountCdf ÷ rate):
+    // each component contributes exactly its own share to the running balance, so their sum is
+    // byte-for-byte the single combined row's effect — nothing is added, nothing recounted, no record
+    // created. Computed with the SAME expressions applyCurrencySettlementDirection uses, at the
+    // payment's OWN stored rate (never today's). FC-only / USD-only payments, and a mixed payment
+    // with no stored rate (nothing valid to convert — never invented), keep the single-row shape.
+    const mixed = isBoth && p.amountCdf !== 0 && p.amountUsd !== 0 && !!p.exchangeRate && p.exchangeRate > 0;
+    if (mixed) {
+      const rate = p.exchangeRate as number;
+      const lead = isReverse ? "Received payment (reduced balance)" : "Received payment";
+      // CDF statement: FC component as entered, then the USD component's FC equivalent (the
+      // statement's Equivalent column shows the original USD amount, via the row's own rate).
+      cdfEntries.push(paymentEntry(`${lead} — FC component`, p.amountCdf, null));
+      cdfEntries.push(paymentEntry(`${lead} — USD component`, p.amountUsd * rate, rate));
+      // USD statement: the mirror image, same order (FC component first).
+      usdEntries.push(paymentEntry(`${lead} — FC component`, p.amountCdf / rate, rate));
+      usdEntries.push(paymentEntry(`${lead} — USD component`, p.amountUsd, rate));
+    } else {
+      if (applied.cdf !== 0) cdfEntries.push(paymentEntry(cdfDesc, applied.cdf, p.exchangeRate));
+      if (applied.usd !== 0) usdEntries.push(paymentEntry(usdDesc, applied.usd, p.exchangeRate));
+    }
   }
   // Goods Settlements (2026-09-14, direction corrected 2026-09-18, made byte-for-byte identical
   // to buildSupplierStatement's own settlement loop above on 2026-09-19 — "make Branch Goods
@@ -1000,6 +1098,7 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
   // balance impact) followed by ONE real credit row per affected currency, so the running balance
   // only ever moves by the real settlement amount, never a fabricated per-product allocation.
   for (const s of branch.branchGoodsSettlements) {
+    stamp.begin(`goodsSettlement:${s.id}`);
     if (s.date < from || s.date >= to) continue;
     const ref = branchGoodsSettlementNumber(s.seq);
     // goodsSettlementNativeAmounts: a historical row with only totalValue/currency still counts,
@@ -1045,10 +1144,11 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
     }
   }
 
+  stamp.end();
   return {
     branch: { id: branch.id, name: branch.name, manager: branch.manager },
     from, to, generatedAt,
-    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries),
+    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries, openingRule.note),
   };
 }
 

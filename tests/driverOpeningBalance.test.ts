@@ -233,7 +233,7 @@ describe("7 — the company-wide Transport Balance Summary is unaffected by driv
   test("source: the company-wide summary panel no longer offers an edit button, but still reads the exact same foldTransportTotals/getTransportOpeningBalances it always did", () => {
     const page = code("app/(app)/suppliers/transport/page.tsx");
     assert.match(page, /getTransportOpeningBalances\(\),/);
-    assert.match(page, /foldTransportTotals\(rows, openingBalances\)/);
+    assert.doesNotMatch(page, /<TransportBalanceSummary /, "2026-10-01: the summary panel was removed from the Transport page (component and fold untouched)");
     const summary = code("components/suppliers/TransportBalanceSummary.tsx");
     assert.doesNotMatch(summary, /TransportOpeningBalanceForm/, "the edit button is gone from this panel");
     assert.doesNotMatch(read("components/suppliers/TransportOpeningBalanceForm.tsx"), /^$/, "the component itself still exists, untouched, simply unrendered from here");
@@ -252,6 +252,6 @@ describe("Drivers List / Pay Transport: the opening balance shows up wherever Ou
   test("source: Pay Transport's 'Current Outstanding' display uses the SAME applyDriverOpeningBalance fold — informational only, the payment itself is still capped at the chosen obligation's own outstanding", () => {
     const btn = code("components/suppliers/PayTransportButton.tsx");
     assert.match(btn, /applyDriverOpeningBalance\(byDriver\.filter\(\(t\) => t\.driverId === driverId\), selectedDriver\.openingBalance, selectedDriver\)/);
-    assert.match(btn, /transportPaymentAmountError\(amountNum, obligation\.outstanding\)/, "the actual payment cap is still the real Transport obligation's own outstanding, never the driver's combined figure");
+    assert.match(btn, /transportPaymentAmountError\(amountNum, transportRoom\(obligation\)\)/, "the actual payment cap is still the real Transport obligation's own outstanding, never the driver's combined figure");
   });
 });

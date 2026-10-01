@@ -34,7 +34,7 @@ export default function StatementExportButtons({ kind, usedFilters, savedStateme
       const a = document.createElement("a");
       a.href = url;
       const ext = format === "excel" ? "xlsx" : format === "csv" ? "csv" : "pdf";
-      a.download = `${kind}-statement.${ext}`;
+      a.download = `${kind}-statement${!savedStatementId && usedFilters.view === "summary" ? "-summary" : ""}.${ext}`;
       document.body.appendChild(a);
       a.click();
       a.remove();

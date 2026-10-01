@@ -174,11 +174,12 @@ describe("7/9: a payment can never exceed the remaining outstanding — the one 
   test("createTransportPayment recomputes outstanding INSIDE the advisory lock (never trusts the client) and rejects an overpayment before writing a row", () => {
     const actionsSrc = read("app/actions.ts");
     const start = actionsSrc.indexOf("export async function createTransportPayment(");
-    const end = actionsSrc.indexOf("\n// Hard delete", start);
+    const end = actionsSrc.indexOf("\nexport type TransportPaymentUpdateInput", start);
     const fn = actionsSrc.slice(start, end);
-    assert.match(fn, /const existingPaid = \(await tx\.transportPayment\.aggregate\(\{ where: \{ transportId: input\.transportId \}, _sum: \{ amount: true \} \}\)\)\._sum\.amount \?\? 0;/);
-    assert.match(fn, /const outstanding = transport\.amount - existingPaid;/);
-    assert.match(fn, /const amountError = transportPaymentAmountError\(input\.amount, outstanding\);/);
+    // 2026-10-01: the room is the obligation minus EVERY other saved payment (pending included), recomputed in the lock.
+    assert.match(fn, /const room = await transportRoomFor\(tx, input\.transportId, transport\.amount\);/);
+    assert.match(actionsSrc, /\.transportPayment\.aggregate\(\{ where: \{ transportId, \.\.\.\(excludePaymentId/);
+    assert.match(fn, /const amountError = transportPaymentAmountError\(input\.amount, room\);/);
     assert.match(fn, /if \(amountError\) throw new RejectedError\(amountError\);/);
   });
 });
@@ -218,7 +219,7 @@ describe("10/11: the opening balance is included exactly once, never multiplied 
     const summary = read("components/suppliers/TransportBalanceSummary.tsx");
     assert.match(summary, /label="Opening Balance"/, "the company-wide figure is still shown once, in the one summary panel");
     assert.doesNotMatch(summary, /<TransportOpeningBalanceForm/, "its edit button was removed from this panel (2026-09-26)");
-    assert.equal((read("app/(app)/suppliers/transport/page.tsx").match(/<TransportBalanceSummary /g) ?? []).length, 1, "page.tsx renders that summary exactly once");
+    assert.equal((read("app/(app)/suppliers/transport/page.tsx").match(/<TransportBalanceSummary /g) ?? []).length, 0, "2026-10-01: the panel was removed from the page (component file and foldTransportTotals untouched)");
   });
 });
 
@@ -281,7 +282,7 @@ describe("15/16: cash effect and reversal", () => {
     const fn = actionsSrc.slice(start, end);
     assert.match(fn, /requirePermission\("suppliers", "delete"\)/);
     assert.match(fn, /verifyOwnPassword\(user, password\)/);
-    assert.match(fn, /prisma\.transportPayment\.delete\(\{ where: \{ id \} \}\)/);
+    assert.match(fn, /prisma\.transportPayment\.deleteMany\(\{ where: \{ id, locked: false \} \}\)/, "2026-10-01: only an unlocked (pending) payment can be deleted");
     assert.match(fn, /audit\(user\.id, "delete", "TransportPayment",/);
     assert.doesNotMatch(fn, /Math\.abs\(/);
   });
@@ -440,8 +441,8 @@ describe("UI: the page shows the opening balance card, the totals bar, and the p
   test("page.tsx fetches getTransportOpeningBalances once and hands the ONE row set (plus permissions) to the balance summary and the two-tab TransportWorkspace", () => {
     const page = read("app/(app)/suppliers/transport/page.tsx");
     assert.match(page, /getTransportOpeningBalances\(\)/);
-    assert.match(page, /<TransportBalanceSummary totals=\{totals\} openingBalances=\{openingBalances\} tz=\{tz\} \/>/);
-    assert.match(page, /<TransportWorkspace rows=\{rows\} drivers=\{drivers\} openingBalances=\{openingBalances\} sources=\{sources\} canCreate=\{canCreate\} canDelete=\{canDelete\} canExport=\{canExport\} canManageDrivers=\{canManageDrivers\} tz=\{tz\} \/>/);
+    assert.doesNotMatch(page, /<TransportBalanceSummary /, "2026-10-01: removed from the page");
+    assert.match(page, /<TransportWorkspace rows=\{rows\} drivers=\{drivers\} openingBalances=\{openingBalances\} sources=\{sources\} canCreate=\{canCreate\} canEdit=\{canEdit\} canApprove=\{canApprove\} canDelete=\{canDelete\} canExport=\{canExport\} canManageDrivers=\{canManageDrivers\} tz=\{tz\} \/>/);
     // 2026-09-26: TransportBalanceSummary.tsx no longer renders an edit button at all — see that
     // file's own test coverage above for the removal and why the underlying figure is unchanged.
     const summary = read("components/suppliers/TransportBalanceSummary.tsx");
@@ -457,7 +458,7 @@ describe("UI: the page shows the opening balance card, the totals bar, and the p
 
   test("the Pay Transport button disappears once outstanding is 0 (2026-09-25: the row stays in the ledger with its Paid status; nothing to re-pay)", () => {
     const table = read("components/suppliers/TransportPayableTable.tsx");
-    assert.match(table, /\{r\.outstanding > 0 && \(\n\s+<RecordTransportPaymentForm/);
+    assert.match(table, /\{transportRoom\(r\) > 0 && \(\n\s+<RecordTransportPaymentForm/);
     assert.doesNotMatch(table, /sorted\.filter\(\(r\) => r\.outstanding > 0\)|status !== "paid"\)/, "fully paid transactions are never filtered out of the table");
   });
 

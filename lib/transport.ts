@@ -24,7 +24,54 @@ export function transportPaymentStatus(amount: number, paid: number): TransportP
 
 export type TransportPaymentRow = {
   id: string; amount: number; currency: string; date: string; method: string; referenceNumber: string; notes: string; createdByName: string;
+  // Approval lifecycle (2026-10-01), identical to SupplierPayment's: "pending" until approved, then
+  // "approved" + locked. Optional only so a row built before the lifecycle existed (a historical
+  // snapshot, a pure-function test fixture) reads as what it always was — immediately effective,
+  // i.e. approved + locked.
+  status?: string; locked?: boolean; version?: number; seq?: number;
 };
+
+// THE rule for which saved payments count toward balances, Available Cash and statements: approved
+// ones only — the same policy Supplier Payments follow (a pending payment moves nothing).
+// What can still be paid on an obligation: its effective outstanding minus payments already saved
+// but awaiting approval (reserved, so pending payments can never together overpay it).
+export function transportRoom(r: { outstanding: number; pendingPaid?: number }): number {
+  return r.outstanding - (r.pendingPaid ?? 0);
+}
+
+export function transportPaymentNumber(seq: number): string {
+  return `TP-${1000 + seq}`;
+}
+
+// The Transport Transactions page's saved-payment table: ONE list holding both statuses (pending and
+// approved, each with its own badge; `pending`/`approved` are the same rows split by status), built from
+// the one getTransportPayableRows read. Only saved payments appear (never an
+// obligation, never an unpaid cost); a row with no status is a historical one and reads as approved.
+// Newest first within each view, then by id so the order is stable.
+export type SavedTransportPayment = TransportPaymentRow & {
+  status: "pending" | "approved"; locked: boolean; version: number; seq: number;
+  transportId: string; transportSeq: number; transporterName: string; driverName: string | null; sourceLabel: string;
+  transportAmount: number; transportRoom: number; transportCurrency: string;
+};
+export function splitSavedTransportPayments(rows: TransportPayableRow[]): { all: SavedTransportPayment[]; pending: SavedTransportPayment[]; approved: SavedTransportPayment[] } {
+  const all: SavedTransportPayment[] = [];
+  for (const t of rows) {
+    for (const p of t.payments) {
+      const approved = isApprovedTransportPayment(p);
+      all.push({
+        ...p, status: approved ? "approved" : "pending", locked: p.locked ?? approved, version: p.version ?? 1, seq: p.seq ?? 0,
+        transportId: t.id, transportSeq: t.seq, transporterName: t.transporterName, driverName: t.driverName, sourceLabel: t.sourceLabel,
+        transportAmount: t.amount, transportRoom: transportRoom(t), transportCurrency: t.currency,
+      });
+    }
+  }
+  all.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id.localeCompare(a.id)));
+  return { all, pending: all.filter((p) => p.status === "pending"), approved: all.filter((p) => p.status === "approved") };
+}
+
+export function isApprovedTransportPayment(p: { status?: string }): boolean {
+  return (p.status ?? "approved") === "approved";
+}
 
 export function transportNumber(seq: number): string {
   return `TR-${1000 + seq}`;
@@ -84,7 +131,9 @@ export function transportSourceType(t: { purchase: { goodsReceiptId: string | nu
 
 export type TransportPayableRow = {
   id: string; seq: number; transporterName: string; amount: number; currency: string; date: string; reference: string; notes: string;
-  paid: number; outstanding: number; status: TransportPaymentStatus;
+  // paid = Σ APPROVED payments only (so outstanding is the real, effective balance); pendingPaid =
+  // Σ saved-but-unapproved payments, which reserve room against over-payment but move no balance.
+  paid: number; pendingPaid?: number; outstanding: number; status: TransportPaymentStatus;
   sourceType: TransportSourceType; sourceId: string; sourceLabel: string;
   // Who the source belongs to — lets the Transport report filter by supplier/declarer.
   sourceSupplierId: string | null; sourceDeclarerId: string | null;
@@ -148,7 +197,8 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
   });
   return rows.map((t) => {
     const driver = dispatchDriverSnapshot(t.dispatch);
-    const paid = t.payments.reduce((a, p) => a + p.amount, 0);
+    const paid = t.payments.filter(isApprovedTransportPayment).reduce((a, p) => a + p.amount, 0);
+    const pendingPaid = t.payments.filter((p) => !isApprovedTransportPayment(p)).reduce((a, p) => a + p.amount, 0);
     const outstanding = t.amount - paid;
     const sourceType = transportSourceType(t);
     const sourceId = t.purchaseId ?? t.dispatchId ?? "";
@@ -164,7 +214,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
       // Driver resolves first (resolveTransporterName) — see the row type's own comment.
       id: t.id, seq: t.seq, transporterName: resolveTransporterName(driver.driverName, t.transporterName), amount: t.amount, currency: t.currency,
       date: fmtDateInput(t.date), reference: t.reference, notes: t.notes,
-      paid, outstanding, status: transportPaymentStatus(t.amount, paid),
+      paid, pendingPaid, outstanding, status: transportPaymentStatus(t.amount, paid),
       sourceType, sourceId, sourceLabel, sourceSupplierId: t.purchase?.supplierId ?? null, sourceDeclarerId: t.dispatch?.declarerId ?? null,
       driverId: driver.driverId, driverName: driver.driverName, driverNo: driver.driverNo,
       recordedTransporterName: t.transporterName,
@@ -173,6 +223,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
       payments: t.payments.map((p) => ({
         id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date),
         method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
+        status: p.status, locked: p.locked, version: p.version, seq: p.seq,
       })),
     };
   });
@@ -192,7 +243,7 @@ export function flattenTransportPaymentHistory(rows: TransportPayableRow[]): Tra
   for (const t of rows) {
     // Oldest-first running balance within one obligation, so "remaining balance" reads as a real
     // history (each payment's own remainder), not just today's already-fully-paid-down figure.
-    const chronological = [...t.payments].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const chronological = t.payments.filter(isApprovedTransportPayment).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     let remaining = t.amount;
     for (const p of chronological) {
       remaining -= p.amount;
@@ -310,7 +361,7 @@ export function applyDriverOpeningBalance(totals: DriverTransportTotals[], openi
 // — the canonical inverse, display only; nothing here recomputes or rewrites the stored amount.
 export type TransportDetail = {
   id: string; seq: number; transporterName: string; amount: number; currency: "CDF" | "USD"; date: string; reference: string; notes: string;
-  paid: number; outstanding: number; status: TransportPaymentStatus; lineAllocated: boolean;
+  paid: number; pendingPaid: number; outstanding: number; status: TransportPaymentStatus; lineAllocated: boolean;
   driverId: string | null; driverName: string | null; driverNo: string | null; driverStatus: string | null;
   sourceType: TransportSourceType; sourceLabel: string; sourceNumber: string | null; sourceDate: string | null; sourceId: string;
   // The source dispatch's real approval state (pending | approved); null for a purchase.
@@ -338,7 +389,8 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
     },
   });
   if (!t) return null;
-  const paid = t.payments.reduce((a, p) => a + p.amount, 0);
+  const paid = t.payments.filter(isApprovedTransportPayment).reduce((a, p) => a + p.amount, 0);
+  const pendingPaid = t.payments.filter((p) => !isApprovedTransportPayment(p)).reduce((a, p) => a + p.amount, 0);
   const driver = dispatchDriverSnapshot(t.dispatch);
   const sourceType = transportSourceType(t);
   const rawLines = t.dispatch
@@ -351,7 +403,7 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
   return {
     id: t.id, seq: t.seq, transporterName: resolveTransporterName(driver.driverName, t.transporterName), amount: t.amount, currency: t.currency === "USD" ? "USD" : "CDF",
     date: fmtDateInput(t.date), reference: t.reference, notes: t.notes,
-    paid, outstanding: t.amount - paid, status: transportPaymentStatus(t.amount, paid), lineAllocated: t.lineAllocated,
+    paid, pendingPaid, outstanding: t.amount - paid, status: transportPaymentStatus(t.amount, paid), lineAllocated: t.lineAllocated,
     driverId: driver.driverId, driverName: driver.driverName, driverNo: driver.driverNo, driverStatus: t.dispatch?.driver?.status ?? null,
     sourceType,
     sourceLabel: t.purchase ? `${t.purchase.supplier.name}${t.purchase.invoiceNumber ? ` · ${t.purchase.invoiceNumber}` : ""}` : t.dispatch ? `${t.dispatch.declarer.name}${t.dispatch.reference ? ` · ${t.dispatch.reference}` : ""}` : "—",
@@ -361,7 +413,7 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
     sourceApproval: t.dispatch?.status ?? null,
     declarerName: t.dispatch?.declarer.name ?? null, supplierName: t.purchase?.supplier.name ?? null,
     totalQuantity, transportPerUnit, lines,
-    payments: t.payments.map((p) => ({ id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—" })),
+    payments: t.payments.map((p) => ({ id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—", status: p.status, locked: p.locked, version: p.version, seq: p.seq })),
     createdByName: t.createdBy?.name ?? "—",
   };
 }
@@ -425,7 +477,7 @@ export function buildTransporterStatement(transporterName: string, rows: Transpo
     const raw: RawLine[] = [];
     for (const r of currencyRows) {
       raw.push({ date: r.date, description: "Transport Cost", obligationNumber: transportNumber(r.seq), reference: r.reference, debit: r.amount, credit: 0, transportId: r.id });
-      for (const p of r.payments) raw.push({ date: p.date, description: "Transport Payment", obligationNumber: transportNumber(r.seq), reference: p.referenceNumber, debit: 0, credit: p.amount, transportId: r.id });
+      for (const p of r.payments.filter(isApprovedTransportPayment)) raw.push({ date: p.date, description: "Transport Payment", obligationNumber: transportNumber(r.seq), reference: p.referenceNumber, debit: 0, credit: p.amount, transportId: r.id });
     }
     raw.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     let running = 0;

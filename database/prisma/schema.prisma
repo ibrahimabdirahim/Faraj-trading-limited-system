@@ -1676,12 +1676,22 @@ model TransportPayment {
   method          String    @default("Cash")
   referenceNumber String    @default("")
   notes           String    @default("")
+  // Approval lifecycle (2026-10-01) — identical to SupplierPayment's: a saved payment is "pending"
+  // (no balance / Available Cash effect) until approved, then "approved" + locked. The column
+  // defaults are the HISTORICAL state on purpose: every row that existed before this lifecycle was
+  // already immediately effective, so the migration leaves them approved + locked (balances and
+  // cash unchanged); new payments are always created "pending" explicitly by createTransportPayment.
+  version         Int       @default(1)
+  status          String    @default("approved") // pending | approved
+  locked          Boolean   @default(true)
+  approvedAt      DateTime?
   createdById     String?
   createdBy       User?     @relation("TransportPaymentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt       DateTime  @default(now())
 
   @@index([transportId])
   @@index([date])
+  @@index([status, date])
 }
 
 // A company-wide starting Transport balance (2026-09-22 "Transport Opening Balance") — amount

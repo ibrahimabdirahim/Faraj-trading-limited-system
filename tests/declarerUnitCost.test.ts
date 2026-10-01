@@ -314,7 +314,10 @@ describe("source inspection — one canonical source; `-> product.baseCost` can 
     // Product Base Cost is only ever written by the product form's actions; Central Stock costing untouched.
     assert.deepEqual(all.filter((f) => /baseCost: input\.baseCost/.test(code(f))), ["app/actions.ts"]);
     assert.doesNotMatch(code("lib/centralStockPrice.ts") + code("lib/stockCosting.ts"), /declarerStockCost|declarerUnitCost/);
-    assert.match(code("lib/distribution.ts"), /for \(const l of declarerLines\) \{\n\s+const productCurrency = productById\.get\(l\.productId\)\?\.currency;\n\s+if \(productCurrency\) push\(l\.productId, l\.quantity, l\.dispatch\.date, l\.dispatch\.createdAt, "declarer dispatch \(snapshotted landed cost\)", costFrom\(l\.unitCost, l\.currency, productCurrency\)\);/, "a Declarer Dispatch still feeds Central Stock at its own snapshotted landed cost");
+    // 2026-10-01: the dispatch's OWN transport leg is folded in on top of the snapshot (see
+    // tests/dispatchTransportLandedCost.test.ts) — the snapshot itself (l.unitCost) is still the
+    // only thing read from Declarer Stock; the live Declarer Unit Cost is never re-asked for.
+    assert.match(code("lib/distribution.ts"), /for \(const l of declarerLines\) \{\n\s+const productCurrency = productById\.get\(l\.productId\)\?\.currency;\n\s+if \(productCurrency\) \{[\s\S]*?const dispatchShare = transportPerUnit\(l, l\.currency, transportCurrency, rate\);\n\s+const unitWithTransport = l\.unitCost \+ dispatchShare;[\s\S]*?push\(l\.productId, l\.quantity, l\.dispatch\.date, l\.dispatch\.createdAt, "declarer dispatch \(snapshotted landed cost\)", costFrom\(unitWithTransport, l\.currency, productCurrency\), dispatchShare \? costFrom\(dispatchShare, l\.currency, productCurrency\) : undefined\);/, "a Declarer Dispatch still feeds Central Stock at its own snapshotted landed cost (+ its own dispatch transport)");
   });
 
   test("transaction pricing is untouched and the audit scripts are read-only", () => {

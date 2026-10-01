@@ -5,10 +5,10 @@ import { formatLocalDate } from "@/lib/timezone";
 // supplier/branch, or "All Suppliers"/"All Branches"), statement period, currency (when scoped
 // to one currency), generated date. One place so a design tweak never has to be made twice.
 export default function StatementHeader({
-  companyName, companyLogo, reportType, entityLine, periodLabel, currencyLine, generatedAt, tz,
+  companyName, companyLogo, reportType, entityLine, periodLabel, currencyLine, viewLine, generatedAt, tz,
 }: {
   companyName: string; companyLogo: string; reportType: string; entityLine: string;
-  periodLabel: string; currencyLine?: string; generatedAt: Date; tz: string;
+  periodLabel: string; currencyLine?: string; viewLine?: string; generatedAt: Date; tz: string;
 }) {
   return (
     <div className="statement-head">
@@ -22,6 +22,7 @@ export default function StatementHeader({
       <div className="statement-title">Statement of Account</div>
       <div className="statement-meta">
         <div>Report Type: {reportType}</div>
+        {viewLine && <div>View: {viewLine}</div>}
         <div>{entityLine}</div>
         <div>Statement Period: {periodLabel}</div>
         {currencyLine && <div>{currencyLine}</div>}

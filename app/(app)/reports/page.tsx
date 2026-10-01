@@ -4,6 +4,7 @@ import { getManagementSummary, getGeneralReportUsd } from "@/lib/managementSumma
 import { getCashLedger, getCanonicalCashWindow } from "@/lib/metrics";
 import { describeCashWindow } from "@/lib/cashWindow";
 import { parseReportFilters } from "@/lib/reports";
+import { parseGeneralReportPeriod } from "@/lib/generalReportPeriod";
 import ReportsTabs from "@/components/reports/ReportsTabs";
 import ReportsMobileMenu from "@/components/reports/ReportsMobileMenu";
 import ManagementDashboard from "@/components/reports/ManagementDashboard";
@@ -49,8 +50,17 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const sp = await searchParams;
   const asStr = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
   const fromParam = asStr(sp.from), toParam = asStr(sp.to);
-  const filters = parseReportFilters(new URLSearchParams({ from: fromParam, to: toParam }));
+  // 2026-10-01 accuracy audit — the pair is VALIDATED first (lib/generalReportPeriod.ts: both dates
+  // present, real calendar dates, end not before start). A bad pair is shown as an error and the
+  // report falls back to the live figures; it is never silently reported against some other range.
+  const periodParse = parseGeneralReportPeriod(fromParam, toParam);
+  const periodError = periodParse.ok ? null : periodParse.error;
+  const period = periodParse.ok ? periodParse.period : null;
+  const filters = parseReportFilters(new URLSearchParams(period ? { from: period.from, to: period.to } : {}));
   const range = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
+  // "single" | "custom" keeps the toolbar's own control sticky across navigations (a single date
+  // that happens to be today would otherwise read as the "Today" preset).
+  const periodMode = asStr(sp.mode) === "single" ? "single" : asStr(sp.mode) === "custom" ? "custom" : "";
 
   const [access, tz] = await Promise.all([getBranchAccess(user.id, user.roleRef?.key), getConfiguredTimezone()]);
   // `generatedAt` (a genuine instant) is kept ONLY for the header's own "as of" timestamp display
@@ -104,7 +114,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         actions={
           <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
             <span className="tag neutral" style={{ fontSize: 12.5, padding: "6px 12px" }}>{formatLocalDate(generatedAt, tz)}</span>
-            <ExportGeneralButton from={fromParam} to={toParam} />
+            <ExportGeneralButton from={period?.from ?? ""} to={period?.to ?? ""} />
           </div>
         }
       />
@@ -112,7 +122,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       <ReportsMobileMenu canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canInventory={canInventory} canExpense={canExpense} />
       <ManagementDashboard
         usd={generalUsd} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} canExpense={canExpense}
-        generatedAt={generatedAt} tz={tz} periodFrom={fromParam} periodTo={toParam}
+        generatedAt={generatedAt} tz={tz} periodFrom={period?.from ?? ""} periodTo={period?.to ?? ""} periodInputFrom={fromParam} periodInputTo={toParam} periodMode={periodMode} periodError={periodError}
         cashFlowInitialFrom={cashFlowInitialFrom} cashFlowInitialTo={cashFlowInitialTo} cashFlowInitialRows={cashFlowInitialRows} cashFlowOpeningEffective={cashWindowView.openingEffective} cashFlowCurrentLabel={cashWindowView.label}
       />
     </>

@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone } from "@/lib/timezone";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError, ReportDateRangeError } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
@@ -47,6 +47,7 @@ export default async function PrintReportPage({ params, searchParams }: { params
     ]);
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason={err.message} /></div>;
+    if (err instanceof ReportDateRangeError) return <div style={{ padding: 40 }}><AccessDenied module="this report" reason={err.message} hint={false} /></div>;
     throw err;
   }
   // historical.filterLabel is the exact label shown when this snapshot was first generated

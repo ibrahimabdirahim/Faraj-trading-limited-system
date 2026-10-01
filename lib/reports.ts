@@ -12,6 +12,7 @@ import { applyCurrencySettlementDirection, type SettlementDirection } from "./cu
 import { isSupplierReceiveCash, supplierPaymentAccountSign } from "./accountSigns";
 import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, rangeLabel } from "./balanceReportTables";
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
+import { describeGeneralReportScope, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 import { getTransportPayableRows, transportNumber, getTransportOpeningBalances, foldTransportTotals } from "./transport";
 import { getDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
@@ -20,6 +21,17 @@ import { getDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
 // getReportTable, so every caller (the 4 export routes, the print page, generateReport) can
 // catch this one specifically and return a 403/AccessDenied instead of a generic 500.
 export class ReportBranchAccessError extends Error {}
+// A date filter that cannot describe a period (end before start) — thrown by a builder instead of
+// silently reporting against some other range; the export/print routes answer it with a 400.
+export class ReportDateRangeError extends Error {}
+
+// The period part of a downloaded file's name — General Report only (2026-10-01): a single-date or
+// range export names its period even in a format with no heading (CSV). `filters.to` is the
+// exclusive next-day bound, so the inclusive date shown is the day before it.
+export function reportFilenamePeriod(slug: string, filters: ReportFilters): string {
+  if (slug !== "general" || !filters.from || !filters.to) return "";
+  return generalReportFilenamePeriod({ from: fmtDateInput(filters.from), to: fmtDateInput(addDays(filters.to, -1)) });
+}
 
 export type ReportMeta = { slug: string; title: string; subtitle: string; color: string };
 
@@ -150,6 +162,9 @@ export type ReportFilters = {
   // Branch Settlement Report only (see branchSettlementTable) — opt-in, never auto-applied, so
   // a deactivated branch with a real historical balance can still be reported on when asked for.
   includeInactive?: boolean;
+  // Declarer Dispatch Report only (2026-10-01) — "summary" = one row per original dispatch instead of
+  // one row per product line. Absent/anything else = the unchanged detailed report.
+  view?: "detailed" | "summary";
 };
 
 // Parses the query-string shape shared by the excel/pdf routes and the print page —
@@ -165,6 +180,7 @@ export function parseReportFilters(sp: URLSearchParams): ReportFilters {
   const statusRaw = sp.get("status");
   const currencyRaw = sp.get("currency");
   const includeInactive = sp.get("includeInactive") === "1";
+  const view = sp.get("view") === "summary" ? ("summary" as const) : undefined;
   // Operations Report filters — these bound BUSINESS DATE fields (Purchase.date, Payment.date,
   // Dispatch.date, ...), not system timestamps, so parseBusinessDate (UTC-anchored, deterministic
   // regardless of server timezone) is the correct parser — see that function's own comment
@@ -181,6 +197,7 @@ export function parseReportFilters(sp: URLSearchParams): ReportFilters {
     status: statusRaw === "approved" || statusRaw === "pending" ? statusRaw : undefined,
     currency: currencyRaw === "CDF" || currencyRaw === "USD" ? currencyRaw : undefined,
     includeInactive,
+    view,
   };
 }
 
@@ -265,6 +282,10 @@ export type ReportTable = {
   rows: (string | number)[][];
   totals?: (string | number)[];
   numericCols: number[];
+  // Free-text notes a reader must see with the figures (2026-10-01: the General Report's
+  // missing-rate warning). Appended after the totals by the CSV export; absent on every snapshot
+  // persisted before this field existed.
+  notes?: string[];
   documentNo: string;
   reportingPeriod: string;
   summary: ReportSummary;
@@ -498,6 +519,10 @@ async function branchSummaryTable(opts: { slug: string; title: string; subtitle:
 // figure — so the subtitle spells out both dates whenever a period is selected, rather than
 // implying every row obeys it.
 async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
+  // filters.to is already the EXCLUSIVE next-day bound (parseReportFilters), so a reversed pair
+  // ("to" before "from") shows up as to <= from. Refused outright — never a report for a different
+  // range than the one asked for.
+  if (filters.from && filters.to && filters.to.getTime() <= filters.from.getTime()) throw new ReportDateRangeError(GENERAL_REPORT_PERIOD_ERRORS.reversed);
   const range = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
   const summary = await getManagementSummary(filters.branchIds, range);
   const usd = await getGeneralReportUsd(summary);
@@ -524,12 +549,14 @@ async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
   // through the server's own ambient timezone instead of the configured business one (2026-09-17
   // "Master Date Architecture" audit).
   const todayLabel = fmtDate(startOfToday(await getConfiguredTimezone()));
-  const subtitle = range
-    ? `Suppliers/Branches/Customers/Declarers — ${rangeLabel(range.from, range.to)}; Central Stock/Declarer Stock/Expenses/Cash/Transport as of today (${todayLabel})`
-    : `Current financial and inventory position — as of ${todayLabel}`;
+  // ONE shared description (lib/generalReportPeriod.ts) — the on-screen worksheet renders the exact
+  // same words. `range.to` is exclusive, so the inclusive end date shown is the day before it.
+  const period = range ? { from: fmtDateInput(range.from), to: fmtDateInput(addDays(range.to, -1)) } : null;
+  const scope = describeGeneralReportScope(period, todayLabel, unconvertedEntries(usd));
   return {
-    slug: "general", title: "Faraj General Report", subtitle,
+    slug: "general", title: "Faraj General Report", subtitle: scope.subtitle,
     generatedAt: new Date(), columns, rows, totals: ["Variance", fmtUsdCell(usd.variance)], numericCols: [1],
+    resolvedFrom: range?.from, resolvedTo: range?.to,
   };
 }
 
@@ -704,9 +731,11 @@ async function inventoryTable(filters: ReportFilters): Promise<ReportTableBase> 
 async function centralStockTable(filters: ReportFilters): Promise<ReportTableBase> {
   const central = await getCentralBranch();
   const rows_ = central ? (await getWarehouseStockRowsForWarehouses([central.id])).get(central.id) ?? [] : [];
-  const columns = ["Product", "Stock Value USD", "Stock Value CDF"];
+  // The breakdown columns (2026-10-01) are APPENDED so the first three keep their positions —
+  // Stock Value USD/CDF stay at [1]/[2] for every existing reader of this table.
+  const columns = ["Product", "Stock Value USD", "Stock Value CDF", "Quantity", "Goods Value CDF", "Dispatch Transport CDF", "Goods Value USD", "Dispatch Transport USD"];
 
-  const rows = rows_.map((r) => [r.productName, r.stockValueUsd, r.stockValueCdf]);
+  const rows = rows_.map((r) => [r.productName, r.stockValueUsd, r.stockValueCdf, r.available, r.goodsValueCdf, r.dispatchTransportValueCdf, r.goodsValueUsd, r.dispatchTransportValueUsd]);
   const rowIds = rows_.map((r) => r.productId);
 
   // Grand totals — summed from each row's own stockValueUsd/stockValueCdf directly, never by
@@ -714,12 +743,13 @@ async function centralStockTable(filters: ReportFilters): Promise<ReportTableBas
   // purchase-sourced bucket, which already carries its own per-purchase historical rate).
   const totalUsd = rows_.reduce((a, r) => a + r.stockValueUsd, 0);
   const totalCdf = rows_.reduce((a, r) => a + r.stockValueCdf, 0);
-  const totals: (string | number)[] = ["Total", totalUsd, totalCdf];
+  const sum = (f: (r: (typeof rows_)[number]) => number) => rows_.reduce((a, r) => a + f(r), 0);
+  const totals: (string | number)[] = ["Total", totalUsd, totalCdf, "", sum((r) => r.goodsValueCdf), sum((r) => r.dispatchTransportValueCdf), sum((r) => r.goodsValueUsd), sum((r) => r.dispatchTransportValueUsd)];
 
   return {
     slug: "central-stock", title: "Central Stock Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, at inventory cost (FC stock converted at its own purchase's historical exchange rate where applicable)`,
-    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Landed valuation, at inventory cost: Goods Value (supplier price + declaration fee + purchase transport) + Declarer Dispatch Transport (FC stock converted at its own purchase's historical exchange rate where applicable)`,
+    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2, 3, 4, 5, 6, 7],
   };
 }
 
@@ -1253,9 +1283,26 @@ async function declarerDispatchTable(filters: ReportFilters): Promise<ReportTabl
     include: { declarer: { select: { name: true } }, lines: { include: { product: { select: { name: true, unit: true } } } } },
     orderBy: { date: "desc" },
   });
-  const columns = ["Date", "Reference", "Declarer", "Product", "Quantity", "Unit", "Unit Cost", "Goods Value", "Status"];
+  const summary = filters.view === "summary";
+  const columns = summary
+    ? ["Date", "Reference", "Declarer", "Products", "Quantity", "Goods Value", "Status"]
+    : ["Date", "Reference", "Declarer", "Product", "Quantity", "Unit", "Unit Cost", "Goods Value", "Status"];
   const rows: (string | number)[][] = [];
   for (const d of dispatches) {
+    if (summary) {
+      // One row per ORIGINAL dispatch (its own id), aggregating its real product lines — value per
+      // currency exactly as the detailed rows price them (quantity × stored unitCost), never summed
+      // across currencies and never read back from formatted text.
+      const byCur = new Map<string, number>();
+      for (const l of d.lines) byCur.set(l.currency, (byCur.get(l.currency) ?? 0) + l.quantity * l.unitCost);
+      rows.push([
+        fmtDate(d.date), d.reference || declarerDispatchNumber(d.seq), d.declarer.name, d.lines.length,
+        d.lines.reduce((a, l) => a + l.quantity, 0),
+        [...byCur.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—",
+        d.status === "approved" ? "Approved" : "Pending",
+      ]);
+      continue;
+    }
     const ref = d.reference || declarerDispatchNumber(d.seq);
     const dateStr = fmtDate(d.date);
     const status = d.status === "approved" ? "Approved" : "Pending";
@@ -1272,11 +1319,13 @@ async function declarerDispatchTable(filters: ReportFilters): Promise<ReportTabl
   const totalValueByCurrency = new Map<string, number>();
   for (const d of approved) for (const l of d.lines) totalValueByCurrency.set(l.currency, (totalValueByCurrency.get(l.currency) ?? 0) + l.quantity * l.unitCost);
   const totalValueLabel = [...totalValueByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—";
-  const totals = ["Total (approved)", "", "", "", totalQuantity, "", "", totalValueLabel, ""];
+  const totals = summary
+    ? ["Total (approved)", "", "", approved.reduce((a, d) => a + d.lines.length, 0), totalQuantity, totalValueLabel, ""]
+    : ["Total (approved)", "", "", "", totalQuantity, "", "", totalValueLabel, ""];
   return {
     slug: "declarer-dispatch", title: "Declarer Dispatch Report",
-    subtitle: unboundedSubtitle("Goods dispatched per declarer, Declarer Stock → Central Stock", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, totals, numericCols: [4, 6, 7],
+    subtitle: unboundedSubtitle(`Goods dispatched per declarer, Declarer Stock → Central Stock — ${summary ? "Summary Statement" : "Detailed Statement"}`, from, to, defaulted),
+    generatedAt: new Date(), columns, rows, totals, numericCols: summary ? [3, 4] : [4, 6, 7],
     resolvedFrom: from, resolvedTo: to,
   };
 }

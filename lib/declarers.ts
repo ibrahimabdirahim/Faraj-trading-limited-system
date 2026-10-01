@@ -1,10 +1,11 @@
 import type { Prisma } from "@prisma/client";
 import { getDeclarerAverageLandedPurchaseCost, declarerUnitCost, declarerStockValue, type DeclarerUnitCostSource, type LandedCostLine } from "./declarerStockCost";
-import { eligibleSinceOpening } from "./openingEligibility";
+import { eligibleSinceOpening, openingAmountsAsOf } from "./openingEligibility";
 import { prisma } from "./db";
-import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
+import { applyCurrencySettlementDirection, convertOneWay, sumUnconverted, paymentSettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { transportInCurrency } from "./lineTransport";
 import { getCurrentExchangeRate } from "./currencySettlement";
+import { businessDayEndNow } from "./timezone";
 import { fmtDateInput, fmt } from "./format";
 import type { PrismaOrTx } from "./distribution";
 
@@ -59,15 +60,23 @@ export function foldDeclarerBalance(
   fees: { amount: number; currency: string; exchangeRate: number | null }[],
   payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null }[],
   opening?: { amountCdf: number; amountUsd: number } | null,
-): { balanceCdf: number; balanceUsd: number; feesCdf: number; feesUsd: number; paidCdf: number; paidUsd: number; openingCdf: number; openingUsd: number } {
+): { balanceCdf: number; balanceUsd: number; feesCdf: number; feesUsd: number; paidCdf: number; paidUsd: number; openingCdf: number; openingUsd: number; unconvertedCdf: number; unconvertedUsd: number } {
   const feeTotal = settleDeclarerFees(fees);
   const paid = settleDeclarerPayments(payments);
   const openingCdf = opening?.amountCdf ?? 0;
   const openingUsd = opening?.amountUsd ?? 0;
+  // unconvertedCdf/Usd (2026-10-01): the signed part of the balance with no counterpart in the
+  // other currency — the opening (no rate) plus every fee/payment with no stored rate, through the
+  // SAME direction rules and signs the two sums above used. Reported, never estimated.
+  const unconverted = sumUnconverted([
+    ...fees.map((r) => ({ amountCdf: r.currency === "CDF" ? r.amount : 0, amountUsd: r.currency === "USD" ? r.amount : 0, direction: "both" as const, rate: r.exchangeRate, sign: -1 as const })),
+    ...payments.map((p) => ({ amountCdf: p.amountCdf, amountUsd: p.amountUsd, direction: paymentSettlementDirection(p), rate: p.exchangeRate, sign: 1 as const })),
+  ]);
   return {
     balanceCdf: openingCdf - feeTotal.cdf + paid.cdf, balanceUsd: openingUsd - feeTotal.usd + paid.usd,
     feesCdf: feeTotal.cdf, feesUsd: feeTotal.usd, paidCdf: paid.cdf, paidUsd: paid.usd,
     openingCdf, openingUsd,
+    unconvertedCdf: openingCdf + unconverted.cdf, unconvertedUsd: openingUsd + unconverted.usd,
   };
 }
 
@@ -83,6 +92,8 @@ export type DeclarerBalance = {
   balanceCdf: number; balanceUsd: number; feesCdf: number; feesUsd: number; paidCdf: number; paidUsd: number;
   openingCdf: number; openingUsd: number; openingEffectiveDate: string | null; openingNote: string;
   purchaseCount: number; stockQuantity: number;
+  // The signed part of balanceCdf with no counterpart in balanceUsd (and vice versa) — see foldDeclarerBalance.
+  unconvertedCdf: number; unconvertedUsd: number;
 };
 
 // Same "opening filters out anything dated before its own effectiveDate" rule as
@@ -105,15 +116,18 @@ export async function getDeclarersWithBalances(): Promise<DeclarerBalance[]> {
     },
   });
   const stockMaps = await getDeclarerStockMap(declarers.map((d) => d.id));
+  // LIVE = closing on today's business day: the opening counts only once in force by the end of
+  // today (openingAmountsAsOf with businessDayEndNow) — the one rule every balance view shares.
+  const liveEnd = await businessDayEndNow();
   return declarers.map((d) => {
     const purchases = relevantSince(d.purchases, d.openingBalance);
     const payments = relevantSince(d.payments, d.openingBalance);
     const fees = purchases.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
-    const { balanceCdf, balanceUsd, feesCdf, feesUsd, paidCdf, paidUsd, openingCdf, openingUsd } = foldDeclarerBalance(fees, payments, d.openingBalance);
+    const { balanceCdf, balanceUsd, feesCdf, feesUsd, paidCdf, paidUsd, openingCdf, openingUsd, unconvertedCdf, unconvertedUsd } = foldDeclarerBalance(fees, payments, openingAmountsAsOf(d.openingBalance, liveEnd));
     const stockQuantity = [...(stockMaps.get(d.id)?.values() ?? [])].reduce((a, q) => a + q, 0);
     return {
       id: d.id, name: d.name, company: d.company, contactPerson: d.contactPerson, phone: d.phone, status: d.status, notes: d.notes,
-      balanceCdf, balanceUsd, feesCdf, feesUsd, paidCdf, paidUsd, openingCdf, openingUsd,
+      balanceCdf, balanceUsd, feesCdf, feesUsd, paidCdf, paidUsd, openingCdf, openingUsd, unconvertedCdf, unconvertedUsd,
       openingEffectiveDate: d.openingBalance ? fmtDateInput(d.openingBalance.effectiveDate) : null,
       openingNote: d.openingBalance?.notes ?? "",
       purchaseCount: d.purchases.length, stockQuantity,
@@ -150,7 +164,7 @@ export async function getDeclarerDispatchesMadeInRange(from: Date, to: Date): Pr
 // balance as it stood at the end of `asOf`, not today's live balance. Mirrors
 // getSupplierBalancesAsOf's own shape exactly (lib/metrics.ts) — "fetch once, filter by date,
 // fold locally," just declarer-side.
-export async function getDeclarerBalancesAsOf(asOf: Date, declarerIds?: string[]): Promise<{ id: string; name: string; balanceCdf: number; balanceUsd: number }[]> {
+export async function getDeclarerBalancesAsOf(asOf: Date, declarerIds?: string[]): Promise<{ id: string; name: string; balanceCdf: number; balanceUsd: number; unconvertedCdf: number; unconvertedUsd: number }[]> {
   const declarers = await prisma.declarer.findMany({
     where: declarerIds ? { id: { in: declarerIds } } : undefined,
     orderBy: { name: "asc" },
@@ -164,8 +178,10 @@ export async function getDeclarerBalancesAsOf(asOf: Date, declarerIds?: string[]
     const purchases = relevantSince(d.purchases, d.openingBalance);
     const payments = relevantSince(d.payments, d.openingBalance);
     const fees = purchases.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
-    const { balanceCdf, balanceUsd } = foldDeclarerBalance(fees, payments, d.openingBalance);
-    return { id: d.id, name: d.name, balanceCdf, balanceUsd };
+    // The opening counts only once in force by `asOf` (openingAmountsAsOf); rows before its
+    // effective date stay excluded either way (relevantSince above).
+    const { balanceCdf, balanceUsd, unconvertedCdf, unconvertedUsd } = foldDeclarerBalance(fees, payments, openingAmountsAsOf(d.openingBalance, asOf));
+    return { id: d.id, name: d.name, balanceCdf, balanceUsd, unconvertedCdf, unconvertedUsd };
   });
 }
 
@@ -185,7 +201,7 @@ export async function getDeclarerBalanceOnly(declarerId: string, client: PrismaO
   const purchases = relevantSince(d.purchases, d.openingBalance);
   const payments = relevantSince(d.payments, d.openingBalance);
   const fees = purchases.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
-  const { balanceCdf, balanceUsd } = foldDeclarerBalance(fees, payments, d.openingBalance);
+  const { balanceCdf, balanceUsd } = foldDeclarerBalance(fees, payments, openingAmountsAsOf(d.openingBalance, await businessDayEndNow()));
   return { balanceCdf, balanceUsd };
 }
 
@@ -726,7 +742,7 @@ export async function getDeclarerDetail(declarerId: string): Promise<DeclarerDet
   const purchasesForFold = relevantSince(d.purchases, d.openingBalance);
   const paymentsForFold = relevantSince(d.payments.filter((p) => p.status === "approved"), d.openingBalance);
   const fees = purchasesForFold.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
-  const { balanceCdf, balanceUsd, feesCdf, feesUsd, paidCdf, paidUsd, openingCdf, openingUsd } = foldDeclarerBalance(fees, paymentsForFold, d.openingBalance);
+  const { balanceCdf, balanceUsd, feesCdf, feesUsd, paidCdf, paidUsd, openingCdf, openingUsd } = foldDeclarerBalance(fees, paymentsForFold, openingAmountsAsOf(d.openingBalance, await businessDayEndNow()));
 
   const [stock, openingStock] = await Promise.all([getDeclarerStockRows(declarerId), getDeclarerOpeningStockRows(declarerId)]);
 

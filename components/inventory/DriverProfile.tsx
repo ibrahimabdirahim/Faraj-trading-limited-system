@@ -6,7 +6,7 @@ import StatusBadge from "@/components/shared/StatusBadge";
 import EmptyState from "@/components/shared/EmptyState";
 import { fmt, fmtDate, money, declarerDispatchNumber } from "@/lib/format";
 import { formatLocalDate } from "@/lib/timezone";
-import { transportNumber, type TransportPaymentStatus } from "@/lib/transport";
+import { transportNumber, transportRoom, type TransportPaymentStatus } from "@/lib/transport";
 import type { DriverProfile as DriverProfileData } from "@/lib/drivers";
 import RecordTransportPaymentForm from "@/components/suppliers/RecordTransportPaymentForm";
 import TransportDetailModal from "@/components/suppliers/TransportDetailModal";
@@ -118,8 +118,8 @@ export default function DriverProfile({ profile, canViewTransport, canPay, tz }:
                       <td>
                         <div style={{ display: "flex", gap: 4, justifyContent: "flex-end", alignItems: "center" }}>
                           <button type="button" className="icon-btn" title="Transport details" aria-label="Transport details" onClick={() => setViewingTransport(r.id)}><Icon name="eye" size={15} /></button>
-                          {canPay && r.outstanding > 0 && (
-                            <RecordTransportPaymentForm transportId={r.id} transportSeq={r.seq} transporterName={r.transporterName} driverName={r.driverName} driverNo={r.driverNo} transportCost={r.amount} paidSoFar={r.paid} currency={r.currency as "CDF" | "USD"} outstanding={r.outstanding} tz={tz} buttonLabel="Pay" />
+                          {canPay && transportRoom(r) > 0 && (
+                            <RecordTransportPaymentForm transportId={r.id} transportSeq={r.seq} transporterName={r.transporterName} driverName={r.driverName} driverNo={r.driverNo} transportCost={r.amount} paidSoFar={r.paid} currency={r.currency as "CDF" | "USD"} outstanding={transportRoom(r)} tz={tz} buttonLabel="Pay" />
                           )}
                         </div>
                       </td>
@@ -208,7 +208,7 @@ export default function DriverProfile({ profile, canViewTransport, canPay, tz }:
                         <td style={{ fontFamily: "var(--mono)" }}>{transportNumber(r.seq)}</td>
                         <td className="t-sub">{r.dispatchSeq != null ? declarerDispatchNumber(r.dispatchSeq) : r.sourceLabel}</td>
                         <td className="num" style={{ color: "var(--crit)", fontWeight: 650 }}>{money(r.outstanding, r.currency as "CDF" | "USD")}</td>
-                        <td><RecordTransportPaymentForm transportId={r.id} transportSeq={r.seq} transporterName={r.transporterName} driverName={r.driverName} driverNo={r.driverNo} transportCost={r.amount} paidSoFar={r.paid} currency={r.currency as "CDF" | "USD"} outstanding={r.outstanding} tz={tz} buttonLabel="Pay" /></td>
+                        <td><RecordTransportPaymentForm transportId={r.id} transportSeq={r.seq} transporterName={r.transporterName} driverName={r.driverName} driverNo={r.driverNo} transportCost={r.amount} paidSoFar={r.paid} currency={r.currency as "CDF" | "USD"} outstanding={transportRoom(r)} tz={tz} buttonLabel="Pay" /></td>
                       </tr>
                     ))}
                   </tbody>

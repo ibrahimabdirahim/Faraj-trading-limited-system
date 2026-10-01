@@ -247,7 +247,7 @@ describe("payments & status (21–26), edit/duplicates (12, 22–23, 36)", () =>
     const lib = code("lib/lineTransport.ts");
     assert.match(lib, /Transport payments have already been recorded in \$\{existing\.currency\} — the transport currency can't be changed\./);
     assert.match(lib, /if \(amount < paid\) throw new LineTransportError/);
-    assert.match(actions, /const amountError = transportPaymentAmountError\(input\.amount, outstanding\);/);
+    assert.match(actions, /const amountError = transportPaymentAmountError\(input\.amount, room\);/);
     assert.match(actions, /const driverChange = existing\.driverId !== input\.driverId \? ` · driver changed: \$\{existing\.driverName \|\| "none"\} → \$\{driverResolved\.name\}` : "";/, "27: a driver change is written to the audit log");
     assert.match(actions, /const paidTo = resolveTransporterName\(dispatchDriverSnapshot\(transport\.dispatch\)\.driverName, transport\.transporterName\);/, "27: payment audit names the resolved (snapshot) driver");
   });
@@ -399,10 +399,10 @@ describe("Transport search & detail (16–19)", () => {
     const actions = code("app/actions.ts");
     assert.match(actions, /export async function getTransportDetailAction\(id: string\) \{\n\s+await requirePermission\("suppliers", "view"\);/, "38: unauthorized transport detail is refused server-side");
     assert.match(actions, /export async function createTransportPayment\(input: TransportPaymentInput\) \{\n\s+const user = await requirePermission\("suppliers", "create"\);/, "27/41: paying needs suppliers:create; transportId is looked up server-side");
-    assert.match(actions, /const existingPaid = \(await tx\.transportPayment\.aggregate/, "42: outstanding is recomputed inside the lock, never trusted from the client");
+    assert.match(actions, /const room = await transportRoomFor\(tx, input\.transportId/, "42: outstanding is recomputed inside the lock, never trusted from the client");
     assert.match(actions, /async function resolveDeclarerDispatchDriver\(driverId: string\)/, "40: the driver is resolved from the real Driver row, never a client-supplied name");
     assert.match(code("components/suppliers/DeclarerDispatchForm.tsx"), /Driver \/ Transporter<\/label>/);
-    assert.match(code("components/suppliers/RecordTransportPaymentForm.tsx"), /\{driverName \? "Pay Driver" : "Pay Transport"\}/, "12: Pay Driver identifies the driver, same payment action");
+    assert.match(code("components/suppliers/RecordTransportPaymentForm.tsx"), /\{editing \? "Edit Transport Payment" : driverName \? "Pay Driver" : "Pay Transport"\}/, "12: Pay Driver identifies the driver, same payment action");
     assert.doesNotMatch(read("app/actions.ts") + read("lib/drivers.ts") + read("lib/transport.ts"), /calculateDriverBalance|calculateDriverOutstanding|calculateTransportPayable/, "33: no duplicate balance formula");
     for (const f of ["lib/drivers.ts", "components/inventory/DriverProfile.tsx", "components/inventory/DriversTable.tsx", "components/suppliers/DriversListPanel.tsx", "components/suppliers/TransportDetailModal.tsx"]) assert.doesNotMatch(read(f), /Math\.abs\(/, `${f}: no Math.abs`);
     // lib/transport.ts: the only Math.abs is a pre-existing one outside this ticket's functions.

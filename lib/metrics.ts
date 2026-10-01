@@ -5,11 +5,11 @@ import { getMonthlyBranchProfits } from "./branchProfit";
 import { getProfitAdjustmentHistoryEntries, isForMonth } from "./branchProfitAdjustment";
 import { sumProfitAdjustments, getAdjustedMonthlyProfit } from "./profitAdjustmentMath";
 import { getDistributionVsReceivedByBranch } from "./distribution";
-import { getConfiguredTimezone, startOfTodayInZone, businessTodayInZone } from "./timezone";
+import { getConfiguredTimezone, startOfTodayInZone, businessTodayInZone, businessDayEndNow } from "./timezone";
 import { parseBusinessDate } from "./businessDate";
-import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection } from "./currencySettlementMath";
+import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection, sumUnconverted, paymentSettlementDirection } from "./currencySettlementMath";
 import { fmt, fmtDateInput, endOfBusinessDate } from "./format";
-import { eligibleSinceOpening } from "./openingEligibility";
+import { eligibleSinceOpening, openingAmountsAsOf } from "./openingEligibility";
 import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, branchExpenseAccountSign, openingBalanceSign } from "./accountSigns";
 import { transportNumber } from "./transport";
 
@@ -1079,7 +1079,7 @@ export function foldOpeningBalance(
   payments: { amountCdf: number; amountUsd: number; usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null; date: Date; kind: string | null }[],
   settlements: { totalValue: number; currency: string; amountCdf?: number; amountUsd?: number; exchangeRate?: number | null; date: Date }[],
   opening: { amountCdf: number; amountUsd: number; effectiveDate: Date } | null,
-): { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; purchasedCdf: number; purchasedUsd: number; settledCdf: number; settledUsd: number; receivedCdf: number; receivedUsd: number } {
+): { balanceCdf: number; balanceUsd: number; paidCdf: number; paidUsd: number; purchasedCdf: number; purchasedUsd: number; settledCdf: number; settledUsd: number; receivedCdf: number; receivedUsd: number; unconvertedCdf: number; unconvertedUsd: number } {
   const relevantPurchases = eligibleSinceOpening(purchases, opening);
   const relevantPayments = eligibleSinceOpening(payments, opening);
   const relevantSettlements = eligibleSinceOpening(settlements, opening);
@@ -1096,6 +1096,18 @@ export function foldOpeningBalance(
   const paidSign = supplierPaymentAccountSign("payment"), receivedSign = supplierPaymentAccountSign(SUPPLIER_RECEIVE_CASH);
   const purchaseSign = supplierPurchaseAccountSign(), settlementSign = supplierGoodsSettlementAccountSign();
   const settled = settleGoodsSettlements(relevantSettlements.map((s) => ({ totalValue: s.totalValue, currency: s.currency, amountCdf: s.amountCdf ?? 0, amountUsd: s.amountUsd ?? 0, exchangeRate: s.exchangeRate ?? null })));
+  // unconvertedCdf/Usd (2026-10-01): the signed part of balanceCdf with no USD counterpart (and
+  // vice versa) — the opening balance (it carries no rate) plus every row whose own stored rate is
+  // missing, through the SAME direction rules the sums above used (sumUnconverted). Reported, never
+  // estimated with another rate.
+  const unconverted = sumUnconverted([
+    ...relevantPurchases.map((p) => ({ amountCdf: p.currency === "CDF" ? p.totalAmount : 0, amountUsd: p.currency === "USD" ? p.totalAmount : 0, direction: "both" as const, rate: p.exchangeRate ?? null, sign: purchaseSign })),
+    ...relevantPayments.map((p) => ({ amountCdf: p.amountCdf, amountUsd: p.amountUsd, direction: paymentSettlementDirection(p), rate: p.exchangeRate, sign: isSupplierReceiveCash(p.kind) ? receivedSign : paidSign })),
+    ...relevantSettlements.map((s) => {
+      const legacy = (s.amountCdf ?? 0) === 0 && (s.amountUsd ?? 0) === 0;
+      return { amountCdf: legacy ? (s.currency === "CDF" ? s.totalValue : 0) : (s.amountCdf ?? 0), amountUsd: legacy ? (s.currency === "USD" ? s.totalValue : 0) : (s.amountUsd ?? 0), direction: "both" as const, rate: s.exchangeRate ?? null, sign: settlementSign };
+    }),
+  ]);
   return {
     balanceCdf: (opening?.amountCdf ?? 0) + purchaseSign * purchased.cdf + paidSign * paid.cdf + receivedSign * received.cdf + settlementSign * settled.cdf,
     balanceUsd: (opening?.amountUsd ?? 0) + purchaseSign * purchased.usd + paidSign * paid.usd + receivedSign * received.usd + settlementSign * settled.usd,
@@ -1103,6 +1115,7 @@ export function foldOpeningBalance(
     receivedCdf: received.cdf, receivedUsd: received.usd,
     purchasedCdf: purchased.cdf, purchasedUsd: purchased.usd,
     settledCdf: settled.cdf, settledUsd: settled.usd,
+    unconvertedCdf: (opening?.amountCdf ?? 0) + unconverted.cdf, unconvertedUsd: (opening?.amountUsd ?? 0) + unconverted.usd,
   };
 }
 
@@ -1123,6 +1136,9 @@ export type SupplierBalance = {
   // same as a cash payment does, but is its own figure, never merged into paidCdf/paidUsd (a
   // report that shows Cash Payments alone must not silently include goods settlements in it).
   settledCdf: number; settledUsd: number;
+  // The signed part of balanceCdf that has no counterpart in balanceUsd (and vice versa): the
+  // opening balance plus every row with no stored exchange rate — see foldOpeningBalance.
+  unconvertedCdf: number; unconvertedUsd: number;
 };
 
 // The exact field set foldOpeningBalance's own args need, nothing more (mirrors
@@ -1152,16 +1168,20 @@ export async function getSuppliersWithBalances(): Promise<SupplierBalance[]> {
       openingBalance: true,
     },
   });
+  // LIVE = a balance closing on today's business day: an opening counts only once in force by
+  // the end of today (openingAmountsAsOf with businessDayEndNow) — the same rule every "as of"
+  // balance, ranged balance and statement applies (2026-10-01 "Final accounting consistency").
+  const liveEnd = await businessDayEndNow();
   return suppliers.map((s) => {
     // Only approved payments/settlements reduce the balance — draft/submitted/rejected/cancelled
     // rows don't count until approved.
-    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd } = foldOpeningBalance(
-      s.purchases, s.payments.filter((p) => p.status === "approved"), s.goodsSettlements.filter((g) => g.status === "approved"), s.openingBalance,
+    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd, unconvertedCdf, unconvertedUsd } = foldOpeningBalance(
+      s.purchases, s.payments.filter((p) => p.status === "approved"), s.goodsSettlements.filter((g) => g.status === "approved"), openingAmountsAsOf(s.openingBalance, liveEnd),
     );
     const lastPurchase = s.purchases.reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null);
     return {
       id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
-      balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd,
+      balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd, unconvertedCdf, unconvertedUsd,
       lastPurchaseAt: lastPurchase ? fmtDateInput(lastPurchase) : null,
       openingCdf: s.openingBalance?.amountCdf ?? 0, openingUsd: s.openingBalance?.amountUsd ?? 0,
       openingEffectiveDate: s.openingBalance?.effectiveDate ? fmtDateInput(s.openingBalance.effectiveDate) : null, openingNote: s.openingBalance?.notes ?? "",
@@ -1182,15 +1202,18 @@ export async function getSupplierBalancesAsOf(asOf: Date, supplierIds?: string[]
     include: { purchases: { where: { voidedAt: null } }, payments: true, goodsSettlements: true, openingBalance: true },
   });
   return suppliers.map((s) => {
-    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd } = foldOpeningBalance(
+    // The opening balance counts only once in force by `asOf` (openingAmountsAsOf) — a balance as
+    // at a date before its effective date has no recorded opening yet; rows before the effective
+    // date stay excluded either way.
+    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd, unconvertedCdf, unconvertedUsd } = foldOpeningBalance(
       s.purchases.filter((p) => p.date < asOf),
       s.payments.filter((p) => p.status === "approved" && p.date < asOf),
       s.goodsSettlements.filter((g) => g.status === "approved" && g.date < asOf),
-      s.openingBalance,
+      openingAmountsAsOf(s.openingBalance, asOf),
     );
     return {
       id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
-      balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd,
+      balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd, unconvertedCdf, unconvertedUsd,
       lastPurchaseAt: (() => {
         const d = s.purchases.filter((p) => p.date < asOf).reduce<Date | null>((latest, p) => (!latest || p.date > latest ? p.date : latest), null);
         return d ? fmtDateInput(d) : null;
@@ -1217,7 +1240,7 @@ export async function getSupplierBalanceOnly(supplierId: string, client: PrismaO
     client.supplierGoodsSettlement.findMany({ where: { supplierId, status: "approved" }, select: { totalValue: true, currency: true, amountCdf: true, amountUsd: true, exchangeRate: true, date: true } }),
     client.supplierOpeningBalance.findUnique({ where: { supplierId } }),
   ]);
-  const { balanceCdf, balanceUsd } = foldOpeningBalance(purchases, payments, settlements, opening);
+  const { balanceCdf, balanceUsd } = foldOpeningBalance(purchases, payments, settlements, openingAmountsAsOf(opening, await businessDayEndNow()));
   return { balanceCdf, balanceUsd };
 }
 
@@ -1299,10 +1322,11 @@ export async function getSupplierPaymentSummary(): Promise<SupplierPaymentSummar
     },
   });
 
+  const liveEnd = await businessDayEndNow();
   const rows: SupplierPaymentSummaryRow[] = suppliers.map((s) => {
     const approvedPayments = s.payments.filter((p) => p.status === "approved");
     const approvedSettlements = s.goodsSettlements.filter((g) => g.status === "approved");
-    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd } = foldOpeningBalance(s.purchases, approvedPayments, approvedSettlements, s.openingBalance);
+    const { balanceCdf, balanceUsd, paidCdf, paidUsd, purchasedCdf, purchasedUsd, settledCdf, settledUsd } = foldOpeningBalance(s.purchases, approvedPayments, approvedSettlements, openingAmountsAsOf(s.openingBalance, liveEnd));
     return {
       id: s.id, name: s.name,
       totalPurchaseCdf: purchasedCdf, totalPurchaseUsd: purchasedUsd,
@@ -1411,7 +1435,7 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
   // way, but stays in the `purchases` list returned below — voiding must never erase it from
   // this page's history, only from what it currently owes.
   const { balanceCdf, balanceUsd } = foldOpeningBalance(
-    s.purchases.filter((p) => !p.voidedAt), s.payments.filter((p) => p.status === "approved"), s.goodsSettlements.filter((g) => g.status === "approved"), s.openingBalance,
+    s.purchases.filter((p) => !p.voidedAt), s.payments.filter((p) => p.status === "approved"), s.goodsSettlements.filter((g) => g.status === "approved"), openingAmountsAsOf(s.openingBalance, await businessDayEndNow()),
   );
   return {
     id: s.id, name: s.name, company: s.company, contactPerson: s.contactPerson, phone: s.phone, status: s.status, notes: s.notes,
@@ -1498,7 +1522,9 @@ export async function getSupplierDetail(supplierId: string): Promise<SupplierDet
 export function foldBranchGoodsBalance(
   dispatches: { totalValue: number; currency: string; date: Date; exchangeRate?: number | null }[],
   payments: { amountCdf: number; amountUsd: number; date: Date; settlementDirection?: string | null; exchangeRate?: number | null; flowDirection?: string | null }[],
-  opening: { amountCdf: number; amountUsd: number; effectiveDate: Date; carriedForward?: boolean; convention?: string | null } | null,
+  // `unconvertedCdf/Usd` travel with a carried-forward opening (the ranged mode's own period
+  // opening, already a folded balance) so its unconverted part is passed through, never recounted.
+  opening: { amountCdf: number; amountUsd: number; effectiveDate: Date; carriedForward?: boolean; convention?: string | null; unconvertedCdf?: number; unconvertedUsd?: number } | null,
   // Branch Goods Settlement's own financial effect (2026-09-14 — a branch settling what it owes
   // with physical goods instead of cash; see BranchGoodsSettlement.amountCdf's own schema
   // comment). Optional/defaulted to `[]` so every pre-existing caller that hasn't been updated to
@@ -1530,7 +1556,7 @@ export function foldBranchGoodsBalance(
   // cross-converted at the row's own stored rate; INCREASES what the branch owes (same direction
   // as Give Cash). Optional/defaulted to `[]` for the same reason `settlements` is.
   expenses: { amount: number; currency: string; date: Date; exchangeRate?: number | null }[] = [],
-): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number; settledCdf: number; settledUsd: number; givenCdf: number; givenUsd: number; expensedCdf: number; expensedUsd: number; transferredOutCdf: number; transferredOutUsd: number; transferredInCdf: number; transferredInUsd: number; openingCdf: number; openingUsd: number } {
+): { balanceCdf: number; balanceUsd: number; dispatchedCdf: number; dispatchedUsd: number; paidCdf: number; paidUsd: number; settledCdf: number; settledUsd: number; givenCdf: number; givenUsd: number; expensedCdf: number; expensedUsd: number; transferredOutCdf: number; transferredOutUsd: number; transferredInCdf: number; transferredInUsd: number; openingCdf: number; openingUsd: number; unconvertedCdf: number; unconvertedUsd: number } {
   // The opening figure in the ACCOUNT convention (positive = the branch owes Faraj). `|| 0` keeps a
   // zero opening a plain 0, never −0.
   // Each stored row is read by ITS OWN `convention` marker (business = as-is, legacy = translated).
@@ -1631,7 +1657,25 @@ export function foldBranchGoodsBalance(
     const applied = applyCurrencySettlementDirection(t.amountCdf, t.amountUsd, "both", t.exchangeRate ?? null);
     transferredInCdf += applied.cdf; transferredInUsd += applied.usd;
   }
+  // unconvertedCdf/Usd (2026-10-01): the signed part of the balance with no counterpart in the
+  // other currency — the opening (a carried-forward one passes its own figure through) plus every
+  // row with no stored rate, through the SAME direction and sign each term above used.
+  const unconverted = sumUnconverted([
+    ...relevantDispatches.map((d) => ({ amountCdf: d.currency === "CDF" ? d.totalValue : 0, amountUsd: d.currency === "USD" ? d.totalValue : 0, direction: "both" as const, rate: d.exchangeRate ?? null, sign: dispatchSign })),
+    ...relevantPayments.map((p) => ({ amountCdf: p.amountCdf, amountUsd: p.amountUsd, direction: (p.settlementDirection ?? "none") as SettlementDirection, rate: p.exchangeRate ?? null, sign: (paymentSign * (branchPaymentAccountSign(p.flowDirection) === paymentSign ? 1 : -1)) as 1 | -1 })),
+    ...relevantSettlements.map((x) => {
+      const legacy = x.amountCdf === 0 && x.amountUsd === 0;
+      return { amountCdf: legacy ? (x.currency === "CDF" ? (x.totalValue ?? 0) : 0) : x.amountCdf, amountUsd: legacy ? (x.currency === "USD" ? (x.totalValue ?? 0) : 0) : x.amountUsd, direction: "both" as const, rate: x.exchangeRate ?? null, sign: settlementSign };
+    }),
+    ...eligibleSinceOpening(cashGiven, opening).map((g) => ({ amountCdf: g.amountCdf, amountUsd: g.amountUsd, direction: "both" as const, rate: g.exchangeRate ?? null, sign: giveSign })),
+    ...eligibleSinceOpening(expenses, opening).map((e) => ({ amountCdf: e.currency === "CDF" ? e.amount : 0, amountUsd: e.currency === "USD" ? e.amount : 0, direction: "both" as const, rate: e.exchangeRate ?? null, sign: expenseSign })),
+    ...eligibleSinceOpening(transfersOut, opening).map((t) => ({ amountCdf: t.amountCdf, amountUsd: t.amountUsd, direction: "both" as const, rate: t.exchangeRate ?? null, sign: outSign })),
+    ...eligibleSinceOpening(transfersIn, opening).map((t) => ({ amountCdf: t.amountCdf, amountUsd: t.amountUsd, direction: "both" as const, rate: t.exchangeRate ?? null, sign: inSign })),
+  ]);
+  const openingUnconvertedCdf = opening?.carriedForward ? (opening.unconvertedCdf ?? 0) : openingCdf;
+  const openingUnconvertedUsd = opening?.carriedForward ? (opening.unconvertedUsd ?? 0) : openingUsd;
   return {
+    unconvertedCdf: openingUnconvertedCdf + unconverted.cdf, unconvertedUsd: openingUnconvertedUsd + unconverted.usd,
     balanceCdf: openingCdf + dispatchSign * dispatchedCdf + giveSign * givenCdf + expenseSign * expensedCdf + paymentSign * paidCdf + settlementSign * settledCdf + outSign * transferredOutCdf + inSign * transferredInCdf,
     balanceUsd: openingUsd + dispatchSign * dispatchedUsd + giveSign * givenUsd + expenseSign * expensedUsd + paymentSign * paidUsd + settlementSign * settledUsd + outSign * transferredOutUsd + inSign * transferredInUsd,
     dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, settledCdf, settledUsd, givenCdf, givenUsd, expensedCdf, expensedUsd,
@@ -1656,6 +1700,8 @@ export type BranchGoodsBalance = {
   // Manager Dashboard's "Branch Performance" panel) so no caller has to re-sum settlements itself.
   settledCdf: number; settledUsd: number;
   openingCdf: number; openingUsd: number; openingEffectiveDate: string | null; openingNote: string;
+  // The signed part of balanceCdf with no counterpart in balanceUsd (and vice versa) — see foldBranchGoodsBalance.
+  unconvertedCdf: number; unconvertedUsd: number;
 };
 
 // `range`, when given, scopes this to a period instead of the live all-time balance — Opening
@@ -1709,35 +1755,48 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
       goodsOpeningBalance: true,
     },
   });
+  // LIVE (no range) closes on today's business day — the opening counts only once in force by
+  // the end of today, exactly as the ranged mode does for its own period end.
+  const liveEnd = await businessDayEndNow();
   return branches.map((b) => {
     if (!range) {
-      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, expensedCdf, expensedUsd, settledCdf, settledUsd, openingCdf, openingUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, b.goodsOpeningBalance, b.branchGoodsSettlements, b.cashGiven, b.transfersOut, b.transfersIn, b.companyExpenses);
+      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, expensedCdf, expensedUsd, settledCdf, settledUsd, openingCdf, openingUsd, unconvertedCdf, unconvertedUsd } = foldBranchGoodsBalance(b.goodsDispatches, b.payments, openingAmountsAsOf(b.goodsOpeningBalance, liveEnd), b.branchGoodsSettlements, b.cashGiven, b.transfersOut, b.transfersIn, b.companyExpenses);
       return {
         id: b.id, name: b.name, manager: b.manager,
-        balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, expensedCdf, expensedUsd, settledCdf, settledUsd,
+        balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, expensedCdf, expensedUsd, settledCdf, settledUsd, unconvertedCdf, unconvertedUsd,
         openingCdf, openingUsd, // account convention (positive = owes), straight from the fold
         openingEffectiveDate: b.goodsOpeningBalance?.effectiveDate ? fmtDateInput(b.goodsOpeningBalance.effectiveDate) : null, openingNote: b.goodsOpeningBalance?.notes ?? "",
       };
     }
+    // 2026-10-01 accounting accuracy: (1) the SAME opening cut-off the live fold and the branch
+    // statement apply — every row dated before the opening's effective date is out, even when
+    // that date falls inside the selected period (the carried-forward opening below has no such
+    // cut-off of its own); (2) the opening balance counts only once in force by the period's end
+    // (openingAmountsAsOf) — a period closing before its effective date has no recorded opening.
+    const eligible = <T extends { date: Date }>(rows: T[]) => eligibleSinceOpening(rows, b.goodsOpeningBalance);
+    const rows = {
+      dispatches: eligible(b.goodsDispatches), payments: eligible(b.payments), settlements: eligible(b.branchGoodsSettlements), cashGiven: eligible(b.cashGiven),
+      transfersOut: eligible(b.transfersOut), transfersIn: eligible(b.transfersIn), expenses: eligible(b.companyExpenses),
+    };
     const opening = foldBranchGoodsBalance(
-      b.goodsDispatches.filter((d) => d.date < range.from),
-      b.payments.filter((p) => p.date < range.from),
-      b.goodsOpeningBalance,
-      b.branchGoodsSettlements.filter((s) => s.date < range.from),
-      b.cashGiven.filter((c) => c.date < range.from),
-      b.transfersOut.filter((t) => t.date < range.from),
-      b.transfersIn.filter((t) => t.date < range.from),
-      b.companyExpenses.filter((e) => e.date < range.from),
+      rows.dispatches.filter((d) => d.date < range.from),
+      rows.payments.filter((p) => p.date < range.from),
+      openingAmountsAsOf(b.goodsOpeningBalance, range.to),
+      rows.settlements.filter((s) => s.date < range.from),
+      rows.cashGiven.filter((c) => c.date < range.from),
+      rows.transfersOut.filter((t) => t.date < range.from),
+      rows.transfersIn.filter((t) => t.date < range.from),
+      rows.expenses.filter((e) => e.date < range.from),
     );
     const closing = foldBranchGoodsBalance(
-      b.goodsDispatches.filter((d) => d.date >= range.from && d.date < range.to),
-      b.payments.filter((p) => p.date >= range.from && p.date < range.to),
-      { amountCdf: opening.balanceCdf, amountUsd: opening.balanceUsd, effectiveDate: range.from, carriedForward: true },
-      b.branchGoodsSettlements.filter((s) => s.date >= range.from && s.date < range.to),
-      b.cashGiven.filter((c) => c.date >= range.from && c.date < range.to),
-      b.transfersOut.filter((t) => t.date >= range.from && t.date < range.to),
-      b.transfersIn.filter((t) => t.date >= range.from && t.date < range.to),
-      b.companyExpenses.filter((e) => e.date >= range.from && e.date < range.to),
+      rows.dispatches.filter((d) => d.date >= range.from && d.date < range.to),
+      rows.payments.filter((p) => p.date >= range.from && p.date < range.to),
+      { amountCdf: opening.balanceCdf, amountUsd: opening.balanceUsd, effectiveDate: range.from, carriedForward: true, unconvertedCdf: opening.unconvertedCdf, unconvertedUsd: opening.unconvertedUsd },
+      rows.settlements.filter((s) => s.date >= range.from && s.date < range.to),
+      rows.cashGiven.filter((c) => c.date >= range.from && c.date < range.to),
+      rows.transfersOut.filter((t) => t.date >= range.from && t.date < range.to),
+      rows.transfersIn.filter((t) => t.date >= range.from && t.date < range.to),
+      rows.expenses.filter((e) => e.date >= range.from && e.date < range.to),
     );
     return {
       id: b.id, name: b.name, manager: b.manager,
@@ -1745,7 +1804,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
       dispatchedCdf: closing.dispatchedCdf, dispatchedUsd: closing.dispatchedUsd,
       paidCdf: closing.paidCdf, paidUsd: closing.paidUsd, givenCdf: closing.givenCdf, givenUsd: closing.givenUsd,
       expensedCdf: closing.expensedCdf, expensedUsd: closing.expensedUsd,
-      settledCdf: closing.settledCdf, settledUsd: closing.settledUsd,
+      settledCdf: closing.settledCdf, settledUsd: closing.settledUsd, unconvertedCdf: closing.unconvertedCdf, unconvertedUsd: closing.unconvertedUsd,
       openingCdf: opening.balanceCdf, openingUsd: opening.balanceUsd,
       openingEffectiveDate: fmtDateInput(range.from), openingNote: b.goodsOpeningBalance?.notes ?? "",
     };
@@ -1777,7 +1836,7 @@ export async function getBranchBalanceSnapshotter(branchIds: string[]): Promise<
       return foldBranchGoodsBalance(
         upTo(dispatches.filter((d) => d.branchId === branchId)),
         upTo(payments.filter((p) => p.branchId === branchId)),
-        openingByBranch.get(branchId) ?? null,
+        openingAmountsAsOf(openingByBranch.get(branchId) ?? null, new Date(cutoff.getTime() + 1)),
         upTo(settlements.filter((s) => s.branchId === branchId)),
         upTo(cashGiven.filter((c) => c.branchId === branchId)),
         upTo(transfers.filter((t) => t.fromBranchId === branchId && t.id !== excludeTransferId)),
@@ -1802,7 +1861,7 @@ export async function getBranchGoodsBalanceOnly(branchId: string, client: Prisma
     client.branchToBranchPayment.findMany({ where: { toBranchId: branchId, status: "approved" }, select: BRANCH_TRANSFER_FOLD_SELECT }),
     client.companyExpense.findMany({ where: { branchId, ...BRANCH_EXPENSE_FOLD_WHERE }, select: BRANCH_EXPENSE_FOLD_SELECT }),
   ]);
-  const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(dispatches, payments, opening, settlements, cashGiven, transfersOut, transfersIn, expenses);
+  const { balanceCdf, balanceUsd } = foldBranchGoodsBalance(dispatches, payments, openingAmountsAsOf(opening, await businessDayEndNow()), settlements, cashGiven, transfersOut, transfersIn, expenses);
   return { balanceCdf, balanceUsd };
 }
 
@@ -1869,7 +1928,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
   });
   if (!b) return null;
   const { balanceCdf, balanceUsd, openingCdf, openingUsd } = foldBranchGoodsBalance(
-    b.goodsDispatches.filter((d) => d.status === "approved"), b.payments.filter((p) => p.status === "approved"), b.goodsOpeningBalance,
+    b.goodsDispatches.filter((d) => d.status === "approved"), b.payments.filter((p) => p.status === "approved"), openingAmountsAsOf(b.goodsOpeningBalance, await businessDayEndNow()),
     b.branchGoodsSettlements.filter((s) => s.status === "approved"), b.cashGiven, b.transfersOut, b.transfersIn,
     b.companyExpenses.filter((e) => e.status === "approved"),
   );
@@ -1946,7 +2005,8 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
       const bOut = transferRows.filter((t) => t.fromBranchId === id && t.date <= cutoff);
       const bIn = transferRows.filter((t) => t.toBranchId === id && t.date <= cutoff);
       const bExpenses = expenseRows.filter((e) => e.branchId === id && e.date <= cutoff);
-      total += foldBranchGoodsBalance(bDispatches, bPayments, openingByBranch.get(id) ?? null, bSettlements, bCashGiven, bOut, bIn, bExpenses).balanceCdf;
+      // `cutoff` is inclusive (date <= cutoff), so the opening is in force when effective on that day.
+      total += foldBranchGoodsBalance(bDispatches, bPayments, openingAmountsAsOf(openingByBranch.get(id) ?? null, new Date(cutoff.getTime() + 1)), bSettlements, bCashGiven, bOut, bIn, bExpenses).balanceCdf;
     }
     return total;
   }
@@ -2095,10 +2155,11 @@ export const getCustomerPaymentsTotal = cache(async (): Promise<{ cdf: number; u
 // transaction."). Unlike sumPayments' rows (dual amountCdf/amountUsd), each TransportPayment row
 // carries a SINGLE amount+currency (Transport is deliberately single-currency — see Transport's
 // own schema comment), so this buckets by that currency directly instead of reusing sumPayments.
-// TransportPayment has no pending/approved lifecycle (immediately effective on creation — see its
-// own schema comment), so every row counts, with no status filter.
+// TransportPayment follows the SupplierPayment lifecycle (2026-10-01): a saved payment is pending
+// and moves no cash until approved, so only APPROVED rows count here. Rows saved before the
+// lifecycle existed are approved by migration, so historical cash is unchanged.
 export const getTransportPaymentsTotal = cache(async (): Promise<{ cdf: number; usd: number }> => {
-  const rows = await prisma.transportPayment.findMany({ select: { amount: true, currency: true } });
+  const rows = await prisma.transportPayment.findMany({ where: { status: "approved" }, select: { amount: true, currency: true } });
   let cdf = 0, usd = 0;
   for (const r of rows) { if (r.currency === "USD") usd += r.amount; else cdf += r.amount; }
   return { cdf, usd };
@@ -2579,12 +2640,12 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     where: { status: "approved", ...dateWhere },
     include: { customer: true },
   });
-  // Transport Payments — the SAME rows getTransportPaymentsTotal sums for getAvailableCash (no
-  // approval lifecycle, every row counts), so this ledger keeps telescoping to Available Cash once
+  // Transport Payments — the SAME rows getTransportPaymentsTotal sums for getAvailableCash (approved
+  // only — a pending payment moves no cash), so this ledger keeps telescoping to Available Cash once
   // a transport is paid. Party-wide like the two above: unfiltered view only. A Transport record
   // itself (the obligation) is never a row here — it moves no cash.
   const transportPayments = (filters.branchId || filters.supplierId) ? [] : await prisma.transportPayment.findMany({
-    where: { ...dateWhere },
+    where: { status: "approved", ...dateWhere },
     include: { transport: { select: { seq: true, transporterName: true } } },
   });
 

@@ -10,12 +10,11 @@ import SearchInput from "@/components/shared/SearchInput";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { fmtDate, money, declarerDispatchNumber } from "@/lib/format";
-import { foldTransportTotals, transportNumber, TRANSPORT_SOURCE_LABEL, type TransportPayableRow, type TransportPaymentStatus, type TransportOpeningBalanceRow, type TransportSourceOption } from "@/lib/transport";
+import { foldTransportTotals, transportRoom, transportNumber, TRANSPORT_SOURCE_LABEL, type TransportPayableRow, type TransportPaymentStatus, type TransportOpeningBalanceRow, type TransportSourceOption } from "@/lib/transport";
 import RecordTransportPaymentForm from "./RecordTransportPaymentForm";
 import RecordTransportButton from "./RecordTransportButton";
 import TransporterStatementModal from "./TransporterStatementModal";
 import TransportDetailModal from "./TransportDetailModal";
-import PayTransportButton from "./PayTransportButton";
 import type { DriverListEntry } from "./DriversListPanel";
 
 // What the search box matches (2026-09-25): transporter/driver name, driver number, the source
@@ -44,7 +43,7 @@ const SORTERS = {
   status: (r: TransportPayableRow) => r.status,
 };
 
-export default function TransportPayableTable({ rows, drivers, openingBalances, sources, canCreate, canDelete, canExport, tz }: {
+export default function TransportPayableTable({ rows, openingBalances, sources, canCreate, canDelete, canExport, tz }: {
   rows: TransportPayableRow[]; drivers: DriverListEntry[]; openingBalances: TransportOpeningBalanceRow[]; sources: TransportSourceOption[];
   canCreate: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
@@ -80,11 +79,11 @@ export default function TransportPayableTable({ rows, drivers, openingBalances, 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
         <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
           <div className="kpi-ico" style={{ width: 40, height: 40, borderRadius: 12, background: "var(--brand-soft)", color: "var(--brand)" }}><Icon name="truck" size={18} /></div>
-          <div><h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>Transport Transactions</h3><div className="sub" style={{ fontSize: 12.5, color: "var(--muted)" }}>All transport obligations and payments</div></div>
+          <div><h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>Transport Obligations</h3><div className="sub" style={{ fontSize: 12.5, color: "var(--muted)" }}>Recorded transport costs — separate from the saved payments above</div></div>
         </div>
         {/* Page-level Pay Transport (driver → outstanding → obligation → amount) and the existing
             Record Transport entry point — both gated on suppliers:create. */}
-        {canCreate && <div style={{ display: "flex", gap: 9, alignItems: "center", flexWrap: "wrap" }}><RecordTransportButton sources={sources} tz={tz} /><PayTransportButton drivers={drivers} rows={rows} tz={tz} /></div>}
+        {canCreate && <div style={{ display: "flex", gap: 9, alignItems: "center", flexWrap: "wrap" }}><RecordTransportButton sources={sources} tz={tz} /></div>}
       </div>
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 14 }}>
         <div className="fg" style={{ minWidth: 240 }}>
@@ -152,8 +151,8 @@ export default function TransportPayableTable({ rows, drivers, openingBalances, 
                       <button type="button" className="btn" onClick={() => setDetailFor(r.id)}><Icon name="eye" className="ico" size={14} />View</button>
                       <button type="button" className="icon-btn" title="Transporter statement" aria-label="Transporter statement" onClick={() => setStatementFor(r.transporterName)}><Icon name="file" size={15} /></button>
                       {/* A fully paid obligation stays in the ledger; only its Pay button goes. */}
-                      {r.outstanding > 0 && (
-                        <RecordTransportPaymentForm transportId={r.id} transportSeq={r.seq} transporterName={r.transporterName} driverName={r.driverName} driverNo={r.driverNo} transportCost={r.amount} paidSoFar={r.paid} currency={r.currency as "CDF" | "USD"} outstanding={r.outstanding} tz={tz} />
+                      {transportRoom(r) > 0 && (
+                        <RecordTransportPaymentForm transportId={r.id} transportSeq={r.seq} transporterName={r.transporterName} driverName={r.driverName} driverNo={r.driverNo} transportCost={r.amount} paidSoFar={r.paid} currency={r.currency as "CDF" | "USD"} outstanding={transportRoom(r)} tz={tz} />
                       )}
                     </div>
                   </td>

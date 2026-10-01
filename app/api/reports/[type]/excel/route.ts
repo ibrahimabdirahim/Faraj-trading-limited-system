@@ -2,7 +2,7 @@ import ExcelJS from "exceljs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
-import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError, type StatementSection } from "@/lib/reports";
+import { getReportTable, reportMeta, parseReportFilters, reportRequiredModule, canAccessReportExport, ReportBranchAccessError, ReportDateRangeError, reportFilenamePeriod, type StatementSection } from "@/lib/reports";
 import { getGeneratedReport } from "@/lib/reportHistory";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess } from "@/lib/branchAccess";
@@ -142,6 +142,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     ]);
   } catch (err) {
     if (err instanceof ReportBranchAccessError) return NextResponse.json({ error: err.message }, { status: 403 });
+    if (err instanceof ReportDateRangeError) return NextResponse.json({ error: err.message }, { status: 400 });
     throw err;
   }
   const userName = historical ? historical.generatedByName : user.name;
@@ -267,7 +268,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     ws.pageSetup.printArea = `A1:${ws.getColumn(colCount).letter}${metaCursor}`;
 
     const buffer = await wb.xlsx.writeBuffer();
-    const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}.xlsx`;
+    const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}${reportFilenamePeriod(meta.slug, filters)}.xlsx`;
     return new NextResponse(new Uint8Array(buffer), {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -341,7 +342,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   ws.pageSetup.printArea = `A1:${ws.getColumn(colCount).letter}${cursor}`;
 
   const buffer = await wb.xlsx.writeBuffer();
-  const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}.xlsx`;
+  const filename = `${meta.slug}-report-${formatLocalDateStamp(tz)}${reportFilenamePeriod(meta.slug, filters)}.xlsx`;
   return new NextResponse(new Uint8Array(buffer), {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

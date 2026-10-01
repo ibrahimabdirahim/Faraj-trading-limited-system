@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { fmtDate } from "@/lib/format";
 import { getSupplierStatementAction, getBranchStatementAction, getDeclarerStatementAction, getCustomerStatementAction } from "@/app/actions";
 import StatementLedger, { type LedgerEntity } from "./StatementLedger";
+import { STATEMENT_VIEWS, STATEMENT_VIEW_LABEL, type StatementView } from "@/lib/statementSummary";
 import type { DateRangePreset, AllSuppliersStatement as AllSuppliersStatementData, AllBranchesStatement as AllBranchesStatementData, AllDeclarersStatement as AllDeclarersStatementData, AllCustomersStatement as AllCustomersStatementData } from "@/lib/statementReport";
 
 type EntityOption = { id: string; name: string };
@@ -12,7 +13,7 @@ type ReportKind = "supplier" | "branch" | "declarer" | "customer";
 // The exact filters used to generate `data` — captured at generate() time so PDF/Excel (which
 // re-fetches server-side) always matches what's on screen, even if the filter widgets are
 // changed afterward without regenerating.
-export type UsedFilters = { entityId?: string; preset: DateRangePreset; customFrom: string; customTo: string; currency?: "CDF" | "USD" };
+export type UsedFilters = { entityId?: string; preset: DateRangePreset; customFrom: string; customTo: string; currency?: "CDF" | "USD"; view?: StatementView };
 type SupplierResult = { kind: "supplier"; data: AllSuppliersStatementData; usedFilters: UsedFilters };
 type BranchResult = { kind: "branch"; data: AllBranchesStatementData; usedFilters: UsedFilters };
 type DeclarerResult = { kind: "declarer"; data: AllDeclarersStatementData; usedFilters: UsedFilters };
@@ -73,6 +74,10 @@ export default function StatementWorkspace({
   const [customTo, setCustomTo] = useState("");
   // A statement is always entirely one currency — there is no "Both Currencies" mixed table.
   const [currency, setCurrency] = useState<"CDF" | "USD">("CDF");
+  // Detailed vs Summary is a pure presentation choice over the SAME generated data (the rows carry
+  // their own transaction ids — lib/statementSummary.ts), so switching it never refetches and never
+  // touches the entity/date/currency filters; it also travels with the PDF/Excel/CSV export request.
+  const [view, setView] = useState<StatementView>("detailed");
   const [result, setResult] = useState<Result | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -208,6 +213,15 @@ export default function StatementWorkspace({
             </div>
           </div>
 
+          <div className="statement-field">
+            <span>Statement View</span>
+            <div className="statement-pill-row" role="group" aria-label="Statement view">
+              {STATEMENT_VIEWS.map((v) => (
+                <button key={v} type="button" aria-pressed={view === v} className={`rank-filter-btn ${view === v ? "active" : ""}`} onClick={() => setView(v)}>{STATEMENT_VIEW_LABEL[v]}</button>
+              ))}
+            </div>
+          </div>
+
           {error && <p style={{ color: "var(--crit)", fontSize: 12.5, margin: 0 }}>{error}</p>}
 
           <button type="button" className="btn btn-primary" disabled={loading} onClick={generate} style={{ alignSelf: "flex-start" }}>
@@ -222,7 +236,7 @@ export default function StatementWorkspace({
           entities={ledgerEntities}
           companyName={companyName} companyLogo={companyLogo}
           periodLabel={periodLabel} generatedAt={result.data.generatedAt} tz={tz}
-          usedFilters={result.usedFilters}
+          usedFilters={{ ...result.usedFilters, view }}
         />
       )}
     </>

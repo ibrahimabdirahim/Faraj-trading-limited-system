@@ -59,6 +59,12 @@ export type ManagementSummary = {
   // limitation this file's own header comment already documents for Central Stock/Declarer
   // Stock/Expenses/Cash.
   transport: CurrencyAmount;
+  // 2026-10-01 "General Report accounting accuracy" — for each of the four balance rows, the signed
+  // CDF amount inside that row's `.cdf` that has NO counterpart in its `.usd`: every entity's own
+  // opening balance (it carries no rate) plus every transaction with no stored exchange rate,
+  // summed from each canonical fold's own unconvertedCdf (never re-derived here). The USD-only
+  // General Report states these amounts outright instead of silently leaving them out.
+  unconvertedCdf: { suppliers: number; branches: number; customers: number; declarers: number };
 };
 
 // `branchIds` (optional) narrows the Branches card to a branch-restricted viewer's own assigned
@@ -96,6 +102,7 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
   const branches = sumBalances(branchBalances);
   const customers = sumBalances(customerBalances);
   const declarers = sumBalances(declarerBalances);
+  const sumUnconvertedCdf = (rows: { unconvertedCdf: number }[]) => rows.reduce((a, r) => a + r.unconvertedCdf, 0);
 
   // 2026-09-18 "Final Stock Currency Report Structure + Historical FX Valuation" — cdf/usd are
   // each a real, historically-correct total, summed directly from every product row's own
@@ -117,12 +124,25 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
     expenses: { cdf: expenses.cdf, usd: expenses.usd },
     cash: { cdf: cash.cdf, usd: cash.usd },
     transport: { cdf: transport.cdf, usd: transport.usd },
+    unconvertedCdf: { suppliers: sumUnconvertedCdf(supplierBalances), branches: sumUnconvertedCdf(branchBalances), customers: sumUnconvertedCdf(customerBalances), declarers: sumUnconvertedCdf(declarerBalances) },
   };
 }
 
 export type GeneralReportUsd = {
   suppliers: number; branches: number; customers: number; declarers: number;
   centralStock: number; declarerStock: number; expenses: number; cash: number; transport: number; variance: number;
+  // 2026-10-01 accuracy audit — explicit handling of a MISSING current exchange rate. When no
+  // ExchangeRate row exists, every "no historical basis → current rate" conversion (this function's
+  // own Expenses/Cash/Transport conversion, and the Central/Declarer Stock fallback buckets inside
+  // getWarehouseStockRowsForWarehouses/getDeclarerStockRows) yields nothing, so the USD figure
+  // silently omits the whole CDF portion. `rateMissing` says so, and `unconvertedCdf` carries the
+  // CDF amount each affected row left out — for the heading to state outright, never for a
+  // substitute conversion (no rate is ever invented). All zero whenever a rate is configured.
+  rateMissing: boolean;
+  // Suppliers/Branches/Customers/Declarers: ManagementSummary.unconvertedCdf (no STORED rate on the
+  // transaction or opening balance — independent of today's rate). The other five: the whole CDF
+  // pool when no CURRENT rate is configured. The two groups never overlap, so nothing is counted twice.
+  unconvertedCdf: { suppliers: number; branches: number; customers: number; declarers: number; centralStock: number; declarerStock: number; expenses: number; cash: number; transport: number };
 };
 
 // Faraj General Report — USD-only presentation (2026-09-19 "General Report — USD Only" fix).
@@ -162,11 +182,21 @@ export async function getGeneralReportUsd(summary: ManagementSummary): Promise<G
   // doesn't exist — it's single-currency, see its own schema comment) — same current-rate
   // fallback as Expenses/Cash above, never a hardcoded or fabricated rate.
   const transport = toUsd(summary.transport);
+  // With no current rate, a stock row's `.cdf` is exactly its CDF-native value (the USD→CDF side of
+  // the fallback also converted nothing) and its `.usd` exactly its USD-native value — so `.cdf` IS
+  // the amount the USD figure left out. Expenses/Cash/Transport's `.cdf` is their real CDF pool.
+  const rateMissing = !rate || !(rate.rate > 0);
+  const left = (amount: CurrencyAmount) => (rateMissing ? amount.cdf : 0);
   return {
     suppliers, branches, customers, declarers, centralStock, declarerStock, expenses, cash, transport,
     // Variance — a plain USD sum-check across every row above, never a new accounting rule (same
     // "dimensionally consistent to sum, never raw CDF added to USD" reasoning generalTable's own
     // pre-2026-09-19 comment already established).
     variance: suppliers + branches + customers + declarers + centralStock + declarerStock + expenses + cash + transport,
+    rateMissing,
+    unconvertedCdf: {
+      suppliers: summary.unconvertedCdf.suppliers, branches: summary.unconvertedCdf.branches, customers: summary.unconvertedCdf.customers, declarers: summary.unconvertedCdf.declarers,
+      centralStock: left(summary.centralStock), declarerStock: left(summary.declarerStock), expenses: left(summary.expenses), cash: left(summary.cash), transport: left(summary.transport),
+    },
   };
 }

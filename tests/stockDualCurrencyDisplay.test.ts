@@ -135,6 +135,6 @@ describe("UI — Central Stock / Branch Stock / Declarer Stock tables now render
 
   test("General Report's own Central/Declarer Stock Report tables are untouched by this change (already dual-currency, pre-existing)", () => {
     const reportsSrc = fs.readFileSync(path.join(__dirname, "../lib/reports.ts"), "utf8");
-    assert.match(reportsSrc, /columns = \["Product", "Stock Value USD", "Stock Value CDF"\]/);
+    assert.match(reportsSrc, /columns = \["Product", "Stock Value USD", "Stock Value CDF", "Quantity", "Goods Value CDF", "Dispatch Transport CDF", "Goods Value USD", "Dispatch Transport USD"\]/);
   });
 });

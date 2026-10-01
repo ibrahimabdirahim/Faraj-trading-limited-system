@@ -192,6 +192,16 @@ export function businessTodayInZone(tz: string): Date {
   return new Date(Date.UTC(y, m - 1, d));
 }
 
+// The exclusive end of TODAY's business day (tomorrow's UTC-midnight-anchored business date) in
+// the configured company timezone — THE bound every LIVE balance passes to openingAmountsAsOf
+// (lib/openingEligibility.ts), so a live balance applies the exact same "an opening counts only
+// once in force" rule as a report closing on today's date (2026-10-01 "Final accounting
+// consistency audit"). Server-side only (reads the configured timezone from settings).
+export async function businessDayEndNow(): Promise<Date> {
+  const today = businessTodayInZone(await getConfiguredTimezone());
+  return new Date(today.getTime() + 24 * 60 * 60 * 1000);
+}
+
 // Start/end of a GIVEN "YYYY-MM-DD" calendar day, as real UTC instants, in `tz` (2026-09-16 "Live
 // Date/Time Verification And Fix"). For range-filtering a SYSTEM TIMESTAMP field (createdAt,
 // generatedAt, approvedAt — an actual instant, e.g. GeneratedReport.generatedAt) by a
