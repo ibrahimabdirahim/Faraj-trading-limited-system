@@ -28,7 +28,7 @@ export default async function BranchGoodsDispatchPage() {
     getBranchAccess(user.id, user.roleRef?.key),
   ]);
   const [dispatches, branches, productsWithPurchasePrice] = await Promise.all([
-    prisma.branchGoodsDispatch.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, warehouse: true, lines: true, receivedBy: { select: { name: true } } }, take: 300 }),
+    prisma.branchGoodsDispatch.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, warehouse: true, lines: true }, take: 300 }),
     prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
     // Saved-price auto-fill data for RecordBranchDispatchForm — the one shared builder Daily
     // Report Step 2 also uses.
@@ -40,7 +40,6 @@ export default async function BranchGoodsDispatchPage() {
     warehouseId: d.warehouseId, warehouseName: d.warehouse ? warehouseDisplayName(d.warehouse.name, d.warehouse.type) : null,
     date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status,
     lines: d.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
-    receivedAt: d.receivedAt ? fmtDateInput(d.receivedAt) : null, receivedByName: d.receivedBy?.name ?? null,
   }));
 
   return (

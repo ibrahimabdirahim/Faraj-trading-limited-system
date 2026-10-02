@@ -53,17 +53,19 @@ async function guardDecision(userId: string, module: "dashboard" | "branches") {
 }
 
 describe("the guard — before and after", () => {
-  test("My Branch and Transactions now guard on dashboard:view (same data, same loader, same permission as the Branch Manager Dashboard); Dashboard and Daily Reports unchanged", () => {
-    const guards = ["dashboard", "my-branch", "daily-reports", "transactions"].map((p) => [p, code(`app/(app)/branch-manager/${p}/page.tsx`).match(/requireBranchManagerPage\("([a-z-]+)", "view"\)/)?.[1]]);
-    assert.deepEqual(guards, [["dashboard", "dashboard"], ["my-branch", "dashboard"], ["daily-reports", "daily-reports"], ["transactions", "dashboard"]]);
+  test("My Branch and Transactions now guard on dashboard:view (same data, same loader, same permission as the Branch Manager Dashboard); Dashboard unchanged (Daily Reports removed 2026-10-02)", () => {
+    const guards = ["dashboard", "my-branch", "transactions", "expense", "expense/categories", "reports", "payments", "goods-settlement", "receive-goods"].map((p) => [p, code(`app/(app)/branch-manager/${p}/page.tsx`).match(/requireBranchManagerPage\("([a-z-]+)", "view"\)/)?.[1]]);
+    // 2026-10-01: the three workflow pages compose the Admin Branches module's own workflows, so they
+    // guard on branches:view like those Admin pages; Expense on expense-management:view; Report on reports:view.
+    assert.deepEqual(guards, [["dashboard", "dashboard"], ["my-branch", "dashboard"], ["transactions", "dashboard"], ["expense", "expense-management"], ["expense/categories", "expense-management"], ["reports", "reports"], ["payments", "branches"], ["goods-settlement", "branches"], ["receive-goods", "branches"]]);
     assert.match(read("app/(app)/branch-manager/my-branch/page.tsx"), /getBranchManagerDashboardData\(userId, roleKey\)/, "My Branch reads the exact dashboard loader");
     const guard = read("lib/branchManagerAccess.ts");
     assert.match(guard, /checkPageAccess\(module, action\)[\s\S]*!== BRANCH_MANAGER_ROLE_KEY\) redirect\("\/dashboard"\)[\s\S]*getSingleAssignedBranch\(user\.id, user\.roleRef\?\.key\)/, "permission → role → one assigned branch, unchanged");
     for (const f of ["components/layout/Sidebar.tsx", "components/layout/MobileBottomNav.tsx"]) assert.doesNotMatch(code(f).slice(code(f).indexOf("BRANCH_MANAGER_")), /module: "branches"/, `${f}: workspace items never key off the Branches module`);
-    assert.deepEqual(BRANCH_MANAGER_NAV.map((i) => i.module), ["dashboard", "dashboard", "daily-reports", "dashboard"]);
+    assert.deepEqual(BRANCH_MANAGER_NAV.map((i) => i.module), ["dashboard", "expense-management", "reports", "dashboard"]);
   });
-  test("no page inside the Branch Manager workspace depends on branches:view any more; the loader never did", () => {
-    for (const p of ["dashboard", "my-branch", "daily-reports", "transactions"]) assert.doesNotMatch(code(`app/(app)/branch-manager/${p}/page.tsx`), /"branches", "view"/, p);
+  test("the own-branch data pages (dashboard / my-branch / transactions / expense / reports) never depend on branches:view; the loader never did", () => {
+    for (const p of ["dashboard", "my-branch", "transactions", "expense", "reports"]) assert.doesNotMatch(code(`app/(app)/branch-manager/${p}/page.tsx`), /"branches", "view"/, p);
     const loader = code("lib/branchManagerDashboard.ts");
     assert.doesNotMatch(loader, /hasPermission\(userId, "branches", "view"\)|requirePermission\(/);
     assert.match(loader, /getSingleAssignedBranch\(userId, roleKey\)[\s\S]*access\.allBranches \|\| !access\.branchIds\.includes\(branchRef\.id\)\) return null;/, "the loader itself re-asserts the assigned branch");
@@ -116,12 +118,12 @@ describe("nothing else moved", () => {
   test("Admin Branches pages still guard on branches:view; role defaults untouched; no new permission; Branch Manager sidebar has no Branches link", () => {
     assert.match(read("app/(app)/branches/page.tsx"), /checkPageAccess\("branches", "view"\)/);
     assert.match(read("app/(app)/branches/accounts/page.tsx"), /checkPageAccess\("branches", "view"\)/);
-    assert.deepEqual([...(ROLE_DEFAULTS.branch_manager.branches ?? [])], ["view"]);
+    assert.deepEqual([...(ROLE_DEFAULTS.branch_manager.branches ?? [])], ["view", "create"]);
     assert.deepEqual([...(ROLE_DEFAULTS.branch_manager["daily-reports"] ?? [])], ["view", "create", "edit"]);
     assert.doesNotMatch(read("lib/permissionTypes.ts"), /"my-branch"|myBranch/, "no new permission/module");
     const sb = read("components/layout/Sidebar.tsx");
     const bm = sb.slice(sb.indexOf("function BranchManagerSidebar"), sb.indexOf("export default function Sidebar"));
     assert.doesNotMatch(bm, /href: "\/branches|href="\/branches/, "the general Branches module is still not offered");
-    assert.deepEqual(BRANCH_MANAGER_NAV.map((i) => i.href), ["/branch-manager/dashboard", "/branch-manager/my-branch", "/branch-manager/daily-reports", "/branch-manager/transactions"]);
+    assert.deepEqual(BRANCH_MANAGER_NAV.map((i) => i.href), ["/branch-manager/dashboard", "/branch-manager/expense", "/branch-manager/reports", "/branch-manager/my-branch"]);
   });
 });

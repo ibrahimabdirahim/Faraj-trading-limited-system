@@ -341,8 +341,7 @@ describe("source: actions, form, readers, schema — and Daily Reports stay expe
     assert.match(d, /getCompanyExpenseBalanceContext\(e\.id\)/); assert.match(d, /Outstanding Before/); assert.match(d, /Exchange Rate/);
     assert.match(code("components/branches/accounts/BranchAccountsListTable.tsx"), /Expenses \(CDF\)/);
   });
-  test("Daily Reports remain separate: the wizard and the report actions carry no expense input", () => {
-    assert.doesNotMatch(code("components/daily-reports/ReportWizard.tsx"), /[Ee]xpense/);
+  test("Daily Reports remain separate: the report actions carry no expense input", () => {
     assert.doesNotMatch(strip(fnBody(actions, "createDailyReport")), /input\.expenses|normalizeBranchExpenseLines/);
   });
 });

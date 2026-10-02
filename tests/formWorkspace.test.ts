@@ -16,6 +16,7 @@ const css = read("app/globals.css");
 const ws = css.slice(css.indexOf("FULL-SCREEN FORM WORKSPACE (2026-09-24)"), css.indexOf(".steps{display:flex;gap:0;padding:16px 22px"));
 
 const SUBSTANTIAL = [
+  "components/branch-manager/BranchExpenseForm.tsx",
   "components/branches/AddBranchForm.tsx", "components/branches/EditBranchForm.tsx", "components/branches/ValuationForm.tsx",
   "components/branches/accounts/RecordBranchDispatchForm.tsx", "components/branches/accounts/RecordBranchGoodsSettlementForm.tsx",
   "components/branches/accounts/RecordBranchPaymentForm.tsx", "components/branches/accounts/RecordBranchToBranchPaymentForm.tsx",
@@ -36,7 +37,7 @@ const SUBSTANTIAL = [
 ];
 const DIALOGS = [
   "components/shared/ConfirmDeleteModal.tsx", "components/shared/DeleteOrInactivateModal.tsx", "components/shared/IdleTimeoutMonitor.tsx", "components/shared/Modal.tsx",
-  "components/daily-reports/ApproveButton.tsx", "components/reports/DeleteReportButton.tsx", "components/finance/DeleteConversionButton.tsx", "components/branches/DeleteBranchButton.tsx",
+  "components/reports/DeleteReportButton.tsx", "components/finance/DeleteConversionButton.tsx", "components/branches/DeleteBranchButton.tsx",
   "components/settings/CashResetPanel.tsx", "components/settings/SystemResetPanel.tsx", "components/settings/AuditChangeViewer.tsx",
   "components/users/UserRowActions.tsx", "components/users/UserDetailModal.tsx", "components/tasksGoals/TaskDetailView.tsx",
   "components/expenses/ExpenseRowActions.tsx", "components/expenses/NewCategoryForm.tsx", "components/expenses/AddExpenseCategoryDialog.tsx", "components/expenses/ExpenseOpeningBalancesButton.tsx", "components/expenses/BranchExpenseMonthlySummary.tsx",
@@ -99,20 +100,6 @@ describe("the shared component", () => {
   });
 });
 
-describe("Daily Report wizard — full-screen, same workflow, same for Admin and Branch Manager", () => {
-  const wizard = read("components/daily-reports/ReportWizard.tsx");
-  test("the wizard is the shared FormWorkspace; badge + four-step stepper pinned in the header; Back / Step x of N / Continue in the footer; every step's content untouched", () => {
-    assert.match(wizard, /<FormWorkspace\s+icon="report" title="New Daily Report" subtitle=\{STEP_SUBTITLES\[step\]\} onClose=\{\(\) => setOpen\(false\)\}/);
-    assert.match(wizard, /header=\{\s*<>\s*\{\/\*[\s\S]*?\*\/\}\s*<div className="branch-badge">/);
-    assert.match(wizard, /const STEP_LABELS = \["Setup", "Stock In", "Branch Payment", "Review"\];/);
-    assert.match(wizard, /footer=\{\s*<>\s*<button className="btn" onClick=\{\(\) => setStep\(\(s\) => Math\.max\(0, s - 1\)\)\}/);
-    assert.match(wizard, /Step \{step \+ 1\} of \{STEP_LABELS\.length\}/); assert.match(wizard, /"Submit Daily Report"/);
-    assert.doesNotMatch(wizard, /overlay-lg|modal-lg|className="overlay"|className="modal"/, "no card shell left in the wizard");
-    for (const s of ['{step === 0 && (', '{step === 2 && (', '{step === LAST_STEP && (', "<RecordBranchDispatchForm", "createDailyReport({", "computeBranchPaymentEffect("]) assert.ok(wizard.includes(s), s);
-    assert.doesNotMatch(code(wizard), /branch_manager|roleKey/, "one wizard, no role branching");
-    assert.match(read("app/(app)/layout.tsx"), /<ReportWizard branches=\{branches\} tz=\{tz\} \/>/, "mounted once for every role");
-  });
-});
 
 describe("classification — substantial forms are workspaces, dialogs stay dialogs", () => {
   test("every substantial form carries overlay-ws + modal-ws with no inline max-width on its root", () => {
@@ -123,9 +110,6 @@ describe("classification — substantial forms are workspaces, dialogs stay dial
       assert.doesNotMatch(src, /className="modal modal-ws" style=/, `${f}: no inline width on the workspace`);
       assert.doesNotMatch(code(src), /className="modal"( style=\{\{ maxWidth)?|className="modal modal-lg"|overlay-lg/, `${f}: no card shell left`);
     }
-    const rra = read("components/daily-reports/ReportRowActions.tsx");
-    assert.equal((rra.match(/className="modal modal-ws"/g) ?? []).length, 1, "Edit Daily Report is a workspace…");
-    assert.equal((rra.match(/className="modal" style=\{\{ maxWidth: \d+ \}\}/g) ?? []).length, 2, "…its View and Delete dialogs are not");
   });
   test("confirmations, alerts and detail/info modals are untouched dialogs", () => {
     for (const f of DIALOGS) assert.doesNotMatch(read(f), /modal-ws|overlay-ws/, f);
@@ -133,7 +117,7 @@ describe("classification — substantial forms are workspaces, dialogs stay dial
   test("the inventory is complete: every file that renders an overlay is classified", () => {
     const walk = (d: string): string[] => fs.readdirSync(path.join(root, d), { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`]);
     const withOverlay = walk("components").filter((f) => /className="overlay/.test(read(f))).sort();
-    const classified = [...SUBSTANTIAL, ...DIALOGS, "components/daily-reports/ReportRowActions.tsx", "components/shared/FormWorkspace.tsx"].sort();
+    const classified = [...SUBSTANTIAL, ...DIALOGS, "components/shared/FormWorkspace.tsx"].sort();
     assert.deepEqual(withOverlay.filter((f) => !classified.includes(f)), [], "unclassified overlay files");
   });
 });
@@ -169,7 +153,7 @@ describe("design language — the Receive Payment reference applied system-wide 
   });
   test("Receive Payment / Give Cash: header subtitle + business-date chip, sections Branch & Date → Outstanding Balance band → Payment Details → Notes; same actions and maths", () => {
     const f = read("components/branches/accounts/RecordBranchPaymentForm.tsx");
-    assert.match(f, /<div className="ws-title"><h3>\{giveCash \? "Give Cash" : editing \? "Edit Payment" : "Receive Payment"\}<\/h3><div className="ws-subtitle">/);
+    assert.match(f, /<div className="ws-title"><h3>\{giveCash \? "Give Cash" : editing \? "Edit Payment" : submitLabel\}<\/h3><div className="ws-subtitle">/); // submitLabel defaults to "Receive Payment" (2026-10-02)
     assert.match(f, /<div className="ws-meta"><Icon name="history" size=\{18\} \/><div><b>Business Date: \{fmtDate\(date\)\}<\/b><span>\{tz\}<\/span><\/div><\/div>/);
     const heads = [...f.matchAll(/<h4>([^<]+)<\/h4>/g)].map((m) => m[1]);
     assert.deepEqual(heads, ["Branch &amp; Date", "Outstanding Balance", "Payment Details", "Notes"]);
@@ -185,14 +169,6 @@ describe("design language — the Receive Payment reference applied system-wide 
     assert.match(f, /Total Goods Dispatched<\/span><span className="rv num">\{fmt\(totalValue\)\} \{currency\}/);
     assert.match(f, /const dispatchEffect = balance \? computeBranchDispatchEffect\(balance\.balanceCdf, balance\.balanceUsd, dispatchApplied\) : null;/);
     assert.equal(f.match(/\{body\}/g)?.length, 2, "the same body renders embedded (wizard) and standalone");
-  });
-  test("Daily Report wizard: per-step subtitle + business-date chip; Setup, Branch Payment (balance band + Payment Details + Notes) and Review (with the report Notes) are section-based; all logic lines untouched", () => {
-    const w = read("components/daily-reports/ReportWizard.tsx");
-    assert.match(w, /subtitle=\{STEP_SUBTITLES\[step\]\}/); assert.match(w, /meta=\{<><Icon name="history" size=\{18\} \/><div><b>Business Date: \{fmtDate\(date\)\}<\/b><span>\{tz\}<\/span><\/div><\/>\}/);
-    const heads = [...w.matchAll(/<h4>([^<]+)<\/h4>/g)].map((m) => m[1]);
-    assert.deepEqual(heads, ["Branch &amp; Date", "Outstanding Balance", "Payment Details", "Notes", "Goods Dispatched", "Branch Payment", "Notes"]);
-    assert.doesNotMatch(code(w), /exp-line|Branch Expenses|Expenses today/);
-    for (const s of ["value={branchId} disabled={branches.length <= 1}", "getBranchGoodsBalanceForForm(branchId)", "computeBranchPaymentEffect(balance.balanceCdf, balance.balanceUsd, cdfVal, usdVal, rateVal || null)", "createDailyReport({", "dispatchSummary.lines.map"]) assert.ok(w.includes(s), s);
   });
   test("representative supplier and customer forms are workspaces on the same design system (header tile, inputs, footer come from the shared CSS)", () => {
     for (const f of ["components/suppliers/AddSupplierForm.tsx", "components/suppliers/RecordPurchaseForm.tsx", "components/customers/CustomerForm.tsx", "components/customers/RecordSaleForm.tsx"]) {

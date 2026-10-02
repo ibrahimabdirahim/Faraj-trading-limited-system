@@ -61,12 +61,14 @@ function defaultUnitValue(opt: StockOption | undefined, goodsCurrency: "CDF" | "
 // remain are the ones that can actually be wrong — a real product, a positive quantity, a valid unit
 // value and a valid rate. computeBranchGoodsSettlementEffect is the same function the server-side
 // balance context uses, so the "new outstanding balance" preview cannot disagree with what is saved.
-export default function RecordBranchGoodsSettlementForm({ branches, settlement, trigger, tz }: {
-  branches: Branch[]; settlement?: EditingSettlement; trigger?: React.ReactNode; tz: string;
+// `autoOpen` (2026-10-01, Branch Manager "Goods Settlement"): the dashboard tile lands on the page
+// with ?new=1 and this SAME form opens at once — no second click. Nothing else about the form changes.
+export default function RecordBranchGoodsSettlementForm({ branches, settlement, trigger, tz, autoOpen = false }: {
+  branches: Branch[]; settlement?: EditingSettlement; trigger?: React.ReactNode; tz: string; autoOpen?: boolean;
 }) {
   const router = useRouter();
   const editing = !!settlement;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(autoOpen); // seeded from the page's own ?new=1 — opens at mount
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [branchId, setBranchId] = useState(settlement?.branchId ?? branches[0]?.id ?? "");
@@ -222,7 +224,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em", marginBottom: 6 }}>SETTLEMENT INFORMATION</div>
               <div className="field-row">
                 <div className="fg"><label className="field-label">Branch</label>
-                  <select className="field" value={branchId} onChange={(e) => { setBranchId(e.target.value); setLines([{ ...EMPTY_LINE }]); }}>
+                  <select className="field" value={branchId} disabled={branches.length <= 1} onChange={(e) => { setBranchId(e.target.value); setLines([{ ...EMPTY_LINE }]); }}>
                     {branches.length === 0 && <option value="">No branches available</option>}
                     {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                   </select>

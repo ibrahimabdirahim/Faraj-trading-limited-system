@@ -100,7 +100,11 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
     "daily-reports": ["view", "create", "edit"],
     "products": ["view"],
     "inventory": ["view", "edit"],
-    "branches": ["view"],
+    // "create" (2026-10-01 "Branch Manager screen redesign"): Make Payment and Goods Settlement on
+    // the Branch Manager dashboard ARE the existing createBranchPayment / createBranchGoodsSettlement
+    // actions, which gate on branches:create and then on the user's own assigned branch
+    // (checkBranchAccess) — never approve/edit/delete, which stay with the admin tier.
+    "branches": ["view", "create"],
     "finance": ["view"],
     "reports": ["view"],
     "expense-management": ["view"],

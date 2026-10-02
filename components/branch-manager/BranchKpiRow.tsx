@@ -1,8 +1,6 @@
-import Link from "next/link";
 import Icon from "@/components/shared/Icon";
-import StatusBadge from "@/components/shared/StatusBadge";
 import { fmt } from "@/lib/format";
-import type { Section, BranchManagerKpis, BranchManagerRank, BranchManagerLatestReport } from "@/lib/branchManagerDashboard";
+import type { Section, BranchManagerKpis, BranchManagerRank } from "@/lib/branchManagerDashboard";
 import { WidgetError } from "./WidgetErrorBoundary";
 
 function Kpi({ icon, tone, label, children }: { icon: string; tone: string; label: string; children: React.ReactNode }) {
@@ -21,18 +19,16 @@ function Kpi({ icon, tone, label, children }: { icon: string; tone: string; labe
 // lib/branchManagerDashboard.ts). No section ever shows a fabricated 0: a failed section shows
 // the Retry notice, a masked one (no finance:view) says so.
 // `showCash` (2026-09-23 "final UI fix"): the Branch Manager DASHBOARD no longer shows the
-// Available Cash card at all — Outstanding Balance · Goods on Hand · Last Daily Report · Your
-// Branch Rank only. My Branch keeps it. The loader and the canonical cash chain are untouched;
+// Available Cash card at all — Goods on Hand · Your Branch Rank only (.bm-kpi-row-2; the Last
+// Daily Report card left with the Daily Reports feature, 2026-10-02). My Branch keeps it. The loader and the canonical cash chain are untouched;
 // this is presentation only.
-export default function BranchKpiRow({ kpis, rank, latestReport, showCash = true }: { kpis: Section<BranchManagerKpis>; rank: Section<BranchManagerRank>; latestReport: Section<BranchManagerLatestReport>; showCash?: boolean }) {
+// The branch balance left this row on 2026-10-02 ("Branch Manager mobile UI redesign"): it is now
+// BranchBalanceCards — the same `kpis.balanceCdf` / `kpis.balanceUsd`, as two separate cards.
+export default function BranchKpiRow({ kpis, rank, showCash = true }: { kpis: Section<BranchManagerKpis>; rank: Section<BranchManagerRank>; showCash?: boolean }) {
   return (
-    <div className={`bm-kpi-row${showCash ? "" : " bm-kpi-row-4"}`}>
+    <div className={`bm-kpi-row${showCash ? "" : " bm-kpi-row-2"}`}>
       {kpis.ok ? (
         <>
-          <Kpi icon="coins" tone="good" label="Outstanding Balance">
-            <div className="bm-kpi-val num">{fmt(kpis.data.balanceCdf)} CDF</div>
-            <div className="bm-kpi-sub num">${fmt(kpis.data.balanceUsd, 2)} USD</div>
-          </Kpi>
           {showCash && (
             <Kpi icon="finance" tone="info" label="Available Cash">
               {kpis.data.availableCash ? (
@@ -51,20 +47,8 @@ export default function BranchKpiRow({ kpis, rank, latestReport, showCash = true
           </Kpi>
         </>
       ) : (
-        <div className={showCash ? "bm-kpi-span3" : "bm-kpi-span2"}><WidgetError /></div>
+        <div className={showCash ? "bm-kpi-span2" : ""}><WidgetError /></div>
       )}
-      {latestReport.ok ? (
-        <Kpi icon="report" tone="purple" label="Last Daily Report">
-          {latestReport.data ? (
-            <>
-              <div className="bm-kpi-val">{latestReport.data.date}</div>
-              <div style={{ marginTop: 4 }}><StatusBadge status={latestReport.data.status} tone={latestReport.data.status === "approved" ? "approved" : "pending"} label={latestReport.data.status === "approved" ? "Approved" : "Submitted"} /></div>
-            </>
-          ) : (
-            <div className="bm-kpi-sub">No report submitted · <Link href="/branch-manager/daily-reports">Create Daily Report →</Link></div>
-          )}
-        </Kpi>
-      ) : <WidgetError />}
       {rank.ok ? (
         <Kpi icon="trophy" tone="gold" label="Your Branch Rank">
           {rank.data ? (

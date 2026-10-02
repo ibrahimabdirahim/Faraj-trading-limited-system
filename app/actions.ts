@@ -29,7 +29,7 @@ import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
 import { dailyReportsWhere, goodsSettlementsWhere, branchGoodsDispatchesWhere, branchCashGivenWhere, supplierPurchasesWhere, supplierPaymentsWhere, declarerPaymentsWhere, goodsReceivedWhere, customerSalesWhere, customerPaymentsWhere, branchGoodsSettlementsWhere, branchToBranchWhere, type BranchToBranchExportFilters, type BranchCashGivenExportFilters, type BranchGoodsDispatchExportFilters, type BranchGoodsSettlementExportFilters, type CustomerPaymentsExportFilters, type CustomerSalesExportFilters, type DailyReportsExportFilters, type DeclarerPaymentsExportFilters, type GoodsReceivedExportFilters, type GoodsSettlementsExportFilters, type SupplierPaymentsExportFilters, type SupplierPurchasesExportFilters } from "@/lib/listFilters";
 import { syncLineTransport, validateLineTransport, lineTransportTotal, carryOverLineTransport, resolveLineTransportAmount, LineTransportError, type LineTransportMeta, type LineTransportResult } from "@/lib/lineTransport";
-import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
+import { checkBranchAccess, checkRegularBranchAccess, getBranchAccess, canAccessBranch, getSingleAssignedBranch, branchWhere, branchIdWhere, type BranchAccess } from "@/lib/branchAccess";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "@/lib/dailyReports";
 import { checkRateLimit } from "@/lib/rateLimit";
 import {
@@ -43,6 +43,7 @@ export type { PerfEntry, OperationStat };
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
+import { isValidBusinessDate } from "@/lib/businessDate";
 import { openingAmountsAsOf } from "@/lib/openingEligibility";
 import { revalidatePath } from "next/cache";
 import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, getDeclarerStatement, getAllDeclarersStatement, getCustomerStatement, getAllCustomersStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset, type AllBranchesStatement } from "@/lib/statementReport";
@@ -1977,6 +1978,44 @@ export async function unapproveTransportPayment(id: string) {
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };
+}
+
+// ---- Branch Expense RECORDS (2026-10-01 "Branch Manager screen redesign") ----
+// A branch manager's own bookkeeping row (Date, Category, Amount) for THEIR assigned branch.
+// Recordkeeping only — see BranchExpenseRecord's schema comment: nothing financial reads it, so
+// this action moves no balance and no cash. Gated on branches:create (the same grant Make Payment
+// and Goods Settlement use) and, crucially, the branch is the authenticated user's ONE assigned
+// branch (getSingleAssignedBranch) — a branch id from the client is never accepted.
+export type BranchExpenseRecordInput = { date: string; categoryId: string; amount: number; currency: string; notes?: string };
+
+export async function createBranchExpenseRecord(input: BranchExpenseRecordInput) {
+  const user = await requirePermission("branches", "create");
+  const branch = await getSingleAssignedBranch(user.id, user.roleRef?.key);
+  if (!branch) return { ok: false as const, error: "Branch expenses are recorded for your own assigned branch — your account is not assigned to exactly one branch." };
+  if (!input.date || !isValidBusinessDate(input.date)) return { ok: false as const, error: "Enter a valid date." };
+  const amount = Number(input.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return { ok: false as const, error: "Amount must be greater than zero." };
+  if (input.currency !== "CDF" && input.currency !== "USD") return { ok: false as const, error: "Currency must be CDF or USD." };
+  if (!input.categoryId) return { ok: false as const, error: "Choose an expense category." };
+  const category = await prisma.expenseCategory.findUnique({ where: { id: input.categoryId }, select: { id: true, name: true, status: true } });
+  if (!category || category.status !== "Active") return { ok: false as const, error: "Choose an active expense category." };
+  const notes = (input.notes ?? "").trim().slice(0, 500);
+  const date = parseBusinessDate(input.date);
+  // Double-submit guard (2026-10-02 "Complete Branch Expense"): the same user saving an IDENTICAL
+  // row (branch, date, category, amount, currency, notes) within 15 seconds is one record, not two
+  // — a double tap, a retried request or a re-submitted form gets the row already saved back.
+  // Nothing else is de-duplicated: two genuinely separate identical expenses minutes apart both save.
+  const recent = await prisma.branchExpenseRecord.findFirst({
+    where: { branchId: branch.id, createdById: user.id, date, categoryId: category.id, amount, currency: input.currency, notes, createdAt: { gte: new Date(Date.now() - 15_000) } },
+    select: { id: true },
+  });
+  if (recent) return { ok: true as const, id: recent.id, duplicate: true as const };
+  const row = await prisma.branchExpenseRecord.create({
+    data: { branchId: branch.id, date, categoryId: category.id, amount, currency: input.currency, notes, createdById: user.id },
+  });
+  await audit(user.id, "create", "BranchExpenseRecord", `Branch expense recorded (recordkeeping only) — ${branch.name} · ${category.name} · ${money(amount, input.currency)} · ${input.date}`, undefined, branch.name);
+  revalidatePath("/branch-manager/expense");
+  return { ok: true as const, id: row.id };
 }
 
 // ---- Transport Opening Balance (2026-09-22) ----

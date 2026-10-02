@@ -42,7 +42,7 @@ function client(): AiProvider | null {
 
 export type LinkType =
   | "branch" | "supplier" | "customer" | "declarer" | "tasks" | "reports" | "finance" | "expenses" | "inventory"
-  | "products" | "goals" | "daily-reports" | "monthly-branch-profit" | null;
+  | "products" | "goals" | "monthly-branch-profit" | null;
 export type ManagementAttentionItem = { level: "critical" | "important" | "attention" | "info"; text: string };
 export type RecommendedAction = { text: string; linkType: LinkType; linkId: string | null };
 export type BusinessSummarySection = { heading: string; bullets: string[] };
@@ -196,7 +196,7 @@ function summarySchemaInstruction(): string {
     { "heading": "Business Goals", "bullets": ["..."] }
   ],
   "managementAttention": [ { "level": "critical|important|attention|info", "text": "..." } ],
-  "recommendedActions": [ { "text": "...", "linkType": "branch|supplier|customer|declarer|tasks|reports|finance|expenses|inventory|products|goals|daily-reports|monthly-branch-profit|null", "linkId": "the exact branchId/supplier/customerId/declarerId/task/goal id from the data, or null" } ]
+  "recommendedActions": [ { "text": "...", "linkType": "branch|supplier|customer|declarer|tasks|reports|finance|expenses|inventory|products|goals|monthly-branch-profit|null", "linkId": "the exact branchId/supplier/customerId/declarerId/task/goal id from the data, or null" } ]
 }
 Omit a section from "sections" entirely if its data wasn't provided (e.g. no "Suppliers" section if suppliers data is absent) rather than inventing content for it. "managementAttention" may be an empty array if nothing needs attention. "linkId" must be an id string taken verbatim from the provided data (branchId/supplier id), never invented — use null if you can't ground the link in a real id.
 CRITICAL: the whole response must be one valid JSON object — every string value is a single line; never a raw line break inside a string (use \\n if a value genuinely needs one).`;
@@ -204,7 +204,7 @@ CRITICAL: the whole response must be one valid JSON object — every string valu
 
 function questionSchemaInstruction(): string {
   return `Respond with exactly this JSON shape:
-{ "answer": "your answer, formatted per the rules below", "linkType": "branch|supplier|customer|declarer|tasks|reports|finance|expenses|inventory|products|goals|daily-reports|monthly-branch-profit|null", "linkId": "the exact id from the data this answer is about, or null", "suggestedTask": null }
+{ "answer": "your answer, formatted per the rules below", "linkType": "branch|supplier|customer|declarer|tasks|reports|finance|expenses|inventory|products|goals|monthly-branch-profit|null", "linkId": "the exact id from the data this answer is about, or null", "suggestedTask": null }
 If the data needed to answer isn't present in what you were given, set "answer" to a plain statement that the data isn't available for this question/period — do not guess.
 
 "suggestedTask" is null on almost every answer — only set it to { "title": "...", "category": "one of: reports|finance|suppliers|inventory|branches|distribution|staff|operations|business-goals|general|custom-reminder", "priority": "high|medium|low" } when the user's message is clearly and explicitly asking you to create a task or set a reminder (e.g. "create a task to...", "remind me to...", "add a reminder for..."). See the hard rules below for exactly how to phrase "answer" in that case.

@@ -1,9 +1,8 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter, usePathname } from "next/navigation";
+import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import ThemeToggle from "@/components/layout/ThemeToggle";
-import NewReportButton from "@/components/daily-reports/NewReportButton";
 import FarajAIPanel from "@/components/layout/FarajAIPanel";
 import { getNotificationsAction, markAllNotificationsRead } from "@/app/actions";
 import type { RequiresActionItem, RecentGroup } from "@/lib/notifications";
@@ -276,13 +275,17 @@ function GlobalSearch() {
   );
 }
 
-export default function Topbar({ userName, role, unreadNotifications, canCreateReport, companyName }: { userName: string; role: string; unreadNotifications: number; canCreateReport: boolean; companyName: string }) {
-  const path = usePathname();
-  const inSuppliers = path.startsWith("/suppliers");
+// `roleKey` (2026-10-02 "Branch Manager mobile UI redesign"): the Branch Manager shell paints this
+// header navy to match its sidebar (.topbar-bm — see globals.css) and shows "Faraj OS / <role>" on
+// mobile, where the mockup's compact header carries the role, not the company name. Every other
+// role keeps the exact header it had; nothing here reads or changes the role itself — it comes
+// from the server-rendered session in app/(app)/layout.tsx.
+export default function Topbar({ userName, role, roleKey, unreadNotifications, companyName }: { userName: string; role: string; roleKey?: string | null; unreadNotifications: number; companyName: string }) {
   const initials = userName.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+  const branchManager = roleKey === "branch_manager";
 
   return (
-    <header className="topbar">
+    <header className={branchManager ? "topbar topbar-bm" : "topbar"}>
       <label htmlFor="mobile-nav" className="mobile-nav-btn" aria-label="Open navigation menu"><Icon name="menu" size={20} /></label>
       {/* Fills the space GlobalSearch leaves behind on mobile (.search is display:none there) —
           see .topbar-brand in globals.css, hidden by default, shown only at the mobile breakpoint.
@@ -293,7 +296,7 @@ export default function Topbar({ userName, role, unreadNotifications, canCreateR
         <img src="/faraj-logo-icon.png" alt="" width={26} height={26} className="topbar-brand-mark" />
         <span className="topbar-brand-text">
           <span className="topbar-brand-title">Faraj&nbsp;OS</span>
-          <span className="topbar-brand-sub">{companyName}</span>
+          <span className="topbar-brand-sub">{branchManager ? role : companyName}</span>
         </span>
       </span>
       <GlobalSearch />
@@ -301,7 +304,7 @@ export default function Topbar({ userName, role, unreadNotifications, canCreateR
         <NotificationBell initialUnread={unreadNotifications} />
         <FarajAIMenu userName={userName} />
         <ThemeToggle />
-        {canCreateReport && !inSuppliers && <NewReportButton />}
+        {/* The daily-report creation launcher was removed from every screen (2026-10-01 "Branch Manager screen redesign"). */}
         {/* Dashboard header redesign (2026-09-16) — the visible "Ibrahim / Super Administrator"
             text block is removed from the top-right header per that ticket; the account itself
             stays reachable exactly as it already was elsewhere (Sidebar/Settings) — this was

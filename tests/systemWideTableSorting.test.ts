@@ -139,7 +139,7 @@ describe("wiring across the app", () => {
     "components/branches/accounts/BranchDispatchesTable.tsx", "components/branches/accounts/BranchGoodsSettlementsTable.tsx",
     "components/branches/accounts/BranchPaymentsTable.tsx", "components/branches/accounts/BranchAccountsListTable.tsx",
     "components/branches/BranchPerformanceOverviewTable.tsx", "components/customers/SalesTable.tsx", "components/customers/CustomerPaymentsTable.tsx",
-    "components/customers/CustomersTable.tsx", "components/daily-reports/DailyReportsTable.tsx", "components/daily-reports/TrashTable.tsx",
+    "components/customers/CustomersTable.tsx",
     "components/expenses/ExpensesTable.tsx", "components/expenses/CategoriesTable.tsx", "components/inventory/StockAdjustmentsTable.tsx",
     "components/inventory/ValuationHistoryTable.tsx", "components/inventory/WarehouseStockTable.tsx", "components/inventory/BranchStockTable.tsx",
     "components/inventory/DeclarerStockTable.tsx", "components/inventory/DeclarerStockGroupModal.tsx", "components/inventory/DriversTable.tsx",

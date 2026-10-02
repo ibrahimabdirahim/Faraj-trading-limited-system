@@ -26,33 +26,6 @@ before(async () => {
 });
 after(async () => { await prisma.$disconnect(); });
 
-describe("the wizard: four steps, straight from Branch Payment to Review", () => {
-  const w = code("components/daily-reports/ReportWizard.tsx");
-  test("stepper, subtitles and footer counter all derive from four steps — no gap where Expenses was", () => {
-    assert.match(w, /const STEP_LABELS = \["Setup", "Stock In", "Branch Payment", "Review"\];/);
-    const subtitles = w.match(/const STEP_SUBTITLES = \[(.*?)\];/)![1].split('", "').length;
-    assert.equal(subtitles, 4, "one subtitle per step");
-    assert.match(w, /const LAST_STEP = STEP_LABELS\.length - 1;/);
-    assert.match(w, /Step \{step \+ 1\} of \{STEP_LABELS\.length\}/);
-    assert.doesNotMatch(w, /step === 4|Math\.min\(4,|of 5/);
-  });
-  test("Continue from Branch Payment (2) lands on Review (LAST_STEP = 3) whose button submits", () => {
-    assert.match(w, /if \(step === 2\) \{\s*const err = validatePayment\(\);/);
-    assert.match(w, /if \(step === LAST_STEP\) \{ submit\(\); return; \}\s*setStep\(\(s\) => Math\.min\(LAST_STEP, s \+ 1\)\);/);
-    assert.match(w, /\{step === LAST_STEP && \(/);
-    assert.doesNotMatch(w, /\{step === 3 && \(/, "no leftover middle step");
-  });
-  test("no expense form, state, notice, totals or payload field remain; the report Notes moved to Review", () => {
-    assert.doesNotMatch(w, /[Ee]xpense|exp-line|BRANCH_EXPENSE|Reporting only/);
-    const review = w.slice(w.indexOf("{step === LAST_STEP && ("));
-    assert.match(review, /value=\{note\} onChange=\{\(e\) => setNote\(e\.target\.value\)\}/, "the report note is still collectable");
-    assert.match(w, /createDailyReport\(\{\s*branchId, date, note,\s*payment: hasPayment \?/);
-  });
-  test("the rest of the workflow is unchanged: the same dispatch form, payment effect and dispatch-required validation", () => {
-    for (const s of ["<RecordBranchDispatchForm", "computeBranchPaymentEffect(balance.balanceCdf", "validatePayment()", "getDailyReportDispatchFormContext(branchId, date)", "Total Goods Dispatched"]) assert.ok(w.includes(s), s);
-    assert.match(w, /if \(rateVal <= 0\) return "Enter the exchange rate\.";/);
-  });
-});
 
 describe("server actions: no expense input, historical expenses untouched", () => {
   const actions = read("app/actions.ts");
@@ -75,13 +48,7 @@ describe("server actions: no expense input, historical expenses untouched", () =
   });
 });
 
-describe("the edit modal and the standalone Expenses module", () => {
-  test("the edit modal has no expense editor; historical expense lines still render read-only", () => {
-    const c = code("components/daily-reports/ReportRowActions.tsx");
-    assert.doesNotMatch(c, /setExpenses|Add another expense|exp-line|BRANCH_EXPENSE_CATEGORIES|Expenses — reporting only/);
-    assert.match(c, /row\.expenses\.length > 0/);
-    assert.match(c, /updateDailyReport\(\{\s*id: row\.id, version: row\.version, cashCdf: parseNum\(cashCdf\), cashUsd: parseNum\(cashUsd\), note,\s*\}\)/);
-  });
+describe("the standalone Expenses module", () => {
   test("the standalone Expenses module, BranchExpense table and reporting readers are untouched", () => {
     assert.ok(fs.existsSync(path.join(__dirname, "../app/(app)/finance/expenses/page.tsx")));
     assert.match(read("lib/branchExpenses.ts"), /export function normalizeBranchExpenseLines/);

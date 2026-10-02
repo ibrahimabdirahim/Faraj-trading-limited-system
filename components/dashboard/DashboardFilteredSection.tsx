@@ -156,7 +156,7 @@ export default function DashboardFilteredSection({
           icon={<Coins size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Cash Collected"
           cdf={financeMasked ? MASKED_AMOUNT : fmt(data.cashCollected.cdf ?? 0)} usd={financeMasked ? MASKED_AMOUNT : `$${fmt(data.cashCollected.usd ?? 0)}`}
           cdfDeltaPct={financeMasked ? null : data.cashCollected.cdfDeltaPct} usdDeltaPct={financeMasked ? null : data.cashCollected.usdDeltaPct}
-          compareTo={cmp} href={financeMasked ? undefined : "/reports-daily"}
+          compareTo={cmp}
         />
         <DualCurrencyStat
           icon={<PiggyBank size={15} />} iconBg="var(--good-soft)" iconColor="var(--good)" label="Available Cash"

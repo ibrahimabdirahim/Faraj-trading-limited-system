@@ -86,11 +86,6 @@ describe("Module regression — Expenses", () => {
   });
 });
 
-describe("Module regression — Daily Reports", () => {
-  test("the daily reports list page carries no unsafe pattern", () => {
-    assertNoUnsafePatterns("app/(app)/reports-daily/page.tsx");
-  });
-});
 
 describe("Module regression — Cash Flow", () => {
   test("Dashboard Cash Flow panel and Reports Center Cash Flow panel carry no unsafe pattern", () => {

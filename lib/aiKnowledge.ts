@@ -44,7 +44,7 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     commonQuestions: ["Which branch is performing best?", "Compare today's branch collections", "What's Branch X's balance?"],
     actions: ["New Valuation", "New Report", "View Branch Accounts (dispatched/paid/balance per branch)", "Set Opening Balance (on Branch Accounts)"],
     businessRules: ["Only branches the current user is authorized to access are ever shown", "Keep CDF and USD separate", "Creating/editing the branch RECORD itself (name, manager, color, type) happens on Settings, not here"],
-    relatedModules: ["daily-reports", "monthly-branch-profit", "finance"],
+    relatedModules: ["monthly-branch-profit", "finance"],
   },
   {
     key: "branch-cash-collection", name: "Branch Cash Collection", route: "/branches/accounts", permissionModule: "branches",
@@ -131,15 +131,6 @@ export const MODULE_KNOWLEDGE: ModuleKnowledge[] = [
     actions: ["View Central Stock table", "Adjust Stock"],
     businessRules: ["Same canonical stock figures as Inventory — never a separately computed total"],
     relatedModules: ["inventory"],
-  },
-  {
-    key: "daily-reports", name: "Daily Reports", route: "/reports-daily", permissionModule: "daily-reports",
-    aliases: ["daily report", "report submission", "missing report"],
-    purpose: "Each branch's daily activity report — receipts, sales, and reconciliation for the day.",
-    commonQuestions: ["Which branches haven't submitted today's report?", "What's the status of today's daily report?"],
-    actions: ["Create/Edit/Delete report", "Approve report", "Export", "View Trash"],
-    businessRules: ["A report only counts toward branch performance once it's approved"],
-    relatedModules: ["branches", "finance"],
   },
   {
     key: "expenses", name: "Expenses", route: "/finance/expenses", permissionModule: "expense-management",

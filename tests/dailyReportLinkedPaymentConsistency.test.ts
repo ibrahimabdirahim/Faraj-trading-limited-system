@@ -159,9 +159,4 @@ describe("Source inspection — the guard is actually wired into updateDailyRepo
     assert.match(fnBody, /dailyReportCashUpdateData\(hasLinkedPayment/, "must actually use the shared decision function, not a re-implemented copy");
   });
 
-  test("ReportRowActions.tsx renders the cash fields read-only when the row has a linked payment", () => {
-    const src = read("components/daily-reports/ReportRowActions.tsx");
-    assert.match(src, /row\.linkedPaymentCount > 0/, "the edit modal must branch on whether this report has a linked payment");
-    assert.match(src, /Branch Payments/, "must point the admin at where to actually make the change");
-  });
 });

@@ -145,41 +145,28 @@ describe("Declarer Stock — a product held only through dispatches still shows 
 });
 
 describe("Branch Manager permission — deliberately unchanged", () => {
-  test("Branch Managers can create Daily Reports but hold only branches:view — dispatching stays a head-office action", () => {
+  test("Branch Managers can create Daily Reports and (2026-10-01) record branch payments/settlements — branches view+create, never approve/edit/delete", () => {
     assert.ok(ROLE_DEFAULTS.branch_manager["daily-reports"]?.includes("create"));
-    assert.deepEqual([...(ROLE_DEFAULTS.branch_manager.branches ?? [])], ["view"]);
+    assert.deepEqual([...(ROLE_DEFAULTS.branch_manager.branches ?? [])], ["view", "create"]);
   });
 
   test("Daily Report Step 2 has no authorization of its own — it mirrors the canonical action's gate (requireBranchDispatchRecorder: branches:create OR daily-reports:create, then own branch)", () => {
     // 2026-09-23 "Branch Manager Daily Report — Stock In step": daily-reports:create joined the gate so
     // the Branch Manager's Step 2 is the real Goods Dispatched form; ROLE_DEFAULTS.branch_manager.branches
-    // is still ["view"] (asserted above).
+    // is ["view", "create"] since 2026-10-01 (asserted above).
     const ctx = actions.slice(actions.indexOf("export async function getDailyReportDispatchFormContext("), actions.indexOf("export async function confirmBranchGoodsDispatchReceipt("));
     assert.match(ctx, /requirePermission\("daily-reports", "create"\)/);
     const create = actions.slice(actions.indexOf("export async function createBranchGoodsDispatch("), actions.indexOf("function branchGoodsDispatchSnapshot"));
     assert.match(create, /requireBranchDispatchRecorder\("create"\)/);
-    // Code only — the wizard's own comments legitimately NAME the action it delegates to.
-    const wizardCode = read("components/daily-reports/ReportWizard.tsx").split("\n").filter((l) => !/^\s*(\/\/|\*|\{\/\*)/.test(l)).join("\n");
-    assert.doesNotMatch(wizardCode, /createBranchGoodsDispatch/);
   });
 });
 
-// "Final production verification" §2 — requirement A (view + confirm receipt) is a pre-existing,
-// authorized workflow whose only UI entry point was lost when Step 2 became the dispatch form.
-describe("Branch Manager receipt confirmation — restored without any new permission or transaction", () => {
+// The receipt-confirmation ACTION stays (data + authorization unchanged); its UI left with the Daily
+// Reports feature (2026-10-02), so only the server contract is pinned here.
+describe("Branch Manager receipt confirmation — the action keeps its guard and writes only the flag", () => {
   const code = (p: string) => read(p).split("\n").filter((l) => !/^\s*(\/\/|\*|\{\/\*)/.test(l)).join("\n");
-  const confirmUi = code("components/daily-reports/DispatchReceiptConfirm.tsx");
-  const wizard = code("components/daily-reports/ReportWizard.tsx");
 
-  test("Step 2 shows the confirm list ONLY to users who cannot dispatch; everyone else still gets the one canonical form", () => {
-    assert.match(wizard, /!dispatchContext\.canDispatch \? \(\s*<DispatchReceiptConfirm key=\{dispatchKey\} branchId=\{branchId\} date=\{date\}/);
-    assert.match(wizard, /<RecordBranchDispatchForm\s/);
-  });
 
-  test("the confirm UI can only read dispatches and acknowledge receipt — it imports no creating/paying action", () => {
-    assert.match(confirmUi, /import \{ getPendingDispatchesForBranchDate, confirmBranchGoodsDispatchReceipt, type StockReceiptDispatchRow \} from "@\/app\/actions";/);
-    assert.doesNotMatch(confirmUi, /create[A-Z]\w+\(|update[A-Z]\w+\(|BranchPayment|StockReceipt\b.*create/);
-  });
 
   test("the action is gated on daily-reports:create + own branch, and the write only flips receivedAt/receivedById", () => {
     const action = actions.slice(actions.indexOf("export async function confirmBranchGoodsDispatchReceipt("), actions.indexOf("export async function approveReport("));

@@ -9,7 +9,6 @@ import { withPerf } from "@/lib/perfMonitor";
 import { getConfiguredTimezone } from "@/lib/timezone";
 import Icon from "@/components/shared/Icon";
 import ValuationForm from "@/components/branches/ValuationForm";
-import NewReportButton from "@/components/daily-reports/NewReportButton";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import SummaryCard from "@/components/shared/SummaryCard";
@@ -31,9 +30,8 @@ function riskLevel(score: number): "High" | "Medium" | "Low" {
 export default async function BranchesPage() {
   const { user, allowed } = await checkPageAccess("branches", "view");
   if (!allowed) return <AccessDenied module="Branches" />;
-  const [canCreateValuation, canCreateReport, tz] = await Promise.all([
+  const [canCreateValuation, tz] = await Promise.all([
     hasPermission(user.id, "inventory", "create"),
-    hasPermission(user.id, "daily-reports", "create"),
     getConfiguredTimezone(),
   ]);
 
@@ -78,7 +76,7 @@ export default async function BranchesPage() {
       <PageHeader
         title="Branches"
         subtitle={`${metrics.length} active locations · Overall branch performance`}
-        actions={<>{canCreateValuation && <ValuationForm branches={metrics.map((m) => ({ id: m.id, name: m.name }))} tz={tz} />}{canCreateReport && <NewReportButton />}</>}
+        actions={<>{canCreateValuation && <ValuationForm branches={metrics.map((m) => ({ id: m.id, name: m.name }))} tz={tz} />}</>}
       />
       <BranchAccountsTabs />
 

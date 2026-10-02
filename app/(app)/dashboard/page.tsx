@@ -1,11 +1,6 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
-import {
-  resolveDateRange, getOverallCashCollected, getAvailableCash,
-  getSubmittedTodayCount, getActiveBranchCount,
-  getAllTimeBranchPerformance, withPctDiffVsTop, maskRevenue,
-  getCanonicalCashWindow,
-} from "@/lib/metrics";
+import { resolveDateRange, getOverallCashCollected, getAvailableCash, getAllTimeBranchPerformance, withPctDiffVsTop, maskRevenue, getCanonicalCashWindow } from "@/lib/metrics";
 import { getSettings } from "@/lib/settings";
 import { getConfiguredTimezone, formatLocalDateLabel, getGreeting } from "@/lib/timezone";
 import { checkPageAccess, hasPermission, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "@/lib/permissions";
@@ -41,9 +36,9 @@ export const dynamic = "force-dynamic";
 // needs to reach DashboardFilteredSection too) — same getSmartAlerts/getDashboardTaskPanel calls
 // the old standalone TasksRemindersSection used to make, just relocated here.
 async function FilteredDashboardSection({
-  userId, roleKey, branchAccess, submitted, totalBranches, heroSlot, overview, canSuppliers, canBranches, canInventory, tz, cashWindowLabel,
+  userId, roleKey, branchAccess, heroSlot, overview, canSuppliers, canBranches, canInventory, tz, cashWindowLabel,
 }: {
-  userId: string; roleKey: string | null | undefined; branchAccess: BranchAccess; submitted: number; totalBranches: number;
+  userId: string; roleKey: string | null | undefined; branchAccess: BranchAccess;
   heroSlot: React.ReactNode; overview: DashboardOverview;
   canSuppliers: boolean; canBranches: boolean; canInventory: boolean; tz: string; cashWindowLabel: string;
 }) {
@@ -66,7 +61,7 @@ async function FilteredDashboardSection({
     canViewTasks
       ? getDashboardTaskPanel(userId, isAdminTier, branchAccess)
       : Promise.resolve({ overdueCount: 0, dueTodayCount: 0, upcomingCount: 0, rows: [] }),
-    getSmartAlerts(userId, branchAccess, submitted, totalBranches),
+    getSmartAlerts(userId, branchAccess),
   ]);
   const availableCash = canViewFinance ? availableCashRaw : { cdf: null, usd: null };
 
@@ -167,10 +162,8 @@ export default async function DashboardPage() {
   // /branches/accounts already scope themselves. Admin tier / "All Branches" = undefined = all.
   const access = await getBranchAccess(user.id, user.roleRef?.key);
   const branchIds = access.allBranches ? undefined : access.branchIds;
-  const [settings, submitted, totalBranches, tz, overview, canSuppliers, canBranches, canCustomers, canInventory, canAuditLog, canExpense] = await withPerf("navigation:dashboard", () => Promise.all([
+  const [settings, tz, overview, canSuppliers, canBranches, canCustomers, canInventory, canAuditLog, canExpense] = await withPerf("navigation:dashboard", () => Promise.all([
     getSettings(),
-    getSubmittedTodayCount(branchIds),
-    getActiveBranchCount(branchIds),
     getConfiguredTimezone(),
     // All-time point-in-time snapshot shared by the KPI row (Supplier/Branch Outstanding, Total
     // Stock Value) and the Financial Position / Outstanding Money / Inventory Position panels
@@ -205,7 +198,7 @@ export default async function DashboardPage() {
     <div className="dash-fit">
       <Suspense fallback={<TitleRowSkeleton />}>
         <FilteredDashboardSection
-          userId={user.id} roleKey={user.roleRef?.key} branchAccess={access} submitted={submitted} totalBranches={totalBranches}
+          userId={user.id} roleKey={user.roleRef?.key} branchAccess={access}
           heroSlot={<DashboardHero companyName={settings.companyName} userName={user.name} greeting={greeting} dateLabel={dateLabel} tz={tz} />}
           overview={overview} canSuppliers={canSuppliers} canBranches={canBranches} canInventory={canInventory} tz={tz} cashWindowLabel={cashWindow.label}
         />

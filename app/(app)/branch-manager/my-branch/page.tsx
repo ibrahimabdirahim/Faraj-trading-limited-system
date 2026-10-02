@@ -7,8 +7,8 @@ import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import BranchHero from "@/components/branch-manager/BranchHero";
 import BranchKpiRow from "@/components/branch-manager/BranchKpiRow";
+import BranchBalanceCards from "@/components/branch-manager/BranchBalanceCards";
 import LatestActivityPanel from "@/components/branch-manager/LatestActivityPanel";
-import LatestDailyReportCard from "@/components/branch-manager/LatestDailyReportCard";
 import WidgetErrorBoundary from "@/components/branch-manager/WidgetErrorBoundary";
 import { NoBranchAssigned } from "@/components/branch-manager/NoBranchAssigned";
 
@@ -25,7 +25,8 @@ function Skeleton() {
   return (
     <div className="bm-page" aria-busy="true">
       <div className="card skel" style={{ height: 130 }} />
-      <div className="bm-kpi-row">{[0, 1, 2, 3, 4].map((i) => <div key={i} className="card skel" style={{ height: 96 }} />)}</div>
+      <div className="bm-balance-row">{[0, 1].map((i) => <div key={i} className="card skel" style={{ height: 96 }} />)}</div>
+      <div className="bm-kpi-row">{[0, 1, 2].map((i) => <div key={i} className="card skel" style={{ height: 96 }} />)}</div>
       <div className="bm-row-bottom">{[0, 1].map((i) => <div key={i} className="card skel" style={{ height: 260 }} />)}</div>
     </div>
   );
@@ -41,7 +42,9 @@ async function Body({ userId, roleKey }: { userId: string; roleKey: string | nul
   return (
     <div className="bm-page">
       <WidgetErrorBoundary><BranchHero name={b.name} notes={b.notes} active={b.active} /></WidgetErrorBoundary>
-      <WidgetErrorBoundary><BranchKpiRow kpis={data.kpis} rank={data.rank} latestReport={data.latestReport} /></WidgetErrorBoundary>
+      {/* Current Balance (CDF) · (USD) as two cards, then Available Cash · Goods · Rank — all from the one loader above. */}
+      <WidgetErrorBoundary><BranchBalanceCards kpis={data.kpis} /></WidgetErrorBoundary>
+      <WidgetErrorBoundary><BranchKpiRow kpis={data.kpis} rank={data.rank} /></WidgetErrorBoundary>
       <div className="bm-row-bottom">
         <div className="card bm-panel">
           <div className="bm-panel-head"><h3>Branch Information</h3></div>
@@ -54,9 +57,8 @@ async function Body({ userId, roleKey }: { userId: string; roleKey: string | nul
             <div><dt>Notes</dt><dd>{b.notes || "—"}</dd></div>
           </dl>
         </div>
-        <WidgetErrorBoundary><LatestDailyReportCard latestReport={data.latestReport} canCreate={data.permissions.createReport} canEdit={data.permissions.editReport} branchId={b.id} /></WidgetErrorBoundary>
+        <WidgetErrorBoundary><LatestActivityPanel activity={data.activity} /></WidgetErrorBoundary>
       </div>
-      <WidgetErrorBoundary><LatestActivityPanel activity={data.activity} /></WidgetErrorBoundary>
     </div>
   );
 }

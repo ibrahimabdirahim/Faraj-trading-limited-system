@@ -6,7 +6,7 @@
 //      role before anything is read or written — even when a per-user UserPermission override
 //      says "approve: true" — in approveReport AND in its reverse, unlockReport.
 // The Branch Manager surface renders no Approve / Unlock control anywhere; the admin approval side
-// (/reports-daily + DailyReportApprovalPanel + approveReport) is unchanged for every other role.
+// (approveReport) is unchanged for every other role.
 // Server actions need a session, so the action bodies are proven by source inspection (ordering
 // of the guard vs. the first database access); the pure rule and the override path run for real.
 import { test, describe, before, after } from "node:test";
@@ -40,7 +40,7 @@ describe("permission matrix — only the accidental Branch Manager 'approve' inh
     assert.deepEqual([...(ROLE_DEFAULTS.branch_manager["daily-reports"] ?? [])], ["view", "create", "edit"]);
     const rest = Object.fromEntries(Object.entries(ROLE_DEFAULTS.branch_manager).filter(([m]) => m !== "daily-reports").map(([m, a]) => [m, [...(a ?? [])]]));
     assert.deepEqual(rest, {
-      dashboard: ["view"], products: ["view"], inventory: ["view", "edit"], branches: ["view"], finance: ["view"], reports: ["view"], "expense-management": ["view"],
+      dashboard: ["view"], products: ["view"], inventory: ["view", "edit"], branches: ["view", "create"], finance: ["view"], reports: ["view"], "expense-management": ["view"],
       "branch-pricing": ["view", "create", "edit"], customers: ["view", "create", "edit"], tasks: ["view", "create", "edit", "approve"], goals: ["view"],
     }, "no unrelated permission changed");
   });
@@ -122,36 +122,28 @@ describe("server-side enforcement — approveReport and unlockReport reject the 
     assert.doesNotMatch(code("app/actions.ts").slice(actions.indexOf("export async function createDailyReport(")).split("\nexport ")[0], /status: "approved"|approvedAt|approvedById/, "createDailyReport never auto-approves");
     assert.match(fn("createDailyReport"), /status: "pending"/);
   });
-  test("the existing approver path is byte-for-byte the same after the guard: DailyReportApprovalPanel → approveReport, admin page gated by the same helper", () => {
-    assert.match(read("components/daily-reports/DailyReportApprovalPanel.tsx"), /import \{ approveReport \} from "@\/app\/actions";/);
-    assert.match(read("components/daily-reports/ApproveButton.tsx"), /import \{ approveReport \} from "@\/app\/actions";/);
-    assert.match(read("app/(app)/reports-daily/page.tsx"), /canApprove=\{canApproveDailyReports\(user\.roleRef\?\.key, permissions\["daily-reports"\]\.approve\)\}/);
-    assert.match(read("components/daily-reports/DailyReportsTable.tsx"), /\{canApprove && <DailyReportApprovalPanel rows=\{rows\} \/>\}/);
-  });
 });
 
 describe("UI — a Branch Manager never sees Approve (or Unlock) anywhere", () => {
   const bmFiles = () => [...walk("components/branch-manager"), ...walk("app/(app)/branch-manager"), "lib/branchManagerDashboard.ts", "lib/branchManagerAccess.ts"];
-  test("no Branch Manager file imports or renders an approval control, and none mentions an Approve action", () => {
+  // 2026-10-01 "Branch Manager screen redesign": the three workflow pages (payments, goods
+  // settlement, receive goods) compose the Admin tables, whose Approve control is gated by the
+  // user's REAL branches:approve grant (hasPermission) — a Branch Manager holds none by default.
+  const WORKFLOW_PAGES = ["app/(app)/branch-manager/payments/page.tsx", "app/(app)/branch-manager/goods-settlement/page.tsx", "app/(app)/branch-manager/receive-goods/page.tsx"];
+  test("no Branch Manager file imports or renders a Daily Report approval control; the workflow pages derive any Approve control from hasPermission(branches:approve), never a literal", () => {
     for (const f of bmFiles()) {
       const src = code(f);
-      assert.doesNotMatch(src, /DailyReportApprovalPanel|ApproveButton|approveReport|unlockReport|canApprove|Submit & Approve/, f);
+      assert.doesNotMatch(src, /DailyReportApprovalPanel|ApproveButton|approveReport|unlockReport|Submit & Approve/, f);
+      if (WORKFLOW_PAGES.includes(f)) {
+        // forced OFF (canApprove={false}, the read-only Receive Goods list) is fine; anything else must be the real grant
+        const live = src.replace(/canApprove=\{false\}/g, "");
+        if (/canApprove/.test(live)) assert.match(live, /hasPermission\(user\.id, "branches", "approve"\)/, `${f}: canApprove comes from the real grant`);
+        assert.doesNotMatch(src, /canApprove=\{true\}/, `${f}: never forced on`);
+        continue;
+      }
+      assert.doesNotMatch(src, /canApprove/, f);
       assert.doesNotMatch(src, />\s*Approve\s*<|"Approve"|label="Approve"/, `${f}: no Approve label`);
     }
-  });
-  test("row actions on the Branch Manager list: Edit only on a pending report, never the Unlock (un-approve) control on an approved one; status reads 'Pending approval' / 'Approved'", () => {
-    const table = read("components/branch-manager/BranchDailyReportsTable.tsx");
-    assert.equal((table.match(/<ReportRowActions row=\{r\} canEdit=\{canEdit && !r\.locked\} canDelete=\{canDelete\} canExport=\{canExport\} \/>/g) ?? []).length, 2);
-    assert.match(read("components/daily-reports/ReportRowActions.tsx"), /row\.locked \? \(\s*canEdit && <button className="icon-btn" title="Unlock to edit\/delete"/, "the existing component shows Unlock only when canEdit — which the Branch Manager list never passes for a locked row");
-    assert.match(table, /label=\{r\.status === "approved" \? "Approved" : "Pending approval"\}/);
-    assert.match(read("components/branch-manager/BranchDailyReportsTable.tsx"), /\{ value: "pending", label: "Submitted" \}/, "filter chip keeps the existing 'pending' status");
-  });
-  test("the wizard's Review step has no approval action for anyone — Submit saves as pending; the Branch Manager dashboard's latest-report card shows status only", () => {
-    const wizard = code("components/daily-reports/ReportWizard.tsx");
-    assert.doesNotMatch(wizard, /approveReport|Submit & Approve|ApproveButton/);
-    assert.match(read("components/daily-reports/ReportWizard.tsx"), /\{step === LAST_STEP \? \(saving \? "Submitting…" : "Submit Daily Report"\)/);
-    const card = code("components/branch-manager/LatestDailyReportCard.tsx");
-    assert.doesNotMatch(card, /approve|Approve/i.source === "approve|Approve" ? /approveReport|ApproveButton|>Approve</ : /x/);
-    assert.match(read("components/branch-manager/LatestDailyReportCard.tsx"), /label=\{latestReport\.data\.status === "approved" \? "Approved" : "Submitted"\}/);
+    assert.equal(roleDefaultMap("branch_manager").branches.approve, false);
   });
 });

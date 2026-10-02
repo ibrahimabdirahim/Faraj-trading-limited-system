@@ -3,18 +3,13 @@ import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { getEffectivePermissions } from "@/lib/permissions";
-import { prisma } from "@/lib/db";
-import { startOfToday } from "@/lib/metrics";
 import { getUnreadCount } from "@/lib/notifications";
 import { checkTaskNotifications } from "@/app/actions";
-import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
-import { getConfiguredTimezone } from "@/lib/timezone";
 import { createPerfRecorder } from "@/lib/perfMonitor";
 import Sidebar from "@/components/layout/Sidebar";
 import Topbar from "@/components/layout/Topbar";
 import MobileBottomNav from "@/components/layout/MobileBottomNav";
 import ToastHost from "@/components/shared/ToastHost";
-import ReportWizard from "@/components/daily-reports/ReportWizard";
 import IdleTimeoutMonitor from "@/components/shared/IdleTimeoutMonitor";
 import WorkspaceEscape from "@/components/shared/WorkspaceEscape";
 
@@ -46,7 +41,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   // in this component's own body — eslint-plugin-react-hooks's `purity` rule (this project's
   // Next.js lint config) correctly rejects an impure call inlined in a Server Component's render.
   const perf = createPerfRecorder("layout");
-  let user, settings, permissions, branches, pending, unreadNotifications, tz;
+  let user, settings, permissions, unreadNotifications;
   try {
     // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts).
     user = await perf.stage("getCurrentUser (session lookup)", () => getCurrentUser());
@@ -65,41 +60,15 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     // instead of the same one, an acceptable tradeoff. `.catch(() => {})` still applies so an
     // unhandled rejection from this fire-and-forget call can never surface anywhere.
     checkTaskNotifications().catch(() => {});
-    // ReportWizard (the global "New Daily Report" launcher) and the sidebar's "N of M branches
-    // reported today" progress must only ever offer/count branches this user is actually
-    // authorized for — same branch-access rule as every other branch-scoped surface. Everything
-    // in this batch is independent of everything else in it (settings/permissions/unread-count
-    // don't need `access`, and `access` doesn't need them) — the only real dependency is the
-    // SECOND batch below, which needs `access` itself.
-    let access;
-    [access, settings, permissions, unreadNotifications, tz] = await perf.stage(
-      "wave 1: branchAccess+settings+permissions+unreadCount+tz (parallel)",
+    // Everything in this batch is independent of everything else in it.
+    [settings, permissions, unreadNotifications] = await perf.stage(
+      "wave 1: settings+permissions+unreadCount (parallel)",
       () => Promise.all([
-        getBranchAccess(user!.id, user!.roleRef?.key),
         getSettings(),
         getEffectivePermissions(user!.id),
         getUnreadCount(user!.id),
-        // Free — getConfiguredTimezone() calls the SAME cache()-wrapped getSettings() already
-        // being fetched above, so this is never a second DB round trip. Needed by ReportWizard's
-        // own Date field default (2026-09-16 "Trace One Wrong Date Against Audit Log" — see
-        // lib/format.ts's todayInZone for the real bug this closes).
-        getConfiguredTimezone(),
       ]),
     );
-    // Business-date "today" (startOfToday(tz)) — needs `tz` from wave 1 above, so this can't be
-    // computed before that resolves (see 2026-09-17 "Fix and Standardize All Date Handling" —
-    // startOfToday() now resolves in the configured company timezone, never the server's own
-    // ambient one).
-    const today = startOfToday(tz);
-    let reportsToday: number;
-    [branches, reportsToday] = await perf.stage(
-      "wave 2: branches+reportsToday (parallel)",
-      () => Promise.all([
-        prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true, manager: true } }),
-        prisma.dailyReport.count({ where: { date: today, deletedAt: null, ...branchWhere(access) } }),
-      ]),
-    );
-    pending = Math.max(0, branches.length - reportsToday);
     perf.finish();
   } catch (err) {
     if (!isDatabaseConnectionError(err)) throw err;
@@ -114,16 +83,16 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <input type="checkbox" id="mobile-nav" className="mobile-nav-check" aria-hidden="true" />
       <label htmlFor="mobile-nav" className="mobile-nav-backdrop" aria-hidden="true" />
       <div className="app">
-        <Sidebar userName={user.name} role={user.roleRef.name} roleKey={user.roleRef?.key} pending={pending} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} />
+        <Sidebar userName={user.name} role={user.roleRef.name} roleKey={user.roleRef?.key} companyName={settings.companyName} companyLogo={settings.companyLogo} permissions={permissions} />
         <div className="main">
-          <Topbar userName={user.name} role={user.roleRef.name} unreadNotifications={unreadNotifications} canCreateReport={permissions["daily-reports"].create} companyName={settings.companyName} />
+          <Topbar userName={user.name} role={user.roleRef.name} roleKey={user.roleRef?.key} unreadNotifications={unreadNotifications} companyName={settings.companyName} />
           <div className="content">{children}</div>
         </div>
         {/* Mobile-only (see .mobile-bottom-nav in globals.css) — always mounted, hidden via CSS
             above the mobile breakpoint so there's no layout shift crossing it. */}
-        <MobileBottomNav permissions={permissions} pending={pending} roleKey={user.roleRef?.key} />
+        <MobileBottomNav permissions={permissions} roleKey={user.roleRef?.key} />
         <ToastHost />
-        <ReportWizard branches={branches} tz={tz} />
+        {/* The global "New Daily Report" wizard launcher was removed (2026-10-01 "Branch Manager screen redesign"). */}
         <IdleTimeoutMonitor />
         <WorkspaceEscape />
       </div>

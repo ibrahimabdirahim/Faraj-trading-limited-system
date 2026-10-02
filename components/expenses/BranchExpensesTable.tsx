@@ -1,6 +1,5 @@
 "use client";
 import { useMemo } from "react";
-import Link from "next/link";
 import EmptyState from "@/components/shared/EmptyState";
 import SearchInput from "@/components/shared/SearchInput";
 import EntityFilter from "@/components/shared/EntityFilter";
@@ -22,12 +21,6 @@ const SORTERS = {
   description: (r: BranchExpenseRow) => r.description, amount: (r: BranchExpenseRow) => r.amount,
   status: (r: BranchExpenseRow) => r.reportStatus, reportedBy: (r: BranchExpenseRow) => r.reportedByName,
 };
-
-// Deep link to the Daily Reports page filtered to exactly this branch + day — the same URL
-// filter keys DailyReportsTable's own useUrlFilters reads (branchId/from/to).
-function dailyReportHref(r: BranchExpenseRow): string {
-  return `/reports-daily?${new URLSearchParams({ branchId: r.branchId, from: r.date, to: r.date }).toString()}`;
-}
 
 // The "Branch Expenses" tab of the Expenses page (2026-09-22 "Branch Expenses must be
 // reporting-only") — a pure READ view over BranchExpense rows the Daily Report wizard already
@@ -93,7 +86,7 @@ export default function BranchExpensesTable({ rows, branches, canExport }: { row
           <table>
             <thead><tr>
               {h("Ref", "number")}{h("Date", "date")}{h("Branch", "branch")}{h("Expense Description", "description")}{h("Category", "category")}
-              {h("Amount CDF", "amount", "num")}<th className="num">Amount USD</th>{h("Daily Report", "report")}{h("Status", "status")}<th>Actions</th>
+              {h("Amount CDF", "amount", "num")}<th className="num">Amount USD</th>{h("Daily Report", "report")}{h("Status", "status")}
             </tr></thead>
             <tbody>
               {sorted.map((r) => (
@@ -105,9 +98,8 @@ export default function BranchExpensesTable({ rows, branches, canExport }: { row
                   <td className="t-sub">{r.category}</td>
                   <td className="num">{r.currency === "CDF" ? money(r.amount, "CDF") : "—"}</td>
                   <td className="num">{r.currency === "USD" ? money(r.amount, "USD") : "—"}</td>
-                  <td className="t-sub" style={{ fontFamily: "var(--mono)" }}><Link href={dailyReportHref(r)} title={`Reported by ${r.reportedByName} — open this Daily Report`}>{r.dailyReportNumber}</Link></td>
+                  <td className="t-sub" style={{ fontFamily: "var(--mono)" }} title={`Reported by ${r.reportedByName}`}>{r.dailyReportNumber}</td>
                   <td><StatusBadge status={r.reportStatus} tone={r.reportStatus === "approved" ? "approved" : "pending"} label={r.reportStatus === "approved" ? "Approved" : "Reported"} /></td>
-                  <td><Link href={dailyReportHref(r)} className="icon-btn" title="Open the Daily Report this expense came from" aria-label="Open Daily Report"><Icon name="eye" size={15} /></Link></td>
                 </tr>
               ))}
             </tbody>

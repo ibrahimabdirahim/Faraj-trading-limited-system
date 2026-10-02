@@ -41,7 +41,7 @@ const DATE_PRESETS: { key: DateRangePreset; label: string }[] = [
 // same ledger to a single entity — same renderer either way, so "all" and "one" can never look
 // or behave differently from each other.
 export default function StatementWorkspace({
-  suppliers, branches, declarers = [], customers = [], companyName, companyLogo, tz, canSupplier = true, canBranch = true, canDeclarer = true, canCustomer = true, initialKind, initialEntityId, autoGenerate = false,
+  suppliers, branches, declarers = [], customers = [], companyName, companyLogo, tz, canSupplier = true, canBranch = true, canDeclarer = true, canCustomer = true, initialKind, initialEntityId, autoGenerate = false, lockEntity = false,
 }: {
   suppliers: EntityOption[]; branches: EntityOption[]; declarers?: EntityOption[]; customers?: EntityOption[]; companyName: string; companyLogo: string; tz: string;
   canSupplier?: boolean; canBranch?: boolean; canDeclarer?: boolean; canCustomer?: boolean;
@@ -61,6 +61,10 @@ export default function StatementWorkspace({
   // — mirrors ReportWorkspaceClient's own autoGenerate prop exactly (same reasoning, same
   // "fires once, never re-fires on the user's own later interaction" ref guard).
   autoGenerate?: boolean;
+  // Branch Manager (2026-10-01): the statement is pinned to the ONE entity the page resolved
+  // server-side (initialKind + initialEntityId) — the type toggle and the entity picker are not
+  // rendered, so the viewer cannot pick another entity; the server actions re-check access anyway.
+  lockEntity?: boolean;
 }) {
   const fallbackKind: ReportKind = canSupplier ? "supplier" : canBranch ? "branch" : canDeclarer ? "declarer" : "customer";
   const requestedAllowed = initialKind === "supplier" ? canSupplier : initialKind === "branch" ? canBranch : initialKind === "declarer" ? canDeclarer : initialKind === "customer" ? canCustomer : false;
@@ -167,14 +171,14 @@ export default function StatementWorkspace({
           <Link href="/reports/statement-history" className="btn" style={{ marginLeft: "auto" }}><Icon name="history" size={14} className="ico" />Saved Statements</Link>
         </div>
         <div className="statement-filters">
-          <div className="statement-type-toggle">
+          {!lockEntity && <div className="statement-type-toggle">
             {canSupplier && <button type="button" className={`rank-filter-btn ${kind === "supplier" ? "active" : ""}`} onClick={() => changeKind("supplier")}><Icon name="truck" size={14} className="ico" />Supplier Statement</button>}
             {canBranch && <button type="button" className={`rank-filter-btn ${kind === "branch" ? "active" : ""}`} onClick={() => changeKind("branch")}><Icon name="building" size={14} className="ico" />Branch Statement</button>}
             {canDeclarer && <button type="button" className={`rank-filter-btn ${kind === "declarer" ? "active" : ""}`} onClick={() => changeKind("declarer")}><Icon name="file" size={14} className="ico" />Declarer Statement</button>}
             {canCustomer && <button type="button" className={`rank-filter-btn ${kind === "customer" ? "active" : ""}`} onClick={() => changeKind("customer")}><Icon name="users" size={14} className="ico" />Customer Statement</button>}
-          </div>
+          </div>}
 
-          <div className="statement-field">
+          {!lockEntity && <div className="statement-field">
             <span>{entityLabel}</span>
             <div className="statement-pill-row">
               <button type="button" className={`rank-filter-btn ${entityMode === "all" ? "active" : ""}`} onClick={() => changeEntityMode("all")}>{allLabel}</button>
@@ -186,9 +190,9 @@ export default function StatementWorkspace({
                 {entities.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
               </select>
             )}
-          </div>
+          </div>}
 
-          <div className="statement-field">
+          <div className="statement-field" data-field="date">
             <span>Date</span>
             <div className="statement-pill-row">
               {DATE_PRESETS.map((p) => (
@@ -204,7 +208,7 @@ export default function StatementWorkspace({
             )}
           </div>
 
-          <div className="statement-field">
+          <div className="statement-field" data-field="currency">
             <span>Currency</span>
             <div className="statement-pill-row">
               {(["CDF", "USD"] as const).map((c) => (
@@ -213,7 +217,7 @@ export default function StatementWorkspace({
             </div>
           </div>
 
-          <div className="statement-field">
+          <div className="statement-field" data-field="view">
             <span>Statement View</span>
             <div className="statement-pill-row" role="group" aria-label="Statement view">
               {STATEMENT_VIEWS.map((v) => (
@@ -224,7 +228,7 @@ export default function StatementWorkspace({
 
           {error && <p style={{ color: "var(--crit)", fontSize: 12.5, margin: 0 }}>{error}</p>}
 
-          <button type="button" className="btn btn-primary" disabled={loading} onClick={generate} style={{ alignSelf: "flex-start" }}>
+          <button type="button" className="btn btn-primary statement-generate" disabled={loading} onClick={generate}>
             {loading ? "Generating…" : <><Icon name="report" size={15} className="ico" />Generate {entityLabel} Statement</>}
           </button>
         </div>

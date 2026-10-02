@@ -38,11 +38,16 @@ const METHODS = ["Cash", "Bank", "Mobile Money"];
 // handing cash to the branch (createBranchCashGiven): same fields, same validation, same balance
 // lookup, but the preview INCREASES what the branch owes (computeBranchCashGivenEffect) and every
 // label says "Give Cash", never "Payment". Create-only: a Give Cash record is never edited here.
-export default function RecordBranchPaymentForm({ branches, payment, tz, mode = "payment" }: { branches: Branch[]; payment?: Payment; tz: string; mode?: "payment" | "give-cash" }) {
+// `autoOpen` (2026-10-01, Branch Manager "Make Payment"): the dashboard tile lands on the page with
+// ?new=1 and this SAME form opens at once — no second click. `submitLabel` (2026-10-02) is the
+// context's own name for the one Branch Payment transaction: Admin receives it ("Receive Payment",
+// the default — the Admin page passes nothing), the Branch Manager makes it ("Make Payment"). It is
+// wording only: the same action, validation, permissions, audit entry and accounting either way.
+export default function RecordBranchPaymentForm({ branches, payment, tz, mode = "payment", autoOpen = false, submitLabel = "Receive Payment" }: { branches: Branch[]; payment?: Payment; tz: string; mode?: "payment" | "give-cash"; autoOpen?: boolean; submitLabel?: string }) {
   const router = useRouter();
   const giveCash = mode === "give-cash";
   const editing = !!payment && !giveCash;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(autoOpen); // seeded from the page's own ?new=1 — opens at mount
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [branchId, setBranchId] = useState(payment?.branchId ?? branches[0]?.id ?? "");
@@ -133,7 +138,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal modal-ws">
             <div className="modal-head"><Icon name={giveCash ? "upload" : "download"} size={20} stroke={2} />
-              <div className="ws-title"><h3>{giveCash ? "Give Cash" : editing ? "Edit Payment" : "Receive Payment"}</h3><div className="ws-subtitle">{giveCash ? "Record cash given to a branch" : "Record payment received from branch"}</div></div>
+              <div className="ws-title"><h3>{giveCash ? "Give Cash" : editing ? "Edit Payment" : submitLabel}</h3><div className="ws-subtitle">{giveCash ? "Record cash given to a branch" : "Record payment received from branch"}</div></div>
               <div className="ws-meta"><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></div>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
@@ -141,7 +146,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
               <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="branch" size={18} /></span><div><h4>Branch &amp; Date</h4><p>Select the branch and {giveCash ? "give cash" : "payment"} date</p></div></div>
               <div className="field-row">
                 <div className="fg"><label className="field-label">Branch</label>
-                  <select className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+                  <select className="field" value={branchId} disabled={branches.length <= 1} onChange={(e) => setBranchId(e.target.value)}>
                     {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                   </select>
                 </div>
@@ -197,7 +202,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
               </section>
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : giveCash ? "Give Cash" : editing ? "Save changes" : "Receive Payment"}</button></div>
+            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : giveCash ? "Give Cash" : editing ? "Save changes" : submitLabel}</button></div>
           </div>
         </div>
       )}

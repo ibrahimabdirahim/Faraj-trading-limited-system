@@ -261,8 +261,10 @@ describe("UI: one form, two modes; Branch Payment unchanged", () => {
 
   test("Give Cash mode: its own title, button, labels, preview and action; payment mode is exactly what it was", () => {
     assert.match(form, /mode = "payment"/);
-    assert.match(form, /<h3>\{giveCash \? "Give Cash" : editing \? "Edit Payment" : "Receive Payment"\}<\/h3>/);
-    assert.match(form, /\{saving \? "Saving…" : giveCash \? "Give Cash" : editing \? "Save changes" : "Receive Payment"\}/);
+    // 2026-10-02: the non-Give-Cash label is the context's `submitLabel` (default "Receive Payment" — Admin unchanged; Branch Manager passes "Make Payment").
+    assert.match(form, /submitLabel = "Receive Payment"/);
+    assert.match(form, /<h3>\{giveCash \? "Give Cash" : editing \? "Edit Payment" : submitLabel\}<\/h3>/);
+    assert.match(form, /\{saving \? "Saving…" : giveCash \? "Give Cash" : editing \? "Save changes" : submitLabel\}/);
     assert.match(form, /giveCash \? "Balance After Give Cash \(CDF\)" : "Balance After Payment \(CDF\)"/);
     assert.match(form, /giveCash \? "Amount Given \(CDF\)" : "Amount Received \(CDF\)"/);
     assert.match(form, /giveCash \? computeBranchCashGivenEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\)/);

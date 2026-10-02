@@ -7,8 +7,6 @@
 // code path to accidentally leak — it's structurally unreachable here, not just hidden in the UI.
 import { prisma } from "./db";
 import { getEffectivePermissions, type PermissionMap } from "./permissions";
-import { getMissingReportsSummary, startOfToday, addDays } from "./metrics";
-import { getConfiguredTimezone } from "./timezone";
 import { getRecentNotifications, resolveAdminTierUserIds } from "./notifications";
 
 export type WorkspaceTask = { label: string; href: string };
@@ -47,16 +45,6 @@ export async function getWorkspaceData(userId: string): Promise<WorkspaceData> {
   // surface a task the user isn't already authorized to see/do, and every count is a bare
   // number (never an amount), matching the "no financial figures" requirement.
   const tasks: WorkspaceTask[] = [];
-
-  if (permissions["daily-reports"].view && !allBranches && branches.length > 0) {
-    const today = startOfToday(await getConfiguredTimezone());
-    const tomorrow = addDays(today, 1);
-    const summaries = await Promise.all(branches.map((b) => getMissingReportsSummary(today, tomorrow, b.id)));
-    branches.forEach((b, i) => {
-      const s = summaries[i];
-      if (s.pendingCount + s.missingCount > 0) tasks.push({ label: `Complete today's report for ${b.name}`, href: "/reports-daily" });
-    });
-  }
 
   if (permissions["expense-management"].approve) {
     const n = await prisma.companyExpense.count({ where: { status: "submitted" } });

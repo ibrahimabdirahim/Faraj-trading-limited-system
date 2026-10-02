@@ -1,6 +1,7 @@
 // "Fix Branch Manager Daily Report balance parity" (2026-09-23).
 //
-// Admin and Branch Manager open the SAME ReportWizard; its Step 2 embeds the SAME
+// (The Daily Report wizard UI was removed 2026-10-02; the action, the form and the fold it pinned remain.)
+// Admin and Branch Manager opened the SAME ReportWizard; its Step 2 embedded the SAME
 // RecordBranchDispatchForm and its Step 3 renders the SAME Branch Payment banner. Both read the
 // live Outstanding Balance through ONE server action, getBranchGoodsBalanceForForm →
 // getBranchGoodsBalanceOnly (the canonical fold), and compute the "after" figures with the ONE
@@ -38,7 +39,6 @@ const read = (p: string) => fs.readFileSync(path.join(root, p), "utf8");
 const uniq = () => `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 const near = (a: number, b: number, msg: string) => assert.ok(Math.abs(a - b) < 0.005, `${msg}: ${a} vs ${b}`);
 const actions = read("app/actions.ts");
-const wizard = read("components/daily-reports/ReportWizard.tsx");
 const form = read("components/branches/accounts/RecordBranchDispatchForm.tsx");
 const between = (src: string, from: string, to: string) => { const s = src.indexOf(from); assert.ok(s >= 0, from); const e = src.indexOf(to, s + from.length); return src.slice(s, e < 0 ? undefined : e); };
 const balanceAction = between(actions, "export async function getBranchGoodsBalanceForForm(", "\nexport async function ");
@@ -68,9 +68,7 @@ async function seed(f: Fx, b: { id: string }) {
 describe("ONE data path — Admin Step 2/3 and Branch Manager Step 2/3 read the same action and the same fold", () => {
   test("Step 2 (embedded RecordBranchDispatchForm) and Step 3 (wizard banner) both call getBranchGoodsBalanceForForm(branchId); the action reads getBranchGoodsBalanceOnly (fold) + the company exchange rate", () => {
     assert.match(form, /getBranchGoodsBalanceForForm\(branchId\)/); assert.equal(form.match(/getBranchGoodsBalanceForForm\(/g)?.length, 1);
-    assert.match(wizard, /getBranchGoodsBalanceForForm\(branchId\)/); assert.equal(wizard.match(/getBranchGoodsBalanceForForm\(/g)?.length, 1);
     assert.match(balanceAction, /Promise\.all\(\[getBranchGoodsBalanceOnly\(branchId\), getCurrentExchangeRate\(\)\]\)/);
-    assert.doesNotMatch(wizard, /branch_manager|roleKey|isBranchManager/, "no role branching in the wizard");
     assert.doesNotMatch(read("lib/branchManagerDashboard.ts") + read("lib/branchManagerAccess.ts"), /BalanceForForm|OutstandingBalance\(|calculateBranchManager/, "no Branch Manager balance code");
   });
   test("root cause + fix: the action's gate is branches:view OR daily-reports:create (requireBranchDispatchRecorder('view')); own-branch scoping unchanged; both callers still swallow a rejection, so the gate is what must admit the wizard's user", () => {
@@ -79,9 +77,7 @@ describe("ONE data path — Admin Step 2/3 and Branch Manager Step 2/3 read the 
     assert.match(balanceAction, /if \(!canAccessBranch\(access, branchId\)\) return \{ balanceCdf: 0, balanceUsd: 0, currentRate: null \};/);
     assert.match(helper, /action: "view" \| "create" \| "edit"/); assert.match(helper, /hasPermission\(user\.id, "branches", action\)/); assert.match(helper, /hasPermission\(user\.id, "daily-reports", "create"\)/);
     assert.match(form, /\.catch\(\(err\) => \{ if \(isNextRedirectError\(err\)\) throw err; \}\);/);
-    assert.match(wizard, /\.catch\(\(err\) => \{ if \(isNextRedirectError\(err\)\) throw err; \}\);/);
     assert.match(form, /const balanceLoading = open && !!branchId && !balance;/, "'…' is this loading state — it never resolves when the action rejects");
-    assert.match(wizard, /\{balance && \(\s*<section className="ws-balance"/, "the Step 3 balance band renders only once the balance arrives");
   });
   test("the SAME numbers: for the same branch, getBranchGoodsBalanceOnly = getBranchesWithGoodsBalances = a raw fold (what Admin sees is what the Branch Manager sees); Branch Manager access resolves to that branch", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
@@ -138,26 +134,19 @@ describe("Step 2 — live Total Goods Dispatched / New Outstanding Balance are t
 
 describe("Step 3 — the banner and the 'Balance After Payment' preview are the wizard's own existing maths (computeBranchPaymentEffect)", () => {
   test("banner shows the fetched balance; entering CDF / USD / rate previews through the canonical payment effect; validation unchanged", () => {
-    assert.match(wizard, /<span>CDF<\/span><b className="num">\{fmt\(balance\.balanceCdf\)\}<\/b>[\s\S]*<span>USD<\/span><b className="num">\$\{fmt\(balance\.balanceUsd, 2\)\}<\/b>/, "same values, design-system tiles");
-    assert.match(wizard, /const effect = balance && hasPayment \? computeBranchPaymentEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\) : null;/);
-    assert.match(wizard, /Balance After Payment \(CDF\)/); assert.match(wizard, /Balance After Payment \(USD\)/);
-    assert.match(wizard, /if \(rateVal <= 0\) return "Enter the exchange rate\.";/);
     const before = { cdf: 21_545_957, usd: 9_408.71 };
     const s = branchPaymentAccountSign(deriveBranchPaymentFlowDirection());
     const e1 = computeBranchPaymentEffect(before.cdf, before.usd, 1_000_000, 0, 2850);
     assert.equal(e1.afterCdf, before.cdf + s * 1_000_000); near(e1.afterUsd, before.usd + s * (1_000_000 / 2850), "CDF payment converts to USD at the entered rate");
     const e2 = computeBranchPaymentEffect(before.cdf, before.usd, 0, 100, 2850);
     near(e2.afterUsd, before.usd + s * 100, "usd"); assert.equal(e2.afterCdf, before.cdf + s * 285_000);
-    assert.doesNotMatch(wizard, /Math\.abs\(/);
   });
 });
 
 describe("Branch lock and server-side branch access are unchanged", () => {
   test("Step 1 locks the single authorized branch; the embedded form disables Branch/Date; the balance action re-derives access from the session and ignores any other id", () => {
-    assert.match(wizard, /value=\{branchId\} disabled=\{branches\.length <= 1\}/);
-    assert.match(form, /<select className="field" value=\{branchId\} disabled=\{!!embedded\}/);
+    assert.match(form, /<select className="field" value=\{branchId\} disabled=\{!!embedded \|\| branches\.length <= 1\}/);
     assert.match(balanceAction, /const access = await getBranchAccess\(user\.id, user\.roleRef\?\.key\);/);
-    assert.match(read("app/(app)/layout.tsx"), /prisma\.branch\.findMany\(\{ where: \{ type: "branch", active: true, \.\.\.branchIdWhere\(access\) \}/);
     for (const name of ["createBranchGoodsDispatch", "createDailyReport"]) assert.match(between(actions, `export async function ${name}(`, "\nexport async function "), /checkBranchAccess\(/, name);
   });
 });

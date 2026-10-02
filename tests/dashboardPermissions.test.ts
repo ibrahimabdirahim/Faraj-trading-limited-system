@@ -84,7 +84,7 @@ describe("§2-§5, §9: every Dashboard feature maps to an existing module permi
   });
   test("§10: every Dashboard link destination performs its own server-side page guard", () => {
     const guards: Record<string, string> = {
-      "app/(app)/reports/operations/page.tsx": "reports", "app/(app)/reports-daily/page.tsx": "daily-reports", "app/(app)/finance/expenses/page.tsx": "expense-management",
+      "app/(app)/reports/operations/page.tsx": "reports", "app/(app)/finance/expenses/page.tsx": "expense-management",
       "app/(app)/audit-log/page.tsx": "audit-log", "app/(app)/suppliers/page.tsx": "suppliers", "app/(app)/products/page.tsx": "products",
       "app/(app)/reports/inventory/page.tsx": "reports", "app/(app)/reports/page.tsx": "reports", "app/(app)/customers/sales/page.tsx": "customers",
       "app/(app)/customers/payments/page.tsx": "customers", "app/(app)/finance/page.tsx": "finance",
@@ -94,10 +94,11 @@ describe("§2-§5, §9: every Dashboard feature maps to an existing module permi
 });
 
 describe("§12 (2-7, 11, 12): the permission decision the guards read — role defaults + per-user overrides", () => {
-  test("branch manager without CREATE/EDIT/DELETE/APPROVE/EXPORT/PRINT: each is false on dashboard and on branches (the module its widgets act through)", () => {
+  test("branch manager: every non-view action is false on dashboard; on branches only CREATE is granted (2026-10-01 Make Payment / Goods Settlement) — edit/delete/approve/export/print stay false", () => {
     const eff = mergeEffectivePermissions("branch_manager", []);
-    for (const a of ["create", "edit", "delete", "approve", "export", "print"] as const) {
-      assert.equal(eff.dashboard[a], false, `dashboard:${a}`);
+    for (const a of ["create", "edit", "delete", "approve", "export", "print"] as const) assert.equal(eff.dashboard[a], false, `dashboard:${a}`);
+    assert.equal(eff.branches.create, true, "branches:create — the existing create actions still re-check the user's own branch");
+    for (const a of ["edit", "delete", "approve", "export", "print"] as const) {
       assert.equal(eff.branches[a], false, `branches:${a} — Save note / approvals are rejected server-side`);
     }
     assert.equal(eff.dashboard.view, true, "with Dashboard VIEW the page renders");
@@ -159,7 +160,7 @@ describe("§11 / §12 (1, 8, 9, 10): branch scope — the Dashboard shows a bran
   test("source: the page resolves getBranchAccess once and passes it to every branch-owned loader; the API route does the same, so a direct request cannot widen the scope", () => {
     const page = read("app/(app)/dashboard/page.tsx");
     assert.match(page, /const access = await getBranchAccess\(user\.id, user\.roleRef\?\.key\);\n\s+const branchIds = access\.allBranches \? undefined : access\.branchIds;/);
-    for (const call of ["getSubmittedTodayCount(branchIds)", "getActiveBranchCount(branchIds)", "getDashboardOverview(branchIds)", "getAllTimeBranchPerformance(branchIds)", "getDashboardFilteredData(userId, from, to, label, branchAccess)"]) assert.ok(page.includes(call), call);
+    for (const call of ["getDashboardOverview(branchIds)", "getAllTimeBranchPerformance(branchIds)", "getDashboardFilteredData(userId, from, to, label, branchAccess)"]) assert.ok(page.includes(call), call);
     assert.match(read("app/api/dashboard-data/route.ts"), /const access = await getBranchAccess\(user\.id, user\.roleRef\?\.key\);\n\s+const data = await getDashboardFilteredData\(user\.id, from, to, label, access\);/);
     const loader = read("lib/dashboardData.ts");
     for (const call of ["getBranchComparison(from, to, restrict)", "getCashCollectedInRange(from, to, restrict)", "getMissingReportsSummary(from, to, undefined, restrict)", "getCompanyExpenseBreakdown(from, to, restrict)", "getCompanyExpenseSeries(restrict)", "getCashCollectedSeries(restrict)"]) assert.ok(loader.includes(call), call);

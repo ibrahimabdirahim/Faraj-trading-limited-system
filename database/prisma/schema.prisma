@@ -73,6 +73,7 @@ model User {
   companyExpensesApproved           CompanyExpense[]            @relation("CompanyExpenseApprovedBy")
   companyExpensesRejected           CompanyExpense[]            @relation("CompanyExpenseRejectedBy")
   companyExpensesCancelled          CompanyExpense[]            @relation("CompanyExpenseCancelledBy")
+  branchExpenseRecordsCreated       BranchExpenseRecord[]       @relation("BranchExpenseRecordCreatedBy")
   expenseOpeningBalancesCreated     ExpenseOpeningBalance[]     @relation("ExpenseOpeningBalanceCreatedBy")
   expenseOpeningBalancesUpdated     ExpenseOpeningBalance[]     @relation("ExpenseOpeningBalanceUpdatedBy")
   monthlyProfitsCreated             MonthlyBranchProfit[]       @relation("MonthlyProfitCreatedBy")
@@ -241,6 +242,7 @@ model Branch {
   goals                  Goal[]
   currencySettlements    CurrencySettlement[]
   cashGiven              BranchCashGiven[]
+  branchExpenseRecords   BranchExpenseRecord[]
   // Branch-to-Branch Payments (2026-09-23) — ONE row per transfer, seen from both sides.
   transfersOut           BranchToBranchPayment[]    @relation("BranchToBranchFrom")
   transfersIn            BranchToBranchPayment[]    @relation("BranchToBranchTo")
@@ -907,6 +909,7 @@ model ExpenseCategory {
 
   expenses        CompanyExpense[]
   openingBalances ExpenseOpeningBalance[]
+  branchExpenseRecords BranchExpenseRecord[]
 
   @@index([status])
 }
@@ -998,6 +1001,33 @@ model CompanyExpense {
 // real hard delete instead, since (unlike a per-branch singleton with nothing to "delete" back
 // to) a stale category/branch/currency combination should be removable outright, not left behind
 // as a zeroed row.
+// Branch Expense RECORD (2026-10-01 "Branch Manager screen redesign") — a branch manager's own
+// bookkeeping of what their branch spent: Date, Category, Amount. RECORDKEEPING ONLY, by design:
+// nothing financial reads this table. It is never a payment, settlement or company expense; it
+// never touches Branch Outstanding (foldBranchGoodsBalance), Available Cash / the Cash Ledger
+// (lib/metrics.ts), any supplier/customer/declarer balance, stock valuation, or the General
+// Report. Deliberately a separate model from BranchExpense (a Daily Report's own lines, which
+// require a report) and from CompanyExpense (General Expenses, which DO move cash once approved).
+// Category reuses the company-wide ExpenseCategory list (read-only for a branch manager).
+model BranchExpenseRecord {
+  id          String          @id @default(cuid())
+  seq         Int             @default(autoincrement())
+  branchId    String
+  branch      Branch          @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  date        DateTime
+  categoryId  String
+  category    ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  amount      Float
+  currency    String          @default("CDF") // CDF | USD
+  notes       String          @default("")
+  createdById String?
+  createdBy   User?           @relation("BranchExpenseRecordCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime        @default(now())
+
+  @@index([branchId, date])
+  @@index([categoryId])
+}
+
 model ExpenseOpeningBalance {
   id            String          @id @default(cuid())
   categoryId    String

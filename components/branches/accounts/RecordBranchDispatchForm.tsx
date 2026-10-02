@@ -68,13 +68,18 @@ const EMPTY_LINE: DispatchLine = { productId: null, productName: "", quantity: "
 // touches Branch Goods Outstanding — see BranchGoodsDispatchLine's schema comment.
 const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
   branches: Branch[]; dispatch?: Dispatch | null; products?: ProductOption[]; canCreateProduct?: boolean; tz: string; embedded?: EmbeddedDispatch;
-}>(function RecordBranchDispatchForm({ branches, dispatch, products = [], canCreateProduct = false, tz, embedded }, ref) {
+  // Branch Manager "Receive Goods" (2026-10-01): the dashboard tile lands on the page with ?new=1 and
+  // this SAME form opens at once — no second click. Nothing else about the form changes.
+  autoOpen?: boolean;
+}>(function RecordBranchDispatchForm({ branches, dispatch, products = [], canCreateProduct = false, tz, embedded, autoOpen = false }, ref) {
   const router = useRouter();
   // Embedded: the dispatch this wizard session already saved (or reopened) — a second Continue
   // updates THAT record, never creates another.
   const [saved, setSaved] = useState<{ id: string; version: number; key: string } | null>(dispatch && embedded ? { id: dispatch.id, version: dispatch.version, key: "" } : null);
   const editing = embedded ? !!saved : !!dispatch;
-  const [modalOpen, setOpen] = useState(false);
+  // `autoOpen` seeds the initial state (the page derives it from its own URL, so it never changes
+  // during the component's life) — opening at mount, no effect needed.
+  const [modalOpen, setOpen] = useState(autoOpen && !embedded);
   const open = embedded ? true : modalOpen;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -246,7 +251,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
               <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="branch" size={18} /></span><div><h4>Branch &amp; Date</h4><p>Destination branch, business date and the dispatch currency</p></div></div>
               <div className="field-row">
                 <div className="fg" style={{ flex: 1.4 }}><label className="field-label">Branch</label>
-                  <select className="field" value={branchId} disabled={!!embedded} onChange={(e) => setBranchId(e.target.value)}>
+                  <select className="field" value={branchId} disabled={!!embedded || branches.length <= 1} onChange={(e) => setBranchId(e.target.value)}>
                     {branches.length === 0 && <option value="">No branches available</option>}
                     {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                   </select>

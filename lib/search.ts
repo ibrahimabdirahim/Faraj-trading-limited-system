@@ -3,7 +3,7 @@ import { prisma } from "./db";
 import { getEffectivePermissions } from "./permissions";
 import type { PermissionMap } from "./permissionTypes";
 import { REPORTS } from "./reports";
-import { companyExpenseNumber, fmtDate, fmtDateInput, warehouseDisplayName } from "./format";
+import { companyExpenseNumber, fmtDate, warehouseDisplayName } from "./format";
 import { getBranchAccess, branchWhere, branchIdWhere, branchOrBranchlessWhere } from "./branchAccess";
 import { ADMIN_TIER_ROLE_KEYS, type RoleKey } from "./permissionTypes";
 
@@ -354,25 +354,6 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
   }
 
   if (can("daily-reports")) {
-    tasks.push(
-      prisma.dailyReport.findMany({
-        where: { deletedAt: null, ...branchWhere(access), ...keywordWhere(keywords, (k) => [
-          { branch: { name: ci(k) } }, { note: ci(k) },
-        ]) },
-        include: { branch: true },
-        orderBy: { createdAt: "desc" },
-        take: TAKE,
-      }).then((rows) => rows.map((r) => ({
-        // fmtDateInput (2026-09-16: now UTC calendar-date getters, matching parseBusinessDate's
-        // own UTC-anchored storage — see createDailyReport's own `parseBusinessDate(input.date)`,
-        // lib/format.ts) — deterministic regardless of the server's ambient timezone.
-        module: "Daily Reports", id: r.id, title: `${r.branch.name} — ${fmtDateInput(r.date)}`,
-        subtitle: r.note || `${r.cashCdf} CDF collected`,
-        createdAt: r.createdAt, status: r.status, href: "/reports-daily",
-        rank: rankOf(r.branch.name, keywords, r.createdAt),
-      })))
-    );
-
     // Branch Expenses (BranchExpense — reporting only, see its own schema comment) are children
     // of Daily Reports (no separate creation path) — gated on the same permission, surfaced under
     // the Expenses page's own "Branch Expenses" tab where they're actually shown.

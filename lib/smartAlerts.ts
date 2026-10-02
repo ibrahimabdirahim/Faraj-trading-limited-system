@@ -6,9 +6,8 @@ import type { BranchAccess } from "./branchAccess";
 
 // Dashboard's "Smart Alerts & Tasks" panel — surfaces existing actionable system data, never a
 // new calculation. Every figure here comes straight from the same canonical functions the rest
-// of the app already uses (getSupplierPaymentSummary, getBranchesWithGoodsBalances, the same
-// submitted/totalBranches pair the "Reports Today" KPI card itself is built from) — this module
-// only filters/sorts/labels, it never re-derives a balance or a report count from scratch.
+// of the app already uses (getSupplierPaymentSummary, getBranchesWithGoodsBalances) — this module
+// only filters/sorts/labels, it never re-derives a balance from scratch.
 //
 // Deliberately NOT built on top of getManagementSuggestions (app/actions.ts) — that's a related,
 // existing "Attention Required" system (task-overdue, goal-at-risk, etc.), already surfaced
@@ -44,15 +43,9 @@ export type SmartAlertsResult = {
   okMessages: string[];
 };
 
-// `submitted`/`totalBranches` are passed in rather than refetched — they're the exact same pair
-// DashboardHero already computes at the top of app/(app)/page.tsx for the "Reports Today" KPI
-// card, so this alert can never disagree with that card's own numbers, and costs zero extra
-// queries to compute.
 export async function getSmartAlerts(
   userId: string,
   access: BranchAccess,
-  submitted: number,
-  totalBranches: number,
 ): Promise<SmartAlertsResult> {
   const [canViewExpenses, canViewSuppliers, canViewBranches] = await Promise.all([
     hasPermission(userId, "expense-management", "view"),
@@ -69,20 +62,7 @@ export async function getSmartAlerts(
   const alerts: SmartAlert[] = [];
   const okMessages: string[] = [];
 
-  // 1. Missing Daily Reports — the SAME submitted/totalBranches the "Reports Today" KPI card
-  // already shows; this alert references that figure as an action item, it does not recompute it.
-  const missingReports = Math.max(0, totalBranches - submitted);
-  if (missingReports > 0) {
-    alerts.push({
-      key: "missing-reports", severity: "urgent", icon: "🔴", title: "Daily Reports",
-      detail: `${missingReports} report${missingReports === 1 ? "" : "s"} missing today`,
-      count: missingReports,
-      href: "/reports-daily", linkLabel: "View Reports",
-    });
-  } else if (totalBranches > 0) {
-    okMessages.push(`All ${totalBranches} daily report${totalBranches === 1 ? "" : "s"} submitted.`);
-  }
-
+  // (The "Missing Daily Reports" alert was removed with the Daily Reports feature, 2026-10-02.)
   // 2. Pending Approvals — expenses only (the one approval workflow the original spec's own
   // "Stock adjustments" example doesn't actually exist for in this schema; see this file's own
   // header comment). status:"submitted" is CompanyExpense's real "awaiting approval" state, same

@@ -19,7 +19,7 @@ import { getConfiguredTimezone } from "../lib/timezone";
 import { roleDefaultMap, ROLE_DEFAULTS, ADMIN_TIER_ROLE_KEYS, type RoleKey } from "../lib/permissionTypes";
 import { storedOpeningBalanceSign } from "../lib/accountSigns";
 import { reportNumber, branchExpenseNumber, branchPaymentNumber } from "../lib/format";
-import { matchesRoute, BRANCH_MANAGER_NAV } from "../components/layout/Sidebar";
+import { BRANCH_MANAGER_NAV } from "../components/layout/Sidebar";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -108,7 +108,7 @@ describe("§1 the branch is the authenticated user's own assignment — never a 
     // Every /branch-manager/* page runs the ONE guard: auth + module permission → role → own branch.
     const guard = read("lib/branchManagerAccess.ts");
     assert.match(guard, /checkPageAccess\(module, action\)/); assert.match(guard, /!== BRANCH_MANAGER_ROLE_KEY\) redirect\("\/dashboard"\)/); assert.match(guard, /getSingleAssignedBranch\(user\.id, user\.roleRef\?\.key\)/);
-    for (const [pg, mod] of [["dashboard", "dashboard"], ["my-branch", "dashboard"], ["daily-reports", "daily-reports"], ["transactions", "dashboard"]] as const) {
+    for (const [pg, mod] of [["dashboard", "dashboard"], ["my-branch", "dashboard"], ["transactions", "dashboard"], ["expense", "expense-management"], ["reports", "reports"]] as const) {
       const src = read(`app/(app)/branch-manager/${pg}/page.tsx`);
       assert.match(src, new RegExp(`requireBranchManagerPage\\("${mod}", "view"\\)`), `${pg} guards ${mod}:view`);
       assert.match(src, /if \(!allowed\) return <AccessDenied/, `${pg} renders AccessDenied when unauthorized`);
@@ -208,7 +208,6 @@ describe("§3 Latest Daily Report, Branch Performance, feeds", () => {
       const b = await makeBranch(f, "mine"); const u = await makeUser(f, "branch_manager", [b.id]);
       let data = (await getBranchManagerDashboardData(u.id, "branch_manager"))!;
       assert.ok(data.latestReport.ok); assert.equal(data.latestReport.data, null);
-      assert.match(read("components/branch-manager/LatestDailyReportCard.tsx"), /No daily report submitted/);
       await prisma.dailyReport.create({ data: { branchId: b.id, date: D("2026-09-10"), cashCdf: 700_000, cashUsd: 0, status: "approved", createdById: u.id, expenses: { create: [{ category: "Transport", description: "Fuel", amount: 50_000, currency: "CDF" }] } } });
       await prisma.dailyReport.create({ data: { branchId: b.id, date: D("2026-09-12"), cashCdf: 900_000, cashUsd: 20, status: "pending", createdById: u.id, expenses: { create: [{ category: "Transport", description: "Fuel", amount: 30_000, currency: "CDF" }, { category: "Other", description: "Misc", amount: 5, currency: "USD" }] } } });
       data = (await getBranchManagerDashboardData(u.id, "branch_manager"))!;
@@ -309,21 +308,21 @@ describe("§5 access, routing and Quick Actions are enforced on the server", () 
     assert.ok(admin.indexOf('redirect("/branch-manager/dashboard")') < admin.indexOf("if (!allowed)"), "role redirect happens before the Workspace fallback");
     assert.match(read("app/os/actions.ts"), /redirect\("\/dashboard"\)/, "login still lands on /dashboard; the redirect forwards branch managers");
   });
-  test("Quick Actions: each tile follows the destination action's own module permission (daily-reports:create / branches:create), resolved by hasPermission on the server", () => {
+  test("Actions: Receive Goods / Make Payment / Goods Settlement / Branch Expense — links to the Branch Manager pages that compose the EXISTING workflows; the three writing tiles follow branches:create (2026-10-01)", () => {
     const loader = read("lib/branchManagerDashboard.ts");
-    assert.match(loader, /hasPermission\(userId, "daily-reports", "create"\)/);
     assert.match(loader, /hasPermission\(userId, "branches", "create"\)/);
     assert.match(loader, /hasPermission\(userId, "finance", "view"\)/);
     const qa = read("components/branch-manager/BranchQuickActions.tsx");
-    assert.match(qa, /"Create Daily Report"[^\n]*show: createReport/);
-    for (const label of ["Record Branch Payment", "Give Cash", "Request Goods Dispatch", "Branch-to-Branch Payment"]) assert.match(qa, new RegExp(`"${label}"[^\\n]*show: branchCreate`), label);
-    assert.doesNotMatch(qa, /"use server"|action=/, "tiles are links to the existing pages — no new server action");
-    // The role default: a Branch Manager can create Daily Reports but not branch transactions.
+    // `?new=1` — each tile lands with the existing form already open (no second click).
+    assert.match(qa, /"\/branch-manager\/receive-goods\?new=1", label: "Receive Goods"[^\n]*needsCreate: false/, "Receive Goods never hides behind branches:create");
+    for (const [href, label] of [["payments", "Make Payment"], ["goods-settlement", "Goods Settlement"], ["expense", "Branch Expense"]]) assert.match(qa, new RegExp(`"/branch-manager/${href}\\?new=1", label: "${label}"[^\\n]*needsCreate: true`), label);
+    assert.equal((qa.match(/href: "\/branch-manager\//g) ?? []).length, 4, "exactly four actions");
+    assert.doesNotMatch(qa, /Create Daily Report|daily-reports\?new=1|"use server"|action=/, "no Daily Report creation tile, no new server action");
+    // The role default: a Branch Manager may now record branch transactions (branches:create) but never approve/edit/delete them.
     const bm = roleDefaultMap("branch_manager");
-    assert.equal(bm["daily-reports"].create, true); assert.equal(bm.branches.create, false);
-    // And the destination actions themselves stay guarded (defense in depth).
+    assert.equal(bm.branches.create, true); assert.equal(bm.branches.approve, false); assert.equal(bm.branches.edit, false); assert.equal(bm.branches.delete, false);
     const actions = read("app/actions.ts");
-    assert.match(actions, /export async function createDailyReport\([\s\S]*?requirePermission\("daily-reports", "create"\)/);
+    assert.match(actions, /export async function createBranchPayment\([\s\S]*?requirePermission\("branches", "create"\)/);
   });
   test("the loader's permission flags follow the user's effective permissions (branch manager: report yes, branch transactions no)", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
@@ -331,30 +330,23 @@ describe("§5 access, routing and Quick Actions are enforced on the server", () 
     try {
       const b = await makeBranch(f, "mine"); const u = await makeUser(f, "branch_manager", [b.id]);
       const data = (await getBranchManagerDashboardData(u.id, "branch_manager"))!;
-      assert.deepEqual(data.permissions, { createReport: true, editReport: true, branchCreate: false, viewFinance: true });
+      assert.deepEqual(data.permissions, { createReport: true, editReport: true, branchCreate: true, viewFinance: true });
     } finally { await cleanup(f); }
   });
-  test("Sidebar: the Branch Manager nav is EXACTLY Dashboard / My Branch / Daily Reports / Transactions (+ Settings, Logout in the footer), selected by the server-side role", () => {
-    assert.deepEqual(BRANCH_MANAGER_NAV.map((i) => i.module), ["dashboard", "dashboard", "daily-reports", "dashboard"], "own-branch pages never key off the Admin Branches module");
+  test("Sidebar: the Branch Manager nav is EXACTLY Dashboard / Expense / Report / My Branch (+ Settings, Logout in the footer), selected by the server-side role (2026-10-01)", () => {
+    assert.deepEqual(BRANCH_MANAGER_NAV.map((i) => i.module), ["dashboard", "expense-management", "reports", "dashboard"], "own-branch pages never key off the Admin Branches module");
     assert.deepEqual(BRANCH_MANAGER_NAV.map((i) => [i.label, i.href]), [
-      ["Dashboard", "/branch-manager/dashboard"], ["My Branch", "/branch-manager/my-branch"], ["Daily Reports", "/branch-manager/daily-reports"], ["Transactions", "/branch-manager/transactions"],
+      ["Dashboard", "/branch-manager/dashboard"], ["Expense", "/branch-manager/expense"], ["Report", "/branch-manager/reports"], ["My Branch", "/branch-manager/my-branch"],
     ]);
     const sb = read("components/layout/Sidebar.tsx");
     assert.match(sb, /if \(roleKey === "branch_manager"\) return <BranchManagerSidebar/, "a separate rendered list, not CSS hiding");
     const bm = sb.slice(sb.indexOf("function BranchManagerSidebar"), sb.indexOf("export default function Sidebar"));
-    for (const forbidden of ["/finance", "/inventory", "/products", "/customers", "/suppliers", "/reports\"", "/users", "/audit-log", "/tasks-goals", "/monthly-branch-profit", "\"/dashboard\""]) assert.ok(!bm.includes(forbidden), `Branch Manager sidebar never links ${forbidden}`);
-    assert.match(bm, /href="\/settings"/); assert.match(bm, /<form action=\{logout\}>/);
-    assert.match(read("app/(app)/layout.tsx"), /roleKey=\{user\.roleRef\?\.key\}/, "the layout passes the authenticated user's stored role");
-    // Mobile bottom nav follows the same four destinations for that role.
-    const mbn = read("components/layout/MobileBottomNav.tsx");
-    assert.match(mbn, /roleKey === "branch_manager" \? BRANCH_MANAGER_ITEMS : ITEMS/);
-    assert.equal(matchesRoute("/branch-manager/dashboard", "/branch-manager/dashboard"), true);
-    assert.equal(matchesRoute("/branch-manager/dashboard", "/dashboard"), false, "no cross-highlighting hack");
+    for (const forbidden of ["/finance", "/inventory", "/products", "/customers", "/suppliers", "/reports\"", "/users", "/audit-log", "/tasks-goals", "/monthly-branch-profit", "\"/dashboard\""]) assert.ok(!bm.includes(forbidden), `Branch Manager sidebar must not offer ${forbidden}`);
   });
   test("Admin sidebar is unchanged: the full NAV keeps every existing group/item and the role branch only adds an early return", () => {
     const sb = read("components/layout/Sidebar.tsx");
     const nav = sb.slice(sb.indexOf("const NAV:"), sb.indexOf("// Branch Manager workspace nav"));
-    for (const href of ["/dashboard", "/reports-daily", "/inventory", "/branches", "/suppliers", "/customers", "/suppliers/declarers", "/finance", "/suppliers/payments", "/finance/expenses", "/monthly-branch-profit", "/reports", "/tasks-goals/tasks", "/tasks-goals/goals", "/users", "/audit-log", "/settings"]) assert.ok(nav.includes(`href: "${href}"`), href);
+    for (const href of ["/dashboard", "/inventory", "/branches", "/suppliers", "/customers", "/suppliers/declarers", "/finance", "/suppliers/payments", "/finance/expenses", "/monthly-branch-profit", "/reports", "/tasks-goals/tasks", "/tasks-goals/goals", "/users", "/audit-log", "/settings"]) assert.ok(nav.includes(`href: "${href}"`), href);
     assert.equal((nav.match(/group: "/g) ?? []).length, 4, "Overview / Operations / Finance & Insight / Administration");
     const admin = read("app/(app)/dashboard/page.tsx");
     assert.match(admin, /getAllTimeBranchPerformance\(/); assert.match(admin, /getDashboardOverview\(/);
@@ -365,7 +357,7 @@ describe("§5 access, routing and Quick Actions are enforced on the server", () 
 describe("§6 no mock data, no duplicate formulas, loading/error states", () => {
   test("components render only loader data — no hardcoded amounts, names, dates or ranks", () => {
     const dir = path.join(__dirname, "..", "components/branch-manager");
-    const pages = ["dashboard", "my-branch", "daily-reports", "transactions"].map((p) => `app/(app)/branch-manager/${p}/page.tsx`);
+    const pages = ["dashboard", "my-branch", "transactions"].map((p) => `app/(app)/branch-manager/${p}/page.tsx`);
     const files = [...fs.readdirSync(dir).map((f) => `components/branch-manager/${f}`), ...pages, "lib/branchManagerDashboard.ts", "lib/branchManagerAccess.ts"];
     for (const file of files) {
       const src = read(file);
@@ -389,17 +381,17 @@ describe("§6 no mock data, no duplicate formulas, loading/error states", () => 
     assert.match(loader, /take \}\)/, "each feed source is capped server-side");
     const page = read("app/(app)/branch-manager/dashboard/page.tsx");
     assert.match(page, /<Suspense fallback=\{<Skeleton \/>\}>/);
-    assert.equal((page.match(/<WidgetErrorBoundary>/g) ?? []).length, 7);
+    assert.equal((page.match(/<WidgetErrorBoundary>/g) ?? []).length, 6);
     const eb = read("components/branch-manager/WidgetErrorBoundary.tsx");
     assert.match(eb, /Unable to load this information\./); assert.match(eb, /router\.refresh\(\)/); assert.match(eb, /getDerivedStateFromError/);
-    for (const c of ["BranchKpiRow", "LatestActivityPanel", "BranchPerformanceChart", "BranchRecentTransactions", "LatestDailyReportCard"]) assert.match(read(`components/branch-manager/${c}.tsx`), /WidgetError/, `${c} renders the error state for a failed section`);
+    for (const c of ["BranchKpiRow", "LatestActivityPanel", "BranchPerformanceChart", "BranchRecentTransactions"]) assert.match(read(`components/branch-manager/${c}.tsx`), /WidgetError/, `${c} renders the error state for a failed section`);
   });
   test("responsive layout: the .bm-* grid collapses at tablet and phone widths", () => {
     const css = read("app/globals.css");
-    assert.match(css, /\.bm-kpi-row\{display:grid;grid-template-columns:repeat\(5,1fr\)/);
-    assert.match(css, /@media \(max-width:1200px\)\{\.bm-kpi-row\{grid-template-columns:repeat\(3,1fr\)\}/);
+    assert.match(css, /\.bm-kpi-row\{display:grid;grid-template-columns:repeat\(4,1fr\)/);
+    assert.match(css, /@media \(max-width:1200px\)\{\.bm-kpi-row\{grid-template-columns:repeat\(2,1fr\)\}/);
     assert.match(css, /@media \(max-width:900px\)\{\.bm-row-mid,\.bm-row-bottom\{grid-template-columns:1fr\}/);
-    assert.match(css, /@media \(max-width:560px\)\{\.bm-kpi-row,\.bm-kpi-row-4\{grid-template-columns:1fr\}/);
+    assert.match(css, /@media \(max-width:560px\)\{\.bm-kpi-row,\.bm-kpi-row-2\{grid-template-columns:1fr\}/);
   });
 });
 
@@ -442,16 +434,11 @@ describe("§7 My Branch, Daily Reports and Transactions pages — branch-scoped,
       assert.ok(rows[0].submittedAt.length > 0);
     } finally { await cleanup(f); }
   });
-  test("the Daily Reports page reuses the existing workflow (ReportWizard + ReportRowActions), and the Transactions page whitelists its filters", () => {
-    const dr = read("app/(app)/branch-manager/daily-reports/page.tsx"); const tbl = read("components/branch-manager/BranchDailyReportsTable.tsx");
-    assert.match(dr, /NewReportButton branchId=\{branchId\} label="New Report"/); assert.match(tbl, /<ReportRowActions row=\{r\} canEdit=\{canEdit && !r\.locked\} canDelete=\{canDelete\} canExport=\{canExport\}/);
-    assert.match(dr, /getBranchDailyReportRows\(branchId, tz, status\)/); assert.match(dr, /<Body branchId=\{branch\.id\}/, "branch.id is the guard's own-branch result");
-    assert.match(read("lib/branchManagerDashboard.ts"), /include: DAILY_REPORT_INCLUDE/);
+  test("the Transactions page whitelists its filters", () => {
     const tx = read("app/(app)/branch-manager/transactions/page.tsx");
     assert.match(tx, /isValidBusinessDate\(sp\.from\)/); assert.match(tx, /BRANCH_TRANSACTION_KINDS as string\[\]\)\.includes/); assert.match(tx, /sp\.status === "approved" \|\| sp\.status === "pending"/);
     assert.match(tx, /getBranchTransactionsFeed\(branchId, LIMIT, filters\)/); assert.match(tx, /<Body branchId=\{branch\.id\} filters=\{filters\} \/>/, "branch.id is the guard's own-branch result");
     for (const c of ["BranchRecentTransactions", "LatestActivityPanel"]) assert.match(read(`components/branch-manager/${c}.tsx`), /href="\/branch-manager\/transactions"/, `${c} "View all" goes to the Branch Manager Transactions page`);
-    assert.match(read("components/branch-manager/LatestDailyReportCard.tsx"), /canEdit && !latestReport\.data\.locked && latestReport\.data\.status !== "approved"/, "Edit only when permitted and not locked");
   });
   test("unauthorized server actions are rejected server-side regardless of what the dashboard shows (requirePermission + checkBranchAccess on branch-owned creates)", () => {
     const actions = read("app/actions.ts");
@@ -477,25 +464,25 @@ describe("§8 Branch Manager MOBILE UI — same data, phone layout (320–430px)
     assert.match(css(), /@media \(max-width:1080px\)\{\s*\.bm-drawer-close\{display:grid/);
     assert.match(css(), /\.mobile-nav-check:checked ~ \.app \.sidebar\{display:flex\}/, "the existing drawer mechanism is reused, not a second drawer");
   });
-  test("bottom navigation: Dashboard / My Branch / Reports (→ Daily Reports) / Transactions for the Branch Manager role; content is padded above it", () => {
+  test("bottom navigation: Dashboard / Expense / Report / My Branch for the Branch Manager role (2026-10-01); content is padded above it", () => {
     const mbn = read("components/layout/MobileBottomNav.tsx");
     const items = mbn.slice(mbn.indexOf("const BRANCH_MANAGER_ITEMS"), mbn.indexOf("export default function"));
     assert.deepEqual([...items.matchAll(/href: "([^"]+)", label: "([^"]+)"/g)].map((m) => [m[2], m[1]]), [
-      ["Dashboard", "/branch-manager/dashboard"], ["My Branch", "/branch-manager/my-branch"], ["Reports", "/branch-manager/daily-reports"], ["Transactions", "/branch-manager/transactions"],
+      ["Dashboard", "/branch-manager/dashboard"], ["Expense", "/branch-manager/expense"], ["Report", "/branch-manager/reports"], ["My Branch", "/branch-manager/my-branch"],
     ]);
     assert.match(css(), /padding:12px 12px calc\(var\(--mobile-bottomnav-h\) \+ env\(safe-area-inset-bottom\) \+ 16px\)/, "existing mobile shell keeps content clear of the fixed bottom nav");
   });
   test("KPI cards: 2-up (Balance|Cash, Goods|Report) with Rank full width at phone width; single column at ≤360px; no page-level horizontal scroll", () => {
     const c = css();
     const m640 = c.slice(c.indexOf("@media (max-width:640px){\n  .bm-desktop-only"));
-    assert.match(m640, /\.bm-kpi-row,\.bm-kpi-row-4\{grid-template-columns:1fr 1fr;gap:8px\}/);
-    assert.match(m640, /\.bm-kpi-row > :last-child,\.bm-kpi-row > \.bm-kpi-span3,\.bm-kpi-row > \.bm-kpi-span2\{grid-column:1 \/ -1\}/, "last card (Your Branch Rank) spans the row");
+    assert.match(m640, /\.bm-kpi-row,\.bm-kpi-row-2\{grid-template-columns:1fr 1fr;gap:8px\}/);
+    assert.match(m640, /\.bm-kpi-row > :last-child,\.bm-kpi-row > \.bm-kpi-span2\{grid-column:1 \/ -1\}/, "last card (Your Branch Rank) spans the row");
     assert.match(m640, /\.bm-row-mid,\.bm-row-bottom\{grid-template-columns:1fr/);
     assert.match(m640, /\.bm-hero\{padding:16px 16px;min-height:0;flex-direction:column/);
     assert.match(m640, /\.bm-bars\{height:160px/); assert.match(m640, /\.bm-bar-label\{font-size:10\.5px/);
     assert.match(m640, /\.bm-page\{gap:10px;min-width:0;max-width:100%\}/);
     assert.match(m640, /\.bm-chips\{overflow-x:auto;flex-wrap:nowrap/, "chips scroll inside their own strip, never the page");
-    assert.match(c, /@media \(max-width:360px\)\{\s*\.bm-kpi-row,\.bm-kpi-row-4\{grid-template-columns:1fr\}/);
+    assert.match(c, /@media \(max-width:360px\)\{\s*\.bm-kpi-row,\.bm-kpi-row-2\{grid-template-columns:1fr\}/);
     assert.match(c, /html:has\(\.app\), html:has\(\.app\) body\{height:100%; overflow:hidden\}/, "existing shell: .content is the only scroll container");
   });
   test("Recent Transactions / Transactions page render mobile cards from the SAME rows as the desktop table (no second fetch), with a real details chevron", () => {
@@ -510,15 +497,11 @@ describe("§8 Branch Manager MOBILE UI — same data, phone layout (320–430px)
     const c = css();
     assert.match(c, /\.bm-tx-cards,\.bm-report-cards\{display:none\}/); assert.match(c, /\.bm-desktop-only\{display:none\}\s*\.bm-tx-cards\{display:block\}/);
   });
-  test("Transactions page: search + Filter + type chips are URL filters over the branch-scoped feed; Daily Reports page: All / Submitted / Approved chips (the existing statuses) + cards", () => {
+  test("Transactions page: search + Filter + type chips are URL filters over the branch-scoped feed; the status filter is applied in the database", () => {
     const tx = read("components/branch-manager/BranchTransactionsTable.tsx");
     assert.match(tx, /<form method="get" className="card bm-filters">/); assert.match(tx, /name="q"/); assert.match(tx, /<details className="bm-filter-more"/);
     assert.match(tx, /chipHref\(filters, ""\)/); assert.match(tx, /kinds\.map\(\(k\) => <Link key=\{k\} href=\{chipHref\(filters, k\)\}/);
     assert.doesNotMatch(tx, /branchId/, "no branch id anywhere in the filter UI");
-    const dr = read("components/branch-manager/BranchDailyReportsTable.tsx");
-    assert.match(dr, /\{ value: "", label: "All" \}, \{ value: "pending", label: "Submitted" \}, \{ value: "approved", label: "Approved" \}/);
-    assert.match(dr, /bm-report-cards/); assert.match(dr, /<ReportRowActions row=\{r\}/);
-    assert.match(read("app/(app)/branch-manager/daily-reports/page.tsx"), /sp\.status === "pending" \|\| sp\.status === "approved" \? sp\.status : ""/);
     assert.match(read("lib/branchManagerDashboard.ts"), /\.\.\.\(status \? \{ status \} : \{\}\)/, "status filter applied in the database query");
   });
   test("getBranchDailyReportRows honours the status filter for MY branch only", async (t) => {
@@ -539,9 +522,8 @@ describe("§8 Branch Manager MOBILE UI — same data, phone layout (320–430px)
     assert.match(read("components/branch-manager/LatestActivityPanel.tsx"), /No recent activity/);
     assert.match(read("components/branch-manager/BranchRecentTransactions.tsx"), /No transactions found/);
     assert.match(read("components/branch-manager/BranchTransactionsTable.tsx"), /title="No transactions found"/);
-    assert.match(read("components/branch-manager/BranchDailyReportsTable.tsx"), /title="No daily reports yet"/);
     assert.match(read("components/branch-manager/BranchKpiRow.tsx"), /Rank unavailable/);
-    for (const pg of ["dashboard", "my-branch", "daily-reports", "transactions"]) {
+    for (const pg of ["dashboard", "my-branch", "transactions"]) {
       const src = read(`app/(app)/branch-manager/${pg}/page.tsx`);
       assert.match(src, /<Suspense fallback=\{<Skeleton \/>\}>/, `${pg}: streams behind a skeleton`);
       assert.match(src, /className="card skel"/, `${pg}: skeleton cards, never placeholder zeros`);
@@ -560,39 +542,28 @@ describe("§8 Branch Manager MOBILE UI — same data, phone layout (320–430px)
 });
 
 describe("§9 SCOPE: the Branch Manager UI wraps the EXISTING Daily Report workflow — nothing in it was rebuilt", () => {
-  test("the existing ReportWizard is unchanged apart from the removed Expenses step (2026-09-27): Setup → Stock In → Branch Payment → Review, with the Goods Dispatch 'Confirm Received' step", () => {
-    const wizard = read("components/daily-reports/ReportWizard.tsx");
-    assert.match(wizard, /const STEP_LABELS = \["Setup", "Stock In", "Branch Payment", "Review"\];/);
-    assert.match(wizard, /the EXACT Goods Dispatched form from Branches → Goods Dispatched/);
-    const receipt = read("components/daily-reports/DispatchReceiptConfirm.tsx");
-    assert.match(receipt, /Goods dispatched to this branch/); assert.match(receipt, /Confirm Received/);
-    assert.match(read("app/(app)/layout.tsx"), /<ReportWizard branches=\{branches\} tz=\{tz\} \/>/, "the one global wizard is still mounted for every role");
-  });
-  test("no Branch Manager wizard/form exists; the Branch Manager screens only COMPOSE NewReportButton (→ openReportWizard) and ReportRowActions", () => {
+  test("no Branch Manager wizard/form exists; the Branch Manager screens only COMPOSE the existing components (ReportRowActions, the Admin branch tables/forms, DispatchReceiptConfirm)", () => {
     const walk = (d: string): string[] => fs.readdirSync(path.join(__dirname, "..", d), { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`]);
     const all = [...walk("app"), ...walk("components"), ...walk("lib")];
     assert.deepEqual(all.filter((f) => /BranchManager(Report|DailyReport)(Wizard|Form)|branch-manager.*(wizard|Wizard)/.test(f)), [], "no duplicate wizard/form file");
     const bmFiles = all.filter((f) => f.startsWith("components/branch-manager/") || f.startsWith("app/(app)/branch-manager/"));
     for (const f of bmFiles) {
       const src = read(f).split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
-      assert.doesNotMatch(src, /createDailyReport|updateDailyReport|deleteDailyReport|approveDailyReport|confirmBranchGoodsDispatchReceipt|createBranchGoodsDispatch|createBranchPayment\b/, `${f}: never calls a Daily Report / dispatch / payment action itself`);
-      assert.doesNotMatch(src, /STEP_LABELS|DispatchReceiptConfirm|"Stock In"/, `${f}: no re-implemented wizard step`);
+      assert.doesNotMatch(src, /createDailyReport|updateDailyReport|deleteDailyReport|approveDailyReport|confirmBranchGoodsDispatchReceipt|createBranchGoodsDispatch|createBranchPayment\b|createBranchGoodsSettlement\b/, `${f}: never calls a Daily Report / dispatch / payment / settlement action itself — the reused components do`);
+      assert.doesNotMatch(src, /STEP_LABELS|"Stock In"/, `${f}: no re-implemented wizard step`);
+      assert.doesNotMatch(src, /openReportWizard|NewReportButton/, `${f}: no Daily Report launcher`);
     }
-    const table = read("components/branch-manager/BranchDailyReportsTable.tsx");
-    assert.match(table, /import ReportRowActions from "@\/components\/daily-reports\/ReportRowActions"/);
-    assert.match(table, /import NewReportButton from "@\/components\/daily-reports\/NewReportButton"/);
-    assert.match(table, /import \{ openReportWizard \} from "@\/lib\/toast"/);
-    assert.equal((table.match(/<ReportRowActions row=\{r\} canEdit=\{canEdit && !r\.locked\} canDelete=\{canDelete\} canExport=\{canExport\} \/>/g) ?? []).length, 2, "View/Edit/Delete/Export on both the mobile card and the desktop row are the existing ReportRowActions (no Unlock for a Branch Manager — 2026-09-23)");
-    assert.doesNotMatch(table, /setEdit|<form|<input/, "no edit form of its own — Edit is ReportRowActions' existing edit");
+    // The workflow pages compose the Admin components verbatim.
+    assert.match(read("app/(app)/branch-manager/payments/page.tsx"), /<RecordBranchPaymentForm branches=\{branches\} tz=\{tz\} autoOpen=\{autoOpen\} submitLabel="Make Payment" \/>/);
+    assert.match(read("app/(app)/branch-manager/goods-settlement/page.tsx"), /<RecordBranchGoodsSettlementForm branches=\{branches\} tz=\{tz\} autoOpen=\{autoOpen\} \/>/);
+    assert.match(read("app/(app)/branch-manager/receive-goods/page.tsx"), /<RecordBranchDispatchForm branches=\{branches\} products=\{products\} canCreateProduct=\{canCreateProduct\} tz=\{tz\} autoOpen=\{autoOpen\} \/>/, "Receive Goods IS the Admin Goods Dispatch form");
   });
-  test("Create Daily Report (dashboard quick action, list page button, empty state) all open the EXISTING wizard for the manager's own branch", () => {
-    assert.match(read("components/branch-manager/BranchQuickActions.tsx"), /href: "\/branch-manager\/daily-reports\?new=1", label: "Create Daily Report"/);
-    const table = read("components/branch-manager/BranchDailyReportsTable.tsx");
-    assert.match(table, /if \(wantNew && canCreate\) openReportWizard\(branchId\)/);
-    assert.match(table, /<NewReportButton branchId=\{branchId\} \/>/);
-    assert.match(read("app/(app)/branch-manager/daily-reports/page.tsx"), /<NewReportButton branchId=\{branchId\} label="New Report" \/>/);
-    assert.match(read("components/branch-manager/LatestDailyReportCard.tsx"), /<NewReportButton label="Create New Report" branchId=\{branchId\} \/>/);
-    assert.match(read("components/daily-reports/NewReportButton.tsx"), /onClick=\{\(\) => openReportWizard\(branchId\)\}/, "the existing button opens the existing wizard");
+  test("New Daily Report is removed from every screen (2026-10-01): no launcher button, no ?new=1 quick action, no wizard mount — history, edit, delete and export remain", () => {
+    for (const f of ["components/branch-manager/BranchQuickActions.tsx", "components/layout/Topbar.tsx", "app/(app)/layout.tsx", "app/(app)/branches/page.tsx"]) {
+      assert.doesNotMatch(read(f), /NewReportButton|openReportWizard|daily-reports\?new=1|<ReportWizard /, f);
+    }
+    const actions = read("app/actions.ts");
+    assert.match(actions, /export async function createDailyReport\(/, "the action and historical reports are untouched");
   });
   test("Daily Report server actions and permissions are untouched: same requirePermission / checkBranchAccess / lock rules", () => {
     const actions = read("app/actions.ts");
@@ -606,17 +577,20 @@ describe("§9 SCOPE: the Branch Manager UI wraps the EXISTING Daily Report workf
 });
 
 describe("§10 Branch Manager Dashboard shows no Available Cash card (2026-09-23 final UI fix)", () => {
-  test("dashboard renders four cards — Outstanding Balance, Goods on Hand, Last Daily Report, Your Branch Rank — with the cash card removed, not replaced; My Branch and the Admin Dashboard keep theirs", () => {
+  test("dashboard KPI row renders Goods on Hand, Your Branch Rank (the balance is its own two cards since 2026-10-02; the Last Daily Report card left with the Daily Reports feature) — with the cash card removed, not replaced; My Branch and the Admin Dashboard keep theirs", () => {
     const page = read("app/(app)/branch-manager/dashboard/page.tsx");
-    assert.match(page, /<BranchKpiRow kpis=\{data\.kpis\} rank=\{data\.rank\} latestReport=\{data\.latestReport\} showCash=\{false\} \/>/);
-    assert.match(page, /className="bm-kpi-row bm-kpi-row-4">\{\[0, 1, 2, 3\]\.map/, "skeleton has four cards too");
+    assert.match(page, /<BranchKpiRow kpis=\{data\.kpis\} rank=\{data\.rank\} showCash=\{false\} \/>/);
+    assert.match(page, /className="bm-kpi-row bm-kpi-row-2">\{\[0, 1\]\.map/, "skeleton has two KPI cards too (the balance is its own two-card row since 2026-10-02)");
     const row = read("components/branch-manager/BranchKpiRow.tsx");
     assert.match(row, /\{showCash && \(\s*<Kpi icon="finance" tone="info" label="Available Cash">/, "the card exists only behind showCash");
-    for (const label of ["Outstanding Balance", "Goods on Hand", "Last Daily Report", "Your Branch Rank"]) assert.match(row, new RegExp(`label="${label}"`), label);
+    for (const label of ["Goods on Hand", "Your Branch Rank"]) assert.match(row, new RegExp(`label="${label}"`), label);
+    // 2026-10-02 mobile redesign: the branch balance moved out of this row into BranchBalanceCards (CDF and USD as two cards, the same loader values).
+    assert.doesNotMatch(row.split("\n").filter((l) => !l.trim().startsWith("//")).join("\n"), /label="Outstanding Balance"|balanceCdf|balanceUsd|label="Last Daily Report"|latestReport/);
+    assert.match(page, /<BranchBalanceCards kpis=\{data\.kpis\} \/>/);
     assert.doesNotMatch(row, /label="(Cash Flow|Revenue|Sales|Profit)"/, "nothing replaced the cash card");
-    assert.match(read("app/(app)/branch-manager/my-branch/page.tsx"), /<BranchKpiRow kpis=\{data\.kpis\} rank=\{data\.rank\} latestReport=\{data\.latestReport\} \/>/, "My Branch: default showCash");
+    assert.match(read("app/(app)/branch-manager/my-branch/page.tsx"), /<BranchKpiRow kpis=\{data\.kpis\} rank=\{data\.rank\} \/>/, "My Branch: default showCash");
     assert.match(read("lib/branchManagerDashboard.ts"), /viewFinance \? getAvailableCash\(\) : Promise\.resolve\(null\)/, "loader and canonical cash chain untouched");
     assert.match(read("components/dashboard/DashboardFilteredSection.tsx"), /Available Cash/, "Admin Dashboard still carries Available Cash");
-    assert.match(read("app/globals.css"), /\.bm-kpi-row-4\{grid-template-columns:repeat\(4,1fr\)\}/);
+    assert.match(read("app/globals.css"), /\.bm-kpi-row-2\{grid-template-columns:repeat\(2,1fr\)\}/);
   });
 });

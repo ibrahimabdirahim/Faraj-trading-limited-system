@@ -15,9 +15,8 @@ type WorkspaceUser = { name: string; roleRef: { name: string }; active: boolean;
 // singleBranchLabel/singleBranchSub override the defaults once the branch-access layer
 // (lib/branchAccess.ts) narrows every one of these pages to one branch — mirrors the exact
 // wording the spec asks for ("My Branch Inventory", etc.); modules that read the same
-// regardless of scope (Daily Reports, Branches) keep their plain label.
+// regardless of scope (Branches) keep their plain label.
 const WORKSPACE_ACTIONS: { module: Module; href: string; label: string; sub: string; icon: string; color: string; singleBranchLabel?: string; singleBranchSub?: string }[] = [
-  { module: "daily-reports", href: "/reports-daily", label: "Daily Reports", sub: "Create or view today's report", icon: "report", color: "var(--info)" },
   // Products deliberately has no tile here either (2026-09-10) — same reasoning as
   // components/layout/Sidebar.tsx's NAV, which this list otherwise mirrors: it's an internal
   // Inventory entity now, reached via Inventory's own "+ Add Product"/View/Edit.

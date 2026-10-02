@@ -188,7 +188,6 @@ describe("wiring: every audited Unit Value renders the one shared component with
   test("the last bare, currency-less unit values are labelled", () => {
     assert.doesNotMatch(read("components/inventory/BranchStockTable.tsx"), /\{fmt\(r\.unitCost\)\} \{r\.costCurrency\}/);
     assert.match(read("components/suppliers/SupplierDetailModal.tsx"), /@ \$\{unitMoney\(l\.unitCost, p\.currency as "CDF" \| "USD"\)\}/);
-    assert.match(read("components/daily-reports/ReportWizard.tsx"), /unitMoney\(l\.unitPrice, dispatchSummary\.currency as "CDF" \| "USD"\)/);
     assert.doesNotMatch(read("components/suppliers/RecordTransportForm.tsx"), /\{fmt\(l\.unitCost, 2\)\}/);
   });
 

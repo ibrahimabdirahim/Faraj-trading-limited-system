@@ -6,7 +6,6 @@
 // style everywhere else.
 import { prisma } from "./db";
 import { ADMIN_TIER_ROLE_KEYS, type Module } from "./permissionTypes";
-import { getSubmittedTodayCount, getActiveBranchCount } from "./metrics";
 import { hasPermission } from "./permissions";
 
 export type NotifyPayload = { type: string; title: string; body?: string; href?: string };
@@ -74,23 +73,8 @@ export type RequiresActionItem = { key: string; title: string; detail: string; h
 // so counting notification ROWS of that type would give a stale, ever-growing number. These
 // query the real underlying record status directly, same as any approval-queue page would.
 export async function getRequiresActionItems(userId: string): Promise<RequiresActionItem[]> {
-  const [canViewDailyReports, canViewSuppliers] = await Promise.all([
-    hasPermission(userId, "daily-reports", "view"),
-    hasPermission(userId, "suppliers", "view"),
-  ]);
+  const canViewSuppliers = await hasPermission(userId, "suppliers", "view");
   const items: RequiresActionItem[] = [];
-
-  if (canViewDailyReports) {
-    const [submitted, totalBranches] = await Promise.all([getSubmittedTodayCount(), getActiveBranchCount()]);
-    const missing = Math.max(0, totalBranches - submitted);
-    if (missing > 0) {
-      items.push({
-        key: "daily-reports", title: "Daily Reports",
-        detail: `${missing} report${missing === 1 ? "" : "s"} missing today`,
-        href: "/reports-daily", linkLabel: "View Reports",
-      });
-    }
-  }
 
   if (canViewSuppliers) {
     // Goods Receipts awaiting approval (2026-09-24): the Supplier → Goods Received page was removed

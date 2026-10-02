@@ -74,11 +74,6 @@ describe("the root cause — one shared rule for which lines are saved", () => {
     // any more, so neither runs the normalizer (it stays in lib/branchExpenses for the historical
     // rows' contract, pinned above); the wizard and edit modal carry no expense inputs at all.
     assert.equal((actions.match(/normalizeBranchExpenseLines\(input\.expenses\)/g) ?? []).length, 0, "no action collects expense lines any more");
-    for (const f of ["components/daily-reports/ReportWizard.tsx", "components/daily-reports/ReportRowActions.tsx"]) {
-      const src = read(f);
-      assert.doesNotMatch(src, /e\.description && e\.amount/, `${f}: no description-required filter`);
-      assert.doesNotMatch(src, /parseNum\(e\.amount\) > 0|Description \(optional\)/, `${f}: no expense input left`);
-    }
   });
 });
 
@@ -203,7 +198,8 @@ describe("§12-§15/§17: monthly totals, branch/date filters, CDF/USD, export c
     const table = read("components/expenses/BranchExpensesTable.tsx");
     assert.match(table, /const exportColumns = \["Reference", "Date", "Branch", "Expense Description", "Category", "Amount CDF", "Amount USD", "Daily Report", "Status", "Reported By"\];/);
     assert.match(table, /<StatusBadge status=\{r\.reportStatus\}/);
-    assert.match(table, /href=\{dailyReportHref\(r\)\}/, "Actions/Daily Report open the source report");
+    assert.doesNotMatch(table, /dailyReportHref|reports-daily/, "2026-10-02: the Daily Reports page is gone — the report number is shown as text, never a dead link");
+    assert.match(table, /\{r\.dailyReportNumber\}/);
     assert.doesNotMatch(read("lib/metrics.ts"), /type: "Expense"/, "the Cash Ledger (Cash Flow export) has no branch-expense row type");
   });
 });
