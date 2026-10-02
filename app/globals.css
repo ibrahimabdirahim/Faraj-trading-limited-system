@@ -2850,3 +2850,20 @@ a.bm-exp-card:hover{text-decoration:none;border-color:var(--brand)}
 .bx-cat-error{color:var(--crit);font-size:12.5px;margin:8px 0 0}
 .bx-cat-empty{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px;border-radius:12px;background:var(--brand-soft);color:var(--brand);font-size:13px}
 @media (max-width:640px){.bx-cat-row .btn{flex:1 1 auto;justify-content:center;min-height:44px}.bx-cat-empty .btn{width:100%;justify-content:center}}
+
+/* ---- Faraj AI "Coming Soon" notice (2026-10-02, components/layout/FarajAIComingSoon.tsx) ---- */
+/* Vertically centred over the page (the app-wide .overlay top-aligns its dialogs); scoped, so no other dialog moves. */
+.overlay:has(.fai-soon){align-items:center}
+.fai-soon{display:flex;flex-direction:column;align-items:center;text-align:center;padding:8px 6px 4px;animation:fadeInUp .45s cubic-bezier(.16,1,.3,1) both}
+.fai-soon-art{position:relative;width:104px;height:104px;display:grid;place-items:center;margin-bottom:16px}
+.fai-soon-core{position:relative;z-index:1;width:72px;height:72px;border-radius:22px;display:grid;place-items:center;color:#fff;background:linear-gradient(135deg,var(--brand),#2B7FE0 60%,#7c5cff);box-shadow:0 14px 30px -14px rgba(14,124,107,.6)}
+.fai-soon-ring{position:absolute;inset:0;border-radius:50%;border:2px solid color-mix(in srgb,var(--brand) 35%,transparent);animation:faiSoonPulse 2.8s ease-out infinite}
+.fai-soon-ring-2{animation-delay:1.4s}
+@keyframes faiSoonPulse{0%{transform:scale(.72);opacity:.9}100%{transform:scale(1.25);opacity:0}}
+.fai-soon-badge{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:20px;font-size:11.5px;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:var(--brand);background:var(--brand-soft);margin-bottom:12px}
+.fai-soon-badge i{width:7px;height:7px;border-radius:50%;background:var(--brand);animation:skeleton-pulse 1.6s ease-in-out infinite}
+.fai-soon-title{margin:0 0 10px;font-size:21px;font-weight:780;letter-spacing:-.01em}
+.fai-soon-text{margin:0 0 8px;font-size:14px;line-height:1.5;max-width:420px}
+.fai-soon-muted{color:var(--muted);font-size:13px}
+@media (prefers-reduced-motion:reduce){.fai-soon,.fai-soon-ring,.fai-soon-badge i{animation:none}}
+@media (max-width:480px){.fai-soon-art{width:88px;height:88px}.fai-soon-core{width:62px;height:62px}.fai-soon-title{font-size:19px}}

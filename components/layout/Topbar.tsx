@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import ThemeToggle from "@/components/layout/ThemeToggle";
 import FarajAIPanel from "@/components/layout/FarajAIPanel";
+import FarajAIComingSoon from "@/components/layout/FarajAIComingSoon";
+import { FARAJ_AI_CHAT_ENABLED } from "@/lib/featureFlags";
 import { getNotificationsAction, markAllNotificationsRead } from "@/app/actions";
 import type { RequiresActionItem, RecentGroup } from "@/lib/notifications";
 import { timeAgo } from "@/lib/format";
@@ -149,14 +151,18 @@ function FarajAIMenu({ userName }: { userName: string }) {
 
   return (
     <>
-      <button className="icon-btn" style={{ width: "auto", padding: "0 10px", gap: 6, display: "inline-flex", alignItems: "center" }} title="Faraj AI" aria-label="Faraj AI" onClick={() => { setOpen(true); setEverOpened(true); }}>
+      <button type="button" className="icon-btn" style={{ width: "auto", padding: "0 10px", gap: 6, display: "inline-flex", alignItems: "center" }} title="Faraj AI" aria-label="Faraj AI" aria-haspopup="dialog" aria-expanded={open} onClick={() => { setOpen(true); setEverOpened(true); }}>
         <span aria-hidden>🤖</span>
         {/* Hidden on mobile (see .fai-btn-label in globals.css) so this button shrinks to
             icon-only, matching every other top-actions button there and freeing up room for
             .topbar-brand instead of crowding it out. */}
         <span className="fai-btn-label" style={{ fontSize: 12.5, fontWeight: 650 }}>Faraj AI</span>
       </button>
-      {everOpened && <FarajAIPanel userName={userName} open={open} onClose={() => setOpen(false)} />}
+      {/* Temporarily (2026-10-02, lib/featureFlags.ts) the same button opens the Coming Soon notice
+          for every role instead of the chat; the panel code path is kept intact for re-enabling. */}
+      {FARAJ_AI_CHAT_ENABLED
+        ? everOpened && <FarajAIPanel userName={userName} open={open} onClose={() => setOpen(false)} />
+        : open && <FarajAIComingSoon onClose={() => setOpen(false)} />}
     </>
   );
 }
