@@ -112,10 +112,10 @@ describe("2. dashboard — header, action tiles, balance cards, remaining KPIs",
 describe("3. Branch Expenses — search, filters, mobile list; Categories gated on the real permission", () => {
   test("the Expense page has New Expense, an Expense Category button, a search field and the Date | Expense Category | Amount table (cards on a phone)", () => {
     const p = read("app/(app)/branch-manager/expense/page.tsx");
-    assert.match(p, /<BranchExpenseForm categories=/); assert.match(p, /href="\/branch-manager\/expense\/categories" className="btn">.*Expense Category/);
+    assert.match(p, /<BranchExpenseForm categories=/); assert.match(p, /href="\/branch-manager\/expense\/categories" className="btn">.*Manage Categories/);
     assert.match(p, /<input type="search" name="q" className="field" placeholder="Search expenses…" defaultValue=\{q\} \/>/);
     assert.match(p, /const q = \(sp\.q \?\? ""\)\.trim\(\)\.slice\(0, 100\);/);
-    assert.match(p, /getBranchExpenseRecords\(branch\.id, \{ from: from \|\| undefined, to: to \|\| undefined, q: q \|\| undefined \}\)/, "always the server-resolved branch; q/from/to are the only URL inputs");
+    assert.match(p, /getBranchExpenseRecords\(branch\.id, \{ from: from \|\| undefined, to: to \|\| undefined, q: q \|\| undefined, categoryId: categoryId \|\| undefined \}\)/, "always the server-resolved branch; q/from/to/categoryId are the only URL inputs");
     assert.match(p, /<form method="get" className="card bm-filters bm-expense-filters" role="search">/, "a plain GET form — the filter is the URL");
     const t = read("components/branch-manager/BranchExpenseTable.tsx");
     assert.match(t, /<th>Date<\/th><th>Expense Category<\/th><th className="num">Amount<\/th><th>Description<\/th><th className="num">Actions<\/th>/);
@@ -127,23 +127,19 @@ describe("3. Branch Expenses — search, filters, mobile list; Categories gated 
   });
   test("getBranchExpenseRecords: q is a case-insensitive match on category name or notes only — never on amounts", () => {
     const lib = code("lib/branchExpenseRecords.ts");
-    assert.match(lib, /OR: \[\{ category: \{ name: \{ contains: q, mode: "insensitive" \} \} \}, \{ notes: \{ contains: q, mode: "insensitive" \} \}\]/);
+    assert.match(lib, /OR: \[\{ categoryName: \{ contains: q, mode: "insensitive" \} \}, \{ notes: \{ contains: q, mode: "insensitive" \} \}\]/);
     assert.match(lib, /const q = range\?\.q\?\.trim\(\)\.slice\(0, 100\) \?\? "";/);
     assert.doesNotMatch(lib, /amount: \{ (contains|equals)/);
   });
-  test("Expense Categories: 'New Category' only with expense-management:create (the Admin form + action, same server gate); Edit only with :edit; the Branch Manager defaults grant neither", () => {
+  test("Expense Categories (2026-10-02): the branch's OWN list — manager component behind branches:create, never the company-wide ExpenseCategory list or its form", () => {
     const p = read("app/(app)/branch-manager/expense/categories/page.tsx");
-    assert.match(p, /hasPermission\(user\.id, "expense-management", "create"\), hasPermission\(user\.id, "expense-management", "edit"\)/);
-    assert.match(p, /\{canCreate && <NewCategoryForm existing=\{categories\.map\(\(c\) => \(\{ id: c\.id, name: c\.name \}\)\)\} tz=\{tz\} \/>\}/);
-    assert.match(p, /\{canEdit && <th className="num">Actions<\/th>\}/); assert.match(p, /\{canEdit && <td className="num"><Link href="\/finance\/expenses\/categories"/);
-    assert.match(p, /<th>Category Name<\/th>/);
-    assert.match(read("app/(app)/finance/expenses/categories/page.tsx"), /\{canCreate && <NewCategoryForm existing=\{categories\} tz=\{tz\} \/>\}/, "the same form Admin uses");
-    const act = code("app/actions.ts"); const i = act.indexOf("export async function createExpenseCategory(");
-    assert.match(act.slice(i, i + 400), /requirePermission\("expense-management", "create"\)/, "the server gate is the same permission");
+    assert.match(p, /getBranchExpenseCategories\(branch\.id, \{ includeArchived: true \}\)/); assert.match(p, /hasPermission\(user\.id, "branches", "create"\)/);
+    assert.match(p, /<BranchCategoryManager categories=\{categories\} canManage=\{canManage\} \/>/);
+    assert.doesNotMatch(code("app/(app)/branch-manager/expense/categories/page.tsx"), /NewCategoryForm|getExpenseCategories|expenseCategory|finance\/expenses/);
     const bm = roleDefaultMap("branch_manager")["expense-management"];
     assert.equal(bm?.view, true); assert.equal(!!bm?.create, false); assert.equal(!!bm?.edit, false);
     const pt = read("lib/permissionTypes.ts"); const block = pt.slice(pt.indexOf("branch_manager: {"), pt.indexOf("accountant: {"));
-    assert.match(block, /"expense-management": \["view"\],/, "no permission was broadened for this ticket"); assert.match(block, /"branches": \["view", "create"\],/);
+    assert.match(block, /"expense-management": \["view"\],/, "no permission was broadened"); assert.match(block, /"branches": \["view", "create"\],/);
   });
 });
 
@@ -187,7 +183,9 @@ describe("5. UX states and double-submit guards on every Branch Manager form", (
 
 // ---- real database: the expense search is scoped to the caller's branch ------------------------
 let dbAvailable = false, expenseTable = false, skipReason = "database not reachable";
-const tag = `[test] bmmr ${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+// Letters only (no digits): the "amounts are not searched" check below searches for "50", which
+// must never be able to match the fixture tag inside a category name by coincidence.
+const tag = `[test] bmmr ${`${Date.now()}${Math.floor(Math.random() * 1e6)}`.replace(/\d/g, (d) => String.fromCharCode(97 + Number(d)))}`;
 let fx: { mine: string; other: string; cats: string[] } | null = null;
 before(async () => {
   try { await prisma.$queryRaw`SELECT 1`; } catch (e) { skipReason = `database not reachable: ${e instanceof Error ? e.message : e}`; return; }
@@ -198,19 +196,20 @@ before(async () => {
   if (!expenseTable) { skipReason = "BranchExpenseRecord table not applied locally"; return; }
   const mine = await prisma.branch.create({ data: { name: `${tag} mine`, type: "branch" } });
   const other = await prisma.branch.create({ data: { name: `${tag} other`, type: "branch" } });
-  const fuel = await prisma.expenseCategory.create({ data: { name: `${tag} Fuel` } });
-  const salary = await prisma.expenseCategory.create({ data: { name: `${tag} Salary` } });
+  const fuel = await prisma.branchExpenseCategory.create({ data: { branchId: mine.id, name: `${tag} Fuel`, nameKey: `${tag} fuel`.toLowerCase() } });
+  const salary = await prisma.branchExpenseCategory.create({ data: { branchId: mine.id, name: `${tag} Salary`, nameKey: `${tag} salary`.toLowerCase() } });
+  const otherFuel = await prisma.branchExpenseCategory.create({ data: { branchId: other.id, name: `${tag} Fuel`, nameKey: `${tag} fuel`.toLowerCase() } });
   await prisma.branchExpenseRecord.createMany({ data: [
-    { branchId: mine.id, date: parseBusinessDate("2026-09-10"), categoryId: fuel.id, amount: 50, currency: "USD", notes: "Generator diesel" },
-    { branchId: mine.id, date: parseBusinessDate("2026-09-12"), categoryId: salary.id, amount: 120000, currency: "CDF", notes: "" },
-    { branchId: other.id, date: parseBusinessDate("2026-09-11"), categoryId: fuel.id, amount: 80, currency: "USD", notes: "diesel for the other branch" },
+    { branchId: mine.id, date: parseBusinessDate("2026-09-10"), branchCategoryId: fuel.id, categoryName: fuel.name, amount: 50, currency: "USD", notes: "Generator diesel" },
+    { branchId: mine.id, date: parseBusinessDate("2026-09-12"), branchCategoryId: salary.id, categoryName: salary.name, amount: 120000, currency: "CDF", notes: "" },
+    { branchId: other.id, date: parseBusinessDate("2026-09-11"), branchCategoryId: otherFuel.id, categoryName: otherFuel.name, amount: 80, currency: "USD", notes: "diesel for the other branch" },
   ] });
-  fx = { mine: mine.id, other: other.id, cats: [fuel.id, salary.id] };
+  fx = { mine: mine.id, other: other.id, cats: [fuel.id, salary.id, otherFuel.id] };
 });
 after(async () => {
   if (fx) {
     await prisma.branchExpenseRecord.deleteMany({ where: { branchId: { in: [fx.mine, fx.other] } } });
-    await prisma.expenseCategory.deleteMany({ where: { id: { in: fx.cats } } });
+    await prisma.branchExpenseCategory.deleteMany({ where: { id: { in: fx.cats } } });
     await prisma.branch.deleteMany({ where: { id: { in: [fx.mine, fx.other] } } });
   }
   await prisma.$disconnect();

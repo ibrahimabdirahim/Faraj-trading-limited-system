@@ -29,7 +29,10 @@ describe("permissions — every server action authorizes server-side", () => {
     // requireSuperAdmin = requireUser + role === "super_admin" (the destructive reset actions).
     // requireBranchDispatchRecorder (2026-09-23) = getCurrentUser + branches:create/edit OR
     // daily-reports:create, for the two Goods Dispatch save actions the Daily Report's Step 2 uses.
-    const AUTH = /requirePermission\(|requireUser\(|requireSuperAdmin\(|getCurrentUser\(|requireBranchDispatchRecorder\(/;
+    // requireOwnBranchForCategories (2026-10-02) = requirePermission("branches","create") +
+    // getSingleAssignedBranch, for the three Branch Expense category actions.
+    const AUTH = /requirePermission\(|requireUser\(|requireSuperAdmin\(|getCurrentUser\(|requireBranchDispatchRecorder\(|requireOwnBranchForCategories\(/;
+    assert.match(actions, /async function requireOwnBranchForCategories\(\) \{\s*const user = await requirePermission\("branches", "create"\);/, "the helper itself authorizes");
     // Thin wrappers whose ONLY statement is a call to another exported, authorized action.
     const delegates: Record<string, string> = { getBranchGoodsBalanceForSettlementForm: "getBranchGoodsBalanceForForm" };
     const all = exportedActions();

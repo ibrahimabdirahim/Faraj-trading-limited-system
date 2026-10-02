@@ -90,7 +90,9 @@ describe("one page, two sections: Expense Settlement | General Expense — heade
     assert.match(page, /<ExpenseOpeningBalancesButton\s+rows=\{generalOpeningBalances\}/);
   });
   test("header: title + short description + Manage Categories link; each tab carries its OWN creation button (settlement for anyone who may create, general only for an all-branches user); each tab renders ONE table of its own type", () => {
-    assert.match(page, /<PageHeader\s+title="Expenses" subtitle="Manage and track all company expenses in one place\."\s+actions=\{<Link href="\/finance\/expenses\/categories"/);
+    // 2026-10-02 "Expenses Report": the header carries Manage Categories AND the Expenses Report link.
+    assert.match(page, /<PageHeader\s+title="Expenses" subtitle="Manage and track all company expenses in one place\."\s+actions=\{<>\s*<Link href="\/finance\/expenses\/categories"/);
+    assert.match(page, /<Link href="\/finance\/expenses\/report" className="btn btn-primary">/);
     assert.match(page, /action: canCreate \? <NewExpenseForm type="settlement"/); assert.match(page, /action: canCreateGeneral \? \(/);
     assert.equal((page.match(/<ExpensesTable /g) ?? []).length, 2, "one table per tab");
     assert.match(page, /rows=\{settlements\} variant="settlement"/); assert.match(page, /rows=\{generalExpenses\} variant="general"/);

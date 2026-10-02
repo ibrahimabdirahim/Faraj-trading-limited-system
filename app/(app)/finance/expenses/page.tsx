@@ -71,7 +71,11 @@ export default async function ExpensesPage() {
     <>
       <PageHeader
         title="Expenses" subtitle="Manage and track all company expenses in one place."
-        actions={<Link href="/finance/expenses/categories" className="btn"><Icon name="coins" className="ico" size={15} />Manage Categories</Link>}
+        actions={<>
+          <Link href="/finance/expenses/categories" className="btn"><Icon name="coins" className="ico" size={15} />Manage Categories</Link>
+          {/* Expenses Report (2026-10-02) — filters, summary and exports over the SAME rows these two tabs list. */}
+          <Link href="/finance/expenses/report" className="btn btn-primary"><Icon name="report" className="ico" size={15} />Expenses Report</Link>
+        </>}
       />
       {categories.length === 0 && (
         <div className="notice" style={{ marginBottom: 16 }}><Icon name="alert" className="ico" size={18} /><div>No active expense categories yet — add one from inside the expense form, or <Link href="/finance/expenses/categories">manage categories</Link>.</div></div>

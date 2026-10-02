@@ -74,6 +74,7 @@ model User {
   companyExpensesRejected           CompanyExpense[]            @relation("CompanyExpenseRejectedBy")
   companyExpensesCancelled          CompanyExpense[]            @relation("CompanyExpenseCancelledBy")
   branchExpenseRecordsCreated       BranchExpenseRecord[]       @relation("BranchExpenseRecordCreatedBy")
+  branchExpenseCategoriesCreated    BranchExpenseCategory[]     @relation("BranchExpenseCategoryCreatedBy")
   expenseOpeningBalancesCreated     ExpenseOpeningBalance[]     @relation("ExpenseOpeningBalanceCreatedBy")
   expenseOpeningBalancesUpdated     ExpenseOpeningBalance[]     @relation("ExpenseOpeningBalanceUpdatedBy")
   monthlyProfitsCreated             MonthlyBranchProfit[]       @relation("MonthlyProfitCreatedBy")
@@ -243,6 +244,7 @@ model Branch {
   currencySettlements    CurrencySettlement[]
   cashGiven              BranchCashGiven[]
   branchExpenseRecords   BranchExpenseRecord[]
+  branchExpenseCategories BranchExpenseCategory[]
   // Branch-to-Branch Payments (2026-09-23) — ONE row per transfer, seen from both sides.
   transfersOut           BranchToBranchPayment[]    @relation("BranchToBranchFrom")
   transfersIn            BranchToBranchPayment[]    @relation("BranchToBranchTo")
@@ -1015,8 +1017,20 @@ model BranchExpenseRecord {
   branchId    String
   branch      Branch          @relation(fields: [branchId], references: [id], onDelete: Restrict)
   date        DateTime
-  categoryId  String
-  category    ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  // LEGACY (2026-10-01 → 2026-10-02): the company-wide ExpenseCategory the first records were filed
+  // under. Nullable since 2026-10-02 "Independent Branch Manager expense categories" — every new
+  // record is filed under the branch's OWN BranchExpenseCategory (branchCategoryId below) and
+  // leaves this null; historical rows keep their value untouched. Never written by new code.
+  categoryId  String?
+  category    ExpenseCategory? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  // The branch's own category (2026-10-02). Restrict: a category that has records cannot be
+  // deleted — it is ARCHIVED instead, so history keeps resolving.
+  branchCategoryId String?
+  branchCategory   BranchExpenseCategory? @relation(fields: [branchCategoryId], references: [id], onDelete: Restrict)
+  // Snapshot of the category's name at the moment the record was saved (backfilled for every
+  // earlier row from the category it pointed at). The history, details and report show THIS, so
+  // renaming or archiving a category later never rewrites what a record said when it was filed.
+  categoryName String         @default("")
   amount      Float
   currency    String          @default("CDF") // CDF | USD
   notes       String          @default("")
@@ -1026,6 +1040,31 @@ model BranchExpenseRecord {
 
   @@index([branchId, date])
   @@index([categoryId])
+  @@index([branchCategoryId])
+}
+
+// Branch Expense CATEGORY (2026-10-02 "Independent Branch Manager expense categories") — a branch
+// manager's OWN category list for BranchExpenseRecord, one row per (branch, name). Completely
+// separate from the company-wide ExpenseCategory (General Expense / Expense Settlement): different
+// table, no relation to CompanyExpense, never read by any financial code. `nameKey` is the name
+// lower-cased with whitespace collapsed, unique per branch, so "Fuel", "fuel" and " Fuel " are the
+// same category inside one branch while two branches may each have their own "Fuel". Categories
+// are archived (status), never deleted, because records point at them (Restrict).
+model BranchExpenseCategory {
+  id          String   @id @default(cuid())
+  branchId    String
+  branch      Branch   @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  name        String
+  nameKey     String
+  status      String   @default("Active") // Active | Archived
+  createdById String?
+  createdBy   User?    @relation("BranchExpenseCategoryCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+  records     BranchExpenseRecord[]
+
+  @@unique([branchId, nameKey])
+  @@index([branchId, status])
 }
 
 model ExpenseOpeningBalance {

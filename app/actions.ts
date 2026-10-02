@@ -44,6 +44,7 @@ import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
 import { isValidBusinessDate } from "@/lib/businessDate";
+import { normalizeBranchCategoryName, branchCategoryNameKey } from "@/lib/branchExpenseRecords";
 import { openingAmountsAsOf } from "@/lib/openingEligibility";
 import { revalidatePath } from "next/cache";
 import { getSupplierStatement, getAllSuppliersStatement, getBranchStatement, getAllBranchesStatement, getDeclarerStatement, getAllDeclarersStatement, getCustomerStatement, getAllCustomersStatement, resolveDateRange as resolveStatementDateRange, type DateRangePreset as StatementDateRangePreset, type AllBranchesStatement } from "@/lib/statementReport";
@@ -1997,8 +1998,11 @@ export async function createBranchExpenseRecord(input: BranchExpenseRecordInput)
   if (!Number.isFinite(amount) || amount <= 0) return { ok: false as const, error: "Amount must be greater than zero." };
   if (input.currency !== "CDF" && input.currency !== "USD") return { ok: false as const, error: "Currency must be CDF or USD." };
   if (!input.categoryId) return { ok: false as const, error: "Choose an expense category." };
-  const category = await prisma.expenseCategory.findUnique({ where: { id: input.categoryId }, select: { id: true, name: true, status: true } });
-  if (!category || category.status !== "Active") return { ok: false as const, error: "Choose an active expense category." };
+  // The branch's OWN category (BranchExpenseCategory, 2026-10-02) — looked up by id AND branch, so a
+  // category id from another branch (or a company-wide ExpenseCategory id) is simply unknown here.
+  const category = await prisma.branchExpenseCategory.findFirst({ where: { id: input.categoryId, branchId: branch.id }, select: { id: true, name: true, status: true } });
+  if (!category) return { ok: false as const, error: "Choose one of your branch's expense categories." };
+  if (category.status !== "Active") return { ok: false as const, error: "That category is archived — restore it or choose an active one." };
   const notes = (input.notes ?? "").trim().slice(0, 500);
   const date = parseBusinessDate(input.date);
   // Double-submit guard (2026-10-02 "Complete Branch Expense"): the same user saving an IDENTICAL
@@ -2006,16 +2010,77 @@ export async function createBranchExpenseRecord(input: BranchExpenseRecordInput)
   // — a double tap, a retried request or a re-submitted form gets the row already saved back.
   // Nothing else is de-duplicated: two genuinely separate identical expenses minutes apart both save.
   const recent = await prisma.branchExpenseRecord.findFirst({
-    where: { branchId: branch.id, createdById: user.id, date, categoryId: category.id, amount, currency: input.currency, notes, createdAt: { gte: new Date(Date.now() - 15_000) } },
+    where: { branchId: branch.id, createdById: user.id, date, branchCategoryId: category.id, amount, currency: input.currency, notes, createdAt: { gte: new Date(Date.now() - 15_000) } },
     select: { id: true },
   });
   if (recent) return { ok: true as const, id: recent.id, duplicate: true as const };
   const row = await prisma.branchExpenseRecord.create({
-    data: { branchId: branch.id, date, categoryId: category.id, amount, currency: input.currency, notes, createdById: user.id },
+    // categoryName is the snapshot the history/details/report display — see the schema comment.
+    data: { branchId: branch.id, date, branchCategoryId: category.id, categoryName: category.name, amount, currency: input.currency, notes, createdById: user.id },
   });
   await audit(user.id, "create", "BranchExpenseRecord", `Branch expense recorded (recordkeeping only) — ${branch.name} · ${category.name} · ${money(amount, input.currency)} · ${input.date}`, undefined, branch.name);
   revalidatePath("/branch-manager/expense");
   return { ok: true as const, id: row.id };
+}
+
+// ---- Branch Expense CATEGORIES (2026-10-02 "Independent Branch Manager expense categories") ----
+// A branch manager's OWN category list (BranchExpenseCategory — see its schema comment), completely
+// separate from the company-wide ExpenseCategory. Every action here resolves the branch from the
+// session's single assignment (getSingleAssignedBranch) and looks the category up by id AND that
+// branch, so another branch's category can never be read, renamed, archived or used — a client
+// branchId is never accepted. Same gate as recording the expense itself (branches:create); no new
+// permission. Categories are archived, never deleted (records point at them). Nothing financial
+// reads these tables, so none of this moves a balance or cash.
+async function requireOwnBranchForCategories() {
+  const user = await requirePermission("branches", "create");
+  const branch = await getSingleAssignedBranch(user.id, user.roleRef?.key);
+  if (!branch) return { user, branch: null, error: "Branch expense categories belong to your own assigned branch — your account is not assigned to exactly one branch." };
+  return { user, branch, error: null };
+}
+
+export async function createBranchExpenseCategory(input: { name: string }) {
+  const { user, branch, error } = await requireOwnBranchForCategories();
+  if (!branch) return { ok: false as const, error: error! };
+  const name = normalizeBranchCategoryName(input?.name ?? "");
+  if (!name) return { ok: false as const, error: "Enter a category name." };
+  const nameKey = branchCategoryNameKey(name);
+  const existing = await prisma.branchExpenseCategory.findUnique({ where: { branchId_nameKey: { branchId: branch.id, nameKey } }, select: { id: true, name: true, status: true } });
+  if (existing) return { ok: false as const, error: existing.status === "Archived" ? `"${existing.name}" already exists in your branch but is archived — restore it instead.` : `"${existing.name}" already exists in your branch.` };
+  const row = await prisma.branchExpenseCategory.create({ data: { branchId: branch.id, name, nameKey, createdById: user.id } });
+  await audit(user.id, "create", "BranchExpenseCategory", `Branch expense category created — ${branch.name} · ${name}`, undefined, branch.name);
+  revalidatePath("/branch-manager/expense"); revalidatePath("/branch-manager/expense/categories");
+  return { ok: true as const, id: row.id, name: row.name };
+}
+
+export async function updateBranchExpenseCategory(input: { id: string; name: string }) {
+  const { user, branch, error } = await requireOwnBranchForCategories();
+  if (!branch) return { ok: false as const, error: error! };
+  const current = await prisma.branchExpenseCategory.findFirst({ where: { id: input?.id ?? "", branchId: branch.id } });
+  if (!current) return { ok: false as const, error: "Category not found in your branch." };
+  const name = normalizeBranchCategoryName(input.name ?? "");
+  if (!name) return { ok: false as const, error: "Enter a category name." };
+  const nameKey = branchCategoryNameKey(name);
+  const clash = await prisma.branchExpenseCategory.findUnique({ where: { branchId_nameKey: { branchId: branch.id, nameKey } }, select: { id: true, name: true } });
+  if (clash && clash.id !== current.id) return { ok: false as const, error: `"${clash.name}" already exists in your branch.` };
+  if (name === current.name) return { ok: true as const, id: current.id, name };
+  // Only the category row changes — every record keeps the categoryName it was saved with.
+  await prisma.branchExpenseCategory.update({ where: { id: current.id }, data: { name, nameKey } });
+  await audit(user.id, "update", "BranchExpenseCategory", `Branch expense category renamed — ${branch.name} · ${current.name} → ${name}`, undefined, branch.name);
+  revalidatePath("/branch-manager/expense"); revalidatePath("/branch-manager/expense/categories");
+  return { ok: true as const, id: current.id, name };
+}
+
+export async function setBranchExpenseCategoryStatus(input: { id: string; status: "Active" | "Archived" }) {
+  const { user, branch, error } = await requireOwnBranchForCategories();
+  if (!branch) return { ok: false as const, error: error! };
+  if (input?.status !== "Active" && input?.status !== "Archived") return { ok: false as const, error: "Invalid status." };
+  const current = await prisma.branchExpenseCategory.findFirst({ where: { id: input.id ?? "", branchId: branch.id } });
+  if (!current) return { ok: false as const, error: "Category not found in your branch." };
+  if (current.status === input.status) return { ok: true as const, id: current.id, status: current.status };
+  await prisma.branchExpenseCategory.update({ where: { id: current.id }, data: { status: input.status } });
+  await audit(user.id, "update", "BranchExpenseCategory", `Branch expense category ${input.status === "Archived" ? "archived" : "restored"} — ${branch.name} · ${current.name}`, undefined, branch.name);
+  revalidatePath("/branch-manager/expense"); revalidatePath("/branch-manager/expense/categories");
+  return { ok: true as const, id: current.id, status: input.status };
 }
 
 // ---- Transport Opening Balance (2026-09-22) ----

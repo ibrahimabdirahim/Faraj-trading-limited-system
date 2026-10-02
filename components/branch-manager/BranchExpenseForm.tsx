@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createBranchExpenseRecord } from "@/app/actions";
+import { createBranchExpenseRecord, createBranchExpenseCategory } from "@/app/actions";
 import { todayInZone } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -12,8 +12,18 @@ const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // "New Expense" (2026-10-01 "Branch Manager screen redesign") — Date, Expense Category, Amount, for
 // the manager's OWN branch. The branch is never sent: createBranchExpenseRecord resolves it from the
 // authenticated user's assignment. Recordkeeping only — nothing financial reads the saved row.
-export default function BranchExpenseForm({ categories, tz, autoOpen = false }: { categories: { id: string; name: string }[]; tz: string; autoOpen?: boolean }) {
+// Categories (2026-10-02 "Independent Branch Manager expense categories"): `categories` is the
+// branch's OWN active list (archived ones are never offered). "+ New category" opens an INLINE panel
+// inside this same workspace — the date, amount, currency and notes already typed stay exactly as
+// they are — and the created category is selected the moment it saves. The server re-checks that
+// the category belongs to the session's branch and is active (createBranchExpenseRecord).
+export default function BranchExpenseForm({ categories: initialCategories, tz, autoOpen = false }: { categories: { id: string; name: string }[]; tz: string; autoOpen?: boolean }) {
   const router = useRouter();
+  const [categories, setCategories] = useState(initialCategories);
+  const [catOpen, setCatOpen] = useState(false);
+  const [catName, setCatName] = useState("");
+  const [catSaving, setCatSaving] = useState(false);
+  const [catError, setCatError] = useState<string | null>(null);
   const [open, setOpen] = useState(autoOpen); // seeded from the page's own ?new=1 — opens at mount
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false); // a second tap before the state re-renders is ignored too
@@ -25,6 +35,29 @@ export default function BranchExpenseForm({ categories, tz, autoOpen = false }: 
   const [notes, setNotes] = useState("");
 
   function reset() { setDate(todayInZone(tz)); setCategoryId(""); setAmount(""); setCurrency("CDF"); setNotes(""); setError(null); }
+
+  async function saveCategory() {
+    if (catSaving) return;
+    setCatError(null);
+    const name = catName.replace(/\s+/g, " ").trim();
+    if (!name) { setCatError("Enter a category name."); return; }
+    setCatSaving(true);
+    try {
+      const res = await createBranchExpenseCategory({ name });
+      if (!res.ok) { setCatError(res.error); return; }
+      // Add to the list and select it — the rest of the expense form is untouched.
+      setCategories((cs) => (cs.some((c) => c.id === res.id) ? cs : [...cs, { id: res.id, name: res.name }].sort((a, b) => a.name.localeCompare(b.name))));
+      setCategoryId(res.id); setCatName(""); setCatOpen(false);
+      toast("Category created", `"${res.name}" is now available for your branch.`);
+      router.refresh();
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
+      setCatError("Something went wrong. Please try again.");
+    } finally {
+      setCatSaving(false);
+    }
+  }
 
   async function save() {
     if (inFlight.current) return;
@@ -64,11 +97,32 @@ export default function BranchExpenseForm({ categories, tz, autoOpen = false }: 
               <div className="notice" style={{ marginBottom: 14 }}><Icon name="info" className="ico" size={16} /><div>Record keeping only — a branch expense never changes the branch balance or the company&apos;s cash.</div></div>
               <div className="fg" style={{ maxWidth: 200 }}><label className="field-label">Date</label>
                 <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /></div>
-              <div className="fg"><label className="field-label">Expense Category</label>
-                <select className="field" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
-                  <option value="">Select category…</option>
-                  {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select></div>
+              <div className="fg"><label className="field-label" htmlFor="bxf-category">Expense Category</label>
+                {categories.length === 0 && !catOpen ? (
+                  <div className="bx-cat-empty"><Icon name="info" size={15} /><span>Your branch has no expense categories yet.</span>
+                    <button type="button" className="btn btn-primary" onClick={() => { setCatError(null); setCatOpen(true); }}><Icon name="plus" className="ico" size={14} />Create the first category</button></div>
+                ) : (
+                  <div className="bx-cat-row">
+                    <select id="bxf-category" className="field" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} disabled={catOpen}>
+                      <option value="">Select category…</option>
+                      {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                    {!catOpen && <button type="button" className="btn" onClick={() => { setCatError(null); setCatOpen(true); }}><Icon name="plus" className="ico" size={14} />New category</button>}
+                  </div>
+                )}
+                {catOpen && (
+                  <div className="bx-cat-new" role="group" aria-label="New category">
+                    <label className="field-label" htmlFor="bxf-catname">New category name</label>
+                    <div className="bx-cat-row">
+                      <input id="bxf-catname" className="field" value={catName} maxLength={60} placeholder="e.g. Fuel" autoFocus onChange={(e) => setCatName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); saveCategory(); } }} />
+                      <button type="button" className="btn btn-primary" disabled={catSaving} onClick={saveCategory}>{catSaving ? "Saving…" : "Save category"}</button>
+                      <button type="button" className="btn" disabled={catSaving} onClick={() => { setCatOpen(false); setCatName(""); setCatError(null); }}>Cancel</button>
+                    </div>
+                    {catError && <p role="alert" className="bx-cat-error">{catError}</p>}
+                    <div className="t-sub" style={{ marginTop: 6 }}>Only for your branch. The same name can&apos;t be used twice here (case and spacing don&apos;t matter).</div>
+                  </div>
+                )}
+              </div>
               <div className="field-row">
                 <div className="fg"><label className="field-label">Amount</label>
                   <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>

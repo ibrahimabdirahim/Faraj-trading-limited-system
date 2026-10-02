@@ -45,6 +45,9 @@ export type CompanyExpenseListRow = {
 export async function getCompanyExpenses(filters: {
   status?: string; categoryId?: string; branchId?: string; branchIds?: string[]; currency?: string;
   from?: Date; to?: Date; vendor?: string;
+  // Expenses Report (2026-10-02): narrow to ONE accounting type — Expense Settlement
+  // (affectsBranchBalance true) or General Expense (false). Omitted = both, as every other caller.
+  affectsBranchBalance?: boolean;
 } = {}): Promise<CompanyExpenseListRow[]> {
   // `branchId` narrows to one SUBJECT branch; `branchIds` narrows to the CALLER's authorized
   // branches (branch-access enforcement, see lib/branchAccess.ts) — a branch-restricted caller
@@ -59,6 +62,7 @@ export async function getCompanyExpenses(filters: {
       ...(filters.currency ? { currency: filters.currency } : {}),
       ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
       ...(filters.vendor ? { vendorName: { contains: filters.vendor, mode: "insensitive" } } : {}),
+      ...(filters.affectsBranchBalance === undefined ? {} : { affectsBranchBalance: filters.affectsBranchBalance }),
     },
     include: { category: true, branch: true, createdBy: true },
     orderBy: { date: "desc" },

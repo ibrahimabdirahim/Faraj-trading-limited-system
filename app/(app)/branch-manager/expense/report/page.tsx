@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireBranchManagerPage } from "@/lib/branchManagerAccess";
-import { getBranchExpenseRecords, sumBranchExpenseRecords, isBranchExpenseTableMissing, type BranchExpenseRecordRow } from "@/lib/branchExpenseRecords";
+import { getBranchExpenseRecords, getBranchExpenseCategories, sumBranchExpenseRecords, isBranchExpenseTableMissing, type BranchExpenseRecordRow, type BranchExpenseCategoryRow } from "@/lib/branchExpenseRecords";
 import { isValidBusinessDate } from "@/lib/businessDate";
 import { getConfiguredTimezone } from "@/lib/timezone";
 import { fmtDate, money, todayInZone } from "@/lib/format";
@@ -21,7 +21,7 @@ export const dynamic = "force-dynamic";
 // spent, a balance change or a company outflow. Branch = the manager's server-resolved branch; the
 // URL carries only the period. Print uses the browser (the same ExportToolbar print every table
 // uses) over exactly the rows on screen — the same filter, the same branch.
-export default async function BranchManagerExpenseReportPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string }> }) {
+export default async function BranchManagerExpenseReportPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; categoryId?: string }> }) {
   const { allowed, branch } = await requireBranchManagerPage("expense-management", "view");
   if (!allowed) return <AccessDenied module="Expenses" />;
   if (!branch) return <NoBranchAssigned />;
@@ -32,9 +32,18 @@ export default async function BranchManagerExpenseReportPage({ searchParams }: {
   const from = sp.from && isValidBusinessDate(sp.from) ? sp.from : `${today.slice(0, 7)}-01`;
   const to = sp.to && isValidBusinessDate(sp.to) ? sp.to : today;
   let rows: BranchExpenseRecordRow[] = [];
+  let categories: BranchExpenseCategoryRow[] = [];
   let tableMissing = false;
   try {
-    rows = await getBranchExpenseRecords(branch.id, { from, to });
+    categories = await getBranchExpenseCategories(branch.id, { includeArchived: true });
+  } catch (err) {
+    if (!isBranchExpenseTableMissing(err)) throw err;
+    tableMissing = true;
+  }
+  // Only one of THIS branch's categories is accepted as a filter (archived included, for history).
+  const categoryId = sp.categoryId && categories.some((c) => c.id === sp.categoryId) ? sp.categoryId : "";
+  try {
+    if (!tableMissing) rows = await getBranchExpenseRecords(branch.id, { from, to, categoryId: categoryId || undefined });
   } catch (err) {
     if (!isBranchExpenseTableMissing(err)) throw err;
     tableMissing = true;
@@ -62,11 +71,16 @@ export default async function BranchManagerExpenseReportPage({ searchParams }: {
         <div className="bm-filter-fields" style={{ marginTop: 0 }}>
           <div className="fg"><label className="field-label" htmlFor="bxr-from">From Date</label><input id="bxr-from" type="date" name="from" className="field" defaultValue={from} /></div>
           <div className="fg"><label className="field-label" htmlFor="bxr-to">To Date</label><input id="bxr-to" type="date" name="to" className="field" defaultValue={to} /></div>
+          <div className="fg"><label className="field-label" htmlFor="bxr-category">Category</label>
+            <select id="bxr-category" name="categoryId" className="field" defaultValue={categoryId}>
+              <option value="">All categories</option>
+              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}{c.status === "Archived" ? " (archived)" : ""}</option>)}
+            </select></div>
           <div className="bm-filters-actions"><button type="submit" className="btn btn-primary"><Icon name="report" className="ico" size={14} />Generate</button></div>
         </div>
       </form>
       {tableMissing ? (
-        <div className="notice"><Icon name="alert" className="ico" size={16} /><div>Branch expense records are not available yet — the database migration <code>20261001120000_branch_expense_record</code> has not been applied.</div></div>
+        <div className="notice"><Icon name="alert" className="ico" size={16} /><div>Branch expense records are not available yet — the database migration <code>20261002150000_branch_expense_category</code> has not been applied.</div></div>
       ) : rows.length === 0 ? (
         <EmptyState icon="file" title="No expenses recorded in this period" description="Change the dates, or record expenses from Expense → New Expense." />
       ) : (

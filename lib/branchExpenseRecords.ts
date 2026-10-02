@@ -9,9 +9,34 @@ import { fmtDateInput } from "./format";
 import { parseBusinessDate } from "./businessDate";
 
 export type BranchExpenseRecordRow = {
-  id: string; seq: number; date: string; categoryId: string; categoryName: string;
+  // `categoryId` is the branch's OWN category (BranchExpenseCategory, 2026-10-02); null only for a
+  // historical row the backfill could not link. `categoryName` is the name AS SAVED on the record
+  // (snapshot) — never the category's current name, so a later rename/archive leaves history intact.
+  id: string; seq: number; date: string; categoryId: string | null; categoryName: string;
   amount: number; currency: "CDF" | "USD"; notes: string; createdByName: string;
 };
+
+// ---- Branch expense CATEGORIES (2026-10-02) — the branch's own list, see the model's schema comment.
+export type BranchExpenseCategoryRow = { id: string; name: string; status: "Active" | "Archived"; recordCount: number; createdAt: Date; updatedAt: Date };
+export const BRANCH_CATEGORY_NAME_MAX = 60;
+
+// Trim + collapse inner whitespace: what is stored as `name`.
+export function normalizeBranchCategoryName(name: string): string {
+  return String(name ?? "").replace(/\s+/g, " ").trim().slice(0, BRANCH_CATEGORY_NAME_MAX);
+}
+// The per-branch uniqueness key: the normalized name, case-folded ("Fuel" ≡ "fuel" ≡ " FUEL ").
+export function branchCategoryNameKey(name: string): string {
+  return normalizeBranchCategoryName(name).toLowerCase();
+}
+
+export async function getBranchExpenseCategories(branchId: string, opts?: { includeArchived?: boolean }): Promise<BranchExpenseCategoryRow[]> {
+  const rows = await prisma.branchExpenseCategory.findMany({
+    where: { branchId, ...(opts?.includeArchived ? {} : { status: "Active" }) },
+    include: { _count: { select: { records: true } } },
+    orderBy: [{ status: "asc" }, { name: "asc" }],
+  });
+  return rows.map((c) => ({ id: c.id, name: c.name, status: c.status === "Archived" ? "Archived" : "Active", recordCount: c._count.records, createdAt: c.createdAt, updatedAt: c.updatedAt }));
+}
 // One record, as stored (the details view): the row above plus its branch and creation instant.
 export type BranchExpenseRecordDetail = BranchExpenseRecordRow & { branchId: string; branchName: string; createdAt: Date };
 
@@ -30,7 +55,8 @@ export function isBranchExpenseTableMissing(err: unknown): boolean {
 // match on the category name or the notes — never on amounts, so a search can't be mistaken for
 // a filter on money). `branchId` is always the caller's server-resolved branch
 // (requireBranchManagerPage → getSingleAssignedBranch), never a client value.
-export async function getBranchExpenseRecords(branchId: string, range?: { from?: string; to?: string; q?: string }): Promise<BranchExpenseRecordRow[]> {
+// `categoryId` (2026-10-02) narrows to one of the branch's own categories.
+export async function getBranchExpenseRecords(branchId: string, range?: { from?: string; to?: string; q?: string; categoryId?: string }): Promise<BranchExpenseRecordRow[]> {
   const date: Prisma.DateTimeFilter = {};
   if (range?.from) date.gte = parseBusinessDate(range.from);
   if (range?.to) date.lt = new Date(parseBusinessDate(range.to).getTime() + 24 * 60 * 60 * 1000);
@@ -39,16 +65,23 @@ export async function getBranchExpenseRecords(branchId: string, range?: { from?:
     where: {
       branchId,
       ...(range?.from || range?.to ? { date } : {}),
-      ...(q ? { OR: [{ category: { name: { contains: q, mode: "insensitive" } } }, { notes: { contains: q, mode: "insensitive" } }] } : {}),
+      ...(range?.categoryId ? { branchCategoryId: range.categoryId } : {}),
+      ...(q ? { OR: [{ categoryName: { contains: q, mode: "insensitive" } }, { notes: { contains: q, mode: "insensitive" } }] } : {}),
     },
     orderBy: [{ date: "desc" }, { seq: "desc" }],
-    include: { category: { select: { name: true } }, createdBy: { select: { name: true } } },
+    include: { category: { select: { name: true } }, branchCategory: { select: { name: true } }, createdBy: { select: { name: true } } },
     take: 500,
   });
   return rows.map((r) => ({
-    id: r.id, seq: r.seq, date: fmtDateInput(r.date), categoryId: r.categoryId, categoryName: r.category.name,
+    id: r.id, seq: r.seq, date: fmtDateInput(r.date), categoryId: r.branchCategoryId, categoryName: recordCategoryName(r),
     amount: r.amount, currency: r.currency === "USD" ? "USD" : "CDF", notes: r.notes, createdByName: r.createdBy?.name ?? "—",
   }));
+}
+
+// The saved snapshot first; a row whose snapshot is empty (not yet backfilled) falls back to the
+// category it points at — never a fabricated name.
+function recordCategoryName(r: { categoryName: string; branchCategory?: { name: string } | null; category?: { name: string } | null }): string {
+  return r.categoryName || r.branchCategory?.name || r.category?.name || "—";
 }
 
 // Per-currency totals of a list — display only (the list page's footer), never a balance.
@@ -62,11 +95,11 @@ export function sumBranchExpenseRecords(rows: BranchExpenseRecordRow[]): { cdf: 
 export async function getBranchExpenseRecord(branchId: string, id: string): Promise<BranchExpenseRecordDetail | null> {
   const r = await prisma.branchExpenseRecord.findFirst({
     where: { id, branchId },
-    include: { category: { select: { name: true } }, createdBy: { select: { name: true } }, branch: { select: { name: true } } },
+    include: { category: { select: { name: true } }, branchCategory: { select: { name: true } }, createdBy: { select: { name: true } }, branch: { select: { name: true } } },
   });
   if (!r) return null;
   return {
-    id: r.id, seq: r.seq, date: fmtDateInput(r.date), categoryId: r.categoryId, categoryName: r.category.name,
+    id: r.id, seq: r.seq, date: fmtDateInput(r.date), categoryId: r.branchCategoryId, categoryName: recordCategoryName(r),
     amount: r.amount, currency: r.currency === "USD" ? "USD" : "CDF", notes: r.notes, createdByName: r.createdBy?.name ?? "—",
     branchId: r.branchId, branchName: r.branch.name, createdAt: r.createdAt,
   };

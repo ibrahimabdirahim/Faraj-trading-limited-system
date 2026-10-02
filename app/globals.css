@@ -2824,3 +2824,29 @@ a.bm-exp-card:hover{text-decoration:none;border-color:var(--brand)}
   .bm-stmt .card-head{flex-wrap:wrap}
 }
 @media (max-width:360px){.bm-balance-row{grid-template-columns:1fr}}
+
+/* ---- Expenses Report (2026-10-02, /finance/expenses/report) ---- */
+.exr-filters{padding:16px;margin-bottom:16px}
+.exr-filter-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px 14px;align-items:end}
+.exr-filter-grid .fg{display:flex;flex-direction:column;min-width:0}
+.exr-filter-grid .fg .field-label{margin-bottom:5px}
+.exr-filter-q{grid-column:span 2}
+.exr-filter-actions{display:flex;gap:8px;justify-content:flex-end;grid-column:span 1}
+.exr-summary{grid-template-columns:repeat(5,1fr)}
+.exr-card-note{font-size:11.5px;color:var(--muted);margin-top:8px;line-height:1.3}
+.exr-note{margin-bottom:16px;align-items:flex-start}
+.exr-type{display:inline-block;font-size:11.5px;font-weight:650;padding:2px 9px;border-radius:7px;white-space:nowrap}
+.exr-type-settlement{background:var(--brand-soft);color:var(--brand)}
+.exr-type-general{background:var(--good-soft);color:var(--good)}
+@media (max-width:1200px){.exr-filter-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.exr-filter-q{grid-column:span 2}.exr-summary{grid-template-columns:repeat(3,1fr)}}
+@media (max-width:768px){.exr-filter-grid{grid-template-columns:1fr 1fr}.exr-filter-q,.exr-filter-actions{grid-column:1 / -1}.exr-filter-actions .btn{flex:1;justify-content:center;min-height:44px}.exr-summary{grid-template-columns:1fr 1fr}}
+@media (max-width:480px){.exr-filter-grid,.exr-summary{grid-template-columns:1fr}}
+@media print{.exr-summary{grid-template-columns:repeat(5,1fr);gap:8px}.exr-table{font-size:11px}}
+
+/* ---- Branch expense categories (2026-10-02): inline create panel + manager rows ---- */
+.bx-cat-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bx-cat-row .field{flex:1 1 200px;min-width:0}
+.bx-cat-new{margin-top:10px;padding:12px 14px;border:1px dashed var(--border-strong,var(--border));border-radius:12px;background:var(--surface-2)}
+.bx-cat-error{color:var(--crit);font-size:12.5px;margin:8px 0 0}
+.bx-cat-empty{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px;border-radius:12px;background:var(--brand-soft);color:var(--brand);font-size:13px}
+@media (max-width:640px){.bx-cat-row .btn{flex:1 1 auto;justify-content:center;min-height:44px}.bx-cat-empty .btn{width:100%;justify-content:center}}

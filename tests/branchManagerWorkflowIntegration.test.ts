@@ -218,11 +218,11 @@ describe("4. Receive Goods = the existing Goods Dispatch action and rows (real d
 describe("5. Branch Expense — recordkeeping only, own branch only (real database)", () => {
   test("schema + migration are additive and nothing financial reads the table", () => {
     const schema = read("database/prisma/schema.prisma");
-    assert.match(schema, /model BranchExpenseRecord \{[\s\S]*?branchId\s+String[\s\S]*?categoryId\s+String[\s\S]*?amount\s+Float/);
+    assert.match(schema, /model BranchExpenseRecord \{[\s\S]*?branchId\s+String[\s\S]*?branchCategoryId\s+String\?[\s\S]*?categoryName\s+String[\s\S]*?amount\s+Float/);
     const sql = read("database/prisma/migrations/20261001120000_branch_expense_record/migration.sql");
     assert.match(sql, /CREATE TABLE "BranchExpenseRecord"/); assert.doesNotMatch(sql, /DROP |TRUNCATE|DELETE FROM|ALTER TABLE "(Branch|DailyReport|BranchExpense|CompanyExpense)" /i);
     const readers = [...walk("lib"), ...walk("app"), ...walk("components")].filter((f) => /branchExpenseRecord/i.test(code(f)));
-    assert.deepEqual(readers.sort(), ["app/(app)/branch-manager/expense/page.tsx", "app/(app)/branch-manager/expense/[id]/page.tsx", "app/(app)/branch-manager/expense/report/page.tsx", "app/actions.ts", "components/branch-manager/BranchExpenseForm.tsx", "components/branch-manager/BranchExpenseTable.tsx", "lib/branchExpenseRecords.ts"].sort(), "only the expense page, its form/table, the create action and its own loader touch the table");
+    assert.deepEqual(readers.sort(), ["app/(app)/branch-manager/expense/page.tsx", "app/(app)/branch-manager/expense/[id]/page.tsx", "app/(app)/branch-manager/expense/report/page.tsx", "app/(app)/branch-manager/expense/categories/page.tsx", "app/actions.ts", "components/branch-manager/BranchExpenseForm.tsx", "components/branch-manager/BranchExpenseTable.tsx", "components/branch-manager/BranchCategoryManager.tsx", "lib/branchExpenseRecords.ts"].sort(), "only the expense page, its form/table, the create action and its own loader touch the table");
     for (const f of ["lib/metrics.ts", "lib/managementSummary.ts", "lib/statementBuilders.ts", "lib/reports.ts", "lib/distribution.ts", "lib/branchManagerDashboard.ts", "lib/dashboardOverview.ts"]) assert.doesNotMatch(code(f), /branchExpenseRecord/i, `${f} never reads branch expense records`);
     const act = code("app/actions.ts").slice(code("app/actions.ts").indexOf("export async function createBranchExpenseRecord("), code("app/actions.ts").indexOf("export async function createBranchExpenseRecord(") + 2200);
     assert.match(act, /requirePermission\("branches", "create"\)/); assert.match(act, /getSingleAssignedBranch\(user\.id, user\.roleRef\?\.key\)/, "the branch is the session's assignment");
@@ -233,7 +233,7 @@ describe("5. Branch Expense — recordkeeping only, own branch only (real databa
   test("recording an expense moves NO branch balance, available cash, cash ledger or General Report figure; it is visible only in the branch's own list; another branch cannot see it", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     if (!expenseTable) return t.skip("migration 20261001120000_branch_expense_record is not applied to this database — apply it to run this test");
-    const category = await prisma.expenseCategory.findFirst({ where: { status: "Active" } }) ?? await prisma.expenseCategory.create({ data: { name: `${tag} cat` } });
+    const category = await prisma.branchExpenseCategory.create({ data: { branchId: fx!.mine.id, name: `${tag} cat`, nameKey: `${tag} cat`.toLowerCase() } });
     const before = { balance: await getBranchGoodsBalanceOnly(fx!.mine.id), cash: await getAvailableCash(await getOverallCashCollected()), ledger: (await getCashLedger({})).length, summary: await getManagementSummary() };
     asManager();
     const res = await A().createBranchExpenseRecord({ date: "2026-09-22", categoryId: category.id, amount: 12_500, currency: "CDF", notes: "fuel" });
@@ -250,7 +250,7 @@ describe("5. Branch Expense — recordkeeping only, own branch only (real databa
     asAdmin();
     const adminTry = await A().createBranchExpenseRecord({ date: "2026-09-22", categoryId: category.id, amount: 5, currency: "CDF" });
     assert.equal(adminTry.ok, false, "an all-branches account has no single assigned branch to record for");
-    if (category.name.startsWith(tag)) { await prisma.branchExpenseRecord.deleteMany({ where: { categoryId: category.id } }); await prisma.expenseCategory.delete({ where: { id: category.id } }); }
+    await prisma.branchExpenseRecord.deleteMany({ where: { branchCategoryId: category.id } }); await prisma.branchExpenseCategory.delete({ where: { id: category.id } });
   });
   test("the loader tolerates a missing table only with the Prisma 'table/column does not exist' codes", () => {
     assert.equal(isBranchExpenseTableMissing(new Error("x")), false);
