@@ -279,6 +279,27 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-10-07 — Expenses Report direction rule is REPORT-ONLY (owner correction): General Expense
+  ADDS, Expense Settlement SUBTRACTS — in the Company Expenses Report statement and nowhere
+  else.** `statementEffect` (`lib/expensesReport.ts`) is the one place: in the statement an
+  Expense Settlement (`affectsBranchBalance`) always subtracts, whatever its stored
+  `balanceEffect` (no row is rewritten); a General Expense adds unless it was recorded as
+  Decrease. BBF = stored opening balances + `statementEffect` of every approved expense before
+  the first day; Current bal = BBF + the lines shown. This is a presentation-level calculation
+  **isolated to the report**: the canonical category fold `getExpenseCategoryBalances` /
+  `expenseBalanceEffect` (`lib/expenses.ts`) is unchanged and still follows only the stored
+  `balanceEffect`, so the Reports Center's category balances, Available Cash, the Cash Ledger,
+  cash flow, branch / supplier / customer balances and stock are not affected — and the
+  report's Current bal may therefore differ from the Reports Center's category balance wherever
+  a settlement exists. Do not import `statementEffect` outside the report.
+  **Row descriptions (final rule)** in the Expenses Report
+  (`expenseStatementDescription`): a normal company expense shows the **exact name of its own
+  expense category** (from the record's category relation — never the filter, never a generic
+  "General Expense"); an Expense Settlement shows **"Settlement — <branch>"** — the
+  type and the branch stored on that settlement ("Settlement — Luilu 1"); BBF is "BBF". The branch on a settlement row is descriptive only: the report has no branch control
+  and is never filtered by branch. A general expense's typed description is not shown here (it
+  remains on the Expenses list and the expense's own page).
+
 - **2026-10-06 — Record Purchase and Declarer Dispatch: lined-table form design** (presentation
   only). Both workspace bodies carry `.txf` (`app/globals.css`, "Transaction form design"):
   titled section cards (`.txf-section`), rectangular 42px fields with a 6px radius, and a product

@@ -1,20 +1,27 @@
 // Expenses Report — the read side of /finance/expenses/report. Since the 2026-10-05 "accounting
 // statement" redesign the report is an expense STATEMENT per currency: a balance brought forward
 // (BBF), the period's approved expenses in date order with a running balance, and a current
-// balance. No balance is derived here. Both ends of the statement come from the ONE canonical
-// expense-category fold, getExpenseCategoryBalances (lib/expenses.ts — "Opening Balance + this
-// period's approved expenses = Ending Balance", the same figures the Reports Center's Expense
-// Category Balances section prints):
-//   • BBF          = that fold's ending balance just BEFORE the statement's first day
-//                    (opening + every approved expense dated earlier) — a true balance brought forward
-//   • Current bal  = that fold's ending balance at the END of the statement's last day
-// and the lines in between are the approved CompanyExpense rows of that period, read through
-// getCompanyExpenses (the Expenses page's own loader) with the same category / branch / date
-// filters — so the running balance walks from one canonical figure to the other. Only APPROVED
-// expenses are listed, exactly the status that fold counts: a draft / submitted / rejected /
-// cancelled record moves no balance and is not a statement line. CDF and USD are separate
-// statements, never added together or converted (no exchange rate is read here), and nothing is
-// written anywhere.
+// balance.
+//
+// ISOLATION (owner decision, 2026-10-07): the statement's running balance is a PRESENTATION-LEVEL
+// calculation that belongs to this report alone —
+//     General Expense    → ADDS      (unless that expense was recorded as a Decrease)
+//     Expense Settlement → SUBTRACTS (always, whatever its stored balanceEffect)
+// — decided in ONE place, statementEffect below. It is NOT the canonical category balance: the
+// canonical fold getExpenseCategoryBalances (lib/expenses.ts), which the Reports Center prints, is
+// untouched and is not what the lines or the two ends of this statement are measured by, so this
+// report's "Current bal" can differ from the Reports Center's category balance wherever a
+// settlement exists. Nothing here feeds cash, the cash ledger, cash flow, branch / supplier /
+// customer balances or stock, and nothing is written anywhere.
+//   • BBF          = stored opening balance(s) + statementEffect of every approved expense dated
+//                    BEFORE the statement's first day — a true balance brought forward
+//   • lines        = the approved CompanyExpense rows of the period, read through
+//                    getCompanyExpenses (the Expenses page's own loader)
+//   • Current bal  = BBF + statementEffect of the lines shown
+// Only APPROVED expenses count: a draft / submitted / rejected / cancelled record is not a
+// statement line. The stored opening balances are read through the canonical reader (read-only).
+// CDF and USD are separate statements, never added together or converted (no exchange rate is
+// read here).
 import { getCompanyExpenses, getExpenseCategoryBalances, expenseBalanceEffect, type CompanyExpenseListRow, type ExpenseCategoryBalanceRow } from "./expenses";
 import { parseBusinessDate } from "./businessDate";
 import { companyExpenseNumber } from "./format";
@@ -66,17 +73,31 @@ export type ExpenseStatementSection = {
   currentBalance: number; // the canonical category balance at the end of the statement
 };
 
-// The line's text is the expense's own stored description. An Expense Settlement is saved without
-// one (app/actions.ts validateCompanyExpenseInput), so it reads "Settlement (<its branch>)";
-// anything else without a description falls back to its category name. Nothing is made up.
-export function expenseStatementDescription(r: Pick<CompanyExpenseListRow, "description" | "affectsBranchBalance" | "branchName" | "categoryName">): string {
-  const d = r.description.trim();
-  if (d) return d;
-  return r.affectsBranchBalance ? `Settlement (${r.branchName ?? "Head Office"})` : r.categoryName;
+// The Description of a statement line (final rule, 2026-10-06):
+//   • a normal company expense → the exact name of ITS expense category (ExpenseCategory.name,
+//     read from the record's own category relation — never from the filter, never a generic
+//     "General Expense"); in an "All categories" statement each row therefore names its own category;
+//   • an Expense Settlement     → "Settlement — <branch>": the transaction type and the branch
+//     stored on that settlement ("Settlement — Luilu 1"). Descriptive only: the report has no
+//     branch control and is never filtered by branch. A settlement always has a branch when saved
+//     through the app; a record that genuinely has none can only read "Settlement".
+// A label only — it decides nothing about amounts, direction, dates or filtering.
+const SETTLEMENT_ROW_LABEL = "Settlement";
+export function expenseStatementDescription(r: Pick<CompanyExpenseListRow, "affectsBranchBalance" | "branchName" | "categoryName">): string {
+  if (!r.affectsBranchBalance) return r.categoryName;
+  const branch = r.branchName?.trim();
+  return branch ? `${SETTLEMENT_ROW_LABEL} — ${branch}` : SETTLEMENT_ROW_LABEL;
+}
+
+// THE one place this report decides a direction (see ISOLATION at the top of the file). Report
+// only: no other module imports it. A settlement always subtracts here; a general expense keeps
+// the direction it was recorded with (expenseBalanceEffect — "increase" unless saved as Decrease).
+export function statementEffect(r: Pick<CompanyExpenseListRow, "amount" | "affectsBranchBalance" | "balanceEffect">): number {
+  return r.affectsBranchBalance ? -r.amount : expenseBalanceEffect(r);
 }
 
 // Pure — also what the tests exercise directly. `rows` are approved expenses of the period,
-// `balances` the canonical fold over the same filters. One section per currency, each with its
+// `balances` this report's own balance at the two ends of the period. One section per currency, each with its
 // own running balance; a currency with neither an opening balance nor an expense gets no section
 // unless it was asked for (and an empty report still shows one CDF statement).
 export function buildExpenseStatement(
@@ -92,8 +113,8 @@ export function buildExpenseStatement(
     let running = broughtForward;
     const lines = own.map((r) => {
       // The Expense column shows the amount as recorded (always positive); the Balance moves by
-      // the expense's own direction — the same expenseBalanceEffect the canonical fold applies.
-      running += expenseBalanceEffect(r);
+      // this report's own direction rule (statementEffect).
+      running += statementEffect(r);
       return { id: r.id, date: r.date, description: expenseStatementDescription(r), expense: r.amount, balance: running };
     });
     sections.push({ currency: cur, broughtForward, lines, currentBalance: bal.reduce((a, b) => a + b.endingBalance, 0) });
@@ -105,12 +126,18 @@ export function buildExpenseStatement(
 // The start of the books — the lower bound of "everything before this statement".
 const START_OF_RECORDS = "1970-01-01";
 
-// Per-currency sum of the canonical fold's ENDING balance (opening + approved expenses) over
-// [start of records, `untilExclusive`) — i.e. the category balance as it stood at that moment.
-async function balanceAsOf(untilExclusive: Date, scope: Parameters<typeof getExpenseCategoryBalances>[2]): Promise<Map<"CDF" | "USD", number>> {
-  const rows = await getExpenseCategoryBalances(parseBusinessDate(START_OF_RECORDS), untilExclusive, scope);
+// This report's balance as it stood just before `untilExclusive`, per currency: the stored
+// opening balances (read through the canonical reader over an EMPTY period, so only its
+// openingBalance figures are used) + statementEffect of every approved expense dated earlier.
+async function statementBalanceBefore(untilExclusive: Date, scope: Parameters<typeof getExpenseCategoryBalances>[2]): Promise<Map<"CDF" | "USD", number>> {
+  const start = parseBusinessDate(START_OF_RECORDS);
+  const [openings, earlier] = await Promise.all([
+    getExpenseCategoryBalances(start, start, scope),
+    getCompanyExpenses({ from: start, to: untilExclusive, status: "approved", ...scope }),
+  ]);
   const out = new Map<"CDF" | "USD", number>();
-  for (const r of rows) out.set(r.currency, (out.get(r.currency) ?? 0) + r.endingBalance);
+  for (const o of openings) out.set(o.currency, (out.get(o.currency) ?? 0) + o.openingBalance);
+  for (const e of earlier) { const cur = e.currency as "CDF" | "USD"; out.set(cur, (out.get(cur) ?? 0) + statementEffect(e)); }
   return out;
 }
 
@@ -124,17 +151,12 @@ export type ExpenseStatementExclusions = {
 };
 
 // 2026-10-06 "accounting statement workflow": a true balance brought forward.
-//   BBF          = the category balance at the start of `from`  (opening + every approved expense dated before it)
-//   lines        = the approved expenses dated `from` … `to`, oldest first, each adding to the balance
-//   Current bal  = the category balance at the end of `to`       (opening + every approved expense up to it)
-// Both ends are the SAME canonical fold (getExpenseCategoryBalances — opening + approved expenses
-// = ending balance) evaluated at two moments, so BBF + the lines shown always arrives at Current
-// bal, and Current bal is the figure the Reports Center prints for the period "start of records →
-// `to`". Before this, BBF was the stored opening balance alone, so a statement starting after the
-// category's earlier expenses silently left them out of both BBF and the balance.
-// Direction: each expense carries its own (CompanyExpense.balanceEffect — "increase" by default,
-// "decrease" when the user records it so); the fold and the lines both read it through the one
-// helper expenseBalanceEffect (lib/expenses.ts). Nothing in this file decides a sign.
+//   BBF          = this report's balance at the start of `from` (opening + every approved expense dated before it)
+//   lines        = the approved expenses dated `from` … `to`, oldest first
+//   Current bal  = BBF + the lines shown
+// so BBF + the lines always arrives at Current bal, and moving `from` only moves rows between BBF
+// and the lines. Every figure uses statementEffect — this report's own rule, isolated from the
+// canonical category balance (see ISOLATION at the top of the file).
 export async function getExpenseStatementWithNotes(f: ExpenseStatementFilters, restrictToBranchIds?: string[]): Promise<{ sections: ExpenseStatementSection[]; exclusions: ExpenseStatementExclusions }> {
   const subject = resolveSubjectBranch(f.branchId, restrictToBranchIds);
   const scope = {
@@ -143,15 +165,17 @@ export async function getExpenseStatementWithNotes(f: ExpenseStatementFilters, r
   };
   // ONE read of the period's records in every status and currency: the approved ones of the
   // chosen currency are the lines, the rest are counted as "not shown, and why".
-  const [periodRows, before, atEnd] = await Promise.all([
+  const [periodRows, before] = await Promise.all([
     getExpenseReportRows({ from: f.from, to: f.to, type: "all", branchId: f.branchId, categoryId: f.categoryId }, restrictToBranchIds),
-    balanceAsOf(parseBusinessDate(f.from), scope),
-    balanceAsOf(dayAfter(f.to), scope),
+    statementBalanceBefore(parseBusinessDate(f.from), scope),
   ]);
   const approved = periodRows.filter((r) => r.status === "approved");
   const balances = (["CDF", "USD"] as const)
-    .filter((cur) => before.has(cur) || atEnd.has(cur))
-    .map((cur) => ({ currency: cur, openingBalance: before.get(cur) ?? 0, endingBalance: atEnd.get(cur) ?? 0 }));
+    .filter((cur) => before.has(cur) || approved.some((r) => r.currency === cur))
+    .map((cur) => {
+      const openingBalance = before.get(cur) ?? 0;
+      return { currency: cur, openingBalance, endingBalance: approved.filter((r) => r.currency === cur).reduce((a, r) => a + statementEffect(r), openingBalance) };
+    });
   const sections = buildExpenseStatement(approved, balances, f.currency);
 
   const inCurrency = (r: CompanyExpenseListRow) => !f.currency || r.currency === f.currency;

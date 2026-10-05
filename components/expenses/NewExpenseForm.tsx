@@ -327,6 +327,7 @@ export default function NewExpenseForm({
                         <option value="decrease">Decrease — reduces the category balance</option>
                       </select>
                       <div className="t-sub" style={{ marginTop: 5 }}>Only the Expenses Report&apos;s running balance for this category. Cash and branch balances are not affected by this choice.</div>
+                      {!general && <div className="t-sub" style={{ marginTop: 5 }}>In the Expenses Report statement an Expense Settlement always subtracts from the running balance.</div>}
                     </div>
                   </section>
 
