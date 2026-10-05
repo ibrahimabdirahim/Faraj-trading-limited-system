@@ -1,18 +1,20 @@
-// Expenses Report (2026-10-02 "Add a complete Expenses Report") — the read side of
-// /finance/expenses/report. ONE query (getCompanyExpenses — the exact loader the Expenses page's
-// two tabs already share, scoped by the caller's branch access the same way) returns every
-// matching CompanyExpense once; the summaries below are plain sums over that one list, split by
-// the existing affectsBranchBalance column (Expense Settlement vs General Expense) and by the
-// stored currency. Nothing here is accounting: CDF and USD are never added together or converted,
-// "recorded" totals count every status, and the two "approved" figures only RESTATE what the
-// canonical readers do elsewhere —
-//   • approved General Expense  = a company cash outflow (getCashLedger / getAvailableCash, lib/metrics.ts)
-//   • approved Expense Settlement = an increase of that branch's outstanding balance
-//     (foldBranchGoodsBalance's `expenses` term), never cash
-// — this module reads nothing from those readers and writes nothing anywhere. Opening Expense
-// Balances (ExpenseOpeningBalance) are deliberately NOT rows here: they are not current-period
-// outflows (they belong to the Reports Center's own balance section).
-import { getCompanyExpenses, type CompanyExpenseListRow } from "./expenses";
+// Expenses Report — the read side of /finance/expenses/report. Since the 2026-10-05 "accounting
+// statement" redesign the report is an expense STATEMENT per currency: a balance brought forward
+// (BBF), the period's approved expenses in date order with a running balance, and a current
+// balance. No balance is derived here. Both ends of the statement come from the ONE canonical
+// expense-category fold, getExpenseCategoryBalances (lib/expenses.ts — "Opening Balance + this
+// period's approved expenses = Ending Balance", the same figures the Reports Center's Expense
+// Category Balances section prints):
+//   • BBF          = Σ openingBalance of the matching (category, branch) rows of that currency
+//   • Current bal  = Σ endingBalance of those same rows
+// and the lines in between are the approved CompanyExpense rows of that period, read through
+// getCompanyExpenses (the Expenses page's own loader) with the same category / branch / date
+// filters — so the running balance walks from one canonical figure to the other. Only APPROVED
+// expenses are listed, exactly the status that fold counts: a draft / submitted / rejected /
+// cancelled record moves no balance and is not a statement line. CDF and USD are separate
+// statements, never added together or converted (no exchange rate is read here), and nothing is
+// written anywhere.
+import { getCompanyExpenses, getExpenseCategoryBalances, type CompanyExpenseListRow, type ExpenseCategoryBalanceRow } from "./expenses";
 import { parseBusinessDate } from "./businessDate";
 import { companyExpenseNumber } from "./format";
 
@@ -22,53 +24,26 @@ export type ExpenseReportFilters = {
   type: ExpenseReportType;
   branchId?: string; categoryId?: string; currency?: "CDF" | "USD"; status?: string; q?: string;
 };
-export const EXPENSE_REPORT_STATUSES = ["draft", "submitted", "approved", "rejected", "cancelled"] as const;
-export const EXPENSE_REPORT_STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 export const EXPENSE_TYPE_LABEL: Record<"settlement" | "general", string> = { settlement: "Expense Settlement", general: "General Expense" };
-
-export type ByCurrency = { cdf: number; usd: number; count: number };
-export type ExpenseReportSummary = {
-  // Approved only — what actually moved a branch balance (settlement) or company cash (general).
-  settlementApproved: ByCurrency; generalApproved: ByCurrency;
-  // Every matching record, any status — a documentation total, never a cash or balance figure.
-  recorded: ByCurrency;
-  recordedCdfCount: number; recordedUsdCount: number;
-};
 
 export function expenseTypeOf(r: { affectsBranchBalance: boolean }): "settlement" | "general" {
   return r.affectsBranchBalance ? "settlement" : "general";
 }
 
-export function sumByCurrency(rows: { amount: number; currency: string }[]): ByCurrency {
-  const t: ByCurrency = { cdf: 0, usd: 0, count: 0 };
-  for (const r of rows) {
-    if (r.currency === "USD") t.usd += r.amount;
-    else t.cdf += r.amount;
-    t.count += 1;
-  }
-  return t;
-}
-
-// Pure — also what the tests exercise directly.
-export function summarizeExpenseReport(rows: CompanyExpenseListRow[]): ExpenseReportSummary {
-  const approved = rows.filter((r) => r.status === "approved");
-  return {
-    settlementApproved: sumByCurrency(approved.filter((r) => r.affectsBranchBalance)),
-    generalApproved: sumByCurrency(approved.filter((r) => !r.affectsBranchBalance)),
-    recorded: sumByCurrency(rows),
-    recordedCdfCount: rows.filter((r) => r.currency !== "USD").length,
-    recordedUsdCount: rows.filter((r) => r.currency === "USD").length,
-  };
-}
-
 // `restrictToBranchIds` is the CALLER's branch access (undefined = all branches); `branchId` is the
 // chosen subject branch and is only honoured when it lies inside that access — a branch id typed
 // into the URL by a branch-restricted user never widens what they see.
+export function resolveSubjectBranch(branchId: string | undefined, restrictToBranchIds?: string[]): string | undefined {
+  return branchId && (!restrictToBranchIds || restrictToBranchIds.includes(branchId)) ? branchId : undefined;
+}
+
+const dayAfter = (businessDate: string) => new Date(parseBusinessDate(businessDate).getTime() + 24 * 60 * 60 * 1000);
+
 export async function getExpenseReportRows(f: ExpenseReportFilters, restrictToBranchIds?: string[]): Promise<CompanyExpenseListRow[]> {
-  const subject = f.branchId && (!restrictToBranchIds || restrictToBranchIds.includes(f.branchId)) ? f.branchId : undefined;
+  const subject = resolveSubjectBranch(f.branchId, restrictToBranchIds);
   const rows = await getCompanyExpenses({
     from: parseBusinessDate(f.from),
-    to: new Date(parseBusinessDate(f.to).getTime() + 24 * 60 * 60 * 1000),
+    to: dayAfter(f.to),
     ...(subject ? { branchId: subject } : restrictToBranchIds ? { branchIds: restrictToBranchIds } : {}),
     ...(f.categoryId ? { categoryId: f.categoryId } : {}),
     ...(f.currency ? { currency: f.currency } : {}),
@@ -78,4 +53,60 @@ export async function getExpenseReportRows(f: ExpenseReportFilters, restrictToBr
   const q = (f.q ?? "").trim().toLowerCase();
   if (!q) return rows;
   return rows.filter((r) => `${companyExpenseNumber(r.seq)} ${r.description} ${r.vendorName} ${r.categoryName} ${r.branchName ?? ""} ${r.notes}`.toLowerCase().includes(q));
+}
+
+// ---- the statement ------------------------------------------------------------------------------
+export type ExpenseStatementFilters = { from: string; to: string; branchId?: string; categoryId?: string; currency?: "CDF" | "USD" };
+export type ExpenseStatementLine = { id: string; date: string; description: string; expense: number; balance: number };
+export type ExpenseStatementSection = {
+  currency: "CDF" | "USD";
+  broughtForward: number; // BBF — canonical opening balance
+  lines: ExpenseStatementLine[];
+  currentBalance: number; // canonical ending balance
+};
+
+// The line's text is the expense's own stored description. An Expense Settlement is saved without
+// one (app/actions.ts validateCompanyExpenseInput), so it reads "Settlement (<its branch>)";
+// anything else without a description falls back to its category name. Nothing is made up.
+export function expenseStatementDescription(r: Pick<CompanyExpenseListRow, "description" | "affectsBranchBalance" | "branchName" | "categoryName">): string {
+  const d = r.description.trim();
+  if (d) return d;
+  return r.affectsBranchBalance ? `Settlement (${r.branchName ?? "Head Office"})` : r.categoryName;
+}
+
+// Pure — also what the tests exercise directly. `rows` are approved expenses of the period,
+// `balances` the canonical fold over the same filters. One section per currency, each with its
+// own running balance; a currency with neither an opening balance nor an expense gets no section
+// unless it was asked for (and an empty report still shows one CDF statement).
+export function buildExpenseStatement(
+  rows: CompanyExpenseListRow[], balances: Pick<ExpenseCategoryBalanceRow, "currency" | "openingBalance" | "endingBalance">[], currency?: "CDF" | "USD",
+): ExpenseStatementSection[] {
+  const sections: ExpenseStatementSection[] = [];
+  for (const cur of ["CDF", "USD"] as const) {
+    if (currency && currency !== cur) continue;
+    const bal = balances.filter((b) => b.currency === cur);
+    const own = rows.filter((r) => r.currency === cur).sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq);
+    if (!currency && bal.length === 0 && own.length === 0) continue;
+    const broughtForward = bal.reduce((a, b) => a + b.openingBalance, 0);
+    let running = broughtForward;
+    const lines = own.map((r) => {
+      running += r.amount;
+      return { id: r.id, date: r.date, description: expenseStatementDescription(r), expense: r.amount, balance: running };
+    });
+    sections.push({ currency: cur, broughtForward, lines, currentBalance: bal.reduce((a, b) => a + b.endingBalance, 0) });
+  }
+  if (sections.length === 0) sections.push({ currency: "CDF", broughtForward: 0, lines: [], currentBalance: 0 });
+  return sections;
+}
+
+export async function getExpenseStatement(f: ExpenseStatementFilters, restrictToBranchIds?: string[]): Promise<ExpenseStatementSection[]> {
+  const subject = resolveSubjectBranch(f.branchId, restrictToBranchIds);
+  const [rows, balances] = await Promise.all([
+    getExpenseReportRows({ ...f, type: "all", status: "approved" }, restrictToBranchIds),
+    getExpenseCategoryBalances(parseBusinessDate(f.from), dayAfter(f.to), {
+      ...(f.categoryId ? { categoryId: f.categoryId } : {}),
+      ...(subject ? { branchId: subject } : restrictToBranchIds ? { branchIds: restrictToBranchIds } : {}),
+    }),
+  ]);
+  return buildExpenseStatement(rows, balances, f.currency);
 }

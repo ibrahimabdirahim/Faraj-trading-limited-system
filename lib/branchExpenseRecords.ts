@@ -89,6 +89,35 @@ export function sumBranchExpenseRecords(rows: BranchExpenseRecordRow[]): { cdf: 
   return rows.reduce((a, r) => (r.currency === "USD" ? { ...a, usd: a.usd + r.amount } : { ...a, cdf: a.cdf + r.amount }), { cdf: 0, usd: 0 });
 }
 
+// The branch's Expense Report as statement lines (2026-10-05, the shared statement paper): the
+// given records oldest first, one list per currency, each line carrying the running TOTAL of the
+// recorded amounts listed so far. Display only, like sumBranchExpenseRecords above — a total of
+// what was written down, never a balance: there is no opening figure and nothing is carried
+// forward. With a category chosen the line reads its notes (the category is in the header);
+// otherwise "Category — notes". CDF and USD are never added together.
+export type BranchExpenseStatementSection = {
+  currency: "CDF" | "USD";
+  lines: { id: string; date: string; description: string; amount: number; running: number }[];
+  total: number;
+};
+export function buildBranchExpenseStatement(rows: BranchExpenseRecordRow[], opts?: { currency?: "CDF" | "USD"; singleCategory?: boolean }): BranchExpenseStatementSection[] {
+  const sections: BranchExpenseStatementSection[] = [];
+  for (const cur of ["CDF", "USD"] as const) {
+    if (opts?.currency && opts.currency !== cur) continue;
+    const own = rows.filter((r) => r.currency === cur).sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq);
+    if (!opts?.currency && own.length === 0) continue;
+    let running = 0;
+    const lines = own.map((r) => {
+      running += r.amount;
+      const notes = r.notes.trim();
+      return { id: r.id, date: r.date, description: opts?.singleCategory ? notes || r.categoryName : notes ? `${r.categoryName} — ${notes}` : r.categoryName, amount: r.amount, running };
+    });
+    sections.push({ currency: cur, lines, total: running });
+  }
+  if (sections.length === 0) sections.push({ currency: "CDF", lines: [], total: 0 });
+  return sections;
+}
+
 // ONE record of the given branch — null when the id belongs to another branch (or doesn't exist),
 // so a details URL with a foreign id shows "not found", never another branch's expense. The amount,
 // currency, date and notes are returned exactly as stored.

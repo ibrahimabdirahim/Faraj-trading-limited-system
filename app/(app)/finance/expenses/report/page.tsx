@@ -3,97 +3,96 @@ import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import { getExpenseCategories } from "@/lib/expenses";
-import { getExpenseReportRows, summarizeExpenseReport, EXPENSE_REPORT_STATUSES, EXPENSE_REPORT_STATUS_LABEL, type ExpenseReportFilters, type ExpenseReportType } from "@/lib/expensesReport";
+import { getExpenseStatement, resolveSubjectBranch, type ExpenseStatementFilters } from "@/lib/expensesReport";
 import { isValidBusinessDate } from "@/lib/businessDate";
 import { getConfiguredTimezone } from "@/lib/timezone";
+import { getSettings } from "@/lib/settings";
 import { fmtDate, todayInZone } from "@/lib/format";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import Icon from "@/components/shared/Icon";
-import ExpensesReportView from "@/components/expenses/ExpensesReportView";
+import ExpensesReportView, { expenseStatementExport } from "@/components/expenses/ExpensesReportView";
+import ExportToolbar from "@/components/shared/ExportToolbar";
 
 export const dynamic = "force-dynamic";
 
-// Finance → Expenses → Expenses Report (2026-10-02). A filtered, exportable view of the SAME
-// CompanyExpense rows the Expenses page's two tabs list (lib/expensesReport.ts → getCompanyExpenses),
-// kept as the two existing types — Expense Settlement (branch balance) and General Expense (company
-// cash) — shown together or one at a time. Every filter is a URL parameter (a plain GET form), so the
-// report is re-rendered server-side on each change, the period is always visible, and the exports
-// (CSV/Excel/PDF through the generic /api/export route, print through the browser) carry exactly the
-// rows on screen. Authorization is server-side: expense-management:view to open, :export to export,
-// and the caller's branch access bounds the query (a branch id in the URL can never widen it).
-// Nothing financial is read or written here — the summary cards are sums of the listed rows.
+// Finance → Expenses → Expenses Report. Redesigned 2026-10-05 from a dashboard (KPI cards + wide
+// grid) into a plain accounting statement: one compact control bar (Branch, Expense Category,
+// Date, Currency) over a white "paper" listing BBF, the approved expenses from that date with a
+// running balance, and the current balance — see lib/expensesReport.ts for where every figure
+// comes from. Every control is a URL parameter of a plain GET form, so the statement is rendered
+// server-side on each change and the exports (CSV/Excel/PDF through the generic /api/export route,
+// Print through the browser) carry exactly the statement on screen. `Date` is the statement's
+// first day (`from`); it runs to today unless a `to` is already in the URL. Authorization is
+// server-side: expense-management:view to open, :export to export, and the caller's branch access
+// bounds the query (a branch id in the URL can never widen it).
 export default async function ExpensesReportPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
   if (!allowed) return <AccessDenied module="Expenses" />;
   const sp = await searchParams;
-  const [canExport, tz, access] = await Promise.all([hasPermission(user.id, "expense-management", "export"), getConfiguredTimezone(), getBranchAccess(user.id, user.roleRef?.key)]);
+  const [canExport, tz, access, settings] = await Promise.all([hasPermission(user.id, "expense-management", "export"), getConfiguredTimezone(), getBranchAccess(user.id, user.roleRef?.key), getSettings()]);
   const today = todayInZone(tz);
-  const filters: ExpenseReportFilters = {
+  const restrict = access.allBranches ? undefined : access.branchIds;
+  const filters: ExpenseStatementFilters = {
     from: sp.from && isValidBusinessDate(sp.from) ? sp.from : `${today.slice(0, 7)}-01`,
     to: sp.to && isValidBusinessDate(sp.to) ? sp.to : today,
-    type: (["all", "settlement", "general"] as ExpenseReportType[]).includes(sp.type as ExpenseReportType) ? (sp.type as ExpenseReportType) : "all",
-    branchId: sp.branchId || undefined,
+    branchId: resolveSubjectBranch(sp.branchId || undefined, restrict),
     categoryId: sp.categoryId || undefined,
     currency: sp.currency === "CDF" || sp.currency === "USD" ? sp.currency : undefined,
-    status: (EXPENSE_REPORT_STATUSES as readonly string[]).includes(sp.status ?? "") ? sp.status : undefined,
-    q: (sp.q ?? "").trim().slice(0, 100) || undefined,
   };
-  const [rows, categories, branches] = await Promise.all([
-    getExpenseReportRows(filters, access.allBranches ? undefined : access.branchIds),
+  const [sections, categories, branches] = await Promise.all([
+    getExpenseStatement(filters, restrict),
     getExpenseCategories(true),
     prisma.branch.findMany({ where: { type: "branch", ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
-  const summary = summarizeExpenseReport(rows);
-  const periodLabel = `${fmtDate(filters.from)} – ${fmtDate(filters.to)}`;
-  const isFiltered = Object.keys(sp).some((k) => sp[k]);
+  const categoryName = filters.categoryId ? categories.find((c) => c.id === filters.categoryId)?.name ?? "—" : "All categories";
+  const branchName = filters.branchId ? branches.find((b) => b.id === filters.branchId)?.name : undefined;
+  const dateLabel = filters.to === today ? fmtDate(filters.from) : `${fmtDate(filters.from)} – ${fmtDate(filters.to)}`;
+  const exp = expenseStatementExport(sections, filters.from), pdf = expenseStatementExport(sections, filters.from, true);
+  const filename = `expenses-report-${filters.from}-${filters.to}`;
+  const pdfLayout = { subtitle: `expense category: ${categoryName} · Date: ${dateLabel}${branchName ? ` · Branch: ${branchName}` : ""}`, orientation: "portrait" as const, columnAlign: exp.columnAlign, boldLastRow: sections.length === 1 };
 
   return (
     <>
-      <PageHeader
-        title="Expenses Report"
-        subtitle={`View and analyse Expense Settlement and General Expense records · ${periodLabel}`}
-        actions={<>
-          <Link href="/finance/expenses" className="btn"><Icon name="branch" className="ico" size={15} />Expense Settlement</Link>
-          <Link href="/finance/expenses" className="btn"><Icon name="finance" className="ico" size={15} />General Expense</Link>
-          <span className="btn btn-primary" aria-current="page"><Icon name="report" className="ico" size={15} />Expenses Report</span>
-        </>}
-      />
-      <form method="get" className="card exr-filters no-print" aria-label="Report filters">
-        <div className="exr-filter-grid">
-          <div className="fg"><label className="field-label" htmlFor="exr-from">From Date</label><input id="exr-from" type="date" name="from" className="field" defaultValue={filters.from} /></div>
-          <div className="fg"><label className="field-label" htmlFor="exr-to">To Date</label><input id="exr-to" type="date" name="to" className="field" defaultValue={filters.to} /></div>
-          <div className="fg"><label className="field-label" htmlFor="exr-type">Expense Type</label>
-            <select id="exr-type" name="type" className="field" defaultValue={filters.type}>
-              <option value="all">All Expenses</option><option value="settlement">Expense Settlement</option><option value="general">General Expense</option>
-            </select></div>
+      <div className="no-print">
+        <nav className="exr-crumbs" aria-label="Breadcrumb">
+          <Link href="/finance">Finance</Link><span aria-hidden="true">›</span><Link href="/finance/expenses">Expenses</Link><span aria-hidden="true">›</span><span aria-current="page">Expenses Report</span>
+        </nav>
+        <PageHeader
+          title="Expenses Report"
+          subtitle="View and print a simple expense statement"
+          actions={<Link href="/finance/expenses" className="btn">← Back to Expenses</Link>}
+        />
+      </div>
+      <div className="card exr-bar no-print">
+        <form method="get" id="exr-form" className="exr-fields" aria-label="Report filters">
           <div className="fg"><label className="field-label" htmlFor="exr-branch">Branch</label>
             <select id="exr-branch" name="branchId" className="field" defaultValue={filters.branchId ?? ""}>
               <option value="">All branches</option>
               {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
             </select></div>
-          <div className="fg"><label className="field-label" htmlFor="exr-category">Category</label>
+          <div className="fg"><label className="field-label" htmlFor="exr-category">Expense Category</label>
             <select id="exr-category" name="categoryId" className="field" defaultValue={filters.categoryId ?? ""}>
               <option value="">All categories</option>
               {categories.map((c) => <option key={c.id} value={c.id}>{c.name}{c.status !== "Active" ? " (inactive)" : ""}</option>)}
             </select></div>
+          <div className="fg"><label className="field-label" htmlFor="exr-from">Date</label><input id="exr-from" type="date" name="from" className="field" defaultValue={filters.from} /></div>
+          {sp.to && isValidBusinessDate(sp.to) && <input type="hidden" name="to" value={sp.to} />}
           <div className="fg"><label className="field-label" htmlFor="exr-currency">Currency</label>
             <select id="exr-currency" name="currency" className="field" defaultValue={filters.currency ?? ""}>
-              <option value="">All currencies</option><option value="CDF">CDF</option><option value="USD">USD</option>
+              <option value="">CDF &amp; USD</option><option value="CDF">CDF</option><option value="USD">USD</option>
             </select></div>
-          <div className="fg"><label className="field-label" htmlFor="exr-status">Status</label>
-            <select id="exr-status" name="status" className="field" defaultValue={filters.status ?? ""}>
-              <option value="">All statuses</option>
-              {EXPENSE_REPORT_STATUSES.map((s) => <option key={s} value={s}>{EXPENSE_REPORT_STATUS_LABEL[s]}</option>)}
-            </select></div>
-          <div className="fg exr-filter-q"><label className="field-label" htmlFor="exr-q">Search</label><input id="exr-q" type="search" name="q" className="field" placeholder="Search reference, description…" defaultValue={filters.q ?? ""} /></div>
-          <div className="exr-filter-actions">
-            <button type="submit" className="btn btn-primary"><Icon name="search" className="ico" size={14} />Generate Report</button>
-            {isFiltered && <Link href="/finance/expenses/report" className="btn"><Icon name="history" className="ico" size={14} />Reset</Link>}
-          </div>
+        </form>
+        <div className="exr-actions">
+          <button type="submit" form="exr-form" className="btn btn-primary"><Icon name="search" className="ico" size={14} />View Report</button>
+          {/* Two toolbars, one row of buttons: the PDF gets the figures as the paper shows them, Excel / CSV get plain numbers. */}
+          {canExport && <>
+            <ExportToolbar filename={filename} title="Expense report" columns={pdf.columns} rows={pdf.rows} formats={["print", "pdf"]} pdfLayout={pdfLayout} />
+            <ExportToolbar filename={filename} title="Expense report" columns={exp.columns} rows={exp.rows} formats={["excel", "csv"]} pdfLayout={pdfLayout} />
+          </>}
         </div>
-      </form>
-      <ExpensesReportView rows={rows} summary={summary} filters={filters} periodLabel={periodLabel} canExport={canExport} tz={tz} />
+      </div>
+      <ExpensesReportView sections={sections} from={filters.from} categoryName={categoryName} branchName={branchName} dateLabel={dateLabel} companyName={settings.companyName} />
     </>
   );
 }

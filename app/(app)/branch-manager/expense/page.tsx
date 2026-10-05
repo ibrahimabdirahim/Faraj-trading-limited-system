@@ -49,6 +49,9 @@ export default async function BranchManagerExpensePage({ searchParams }: { searc
   }
   return (
     <>
+      <nav className="exr-crumbs" aria-label="Breadcrumb">
+        <Link href="/branch-manager/dashboard">Branch Manager</Link><span aria-hidden="true">›</span><span aria-current="page">Expense</span>
+      </nav>
       <PageHeader
         title="Branch Expenses"
         subtitle={`${branch.name} · record keeping only (does not affect branch balance)`}

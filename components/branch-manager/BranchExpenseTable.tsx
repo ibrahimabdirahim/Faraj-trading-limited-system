@@ -23,16 +23,16 @@ export default function BranchExpenseTable({ rows, filtered = false }: { rows: B
   return (
     <>
       <div className="card table-wrap bm-desktop-only">
-        <table>
+        <table className="bm-exp-table">
           <thead><tr><th>Date</th><th>Expense Category</th><th className="num">Amount</th><th>Description</th><th className="num">Actions</th></tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
-                <td className="num">{fmtDate(r.date)}</td>
-                <td className="t-name">{r.categoryName}</td>
-                <td className="num">{money(r.amount, r.currency)}</td>
+                <td><span className="num">{fmtDate(r.date)}</span></td>
+                <td><span className="prod-cat">{r.categoryName}</span></td>
+                <td className="num" style={{ fontWeight: 600 }}>{money(r.amount, r.currency)}</td>
                 <td className="t-sub">{r.notes || "—"}</td>
-                <td className="num"><Link href={href(r)} className="btn" style={{ padding: "4px 10px", fontSize: 12 }}><Icon name="eye" className="ico" size={13} />View</Link></td>
+                <td className="num"><Link href={href(r)} className="icon-btn" title="View expense" aria-label={`View expense of ${fmtDate(r.date)}, ${r.categoryName}`}><Icon name="eye" size={15} /></Link></td>
               </tr>
             ))}
           </tbody>

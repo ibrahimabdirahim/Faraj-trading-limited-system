@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranchExpenseRecord, createBranchExpenseCategory } from "@/app/actions";
-import { todayInZone } from "@/lib/format";
+import { fmtDate, todayInZone } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
@@ -17,6 +17,9 @@ const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // inside this same workspace — the date, amount, currency and notes already typed stay exactly as
 // they are — and the created category is selected the moment it saves. The server re-checks that
 // the category belongs to the session's branch and is active (createBranchExpenseRecord).
+// Layout (2026-10-05): the same workspace sections as the Admin expense form (.ws-section — Expense
+// Information / Amount / Notes, business date in the header). Presentation only: the fields, their
+// validation and what is submitted are unchanged.
 export default function BranchExpenseForm({ categories: initialCategories, tz, autoOpen = false }: { categories: { id: string; name: string }[]; tz: string; autoOpen?: boolean }) {
   const router = useRouter();
   const [categories, setCategories] = useState(initialCategories);
@@ -90,26 +93,32 @@ export default function BranchExpenseForm({ categories: initialCategories, tz, a
       <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={15} stroke={2.2} />New Expense</button>
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal modal-ws" role="dialog" aria-label="New Branch Expense">
-            <div className="modal-head"><Icon name="file" size={20} stroke={2} /><h3>New Branch Expense</h3>
-              <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
+          <div className="modal modal-ws" role="dialog" aria-modal="true" aria-labelledby="bxf-title">
+            <div className="modal-head"><Icon name="file" size={20} stroke={2} />
+              <div className="ws-title"><h3 id="bxf-title">New Branch Expense</h3><div className="ws-subtitle">Record keeping only — a branch expense never changes the branch balance or the company&apos;s cash</div></div>
+              <div className="ws-meta"><Icon name="history" size={18} /><div><b>Business Date: {date ? fmtDate(date) : "—"}</b><span>{tz}</span></div></div>
+              <button type="button" className="close" aria-label="Close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
-              <div className="notice" style={{ marginBottom: 14 }}><Icon name="info" className="ico" size={16} /><div>Record keeping only — a branch expense never changes the branch balance or the company&apos;s cash.</div></div>
-              <div className="fg" style={{ maxWidth: 200 }}><label className="field-label">Date</label>
-                <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /></div>
-              <div className="fg"><label className="field-label" htmlFor="bxf-category">Expense Category</label>
-                {categories.length === 0 && !catOpen ? (
-                  <div className="bx-cat-empty"><Icon name="info" size={15} /><span>Your branch has no expense categories yet.</span>
-                    <button type="button" className="btn btn-primary" onClick={() => { setCatError(null); setCatOpen(true); }}><Icon name="plus" className="ico" size={14} />Create the first category</button></div>
-                ) : (
-                  <div className="bx-cat-row">
-                    <select id="bxf-category" className="field" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} disabled={catOpen}>
-                      <option value="">Select category…</option>
-                      {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                    </select>
-                    {!catOpen && <button type="button" className="btn" onClick={() => { setCatError(null); setCatOpen(true); }}><Icon name="plus" className="ico" size={14} />New category</button>}
+              <section className="ws-section">
+                <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="branch" size={18} /></span><div><h4>Expense Information</h4><p>When it was spent and which of your branch&apos;s categories it belongs to</p></div></div>
+                <div className="field-row">
+                  <div className="fg"><label className="field-label" htmlFor="bxf-date">Date</label>
+                    <input id="bxf-date" type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /></div>
+                  <div className="fg"><label className="field-label" htmlFor="bxf-category">Expense Category</label>
+                    {categories.length === 0 && !catOpen ? (
+                      <div className="bx-cat-empty"><Icon name="info" size={15} /><span>Your branch has no expense categories yet.</span>
+                        <button type="button" className="btn btn-primary" onClick={() => { setCatError(null); setCatOpen(true); }}><Icon name="plus" className="ico" size={14} />Create the first category</button></div>
+                    ) : (
+                      <div className="bx-cat-row">
+                        <select id="bxf-category" className="field" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} disabled={catOpen}>
+                          <option value="">Select category…</option>
+                          {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                        </select>
+                        {!catOpen && <button type="button" className="btn" onClick={() => { setCatError(null); setCatOpen(true); }}><Icon name="plus" className="ico" size={14} />New category</button>}
+                      </div>
+                    )}
                   </div>
-                )}
+                </div>
                 {catOpen && (
                   <div className="bx-cat-new" role="group" aria-label="New category">
                     <label className="field-label" htmlFor="bxf-catname">New category name</label>
@@ -122,15 +131,22 @@ export default function BranchExpenseForm({ categories: initialCategories, tz, a
                     <div className="t-sub" style={{ marginTop: 6 }}>Only for your branch. The same name can&apos;t be used twice here (case and spacing don&apos;t matter).</div>
                   </div>
                 )}
-              </div>
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Amount</label>
-                  <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>
-                <div className="fg" style={{ maxWidth: 140 }}><label className="field-label">Currency</label>
-                  <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value === "USD" ? "USD" : "CDF")}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>
-              </div>
-              <label className="field-label">Notes / Description (optional)</label>
-              <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </section>
+
+              <section className="ws-section">
+                <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="download" size={18} /></span><div><h4>Amount</h4><p>One amount in one currency, exactly as it was spent — never converted</p></div></div>
+                <div className="field-row" style={{ marginBottom: 0 }}>
+                  <div className="fg" style={{ maxWidth: 150 }}><label className="field-label" htmlFor="bxf-currency">Currency</label>
+                    <select id="bxf-currency" className="field" value={currency} onChange={(e) => setCurrency(e.target.value === "USD" ? "USD" : "CDF")}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>
+                  <div className="fg"><label className="field-label" htmlFor="bxf-amount">Amount ({currency})</label>
+                    <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span><input id="bxf-amount" className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>
+                </div>
+              </section>
+
+              <section className="ws-section">
+                <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="edit" size={18} /></span><div><h4>Notes / Description</h4><p>Optional — what the expense was for</p></div></div>
+                <textarea id="bxf-notes" className="field" rows={3} aria-label="Notes / Description (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any comment about this expense…" />
+              </section>
               {error && <p role="alert" style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
             <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save Expense"}</button></div>

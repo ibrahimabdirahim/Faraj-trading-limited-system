@@ -25,10 +25,13 @@ export default async function BranchManagerExpenseDetailPage({ params }: { param
   if (!record) notFound();
   return (
     <>
+      <nav className="exr-crumbs" aria-label="Breadcrumb">
+        <Link href="/branch-manager/dashboard">Branch Manager</Link><span aria-hidden="true">›</span><Link href="/branch-manager/expense">Expense</Link><span aria-hidden="true">›</span><span aria-current="page">{branchExpenseRecordNumber(record.seq)}</span>
+      </nav>
       <PageHeader
         title={`Expense ${branchExpenseRecordNumber(record.seq)}`}
         subtitle={`${record.branchName} · branch expense record (record keeping only)`}
-        actions={<Link href="/branch-manager/expense" className="btn"><Icon name="chevronDown" className="ico" size={13} style={{ transform: "rotate(90deg)" }} />Back to Expenses</Link>}
+        actions={<Link href="/branch-manager/expense" className="btn">← Back to Expenses</Link>}
       />
       <div className="card bm-panel" style={{ maxWidth: 720 }}>
         <div className="bm-panel-head"><h3><Icon name="file" size={16} /> Expense details</h3></div>

@@ -1,36 +1,41 @@
 import Link from "next/link";
 import { requireBranchManagerPage } from "@/lib/branchManagerAccess";
-import { getBranchExpenseRecords, getBranchExpenseCategories, sumBranchExpenseRecords, isBranchExpenseTableMissing, type BranchExpenseRecordRow, type BranchExpenseCategoryRow } from "@/lib/branchExpenseRecords";
+import { getBranchExpenseRecords, getBranchExpenseCategories, sumBranchExpenseRecords, buildBranchExpenseStatement, isBranchExpenseTableMissing, type BranchExpenseRecordRow, type BranchExpenseCategoryRow } from "@/lib/branchExpenseRecords";
 import { isValidBusinessDate } from "@/lib/businessDate";
 import { getConfiguredTimezone } from "@/lib/timezone";
-import { fmtDate, money, todayInZone } from "@/lib/format";
+import { getSettings } from "@/lib/settings";
+import { fmtDate, todayInZone } from "@/lib/format";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
-import EmptyState from "@/components/shared/EmptyState";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import Icon from "@/components/shared/Icon";
+import StatementPaper, { statementAmount } from "@/components/shared/StatementPaper";
 import { NoBranchAssigned } from "@/components/branch-manager/NoBranchAssigned";
 
 export const dynamic = "force-dynamic";
 
 // /branch-manager/expense/report — the branch's INFORMATIONAL expense report (2026-10-02
-// "Complete Branch Expense"): Date · Category · Amount · Description for the chosen period, with
-// per-currency totals that are sums of the recorded amounts for display only. Deliberately not a
-// financial report: it reads only BranchExpenseRecord (never the cash ledger, balances or General
-// Expenses), it is not part of the Statement/General Report builders, and its total is never cash
-// spent, a balance change or a company outflow. Branch = the manager's server-resolved branch; the
-// URL carries only the period. Print uses the browser (the same ExportToolbar print every table
-// uses) over exactly the rows on screen — the same filter, the same branch.
-export default async function BranchManagerExpenseReportPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; categoryId?: string }> }) {
+// "Complete Branch Expense"), since 2026-10-05 laid out on the same statement paper as Finance →
+// Expenses → Expenses Report (components/shared/StatementPaper.tsx): one compact control bar over
+// a white paper listing the period's records with a running total, per currency. Same DESIGN,
+// separate DATA: this page reads only the branch's own records and the branch's own categories
+// (lib/branchExpenseRecords.ts) — never the company-wide categories, the company expenses, the
+// cash ledger or a balance — and it is not part of the Statement/General Report builders. There
+// is no opening figure and no balance here: "Total" is the sum of the recorded amounts listed,
+// for display only. Branch = the manager's server-resolved branch; the URL carries only the
+// period, one of this branch's categories and the currency — never a branch id. Print uses the
+// browser over exactly the paper on screen.
+export default async function BranchManagerExpenseReportPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; categoryId?: string; currency?: string }> }) {
   const { allowed, branch } = await requireBranchManagerPage("expense-management", "view");
   if (!allowed) return <AccessDenied module="Expenses" />;
   if (!branch) return <NoBranchAssigned />;
   const sp = await searchParams;
-  const tz = await getConfiguredTimezone();
+  const [tz, settings] = await Promise.all([getConfiguredTimezone(), getSettings()]);
   const today = todayInZone(tz);
   // Default period: the current business month (configured timezone).
   const from = sp.from && isValidBusinessDate(sp.from) ? sp.from : `${today.slice(0, 7)}-01`;
   const to = sp.to && isValidBusinessDate(sp.to) ? sp.to : today;
+  const currency = sp.currency === "CDF" || sp.currency === "USD" ? sp.currency : undefined;
   let rows: BranchExpenseRecordRow[] = [];
   let categories: BranchExpenseCategoryRow[] = [];
   let tableMissing = false;
@@ -48,71 +53,76 @@ export default async function BranchManagerExpenseReportPage({ searchParams }: {
     if (!isBranchExpenseTableMissing(err)) throw err;
     tableMissing = true;
   }
+  if (currency) rows = rows.filter((r) => r.currency === currency);
   const totals = sumBranchExpenseRecords(rows);
+  const sections = buildBranchExpenseStatement(rows, { currency, singleCategory: !!categoryId });
   const byCategory = new Map<string, { cdf: number; usd: number }>();
   for (const r of rows) {
     const t = byCategory.get(r.categoryName) ?? { cdf: 0, usd: 0 };
     if (r.currency === "USD") t.usd += r.amount; else t.cdf += r.amount;
     byCategory.set(r.categoryName, t);
   }
+  const categoryName = categoryId ? categories.find((c) => c.id === categoryId)?.name ?? "—" : "All categories";
   const columns = ["Date", "Category", "Amount", "Currency", "Description"];
   const exportRows = rows.map((r) => [fmtDate(r.date), r.categoryName, r.amount, r.currency, r.notes]);
   return (
     <>
-      <PageHeader
-        title="Branch Expense Report"
-        subtitle={`${branch.name} · recorded expenses ${fmtDate(from)} – ${fmtDate(to)} · informational`}
-        actions={<>
-          <Link href="/branch-manager/expense" className="btn"><Icon name="chevronDown" className="ico" size={13} style={{ transform: "rotate(90deg)" }} />Back to Expenses</Link>
-          {rows.length > 0 && <ExportToolbar filename={`branch-expenses-${from}-${to}`} title={`${branch.name} — Branch expenses ${from} to ${to}`} columns={columns} rows={exportRows} formats={["print"]} singleLabel="Print" />}
-        </>}
-      />
-      <form method="get" className="card bm-filters bm-expense-filters">
-        <div className="bm-filter-fields" style={{ marginTop: 0 }}>
-          <div className="fg"><label className="field-label" htmlFor="bxr-from">From Date</label><input id="bxr-from" type="date" name="from" className="field" defaultValue={from} /></div>
-          <div className="fg"><label className="field-label" htmlFor="bxr-to">To Date</label><input id="bxr-to" type="date" name="to" className="field" defaultValue={to} /></div>
-          <div className="fg"><label className="field-label" htmlFor="bxr-category">Category</label>
+      <div className="no-print">
+        <nav className="exr-crumbs" aria-label="Breadcrumb">
+          <Link href="/branch-manager/dashboard">Branch Manager</Link><span aria-hidden="true">›</span><Link href="/branch-manager/expense">Expense</Link><span aria-hidden="true">›</span><span aria-current="page">Expense Report</span>
+        </nav>
+        <PageHeader
+          title="Branch Expense Report"
+          subtitle={`${branch.name} · view and print your branch's recorded expenses · informational`}
+          actions={<Link href="/branch-manager/expense" className="btn">← Back to Expenses</Link>}
+        />
+      </div>
+      <div className="card exr-bar no-print">
+        <form method="get" id="bxr-form" className="exr-fields" aria-label="Report filters">
+          <div className="fg"><label className="field-label" htmlFor="bxr-category">Expense Category</label>
             <select id="bxr-category" name="categoryId" className="field" defaultValue={categoryId}>
               <option value="">All categories</option>
               {categories.map((c) => <option key={c.id} value={c.id}>{c.name}{c.status === "Archived" ? " (archived)" : ""}</option>)}
             </select></div>
-          <div className="bm-filters-actions"><button type="submit" className="btn btn-primary"><Icon name="report" className="ico" size={14} />Generate</button></div>
+          <div className="fg"><label className="field-label" htmlFor="bxr-from">From Date</label><input id="bxr-from" type="date" name="from" className="field" defaultValue={from} /></div>
+          <div className="fg"><label className="field-label" htmlFor="bxr-to">To Date</label><input id="bxr-to" type="date" name="to" className="field" defaultValue={to} /></div>
+          <div className="fg"><label className="field-label" htmlFor="bxr-currency">Currency</label>
+            <select id="bxr-currency" name="currency" className="field exr-narrow" defaultValue={currency ?? ""}>
+              <option value="">CDF &amp; USD</option><option value="CDF">CDF</option><option value="USD">USD</option>
+            </select></div>
+        </form>
+        <div className="exr-actions">
+          <button type="submit" form="bxr-form" className="btn btn-primary"><Icon name="search" className="ico" size={14} />View Report</button>
+          {!tableMissing && <ExportToolbar filename={`branch-expenses-${from}-${to}`} title={`${branch.name} — Branch expenses ${from} to ${to}`} columns={columns} rows={exportRows} formats={["print"]} singleLabel="Print" />}
         </div>
-      </form>
+      </div>
       {tableMissing ? (
         <div className="notice"><Icon name="alert" className="ico" size={16} /><div>Branch expense records are not available yet — the database migration <code>20261002150000_branch_expense_category</code> has not been applied.</div></div>
-      ) : rows.length === 0 ? (
-        <EmptyState icon="file" title="No expenses recorded in this period" description="Change the dates, or record expenses from Expense → New Expense." />
       ) : (
-        <>
-          <div className="bm-balance-row" style={{ marginBottom: 14 }}>
-            <div className="card bm-balance"><div className="bm-balance-label"><Icon name="coins" size={14} /> Total recorded (CDF)</div><div className="bm-balance-val num">{money(totals.cdf, "CDF")}</div><div className="bm-balance-sub">{rows.filter((r) => r.currency === "CDF").length} record(s) · informational</div></div>
-            <div className="card bm-balance"><div className="bm-balance-label"><Icon name="coins" size={14} /> Total recorded (USD)</div><div className="bm-balance-val num">{money(totals.usd, "USD")}</div><div className="bm-balance-sub">{rows.filter((r) => r.currency === "USD").length} record(s) · informational</div></div>
-          </div>
-          <div className="card table-wrap" style={{ marginBottom: 14 }}>
-            <table>
-              <thead><tr><th>Date</th><th>Category</th><th className="num">Amount</th><th>Description</th></tr></thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr key={r.id}><td className="num">{fmtDate(r.date)}</td><td className="t-name">{r.categoryName}</td><td className="num">{money(r.amount, r.currency)}</td><td className="t-sub">{r.notes || "—"}</td></tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="report-totals-row"><td colSpan={2}>TOTAL RECORDED EXPENSES ({fmtDate(from)} – {fmtDate(to)})</td><td className="num">{totals.cdf > 0 && <div>{money(totals.cdf, "CDF")}</div>}{totals.usd > 0 && <div>{money(totals.usd, "USD")}</div>}</td><td className="t-sub">Sum of recorded amounts — not cash spent, not a balance change</td></tr>
-              </tfoot>
-            </table>
-          </div>
-          <div className="card table-wrap">
-            <table>
-              <thead><tr><th>By category</th><th className="num">CDF</th><th className="num">USD</th></tr></thead>
-              <tbody>
-                {[...byCategory.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, t]) => (
-                  <tr key={name}><td className="t-name">{name}</td><td className="num">{t.cdf > 0 ? money(t.cdf, "CDF") : "—"}</td><td className="num">{t.usd > 0 ? money(t.usd, "USD") : "—"}</td></tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
+        <StatementPaper
+          companyName={settings.companyName} title="Branch expense report"
+          meta={[{ label: "expense category", value: categoryName }, { label: "Date", value: `${fmtDate(from)} – ${fmtDate(to)}` }, { label: "Branch", value: branch.name }]}
+          sections={sections.map((s) => ({ currency: s.currency, lines: s.lines, closing: s.currency === "USD" ? totals.usd : totals.cdf }))}
+          amountLabel="Expense" runningLabel="Total" closingLabel="Total recorded"
+          emptyText="No expenses recorded in this period"
+        >
+          {!categoryId && byCategory.size > 1 && (
+            <>
+              <h3 className="exr-sub">By category</h3>
+              <div className="table-wrap">
+                <table className="exr-statement exr-bycat">
+                  <thead><tr><th>Category</th><th className="num">CDF</th><th className="num">USD</th></tr></thead>
+                  <tbody>
+                    {[...byCategory.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, t]) => (
+                      <tr key={name}><td>{name}</td><td className="num">{t.cdf > 0 ? statementAmount(t.cdf, "CDF") : "—"}</td><td className="num">{t.usd > 0 ? statementAmount(t.usd, "USD") : "—"}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+          <p className="exr-note">Total recorded is the sum of the amounts listed — not cash spent, not a balance change.</p>
+        </StatementPaper>
       )}
     </>
   );

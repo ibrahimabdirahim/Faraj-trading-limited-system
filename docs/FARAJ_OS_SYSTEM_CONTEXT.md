@@ -179,6 +179,52 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-10-05 — Branch Manager expense list and New Expense form restyled to the Admin expense
+  design** (presentation only). Form (`components/branch-manager/BranchExpenseForm.tsx`): the
+  same workspace header (title, subtitle, business-date chip) and `.ws-section` blocks as
+  `NewExpenseForm` — Expense Information / Amount / Notes; fields, the three validations, the
+  inline "+ New category" panel and the submitted payload are unchanged. List
+  (`/branch-manager/expense`, `BranchExpenseTable`): breadcrumb, one compact filter row from
+  641px (`.bm-expense-filters`, phones keep the stacked layout), category chip, bold amount,
+  icon "view" action; the detail page got the same breadcrumb / back link. No schema, action,
+  loader or permission change; categories remain `BranchExpenseCategory` only.
+
+- **2026-10-05 — Branch Manager Expense Report on the shared statement paper.** Same design,
+  separate data. The paper itself moved to `components/shared/StatementPaper.tsx` — presentation
+  only (title, label/value header, per-currency four-column table, closing line); it reads and
+  computes nothing. `ExpensesReportView` (company: BBF / Balance / Current bal, figures from
+  `lib/expensesReport.ts`) and `/branch-manager/expense/report` (branch: no opening line, running
+  **Total**, closing **Total recorded**, figures from `lib/branchExpenseRecords.ts` →
+  `buildBranchExpenseStatement`) both render it and share nothing else. Business rule kept:
+  `BranchExpenseCategory ≠ ExpenseCategory`, `BranchExpenseRecord ≠ CompanyExpense`; a branch
+  record is documentation, so its report has no BBF and no "balance" wording, and stays
+  Print-only. The branch is always the session's single assignment — the URL carries period,
+  one of that branch's own categories and currency, never a branch id. Tests:
+  `tests/branchExpenseReportStatement.test.ts` (same-named category in two branches and in the
+  company list stay three records; foreign / company category ids return nothing; branch records
+  move no cash, balance or company statement figure).
+
+- **2026-10-05 — Expenses Report redesigned as an accounting statement**
+  (`/finance/expenses/report`). The 2026-10-02 dashboard layout (five KPI cards, an 11-column
+  grid, Type/Status/Search filters) is replaced by one compact control bar (Branch, Expense
+  Category, Date, Currency) over a white "paper": BBF, the approved expenses from `Date` in date
+  order with a running balance, and "Current bal" under a single / over a double rule. Business
+  rule: no balance is derived in the report — BBF is the sum of `openingBalance` and Current bal
+  the sum of `endingBalance` from the canonical `getExpenseCategoryBalances` (`lib/expenses.ts`)
+  for the same category / branch / period, and the lines are the approved `CompanyExpense` rows
+  of that period (`getCompanyExpenses`), so the running balance walks between the two canonical
+  figures and matches the Reports Center's Expense Category Balances for the same period. BBF is
+  therefore the stored Opening Balance, NOT opening + pre-`Date` activity (that fold has no
+  roll-forward — see its own comment). CDF and USD are separate statements, never combined.
+  Files: `lib/expensesReport.ts` (`buildExpenseStatement`, `getExpenseStatement`),
+  `components/expenses/ExpensesReportView.tsx`, the report `page.tsx`, the `.exr-*` block in
+  `app/globals.css`, `tests/expensesReport.test.ts`. No schema, action or canonical-reader change.
+  Browser-verified the same day (headless Chromium against the local app): the PDF export gets
+  the figures formatted as on the paper while Excel / CSV keep plain numbers (two `ExportToolbar`s
+  in one row), and the app-wide `@media print` rule now also hides `.mobile-bottom-nav` — a
+  printed page is narrower than the mobile breakpoint, so the tab bar was printing at the foot of
+  the sheet (this affected every page printed through the browser, not only this report).
+
 - **2026-09-16 — Faraj AI: bounded transaction/reference-number lookup added.**
   `lib/aiTransactionLookup.ts` (new) — narrow, permission-gated `findFirst`-by-`seq` lookups
   against exactly the reference formats the real UI already generates (10 transaction types), never

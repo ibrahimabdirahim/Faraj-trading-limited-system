@@ -31,10 +31,13 @@ export default async function BranchManagerExpenseCategoriesPage() {
   }
   return (
     <>
+      <nav className="exr-crumbs" aria-label="Breadcrumb">
+        <Link href="/branch-manager/dashboard">Branch Manager</Link><span aria-hidden="true">›</span><Link href="/branch-manager/expense">Expense</Link><span aria-hidden="true">›</span><span aria-current="page">Manage Categories</span>
+      </nav>
       <PageHeader
         title="Expense Categories"
         subtitle={`${branch.name} · your branch's own categories for branch expense records`}
-        actions={<Link href="/branch-manager/expense" className="btn"><Icon name="chevronDown" className="ico" size={13} style={{ transform: "rotate(90deg)" }} />Back to Expenses</Link>}
+        actions={<Link href="/branch-manager/expense" className="btn">← Back to Expenses</Link>}
       />
       {tableMissing ? (
         <div className="notice"><Icon name="alert" className="ico" size={16} /><div>Branch expense categories are not available yet — the database migration <code>20261002150000_branch_expense_category</code> has not been applied.</div></div>
