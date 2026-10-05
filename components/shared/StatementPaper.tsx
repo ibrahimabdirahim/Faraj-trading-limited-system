@@ -14,7 +14,9 @@ export type StatementPaperSection = {
   currency: "CDF" | "USD";
   // The first line when the statement starts from a figure (e.g. BBF) — its amount cell stays empty.
   opening?: { date: string; label: string; running: number };
-  lines: { id: string; date: string; description: string; amount: number; running: number }[];
+  // `amountText` replaces the formatted amount when the caller has something else to say in that
+  // cell (an amount it cannot express in this statement's currency).
+  lines: { id: string; date: string; description: string; amount: number; amountText?: string; running: number }[];
   closing: number;
 };
 
@@ -23,9 +25,14 @@ export type StatementPaperSection = {
 export const statementAmount = (n: number, cur: "CDF" | "USD") => fmt(n, cur === "USD" ? 2 : 0);
 export const statementClosing = (s: Pick<StatementPaperSection, "closing" | "currency">) => `${fmt(s.closing, 2)} ${s.currency === "USD" ? "USD" : "FC"}`;
 
-export default function StatementPaper({ companyName, title, meta, sections, amountLabel, runningLabel, closingLabel, emptyText, children }: {
+export default function StatementPaper({ companyName, title, meta, sections, amountLabel, runningLabel, closingLabel, plainColumnHeads, emptyText, children }: {
   companyName: string; title: string; meta: { label: string; value: string }[]; sections: StatementPaperSection[];
   amountLabel: string; runningLabel: string; closingLabel: string;
+  // Head the two amount columns with their labels alone ("Expense", "Balance") instead of
+  // "Expense (CDF)": the columns are WHAT HAPPENED and THE BALANCE AFTER IT, not two currencies.
+  // The currency is then named once per statement — in the meta header and the closing line, and
+  // above each table when two currencies are shown.
+  plainColumnHeads?: boolean;
   // Shown as the only row of a section that has neither an opening line nor any line.
   emptyText?: string;
   // Anything the caller prints under the statements, inside the paper (a note, a breakdown).
@@ -40,13 +47,14 @@ export default function StatementPaper({ companyName, title, meta, sections, amo
       </dl>
       {sections.map((s) => (
         <section key={s.currency} className="exr-section" aria-label={`${s.currency} statement`}>
+          {plainColumnHeads && sections.length > 1 && <h3 className="exr-section-cur">{s.currency}</h3>}
           <div className="table-wrap">
             <table className="exr-statement">
-              <thead><tr><th>Date</th><th>Description</th><th className="num">{amountLabel} ({s.currency})</th><th className="num">{runningLabel} ({s.currency})</th></tr></thead>
+              <thead><tr><th>Date</th><th>Description</th><th className="num">{plainColumnHeads ? amountLabel : `${amountLabel} (${s.currency})`}</th><th className="num">{plainColumnHeads ? runningLabel : `${runningLabel} (${s.currency})`}</th></tr></thead>
               <tbody>
                 {s.opening && <tr className="exr-bbf"><td>{fmtDate(s.opening.date)}</td><td>{s.opening.label}</td><td className="num">—</td><td className="num">{statementAmount(s.opening.running, s.currency)}</td></tr>}
                 {s.lines.map((l) => (
-                  <tr key={l.id}><td>{fmtDate(l.date)}</td><td>{l.description}</td><td className="num">{statementAmount(l.amount, s.currency)}</td><td className="num">{statementAmount(l.running, s.currency)}</td></tr>
+                  <tr key={l.id}><td>{fmtDate(l.date)}</td><td>{l.description}</td><td className="num">{l.amountText ?? statementAmount(l.amount, s.currency)}</td><td className="num">{statementAmount(l.running, s.currency)}</td></tr>
                 ))}
                 {!s.opening && s.lines.length === 0 && emptyText && <tr className="exr-empty"><td colSpan={4}>{emptyText}</td></tr>}
               </tbody>

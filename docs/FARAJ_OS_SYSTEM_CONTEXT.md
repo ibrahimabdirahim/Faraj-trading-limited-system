@@ -279,6 +279,20 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-10-07 — Expenses Report is ONE unified transaction table (owner decision).** The
+  Currency control no longer hides anything; it chooses how amounts are expressed. Columns are
+  `Date | Description | Expense | Balance` (Expense = the transaction's amount, Balance = the
+  running balance after it — never two currencies). **CDF** / **USD**: every approved expense is
+  listed once with one running balance in that currency; an expense recorded in the other
+  currency is expressed at **its own stored rate** (`CompanyExpense.exchangeRate`, snapshotted at
+  entry) through `convertOneWay` — never today's rate, never the `ExchangeRate` timeline, never an
+  invented one. An expense with no stored rate (a general expense may have none) and an opening
+  balance in the other currency (openings store no rate) are **not converted**: the expense is
+  still listed in its own currency ("40.00 USD — no rate") and leaves the balance untouched, and
+  a note under the statement says what was left out. **CDF & USD**: still one table, each
+  transaction once, with `Expense (CDF) | Expense (USD) | Balance (CDF) | Balance (USD)`; nothing
+  is converted and the two balances are never added. All of it lives in `lib/expensesReport.ts`
+  (`statementAmountIn`, `buildConvertedStatement`, `buildUnifiedStatement`) and the report view.
 - **2026-10-07 — Expenses Report direction rule is REPORT-ONLY (owner correction): General Expense
   ADDS, Expense Settlement SUBTRACTS — in the Company Expenses Report statement and nowhere
   else.** `statementEffect` (`lib/expensesReport.ts`) is the one place: in the statement an

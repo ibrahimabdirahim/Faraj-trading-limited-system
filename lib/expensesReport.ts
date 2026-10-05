@@ -20,10 +20,23 @@
 //   • Current bal  = BBF + statementEffect of the lines shown
 // Only APPROVED expenses count: a draft / submitted / rejected / cancelled record is not a
 // statement line. The stored opening balances are read through the canonical reader (read-only).
-// CDF and USD are separate statements, never added together or converted (no exchange rate is
-// read here).
+//
+// ONE TABLE, EVERY TRANSACTION (owner decision, 2026-10-07). The Currency control no longer hides
+// anything — it chooses how the amounts are EXPRESSED:
+//   • CDF          → every approved expense in one table with one CDF running balance; a USD
+//                    expense is expressed in CDF at ITS OWN stored exchange rate
+//   • USD          → the mirror image
+//   • CDF & USD    → still one table, each expense once, with an Expense and a Balance column per
+//                    currency; nothing is converted and the two balances are never added together
+// Rate source: CompanyExpense.exchangeRate — the rate snapshotted on that expense when it was
+// recorded (required for a settlement, optional for a general expense) — through the system's
+// one conversion helper, convertOneWay (lib/currencySettlementMath.ts). Never today's rate, never
+// a looked-up or invented one: an expense (or an opening balance, which stores no rate at all)
+// that has no stored rate cannot be expressed in the other currency; it is still listed, shown in
+// its own currency, leaves the balance untouched and is called out under the statement.
 import { getCompanyExpenses, getExpenseCategoryBalances, expenseBalanceEffect, type CompanyExpenseListRow, type ExpenseCategoryBalanceRow } from "./expenses";
 import { parseBusinessDate } from "./businessDate";
+import { convertOneWay } from "./currencySettlementMath";
 import { companyExpenseNumber } from "./format";
 
 export type ExpenseReportType = "all" | "settlement" | "general";
@@ -65,7 +78,17 @@ export async function getExpenseReportRows(f: ExpenseReportFilters, restrictToBr
 
 // ---- the statement ------------------------------------------------------------------------------
 export type ExpenseStatementFilters = { from: string; to: string; branchId?: string; categoryId?: string; currency?: "CDF" | "USD" };
-export type ExpenseStatementLine = { id: string; date: string; description: string; expense: number; balance: number };
+type Cur = "CDF" | "USD";
+export type ExpenseStatementLine = {
+  id: string; date: string; description: string;
+  // The transaction's amount in the statement's currency. null = recorded in the other currency
+  // with no stored exchange rate, so it cannot be expressed here (see `original`).
+  expense: number | null;
+  balance: number;
+  // Present when the expense was recorded in the OTHER currency: what was recorded, and the
+  // stored rate (CDF per 1 USD) it was expressed at — null when it has none.
+  original?: { amount: number; currency: Cur; rate: number | null };
+};
 export type ExpenseStatementSection = {
   currency: "CDF" | "USD";
   broughtForward: number; // BBF — the canonical category balance at the start of the statement
@@ -96,7 +119,7 @@ export function statementEffect(r: Pick<CompanyExpenseListRow, "amount" | "affec
   return r.affectsBranchBalance ? -r.amount : expenseBalanceEffect(r);
 }
 
-// Pure — also what the tests exercise directly. `rows` are approved expenses of the period,
+// Pure — the NATIVE per-currency fold (no conversion): `rows` are approved expenses of the period,
 // `balances` this report's own balance at the two ends of the period. One section per currency, each with its
 // own running balance; a currency with neither an opening balance nor an expense gets no section
 // unless it was asked for (and an empty report still shows one CDF statement).
@@ -123,72 +146,123 @@ export function buildExpenseStatement(
   return sections;
 }
 
+// A transaction's amount expressed in `target`: as recorded when that is its own currency,
+// otherwise converted at the expense's OWN stored rate by the system's one conversion helper.
+// null = no usable stored rate — nothing is guessed.
+export function statementAmountIn(r: Pick<CompanyExpenseListRow, "amount" | "currency" | "exchangeRate">, target: Cur): number | null {
+  return r.currency === target ? r.amount : convertOneWay(r.amount, r.currency as Cur, r.exchangeRate);
+}
+
+const byDateThenSeq = (a: CompanyExpenseListRow, b: CompanyExpenseListRow) => a.date.localeCompare(b.date) || a.seq - b.seq;
+
+// Pure. ONE statement in ONE currency over EVERY approved row, whatever currency it was recorded
+// in. The direction is statementEffect applied to the expressed amount, so a converted row keeps
+// the sign its own type gives it.
+export function buildConvertedStatement(rows: CompanyExpenseListRow[], broughtForward: number, currency: Cur): ExpenseStatementSection {
+  let running = broughtForward;
+  const lines = [...rows].sort(byDateThenSeq).map((r): ExpenseStatementLine => {
+    const amount = statementAmountIn(r, currency);
+    const original = r.currency === currency ? {} : { original: { amount: r.amount, currency: r.currency as Cur, rate: r.exchangeRate } };
+    if (amount !== null) running += statementEffect({ ...r, amount });
+    return { id: r.id, date: r.date, description: expenseStatementDescription(r), expense: amount, balance: running, ...original };
+  });
+  return { currency, broughtForward, lines, currentBalance: running };
+}
+
+// Pure. "CDF & USD": ONE table, each approved row exactly once, in date order. A row fills the
+// Expense cell of its own currency and moves only that currency's balance; the other balance is
+// carried forward unchanged. No conversion, and the two balances are never combined.
+export type ExpenseStatementUnified = {
+  broughtForward: Record<Cur, number>;
+  lines: { id: string; date: string; description: string; currency: Cur; expense: number; balance: Record<Cur, number> }[];
+  currentBalance: Record<Cur, number>;
+};
+export function buildUnifiedStatement(rows: CompanyExpenseListRow[], broughtForward: Record<Cur, number>): ExpenseStatementUnified {
+  const running = { ...broughtForward };
+  const lines = [...rows].sort(byDateThenSeq).map((r) => {
+    const currency = r.currency as Cur;
+    running[currency] += statementEffect(r);
+    return { id: r.id, date: r.date, description: expenseStatementDescription(r), currency, expense: r.amount, balance: { ...running } };
+  });
+  return { broughtForward, lines, currentBalance: { ...running } };
+}
+
 // The start of the books — the lower bound of "everything before this statement".
 const START_OF_RECORDS = "1970-01-01";
 
-// This report's balance as it stood just before `untilExclusive`, per currency: the stored
-// opening balances (read through the canonical reader over an EMPTY period, so only its
-// openingBalance figures are used) + statementEffect of every approved expense dated earlier.
-async function statementBalanceBefore(untilExclusive: Date, scope: Parameters<typeof getExpenseCategoryBalances>[2]): Promise<Map<"CDF" | "USD", number>> {
+// What stood before `untilExclusive`: the stored opening balances per currency (read through the
+// canonical reader over an EMPTY period, so only its openingBalance figures are used) and every
+// approved expense dated earlier.
+async function statementHistoryBefore(untilExclusive: Date, scope: Parameters<typeof getExpenseCategoryBalances>[2]): Promise<{ openings: Record<Cur, number>; earlier: CompanyExpenseListRow[] }> {
   const start = parseBusinessDate(START_OF_RECORDS);
-  const [openings, earlier] = await Promise.all([
+  const [openingRows, earlier] = await Promise.all([
     getExpenseCategoryBalances(start, start, scope),
     getCompanyExpenses({ from: start, to: untilExclusive, status: "approved", ...scope }),
   ]);
-  const out = new Map<"CDF" | "USD", number>();
-  for (const o of openings) out.set(o.currency, (out.get(o.currency) ?? 0) + o.openingBalance);
-  for (const e of earlier) { const cur = e.currency as "CDF" | "USD"; out.set(cur, (out.get(cur) ?? 0) + statementEffect(e)); }
-  return out;
+  const openings: Record<Cur, number> = { CDF: 0, USD: 0 };
+  for (const o of openingRows) openings[o.currency] += o.openingBalance;
+  return { openings, earlier };
 }
 
 // Why a record of this category / branch / period is NOT a statement line — shown under the
 // statement so a BBF-only result explains itself instead of looking like lost data.
 export type ExpenseStatementExclusions = {
-  // Recorded in the period but not approved — they move no balance (the canonical fold's own rule).
+  // Recorded in the period but not approved — they move no balance.
   notApproved: { status: string; count: number }[];
-  // Approved in the period, in the currency the Currency control is hiding.
-  otherCurrency: { currency: "CDF" | "USD"; count: number } | null;
+  // One-currency statements only: what could NOT be expressed in the statement's currency because
+  // no exchange rate is stored for it — listed lines, earlier expenses left out of BBF, and the
+  // other currency's opening balance (an opening balance never stores a rate).
+  unconverted: { lines: number; broughtForward: number; opening: { amount: number; currency: Cur } | null } | null;
 };
 
 // 2026-10-06 "accounting statement workflow": a true balance brought forward.
 //   BBF          = this report's balance at the start of `from` (opening + every approved expense dated before it)
-//   lines        = the approved expenses dated `from` … `to`, oldest first
+//   lines        = EVERY approved expense dated `from` … `to`, oldest first, each exactly once
 //   Current bal  = BBF + the lines shown
 // so BBF + the lines always arrives at Current bal, and moving `from` only moves rows between BBF
 // and the lines. Every figure uses statementEffect — this report's own rule, isolated from the
 // canonical category balance (see ISOLATION at the top of the file).
-export async function getExpenseStatementWithNotes(f: ExpenseStatementFilters, restrictToBranchIds?: string[]): Promise<{ sections: ExpenseStatementSection[]; exclusions: ExpenseStatementExclusions }> {
+// `sections` is what a one-currency statement shows (one section, every row expressed in that
+// currency); for "CDF & USD" it holds the two native per-currency folds and `unified` is the one
+// table the report shows.
+export async function getExpenseStatementWithNotes(f: ExpenseStatementFilters, restrictToBranchIds?: string[]): Promise<{ sections: ExpenseStatementSection[]; unified: ExpenseStatementUnified | null; exclusions: ExpenseStatementExclusions }> {
   const subject = resolveSubjectBranch(f.branchId, restrictToBranchIds);
   const scope = {
     ...(f.categoryId ? { categoryId: f.categoryId } : {}),
     ...(subject ? { branchId: subject } : restrictToBranchIds ? { branchIds: restrictToBranchIds } : {}),
   };
-  // ONE read of the period's records in every status and currency: the approved ones of the
-  // chosen currency are the lines, the rest are counted as "not shown, and why".
-  const [periodRows, before] = await Promise.all([
+  // ONE read of the period's records in every status and currency: the approved ones are the
+  // lines, the rest are counted as "not listed, and why".
+  const [periodRows, { openings, earlier }] = await Promise.all([
     getExpenseReportRows({ from: f.from, to: f.to, type: "all", branchId: f.branchId, categoryId: f.categoryId }, restrictToBranchIds),
-    statementBalanceBefore(parseBusinessDate(f.from), scope),
+    statementHistoryBefore(parseBusinessDate(f.from), scope),
   ]);
   const approved = periodRows.filter((r) => r.status === "approved");
-  const balances = (["CDF", "USD"] as const)
-    .filter((cur) => before.has(cur) || approved.some((r) => r.currency === cur))
-    .map((cur) => {
-      const openingBalance = before.get(cur) ?? 0;
-      return { currency: cur, openingBalance, endingBalance: approved.filter((r) => r.currency === cur).reduce((a, r) => a + statementEffect(r), openingBalance) };
-    });
-  const sections = buildExpenseStatement(approved, balances, f.currency);
-
-  const inCurrency = (r: CompanyExpenseListRow) => !f.currency || r.currency === f.currency;
   const byStatus = new Map<string, number>();
-  for (const r of periodRows) if (r.status !== "approved" && inCurrency(r)) byStatus.set(r.status, (byStatus.get(r.status) ?? 0) + 1);
-  const hidden = f.currency ? approved.filter((r) => r.currency !== f.currency).length : 0;
-  return {
-    sections,
-    exclusions: {
-      notApproved: [...byStatus.entries()].map(([status, count]) => ({ status, count })).sort((a, b) => a.status.localeCompare(b.status)),
-      otherCurrency: f.currency && hidden > 0 ? { currency: f.currency === "USD" ? "CDF" : "USD", count: hidden } : null,
-    },
-  };
+  for (const r of periodRows) if (r.status !== "approved") byStatus.set(r.status, (byStatus.get(r.status) ?? 0) + 1);
+  const notApproved = [...byStatus.entries()].map(([status, count]) => ({ status, count })).sort((a, b) => a.status.localeCompare(b.status));
+
+  if (f.currency) {
+    const target = f.currency, other: Cur = target === "USD" ? "CDF" : "USD";
+    // BBF in the statement's currency: its own opening balance + every earlier approved expense
+    // expressed in it (each at its own stored rate).
+    let broughtForward = openings[target], leftOut = 0;
+    for (const e of earlier) {
+      const amount = statementAmountIn(e, target);
+      if (amount === null) leftOut++; else broughtForward += statementEffect({ ...e, amount });
+    }
+    const section = buildConvertedStatement(approved, broughtForward, target);
+    const lines = section.lines.filter((l) => l.expense === null).length;
+    const opening = openings[other] !== 0 ? { amount: openings[other], currency: other } : null;
+    return { sections: [section], unified: null, exclusions: { notApproved, unconverted: lines > 0 || leftOut > 0 || opening ? { lines, broughtForward: leftOut, opening } : null } };
+  }
+
+  const before: Record<Cur, number> = { ...openings };
+  for (const e of earlier) before[e.currency as Cur] += statementEffect(e);
+  const balances = (["CDF", "USD"] as const)
+    .filter((cur) => openings[cur] !== 0 || earlier.some((e) => e.currency === cur) || approved.some((r) => r.currency === cur))
+    .map((cur) => ({ currency: cur, openingBalance: before[cur], endingBalance: approved.filter((r) => r.currency === cur).reduce((a, r) => a + statementEffect(r), before[cur]) }));
+  return { sections: buildExpenseStatement(approved, balances), unified: buildUnifiedStatement(approved, before), exclusions: { notApproved, unconverted: null } };
 }
 
 export async function getExpenseStatement(f: ExpenseStatementFilters, restrictToBranchIds?: string[]): Promise<ExpenseStatementSection[]> {
