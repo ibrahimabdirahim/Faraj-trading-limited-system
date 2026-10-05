@@ -1,9 +1,8 @@
 import Link from "next/link";
-import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
-import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
+import { getBranchAccess } from "@/lib/branchAccess";
 import { getExpenseCategories } from "@/lib/expenses";
-import { getExpenseStatement, resolveSubjectBranch, type ExpenseStatementFilters } from "@/lib/expensesReport";
+import { getExpenseStatementWithNotes, type ExpenseStatementFilters } from "@/lib/expensesReport";
 import { isValidBusinessDate } from "@/lib/businessDate";
 import { getConfiguredTimezone } from "@/lib/timezone";
 import { getSettings } from "@/lib/settings";
@@ -17,7 +16,7 @@ import ExportToolbar from "@/components/shared/ExportToolbar";
 export const dynamic = "force-dynamic";
 
 // Finance → Expenses → Expenses Report. Redesigned 2026-10-05 from a dashboard (KPI cards + wide
-// grid) into a plain accounting statement: one compact control bar (Branch, Expense Category,
+// grid) into a plain accounting statement: one compact control bar (Expense Category,
 // Date, Currency) over a white "paper" listing BBF, the approved expenses from that date with a
 // running balance, and the current balance — see lib/expensesReport.ts for where every figure
 // comes from. Every control is a URL parameter of a plain GET form, so the statement is rendered
@@ -25,7 +24,9 @@ export const dynamic = "force-dynamic";
 // Print through the browser) carry exactly the statement on screen. `Date` is the statement's
 // first day (`from`); it runs to today unless a `to` is already in the URL. Authorization is
 // server-side: expense-management:view to open, :export to export, and the caller's branch access
-// bounds the query (a branch id in the URL can never widen it).
+// bounds the query. There is NO branch control and no branch parameter (2026-10-06): this is the
+// COMPANY expense-category statement — category, date, currency — and a `branchId` in the URL is
+// simply never read. Branch expenses have their own, separate report.
 export default async function ExpensesReportPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
   if (!allowed) return <AccessDenied module="Expenses" />;
@@ -36,21 +37,18 @@ export default async function ExpensesReportPage({ searchParams }: { searchParam
   const filters: ExpenseStatementFilters = {
     from: sp.from && isValidBusinessDate(sp.from) ? sp.from : `${today.slice(0, 7)}-01`,
     to: sp.to && isValidBusinessDate(sp.to) ? sp.to : today,
-    branchId: resolveSubjectBranch(sp.branchId || undefined, restrict),
     categoryId: sp.categoryId || undefined,
     currency: sp.currency === "CDF" || sp.currency === "USD" ? sp.currency : undefined,
   };
-  const [sections, categories, branches] = await Promise.all([
-    getExpenseStatement(filters, restrict),
+  const [{ sections, exclusions }, categories] = await Promise.all([
+    getExpenseStatementWithNotes(filters, restrict),
     getExpenseCategories(true),
-    prisma.branch.findMany({ where: { type: "branch", ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
   const categoryName = filters.categoryId ? categories.find((c) => c.id === filters.categoryId)?.name ?? "—" : "All categories";
-  const branchName = filters.branchId ? branches.find((b) => b.id === filters.branchId)?.name : undefined;
   const dateLabel = filters.to === today ? fmtDate(filters.from) : `${fmtDate(filters.from)} – ${fmtDate(filters.to)}`;
   const exp = expenseStatementExport(sections, filters.from), pdf = expenseStatementExport(sections, filters.from, true);
   const filename = `expenses-report-${filters.from}-${filters.to}`;
-  const pdfLayout = { subtitle: `expense category: ${categoryName} · Date: ${dateLabel}${branchName ? ` · Branch: ${branchName}` : ""}`, orientation: "portrait" as const, columnAlign: exp.columnAlign, boldLastRow: sections.length === 1 };
+  const pdfLayout = { subtitle: `Expense category: ${categoryName} · Date: ${dateLabel} · Currency: ${filters.currency ?? "CDF & USD"}`, orientation: "portrait" as const, columnAlign: exp.columnAlign, boldLastRow: sections.length === 1 };
 
   return (
     <>
@@ -66,11 +64,6 @@ export default async function ExpensesReportPage({ searchParams }: { searchParam
       </div>
       <div className="card exr-bar no-print">
         <form method="get" id="exr-form" className="exr-fields" aria-label="Report filters">
-          <div className="fg"><label className="field-label" htmlFor="exr-branch">Branch</label>
-            <select id="exr-branch" name="branchId" className="field" defaultValue={filters.branchId ?? ""}>
-              <option value="">All branches</option>
-              {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-            </select></div>
           <div className="fg"><label className="field-label" htmlFor="exr-category">Expense Category</label>
             <select id="exr-category" name="categoryId" className="field" defaultValue={filters.categoryId ?? ""}>
               <option value="">All categories</option>
@@ -92,7 +85,7 @@ export default async function ExpensesReportPage({ searchParams }: { searchParam
           </>}
         </div>
       </div>
-      <ExpensesReportView sections={sections} from={filters.from} categoryName={categoryName} branchName={branchName} dateLabel={dateLabel} companyName={settings.companyName} />
+      <ExpensesReportView sections={sections} exclusions={exclusions} currencyLabel={filters.currency ?? "CDF & USD"} from={filters.from} categoryName={categoryName} dateLabel={dateLabel} companyName={settings.companyName} />
     </>
   );
 }

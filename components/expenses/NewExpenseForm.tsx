@@ -23,7 +23,7 @@ const ADD_CATEGORY = "__add_category__";
 // A function of `tz`, not a module-level constant — "today" must be resolved in the COMPANY
 // timezone (see lib/format.ts's todayInZone), which this module has no way to know until the
 // component itself receives it as a prop (2026-09-16 "Trace One Wrong Date Against Audit Log").
-const emptyForm = (tz: string) => ({ date: todayInZone(tz), categoryId: "", branchId: "", description: "", currency: "CDF", amount: "", exchangeRate: "", paymentMethod: "Cash", receiptImage: "", notes: "" });
+const emptyForm = (tz: string) => ({ date: todayInZone(tz), categoryId: "", branchId: "", description: "", currency: "CDF", amount: "", exchangeRate: "", paymentMethod: "Cash", receiptImage: "", notes: "", balanceEffect: "increase" });
 type ExpenseFormState = ReturnType<typeof emptyForm>;
 
 // Searchable branch picker (2026-09-27 "Expense Settlement" redesign) — a plain text input that
@@ -155,7 +155,7 @@ export default function NewExpenseForm({
           // A general expense whose description is just its category name (the auto default) opens blank.
           description: d.affectsBranchBalance || d.description === d.categoryName ? "" : d.description,
           currency: d.currency, amount: String(d.amount), exchangeRate: d.exchangeRate ? String(d.exchangeRate) : "",
-          paymentMethod: d.paymentMethod, receiptImage: d.receiptImage ?? "", notes: d.notes,
+          paymentMethod: d.paymentMethod, receiptImage: d.receiptImage ?? "", notes: d.notes, balanceEffect: d.balanceEffect,
         });
         setVersion(d.version);
         setLoaded(true);
@@ -253,7 +253,7 @@ export default function NewExpenseForm({
         type, date: f.date, categoryId: f.categoryId,
         branchId: general ? "" : f.branchId, currency, amount, exchangeRate: general ? (rateVal > 0 ? rateVal : null) : rateVal,
         description: general ? f.description.trim() : "",
-        paymentMethod: f.paymentMethod, receiptImage: f.receiptImage, notes: f.notes,
+        paymentMethod: f.paymentMethod, receiptImage: f.receiptImage, notes: f.notes, balanceEffect: f.balanceEffect,
       };
       const res = editing ? await updateCompanyExpense({ ...input, id: expenseId!, version: version! }) : await createCompanyExpense(input);
       if (res.ok) {
@@ -319,6 +319,15 @@ export default function NewExpenseForm({
                       <div className="fg" style={{ marginTop: 12 }}><label className="field-label">Branch</label>
                         <BranchCombobox branches={branches} value={f.branchId} onChange={(id) => { set("branchId", id); setError(null); }} /></div>
                     )}
+                    {/* Effect on the category balance (2026-10-06) — which way this line moves the running balance in
+                        the Expenses Report. The amount itself is always entered as a positive figure. */}
+                    <div className="fg" style={{ marginTop: 12, maxWidth: 420 }}><label className="field-label" htmlFor="exp-effect">Effect on category balance</label>
+                      <select id="exp-effect" className="field" value={f.balanceEffect} onChange={(e) => { set("balanceEffect", e.target.value); setError(null); }}>
+                        <option value="increase">Increase — adds to the category balance</option>
+                        <option value="decrease">Decrease — reduces the category balance</option>
+                      </select>
+                      <div className="t-sub" style={{ marginTop: 5 }}>Only the Expenses Report&apos;s running balance for this category. Cash and branch balances are not affected by this choice.</div>
+                    </div>
                   </section>
 
                   {!general && f.branchId && (

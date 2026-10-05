@@ -279,6 +279,45 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-10-06 — Record Purchase and Declarer Dispatch: lined-table form design** (presentation
+  only). Both workspace bodies carry `.txf` (`app/globals.css`, "Transaction form design"):
+  titled section cards (`.txf-section`), rectangular 42px fields with a 6px radius, and a product
+  grid (`table.txf-table`) whose inputs fill square, thin-lined cells — no input has a box of its
+  own inside the grid; calculated cells are tinted read-only; the grid scrolls inside its frame on
+  narrow screens. `TransactionProductLines` (used only by Record Purchase) and the dispatch
+  table share the classes. No field, validation, calculation, action or date rule changed
+  (`tests/transactionFormDesign.test.ts` pins the field inventory). Reuse `.txf` for any further
+  transaction form rather than styling one separately.
+
+- **2026-10-06 — Expenses Report: BBF is a true balance brought forward.** Supersedes the
+  2026-10-05 note below that said BBF was the stored opening balance alone. Now, per currency:
+  **BBF** = the category balance at the start of the statement's first day (opening + every
+  approved expense dated earlier), **lines** = the approved expenses of the period, oldest first,
+  each adding to the balance, **Current bal** = the category balance at the end of the last day.
+  Both ends are the one canonical fold `getExpenseCategoryBalances` evaluated over
+  `[start of records, from)` and `[start of records, to]` (`balanceAsOf`, `lib/expensesReport.ts`),
+  so BBF + the lines always arrives at Current bal, wherever the statement starts. Consequence:
+  Current bal equals the Reports Center's Ending Balance for the period *start of records → to*;
+  for a period that starts later the Reports Center's "Opening Balance" column is still the stored
+  opening and is therefore smaller than this BBF by the earlier expenses. The report also lists
+  what it left out and why (not approved; approved in the other currency) under the statement, on
+  screen only.
+  **Direction (owner decision, same day):** each expense now carries its own —
+  `CompanyExpense.balanceEffect`, `"increase"` (default; every pre-existing row) or `"decrease"`,
+  chosen on the expense form ("Effect on category balance"). It is read in exactly one place,
+  `expenseBalanceEffect` (`lib/expenses.ts`), which both the canonical fold
+  (`getExpenseCategoryBalances` — so the Reports Center too) and the statement lines apply. The
+  stored amount stays positive and the Expense column shows it as recorded; only the running
+  balance moves down for a decrease. It is the **category-balance direction only**: a General
+  Expense is still a cash outflow of its full amount and an Expense Settlement still raises the
+  branch's balance, whatever the direction. Migration
+  `20261006090000_company_expense_balance_effect` (additive column, default `increase` — no
+  existing balance changes). Never derive a sign anywhere else.
+  **No branch control (owner decision, same day):** the company Expenses Report is a category
+  ledger — Expense Category → Date → Currency → View Report. The Branch dropdown, the `branchId`
+  URL parameter and the Branch header row were removed; a branch-restricted user's statement is
+  still bounded by their own branch access on the server. Branch expenses keep their own report.
+
 - **2026-10-05 — Future transaction date policy.** Audit: no server action rejected a future date
   and only three forms capped the picker (client-side only); live balances counted future-dated
   rows while cash and reports did not. Now: 32 actual-transaction actions refuse a date after the
@@ -334,9 +373,8 @@ hand-roll a parallel version.
   the sum of `endingBalance` from the canonical `getExpenseCategoryBalances` (`lib/expenses.ts`)
   for the same category / branch / period, and the lines are the approved `CompanyExpense` rows
   of that period (`getCompanyExpenses`), so the running balance walks between the two canonical
-  figures and matches the Reports Center's Expense Category Balances for the same period. BBF is
-  therefore the stored Opening Balance, NOT opening + pre-`Date` activity (that fold has no
-  roll-forward — see its own comment). CDF and USD are separate statements, never combined.
+  figures. (BBF was at first the stored Opening Balance alone; since 2026-10-06 it is the balance
+  brought forward — see the entry above.) CDF and USD are separate statements, never combined.
   Files: `lib/expensesReport.ts` (`buildExpenseStatement`, `getExpenseStatement`),
   `components/expenses/ExpensesReportView.tsx`, the report `page.tsx`, the `.exr-*` block in
   `app/globals.css`, `tests/expensesReport.test.ts`. No schema, action or canonical-reader change.

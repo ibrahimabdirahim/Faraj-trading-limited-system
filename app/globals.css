@@ -2876,7 +2876,8 @@ table.exr-statement td{padding:9px 12px;border:none;border-bottom:1px solid var(
 table.exr-statement th.num,table.exr-statement td.num{text-align:right;white-space:nowrap}
 table.exr-statement td:first-child{white-space:nowrap}
 table.exr-statement td:nth-child(2){overflow-wrap:anywhere}
-table.exr-statement tr.exr-bbf td{font-weight:600}
+/* The opening line (BBF): a faint brand tint marks it as a balance, not a transaction. */
+table.exr-statement tr.exr-bbf td{background:color-mix(in srgb,var(--brand) 6%,transparent)}
 table.exr-statement tr.exr-empty td{color:var(--muted);text-align:center;white-space:normal}
 /* Under the statements, inside the paper: a caller's note and breakdown (Branch Expense Report). */
 .exr-note{margin:26px 0 0;font-size:12.5px;color:var(--muted)}
@@ -2913,6 +2914,74 @@ table.exr-statement tbody tr:hover td{background:none}
   table.exr-statement th{background:#f2f2f2;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   table.exr-statement td{border-bottom-color:#ccc}
   table.exr-statement tr,.exr-current{break-inside:avoid}
+}
+
+/* ---- Transaction form design (2026-10-06): Record Purchase + Declarer Dispatch ----
+   `.txf` on a workspace .modal-body: section cards, compact rectangular fields, and a product
+   grid whose inputs ARE the table cells (square, thin lines — an accounting data-entry grid, not
+   rounded boxes inside rows). Presentation only; both forms share every rule below. */
+.modal-ws .modal-body.txf>*{max-width:1280px;margin-left:auto;margin-right:auto}
+.txf-section{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:18px 20px;margin-bottom:20px;box-shadow:0 1px 2px rgba(10,15,13,.03)}
+.txf-section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.txf-section-head h4,.txf-section-head>label.field-label{margin:0;font-size:12px;font-weight:750;letter-spacing:.07em;text-transform:uppercase;color:var(--text)}
+.txf-section-head .mini-btn{border-color:color-mix(in srgb,var(--brand) 45%,var(--border));color:var(--brand);border-radius:6px;padding:6px 12px;display:inline-flex;align-items:center;gap:5px}
+.txf-section-head .mini-btn:hover{background:var(--brand-soft)}
+.txf-section-head select.field{min-height:34px;height:34px;padding-top:4px;padding-bottom:4px}
+/* Ordinary fields: rectangular, one height, small radius, brand focus ring. */
+.txf .field,.txf .cur-input{border-radius:6px;background:var(--surface)}
+.txf input.field,.txf select.field{min-height:42px}
+.txf .cur-input{min-height:42px}
+.txf .cur-input .pre{background:var(--surface-2);display:flex;align-items:center}
+.txf .field:focus,.txf .cur-input:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 16%,transparent);outline:none}
+.txf textarea.field{min-height:76px;resize:vertical}
+.txf .field-label{margin-bottom:7px}
+.txf .field-row{gap:14px;margin-bottom:14px}
+.txf .txf-section>.field-row:last-child,.txf .txf-section>textarea:last-child{margin-bottom:0}
+.txf-grid{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))}
+.txf-grid>.fg{max-width:none!important;min-width:0}
+.txf-amount{display:grid!important;grid-template-columns:minmax(0,1fr) 180px}
+.txf-amount>.fg{max-width:none!important}
+.txf-additional{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,2fr);align-items:start}
+.txf-help{font-size:11.5px;color:var(--muted);margin:-4px 0 14px;line-height:1.45}
+.txf .review-block{border-radius:6px;margin:12px 0 0}
+.txf .review-block+.field-row{margin-top:14px}
+.txf .txf-section label.btn{border-radius:6px}
+.txf .notice.txf-info{background:var(--brand-soft);border-color:color-mix(in srgb,var(--brand) 22%,var(--border));color:var(--text-2);border-radius:6px;padding:10px 14px;font-size:12.5px;margin:0}
+.txf .notice.txf-info .ico{color:var(--brand)}
+/* The product grid. */
+.txf-table-wrap{border:1px solid var(--border-strong,#c9d1cf);border-radius:6px;box-shadow:none;background:var(--surface)}
+table.txf-table{border-collapse:collapse;font-size:13px;min-width:860px}
+table.txf-table th{background:var(--surface-2);font-size:10.5px;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:var(--text-2);padding:10px;white-space:nowrap;
+  border-right:1px solid var(--border);border-bottom:1px solid var(--border-strong,#c9d1cf)}
+table.txf-table td{padding:0;height:46px;vertical-align:middle;border-right:1px solid var(--border);border-bottom:1px solid var(--border);background:var(--surface)}
+table.txf-table th:last-child,table.txf-table td:last-child{border-right:0}
+table.txf-table tbody tr:last-child td{border-bottom:0}
+table.txf-table tbody tr:hover td{background:var(--surface)}
+/* A cell with no control in it is a calculated figure: muted, padded, not editable-looking. */
+table.txf-table tbody td:not(:has(input,select,button)){padding:0 10px;background:color-mix(in srgb,var(--text) 3.5%,var(--surface));color:var(--text-2);white-space:nowrap}
+table.txf-table tbody tr:hover td:not(:has(input,select,button)){background:color-mix(in srgb,var(--text) 3.5%,var(--surface))}
+table.txf-table tbody td:first-child{text-align:center;width:38px}
+/* Inputs fill their cell: no own border, no radius, no box — the grid lines are the structure. */
+table.txf-table td .field,table.txf-table td select.field,table.txf-table td .cur-input,table.txf-table td .cur-input input{
+  border:0;border-radius:0;background:transparent;box-shadow:none;width:100%;min-height:46px;height:46px;margin:0}
+table.txf-table td .field{padding:0 10px;font-size:13px}
+table.txf-table td input.field.num,table.txf-table td .cur-input input{text-align:right;font-weight:600;font-size:13px}
+table.txf-table td .cur-input{display:flex;align-items:stretch;min-height:46px}
+table.txf-table td .cur-input .pre{border-radius:0;background:transparent;border-right:1px solid var(--border);padding:0 9px;font-size:11px;color:var(--muted)}
+table.txf-table td .cur-input input{padding:0 10px}
+table.txf-table td:focus-within{box-shadow:inset 0 0 0 2px var(--brand)}
+table.txf-table td .field:focus,table.txf-table td .cur-input:focus-within{box-shadow:none;border:0}
+table.txf-table td .pqe-input-wrap .field{padding-right:28px}
+table.txf-table td>.t-sub.num{padding:0 10px 5px;margin-top:-6px!important;font-size:10.5px!important}
+table.txf-table td>div[style*="crit"]{padding:0 10px 6px}
+table.txf-table td .rm-line{margin:0 auto;border-radius:4px}
+table.txf-table tfoot td{height:42px;padding:0 10px;border-bottom:0;border-top:1px solid var(--border-strong,#c9d1cf);white-space:nowrap}
+@media (max-width:1024px){.txf-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){
+  .txf-section{padding:14px 12px;margin-bottom:14px;border-radius:8px}
+  .txf-grid,.txf-amount,.txf-additional{grid-template-columns:minmax(0,1fr)}
+  .txf input.field,.txf select.field,.txf .cur-input{min-height:44px}
+  table.txf-table{min-width:780px}
 }
 
 /* ---- Future-date error under a transaction-date field (components/shared/DateFieldError.tsx) ---- */

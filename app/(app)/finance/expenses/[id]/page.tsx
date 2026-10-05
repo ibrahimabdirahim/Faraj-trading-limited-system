@@ -84,6 +84,7 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
           <div><div className="field-label">Vendor</div><div style={{ fontWeight: 650 }}>{e.vendorName || "—"}</div></div>
           <div><div className="field-label">Branch</div><div style={{ fontWeight: 650 }}>{e.branchName || "Head Office"}</div></div>
           <div><div className="field-label">Payment Method</div><div style={{ fontWeight: 650 }}>{e.paymentMethod}</div></div>
+          <div><div className="field-label">Effect on category balance</div><div style={{ fontWeight: 650 }}>{e.balanceEffect === "decrease" ? "Decrease" : "Increase"}</div></div>
           {e.exchangeRate != null && <div><div className="field-label">Exchange Rate</div><div style={{ fontWeight: 650 }} className="num">1 USD = {fmt(e.exchangeRate)} CDF</div></div>}
           <div><div className="field-label">Recorded By</div><div style={{ fontWeight: 650 }}>{e.createdByName}</div></div>
           <div><div className="field-label">Created</div><div style={{ fontWeight: 650 }}>{formatLocalDate(e.createdAt, tz)} {formatLocalTime(e.createdAt, tz, { withZone: true })}</div></div>

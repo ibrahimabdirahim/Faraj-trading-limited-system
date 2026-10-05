@@ -101,7 +101,7 @@ export default async function BranchManagerExpenseReportPage({ searchParams }: {
       ) : (
         <StatementPaper
           companyName={settings.companyName} title="Branch expense report"
-          meta={[{ label: "expense category", value: categoryName }, { label: "Date", value: `${fmtDate(from)} – ${fmtDate(to)}` }, { label: "Branch", value: branch.name }]}
+          meta={[{ label: "Expense category", value: categoryName }, { label: "Date", value: `${fmtDate(from)} – ${fmtDate(to)}` }, { label: "Branch", value: branch.name }]}
           sections={sections.map((s) => ({ currency: s.currency, lines: s.lines, closing: s.currency === "USD" ? totals.usd : totals.cdf }))}
           amountLabel="Expense" runningLabel="Total" closingLabel="Total recorded"
           emptyText="No expenses recorded in this period"

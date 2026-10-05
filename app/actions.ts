@@ -5635,9 +5635,9 @@ function revalidateExpenseManagement() {
   revalidatePath("/branches/accounts/report");
 }
 
-function companyExpenseSnapshot(row: { date: Date; categoryId: string; description: string; vendorName: string; branchId: string | null; currency: string; amount: number; paymentMethod: string; notes: string; exchangeRate: number | null; affectsBranchBalance: boolean }) {
+function companyExpenseSnapshot(row: { date: Date; categoryId: string; description: string; vendorName: string; branchId: string | null; currency: string; amount: number; paymentMethod: string; notes: string; exchangeRate: number | null; affectsBranchBalance: boolean; balanceEffect: string }) {
   return {
-    date: fmtDateInput(row.date), categoryId: row.categoryId, description: row.description,
+    date: fmtDateInput(row.date), categoryId: row.categoryId, description: row.description, balanceEffect: row.balanceEffect,
     vendorName: row.vendorName, branchId: row.branchId, currency: row.currency, amount: row.amount,
     paymentMethod: row.paymentMethod, notes: row.notes, exchangeRate: row.exchangeRate, affectsBranchBalance: row.affectsBranchBalance,
   };
@@ -5776,6 +5776,9 @@ export type CompanyExpenseInput = {
   // General Expense only, optional free text; blank → the category name (the same default an Expense
   // Settlement always gets — its description IS its category).
   description?: string;
+  // Which way this expense moves its CATEGORY's balance in the Expenses Report (2026-10-06):
+  // "increase" (default when omitted) or "decrease". See expenseBalanceEffect, lib/expenses.ts.
+  balanceEffect?: string;
 };
 
 // Module-private on purpose: a "use server" file may export only async functions (types are fine).
@@ -5812,10 +5815,12 @@ async function validateCompanyExpenseInput(input: CompanyExpenseInput) {
     if (!branch) return { error: "Branch not found." };
     if (branch.type !== "branch") return { error: "An expense can only be recorded against a regular branch, not a warehouse." };
   }
+  const balanceEffect = input.balanceEffect ?? "increase";
+  if (balanceEffect !== "increase" && balanceEffect !== "decrease") return { error: "Effect on the category balance must be Increase or Decrease." };
   return {
     date: parseBusinessDate(input.date), category, exchangeRate: rateInput,
     affectsBranchBalance: settlement, branchId: settlement ? input.branchId : null,
-    description: description || category.name,
+    description: description || category.name, balanceEffect,
   };
 }
 
@@ -5847,7 +5852,7 @@ export async function createCompanyExpense(input: CompanyExpenseInput) {
             date: v.date, categoryId: input.categoryId, description: v.description, vendorName: "",
             branchId: v.branchId, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
             receiptImage: input.receiptImage || null, notes: input.notes || "", createdById: user.id,
-            exchangeRate: v.exchangeRate, affectsBranchBalance: v.affectsBranchBalance,
+            exchangeRate: v.exchangeRate, affectsBranchBalance: v.affectsBranchBalance, balanceEffect: v.balanceEffect,
           },
         });
       });
@@ -5895,7 +5900,7 @@ export async function updateCompanyExpense(input: CompanyExpenseInput & { id: st
       branchId: v.branchId, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
       receiptImage: input.receiptImage || null, notes: input.notes || "",
       // (only ever a draft/rejected row here — an approved row's effect is never changed by an edit).
-      exchangeRate: v.exchangeRate, affectsBranchBalance: v.affectsBranchBalance,
+      exchangeRate: v.exchangeRate, affectsBranchBalance: v.affectsBranchBalance, balanceEffect: v.balanceEffect,
       // Editing a rejected expense resets it to draft so it can be corrected and resubmitted —
       // there's no separate "resubmit" concept, this is the simplest coherent rule.
       status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",

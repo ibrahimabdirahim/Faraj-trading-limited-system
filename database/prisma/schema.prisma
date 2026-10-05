@@ -959,6 +959,13 @@ model CompanyExpense {
   // Every new or re-saved branch-scoped expense is written true; a Head Office expense stays false.
   exchangeRate         Float?
   affectsBranchBalance Boolean  @default(false)
+  // 2026-10-06 "Expense statement workflow": the direction this expense moves ITS CATEGORY's
+  // balance in the Expenses Report and the Expense Category Balances — "increase" (the default,
+  // and what every expense recorded before this column was) or "decrease". Chosen by the user on
+  // the expense form. It is ONLY the category-balance direction (see expenseBalanceEffect,
+  // lib/expenses.ts — the one place it is read): cash and branch-balance effects are still decided
+  // by the expense type (affectsBranchBalance) exactly as before, and the amount stays positive.
+  balanceEffect        String   @default("increase") // increase | decrease
 
   status             String    @default("draft") // draft | submitted | approved | rejected | cancelled
   createdById        String?

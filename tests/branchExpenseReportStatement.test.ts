@@ -44,7 +44,7 @@ describe("2. same design, separate data (source)", () => {
     const company = code("components/expenses/ExpensesReportView.tsx");
     for (const src of [page, company]) assert.match(src, /import StatementPaper[^\n]* from "@\/components\/shared\/StatementPaper";/);
     assert.match(page, /<StatementPaper\s+companyName=\{settings\.companyName\} title="Branch expense report"/);
-    assert.match(page, /meta=\{\[\{ label: "expense category", value: categoryName \}, \{ label: "Date", value: `\$\{fmtDate\(from\)\} – \$\{fmtDate\(to\)\}` \}, \{ label: "Branch", value: branch\.name \}\]\}/);
+    assert.match(page, /meta=\{\[\{ label: "Expense category", value: categoryName \}, \{ label: "Date", value: `\$\{fmtDate\(from\)\} – \$\{fmtDate\(to\)\}` \}, \{ label: "Branch", value: branch\.name \}\]\}/);
     assert.match(page, /<div className="no-print">\s*<nav className="exr-crumbs"/); assert.match(page, /<div className="card exr-bar no-print">/);
     assert.match(page, /<form method="get" id="bxr-form" className="exr-fields"/);
     assert.match(page, /<button type="submit" form="bxr-form" className="btn btn-primary">.*View Report<\/button>/);

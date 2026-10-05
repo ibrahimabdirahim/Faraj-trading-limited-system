@@ -44,7 +44,7 @@ export default function StatementPaper({ companyName, title, meta, sections, amo
             <table className="exr-statement">
               <thead><tr><th>Date</th><th>Description</th><th className="num">{amountLabel} ({s.currency})</th><th className="num">{runningLabel} ({s.currency})</th></tr></thead>
               <tbody>
-                {s.opening && <tr className="exr-bbf"><td>{fmtDate(s.opening.date)}</td><td>{s.opening.label}</td><td className="num"></td><td className="num">{statementAmount(s.opening.running, s.currency)}</td></tr>}
+                {s.opening && <tr className="exr-bbf"><td>{fmtDate(s.opening.date)}</td><td>{s.opening.label}</td><td className="num">—</td><td className="num">{statementAmount(s.opening.running, s.currency)}</td></tr>}
                 {s.lines.map((l) => (
                   <tr key={l.id}><td>{fmtDate(l.date)}</td><td>{l.description}</td><td className="num">{statementAmount(l.amount, s.currency)}</td><td className="num">{statementAmount(l.running, s.currency)}</td></tr>
                 ))}

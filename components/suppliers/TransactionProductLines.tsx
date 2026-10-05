@@ -156,14 +156,14 @@ export default function TransactionProductLines({
 
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+      <div className="txf-section-head">
         <label className="field-label" style={{ margin: 0 }}>Products</label>
         <button type="button" className="mini-btn" onClick={() => onChange([...lines, { ...EMPTY_TRANSACTION_LINE }])}>
           <Icon name="plus" size={13} stroke={2.2} className="ico" />{addLabel}
         </button>
       </div>
-      <div className="card table-wrap">
-        <table>
+      <div className="card table-wrap txf-table-wrap">
+        <table className="txf-table">
           <thead>
             <tr>
               <th style={{ width: 30 }}>#</th>

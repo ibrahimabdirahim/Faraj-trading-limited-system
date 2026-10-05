@@ -32,12 +32,26 @@ export async function getExpenseCategories(includeInactive = true): Promise<Expe
   }));
 }
 
+// THE one place an expense's direction is read (2026-10-06 "Expense statement workflow").
+// CompanyExpense.balanceEffect says which way the expense moves ITS CATEGORY's balance:
+// "increase" (the default — and every expense recorded before the column existed) adds its
+// amount, "decrease" takes it away. The stored amount is always positive; the sign comes only
+// from here. This is the category-balance direction ONLY — cash (General Expense) and branch
+// balance (Expense Settlement) are decided by the expense type exactly as before and never read it.
+export type ExpenseBalanceEffect = "increase" | "decrease";
+export const EXPENSE_BALANCE_EFFECTS: readonly ExpenseBalanceEffect[] = ["increase", "decrease"];
+export function expenseBalanceEffect(e: { amount: number; balanceEffect?: string | null }): number {
+  return e.balanceEffect === "decrease" ? -e.amount : e.amount;
+}
+
 export type CompanyExpenseListRow = {
   id: string; seq: number; date: string; categoryName: string; description: string;
   vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
   paymentMethod: string; status: string; createdByName: string;
   // True when approving this expense increases its branch's outstanding balance (2026-09-27).
   affectsBranchBalance: boolean;
+  // Which way it moves its category's balance — see expenseBalanceEffect above.
+  balanceEffect: ExpenseBalanceEffect;
   // The rate stored on the expense (never today's) and its notes — carried into the page's exports.
   exchangeRate: number | null; notes: string;
 };
@@ -71,7 +85,8 @@ export async function getCompanyExpenses(filters: {
     id: e.id, seq: e.seq, date: fmtDateInput(e.date), categoryName: e.category.name, description: e.description,
     vendorName: e.vendorName, branchId: e.branchId, branchName: e.branch?.name ?? null, currency: e.currency, amount: e.amount,
     paymentMethod: e.paymentMethod, status: e.status, createdByName: e.createdBy?.name ?? "—",
-    affectsBranchBalance: e.affectsBranchBalance, exchangeRate: e.exchangeRate, notes: e.notes,
+    affectsBranchBalance: e.affectsBranchBalance, balanceEffect: e.balanceEffect === "decrease" ? "decrease" : "increase",
+    exchangeRate: e.exchangeRate, notes: e.notes,
   }));
 }
 
@@ -80,7 +95,7 @@ export type CompanyExpenseDetail = {
   vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
   paymentMethod: string; receiptImage: string | null; notes: string;
   // Expense Settlement (2026-09-27) — see CompanyExpense.exchangeRate/affectsBranchBalance.
-  exchangeRate: number | null; affectsBranchBalance: boolean;
+  exchangeRate: number | null; affectsBranchBalance: boolean; balanceEffect: ExpenseBalanceEffect;
   status: string;
   createdByName: string; createdAt: Date;
   submittedAt: Date | null;
@@ -99,7 +114,7 @@ export async function getCompanyExpenseDetail(id: string): Promise<CompanyExpens
     id: e.id, version: e.version, seq: e.seq, date: fmtDateInput(e.date), categoryId: e.categoryId, categoryName: e.category.name, description: e.description,
     vendorName: e.vendorName, branchId: e.branchId, branchName: e.branch?.name ?? null, currency: e.currency, amount: e.amount,
     paymentMethod: e.paymentMethod, receiptImage: e.receiptImage, notes: e.notes,
-    exchangeRate: e.exchangeRate, affectsBranchBalance: e.affectsBranchBalance,
+    exchangeRate: e.exchangeRate, affectsBranchBalance: e.affectsBranchBalance, balanceEffect: e.balanceEffect === "decrease" ? "decrease" : "increase",
     status: e.status,
     createdByName: e.createdBy?.name ?? "—", createdAt: e.createdAt,
     submittedAt: e.submittedAt,
@@ -270,11 +285,13 @@ export async function getExpenseCategoryBalances(
   for (const e of expenses) {
     const key = keyOf(e.categoryId, e.branchId, e.currency);
     const existing = byKey.get(key);
-    if (existing) { existing.periodActivity += e.amount; existing.endingBalance += e.amount; continue; }
+    // Signed by the expense's own direction (expenseBalanceEffect) — an "increase" adds, a "decrease" takes away.
+    const effect = expenseBalanceEffect(e);
+    if (existing) { existing.periodActivity += effect; existing.endingBalance += effect; continue; }
     byKey.set(key, {
       categoryId: e.categoryId, categoryName: e.category.name, branchId: e.branchId, branchName: e.branch?.name ?? "Head Office",
       currency: e.currency as "CDF" | "USD", openingBalance: 0, effectiveDate: null,
-      periodActivity: e.amount, endingBalance: e.amount,
+      periodActivity: effect, endingBalance: effect,
     });
   }
   return [...byKey.values()].sort((a, b) => a.categoryName.localeCompare(b.categoryName) || a.branchName.localeCompare(b.branchName) || a.currency.localeCompare(b.currency));

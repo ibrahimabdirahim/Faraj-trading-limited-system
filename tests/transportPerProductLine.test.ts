@@ -305,8 +305,10 @@ describe("wiring", () => {
 
   test("form order: header rows -> products table (with Transport) -> amount/notes; Dispatch: driver -> dates -> declarer -> products -> reference", () => {
     const order = (src: string, markers: string[]) => markers.reduce((prev, m) => { const i = src.indexOf(m, prev); assert.ok(i >= 0, `"${m}" out of order`); return i; }, 0);
-    order(purchaseForm, ["Purchase date</label>", "Invoice number</label>", "<TransactionProductLines", "AMOUNT (SUPPLIER)", "Invoice image (optional)", ">Notes</label>"]);
-    order(dispatchForm, ["DRIVER DETAILS", ">Driver Name</label>", "Advance (optional)", ">Dispatch Date</label>", ">Declarer</label>", "Products &amp; quantity", "Reference (optional)", ">Notes</label>"]);
+    order(purchaseForm, ["Purchase date</label>", "Invoice number</label>", "<TransactionProductLines", "Amount (Supplier)</label>", "Invoice image (optional)", ">Notes</label>"]);
+    // 2026-10-06 lined-table redesign: the two captions are now real headings / labels ("Driver Details",
+    // "Amount (Supplier)", upper-cased by CSS) instead of hand-capitalised divs — same fields, same order.
+    order(dispatchForm, ["<h4>Driver Details</h4>", ">Driver Name</label>", "Advance (optional)", ">Dispatch Date</label>", ">Declarer</label>", "Products &amp; quantity", "Reference (optional)", ">Notes</label>"]);
   });
 
   test("line transport never enters the supplier amount, line totals or stock cost", () => {

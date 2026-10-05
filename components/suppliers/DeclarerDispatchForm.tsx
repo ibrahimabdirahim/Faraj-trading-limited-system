@@ -182,9 +182,12 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal modal-ws">
-            <div className="modal-head"><Icon name="transfer" size={20} stroke={2} /><h3>{editing ? "Edit Declarer Dispatch" : "Declarer Dispatch"}</h3>
+            <div className="modal-head"><Icon name="transfer" size={20} stroke={2} />
+              <div className="ws-title"><h3>{editing ? "Edit Declarer Dispatch" : "Declarer Dispatch"}</h3><div className="ws-subtitle">Dispatch goods to a declarer with transporter details</div></div>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
-            <div className="modal-body">
+            {/* 2026-10-06: the same .txf section / lined-table design as Record Purchase (app/globals.css).
+                Presentation only — fields, stock checks, calculations and the save logic are untouched. */}
+            <div className="modal-body txf">
               {/* DRIVER DETAILS (2026-09-14 "declarer dispatch: add driver details only") — pure
                   shipment metadata attached to this dispatch, never read by any accounting/
                   inventory calculation (see resolveDeclarerDispatchDriver in app/actions.ts and
@@ -194,19 +197,18 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                   (DriverForm). Advance/Dispatch Date/Arrival Date are real inputs that belong to
                   THIS dispatch specifically (a driver can get a different advance every trip),
                   saved directly on the DeclarerDispatch row. */}
-              <div className="card" style={{ padding: 12, marginBottom: 16, background: "var(--surface-2)" }}>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em", marginBottom: 8 }}>DRIVER DETAILS</div>
+              <section className="txf-section">
+                <div className="txf-section-head"><h4>Driver Details</h4>
+                  {/* Always available — a new driver can be added on the fly without leaving this
+                      form, and is auto-selected (see onCreated). */}
+                  <DriverForm onCreated={setDriverId} trigger={<button type="button" className="mini-btn"><Icon name="plus" size={13} stroke={2.2} className="ico" />Add driver</button>} />
+                </div>
                 {/* One aligned row (2026-09-21 layout pass): Driver Name/Phone No. are still read-only,
                     derived from the selected Driver record — shown as disabled fields purely so the
                     three line up at the same height as every other row in this form. */}
-                <div className="field-row" style={{ marginBottom: 0 }}>
+                <div className="field-row txf-grid" style={{ marginBottom: 0 }}>
                   <div className="fg">
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 7 }}>
-                      <label className="field-label" style={{ marginBottom: 0 }}>Driver / Transporter</label>
-                      {/* Always available — a new driver can be added on the fly without leaving this
-                          form, and is auto-selected (see onCreated). */}
-                      <DriverForm onCreated={setDriverId} trigger={<button type="button" style={{ fontSize: 11.5, color: "var(--brand)", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", display: "flex", alignItems: "center", gap: 3 }}><Icon name="plus" size={12} stroke={2.4} />Add driver</button>} />
-                    </div>
+                    <label className="field-label">Driver / Transporter</label>
                     <select className="field" value={driverId} onChange={(e) => setDriverId(e.target.value)} disabled={drivers.length === 0}>
                       <option value="">{drivers.length === 0 ? "No drivers yet — add one first" : "Select driver…"}</option>
                       {drivers.map((d) => <option key={d.id} value={d.id}>{d.name}{d.driverNo ? ` — ${d.driverNo}` : ""}</option>)}
@@ -223,10 +225,10 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                   if (!selectedDriver) return null;
                   return (
                     <div style={{ marginTop: 12 }}>
-                      <div className="field-row" style={{ marginBottom: 0 }}>
+                      <div className="field-row txf-grid" style={{ marginBottom: 0 }}>
                         <div className="fg"><label className="field-label">Advance (optional)</label>
                           <input className="field num" inputMode="numeric" placeholder="0" value={advanceAmount} onChange={(e) => setAdvanceAmount(e.target.value)} /></div>
-                        <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Advance currency</label>
+                        <div className="fg"><label className="field-label">Advance currency</label>
                           <select className="field" value={advanceCurrency} onChange={(e) => setAdvanceCurrency(e.target.value)}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>
                       </div>
                       <button type="button" onClick={() => setViewingDriver(true)} style={{ marginTop: 8, fontSize: 11.5, color: "var(--brand)", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline" }}>View full driver details</button>
@@ -237,11 +239,13 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                   const selectedDriver = drivers.find((d) => d.id === driverId);
                   return selectedDriver ? <DriverDetailModal driver={selectedDriver} onClose={() => setViewingDriver(false)} /> : null;
                 })()}
-              </div>
+              </section>
 
               {canRecordTransport && <TransportSection existing={dispatch?.transports} />}
 
-              <div className="field-row">
+              <section className="txf-section">
+              <div className="txf-section-head"><h4>Dispatch Information</h4></div>
+              <div className="field-row txf-grid">
                 <div className="fg"><label className="field-label">Dispatch Date</label>
                   <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                 <div className="fg"><label className="field-label">Arrival Date (optional)</label>
@@ -258,10 +262,11 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                 </div>
               </div>
 
-              <div className="notice" style={{ background: "var(--surface-2)", borderColor: "var(--border)" }}>
+              <div className="notice txf-info">
                 <Icon name="info" className="ico" size={16} />
                 <div>Destination is always Central Stock — pure inventory movement, no supplier/declarer debt or payment is created here.</div>
               </div>
+              </section>
 
               {/* Same table shape as the Purchase form's products table. Product options, the stock
                   check and the server-derived unit cost are exactly what they were as cards; the
@@ -297,8 +302,8 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                 const totalUsd = dispatchSummaryTotals(summaryLines, "USD", rate).grandTotal;
                 const summary = dispatchSummaryTotals(summaryLines, tCur, rate);
                 return (
-                  <div>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "10px 0 8px", flexWrap: "wrap", gap: 8 }}>
+                  <section className="txf-section">
+                    <div className="txf-section-head">
                       <label className="field-label" style={{ margin: 0 }}>Products &amp; quantity</label>
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                         <label className="field-label" style={{ margin: 0 }} htmlFor="dd-currency">Currency</label>
@@ -308,8 +313,8 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                         <button type="button" className="mini-btn" onClick={() => setLines((p) => [...p, { ...EMPTY_LINE }])}><Icon name="plus" size={13} stroke={2.2} className="ico" />Add Product</button>
                       </div>
                     </div>
-                    <div className="card table-wrap">
-                      <table>
+                    <div className="card table-wrap txf-table-wrap">
+                      <table className="txf-table">
                         <thead>
                           <tr>
                             <th style={{ width: 30 }}>#</th>
@@ -384,15 +389,18 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                         )}
                       </div>
                     )}
-                  </div>
+                  </section>
                 );
               })()}
 
-              <div className="field-row" style={{ marginTop: 14 }}>
+              <section className="txf-section">
+              <div className="txf-section-head"><h4>Reference &amp; Notes</h4></div>
+              <div className="field-row">
                 <div className="fg"><label className="field-label">Reference (optional)</label><input className="field" value={reference} onChange={(e) => setReference(e.target.value)} /></div>
               </div>
-              <label className="field-label" style={{ marginTop: 4 }}>Notes</label>
+              <label className="field-label">Notes</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
+              </section>
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
             <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving || hasExceedingLine} onClick={save}>{saving ? "Saving…" : "Dispatch"}</button></div>

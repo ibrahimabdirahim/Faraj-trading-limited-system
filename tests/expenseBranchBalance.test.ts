@@ -235,7 +235,9 @@ describe("simplified form (2026-09-27): the Expense Settlement variant — no De
   test("Expense Information is Date, Category and — for a settlement — the searchable Branch (the general branch of the ternary shows the description instead); the branch is required client-side for a settlement", () => {
     const info = form.slice(form.indexOf("<h4>Expense Information</h4>"), form.indexOf("<h4>Current Outstanding Balance</h4>"));
     assert.match(info, /htmlFor="exp-date"/); assert.match(info, /htmlFor="exp-category"/); assert.match(info, /<BranchCombobox/);
-    assert.equal((info.match(/<label className="field-label"/g) ?? []).length, 4, "Date, Category, Description (general only), Branch (settlement only)");
+    // 2026-10-06: a fifth field — "Effect on category balance" (Increase / Decrease), shown for both types.
+    assert.equal((info.match(/<label className="field-label"/g) ?? []).length, 5, "Date, Category, Description (general only), Branch (settlement only), Effect on category balance");
+    assert.match(info, /<select id="exp-effect" className="field" value=\{f\.balanceEffect\}/);
     assert.match(form, /if \(!general && !f\.branchId\) return "Select the branch this expense belongs to\.";/);
   });
   test("the rest is unchanged: live balance on branch pick, amount/currency, rate + equivalent, method, receipt, summary, notes, Create draft", () => {

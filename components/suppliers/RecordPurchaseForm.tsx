@@ -202,13 +202,20 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
               shrinks naturally on small viewports via .modal-lg's own responsive max-width.
               Layout only — no field, validation, or save logic changed. */}
           <div className="modal modal-ws">
-            <div className="modal-head"><Icon name="finance" size={20} stroke={2} /><h3>{editing ? "Edit Purchase" : "Record Purchase"}</h3>
+            <div className="modal-head"><Icon name="finance" size={20} stroke={2} />
+              <div className="ws-title"><h3>{editing ? "Edit Purchase" : "Record Purchase"}</h3><div className="ws-subtitle">Record a supplier purchase and add products</div></div>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
-            <div className="modal-body">
+            {/* 2026-10-06 "professional lined-table form design": .txf (app/globals.css) lays this body out as
+                section cards with compact rectangular fields and a square-cell product grid — the same
+                classes Declarer Dispatch uses. Presentation only: every field, calculation and the save
+                logic below are untouched. */}
+            <div className="modal-body txf">
+              <section className="txf-section">
+              <div className="txf-section-head"><h4>Purchase Information</h4></div>
               {/* Supplier / Declarer / Purchase Date side by side — matches Goods Received's own
                   header row exactly (§1/§14/§15 of the 2026-09-12 UI-consistency ticket). Supplier
                   and Declarer are two independent parties (§3/§8) — never combined into one field. */}
-              <div className="field-row">
+              <div className="field-row txf-grid">
                 <div className="fg"><label className="field-label">Supplier</label>
                   <SupplierSelect suppliers={suppliers} value={supplierId} onChange={(id) => { setSupplierId(id); setGoodsReceiptId(""); }} placeholder="No suppliers yet" />
                 </div>
@@ -222,7 +229,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Purchase date</label>
                   <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               </div>
-              <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "-10px 0 16px" }}>
+              <div className="txf-help">
                 {hasDeclarer
                   ? "This purchase's goods will land in Declarer Stock, not Central Stock, until dispatched."
                   : declarers.length === 0
@@ -230,7 +237,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                     : "Declarer is optional — leave as “No Declarer” and this purchase's goods go straight to Central Stock, exactly as before."}
               </div>
 
-              <div className="field-row">
+              <div className="field-row txf-grid">
                 <div className="fg"><label className="field-label">Invoice number</label><input className="field" value={invoiceNumber} onChange={(e) => setInvoiceNumber(e.target.value)} /></div>
                 <div className="fg" style={{ maxWidth: 170 }}><label className="field-label">Due date (optional)</label>
                   <input type="date" className="field num" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></div>
@@ -253,8 +260,11 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 )}
               </div>
 
+              </section>
+
               {canRecordTransport && <TransportSection existing={purchase?.transports} />}
 
+              <section className="txf-section">
               <TransactionProductLines
                 lines={lines}
                 onChange={updateLines}
@@ -276,14 +286,18 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 transportMode={canRecordTransport ? "editable" : "hidden"}
                 transportCurrency={transportDraft.currency}
               />
-              <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "8px 0 0" }}>
+              <div className="txf-help" style={{ margin: "10px 0 0" }}>
                 {hasDeclarer
                   ? "Price only feeds the Supplier's own account — the Declaration column goes to the Declarer's account instead, never the Supplier's."
                   : "Line items are optional — the Amount below can also be entered directly with no product breakdown."}
               </div>
 
-              <div className="field-row" style={{ marginTop: 14 }}>
-                <div className="fg"><div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>AMOUNT (SUPPLIER)</div>
+              </section>
+
+              <section className="txf-section">
+              <div className="txf-section-head"><h4>Amount &amp; Currency</h4></div>
+              <div className="field-row txf-amount">
+                <div className="fg"><label className="field-label">Amount (Supplier)</label>
                   <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>
                 <div className="fg" style={{ maxWidth: 130 }}><label className="field-label">Currency</label>
                   <select className="field" value={currency} onChange={(e) => handleCurrencyChange(e.target.value)}><option>CDF</option><option>USD</option></select></div>
@@ -325,8 +339,12 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 </div>
               )}
 
-              <div className="field-row" style={{ marginTop: 14, alignItems: "flex-start" }}>
-                <div className="fg" style={{ maxWidth: 220 }}>
+              </section>
+
+              <section className="txf-section">
+              <div className="txf-section-head"><h4>Additional Information</h4></div>
+              <div className="field-row txf-additional">
+                <div className="fg">
                   <label className="field-label">Invoice image (optional)</label>
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                     {attachment && <img src={attachment} alt="Invoice" style={{ width: 40, height: 40, objectFit: "cover", borderRadius: 8, border: "1px solid var(--border)" }} />}
@@ -341,6 +359,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                   <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Enter notes (optional)…" />
                 </div>
               </div>
+              </section>
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
             <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Record purchase"}</button></div>
